@@ -478,15 +478,56 @@ function readFileLayer(env: Record<string, string | undefined>): {
  *     undefined when none is found.
  */
 export function resolveProjectConfigPath(projectDir: string): string | undefined {
-  let dir = path.resolve(projectDir)
+  const start = path.resolve(projectDir)
+  const limit = findGitAncestor(start) ?? start
+  let dir = start
   for (;;) {
     const candidate = path.join(dir, PROJECT_CONFIG_RELPATH)
     if (fs.existsSync(candidate)) return candidate
-    if (fs.existsSync(path.join(dir, ".git"))) return undefined
+    if (dir === limit) return undefined
+    dir = path.dirname(dir)
+  }
+}
+
+/**
+ * Finds the nearest ancestor directory (inclusive) containing `.git`.
+ * @param dir Directory to start the search from.
+ * @returns The repository root directory, or undefined when no ancestor
+ *     (including `dir` itself) contains `.git`.
+ */
+function findGitAncestor(dir: string): string | undefined {
+  for (;;) {
+    if (fs.existsSync(path.join(dir, ".git"))) return dir
     const parent = path.dirname(dir)
     if (parent === dir) return undefined
     dir = parent
   }
+}
+
+/**
+ * Resolves the project config path from `TURNSTILE_PROJECT_CONFIG`: an
+ * absolute value names the file directly; any other defined value (empty or
+ * relative) warns, journals, and falls through to the walk-up resolution.
+ * @param env Environment providing TURNSTILE_PROJECT_CONFIG.
+ * @param projectDir Directory the walk-up resolution starts from.
+ * @returns The config file path (or undefined when only the walk-up ran and
+ *     found nothing) plus one warning per ignored override.
+ */
+function resolveProjectConfigOverride(
+  env: Record<string, string | undefined>,
+  projectDir: string,
+): { configPath: string | undefined; warnings: string[] } {
+  const override = env[ENV_KEYS.projectConfig]
+  if (override !== undefined && override.trim().length > 0 && path.isAbsolute(override)) {
+    return { configPath: override, warnings: [] }
+  }
+  const warnings: string[] = []
+  if (override !== undefined) {
+    const warning = `project config file: env ${ENV_KEYS.projectConfig}="${override}" is empty or relative; ignored`
+    journalConfigError(warning, env)
+    warnings.push(warning)
+  }
+  return { configPath: resolveProjectConfigPath(projectDir), warnings }
 }
 
 /**
@@ -503,20 +544,8 @@ function readProjectLayer(
   env: Record<string, string | undefined>,
   projectDir: string,
 ): { patch: unknown; warnings: string[] } {
-  const override = env[ENV_KEYS.projectConfig]
-  const warnings: string[] = []
-  let configPath: string | undefined
-  if (override !== undefined && override.trim().length > 0 && path.isAbsolute(override)) {
-    configPath = override
-  } else {
-    if (override !== undefined && override.trim().length > 0) {
-      const warning = `project config file: env ${ENV_KEYS.projectConfig}="${override}" is relative; ignored`
-      journalConfigError(warning, env)
-      warnings.push(warning)
-    }
-    configPath = resolveProjectConfigPath(projectDir)
-    if (configPath === undefined) return { patch: undefined, warnings }
-  }
+  const { configPath, warnings } = resolveProjectConfigOverride(env, projectDir)
+  if (configPath === undefined) return { patch: undefined, warnings }
   try {
     return { patch: JSON.parse(fs.readFileSync(configPath, "utf8")), warnings }
   } catch (e) {

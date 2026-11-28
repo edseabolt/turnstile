@@ -378,6 +378,19 @@ test("no project file resolves to defaults", () => {
   assert.deepEqual(warnings, [])
 })
 
+/** Without a `.git` ancestor, a config in an ancestor directory is NOT picked
+ *  up: the starting directory is the only candidate. */
+test("walk-up without a .git ancestor ignores ancestor configs", () => {
+  const outside = fs.mkdtempSync(path.join(os.tmpdir(), "turnstile-nogit-"))
+  fs.mkdirSync(path.join(outside, ".opencode"))
+  fs.writeFileSync(path.join(outside, PROJECT_CONFIG_RELPATH), JSON.stringify({ readWarn: 10 }))
+  const deep = path.join(outside, "a", "b")
+  fs.mkdirSync(deep, { recursive: true })
+  const { config, warnings } = loadConfig({}, undefined, deep)
+  assert.equal(config.readWarn, 8)
+  assert.deepEqual(warnings, [])
+})
+
 /** An absolute TURNSTILE_PROJECT_CONFIG names the project file directly. */
 test("env override names the project file", () => {
   const { root } = makeRepo({ project: { readWarn: 10 } })
@@ -409,7 +422,21 @@ test("relative TURNSTILE_PROJECT_CONFIG is ignored with a warning", () => {
     warnings.some(
       (w) =>
         w ===
-        `project config file: env ${ENV_KEYS.projectConfig}="rel/turnstile.json" is relative; ignored`,
+        `project config file: env ${ENV_KEYS.projectConfig}="rel/turnstile.json" is empty or relative; ignored`,
+    ),
+  )
+})
+
+/** An empty TURNSTILE_PROJECT_CONFIG warns the same way and falls through to
+ *  the walk-up resolution. */
+test("empty TURNSTILE_PROJECT_CONFIG is ignored with a warning", () => {
+  const { root } = makeRepo({ project: { readWarn: 10 } })
+  const { config, warnings } = loadConfig({ [ENV_KEYS.projectConfig]: "" }, undefined, root)
+  assert.equal(config.readWarn, 10)
+  assert.ok(
+    warnings.some(
+      (w) =>
+        w === `project config file: env ${ENV_KEYS.projectConfig}="" is empty or relative; ignored`,
     ),
   )
 })

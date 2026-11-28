@@ -38,7 +38,9 @@ warns; it is not a turnstile key), and validation itself runs inside
 and resolved invariants in `src/config/config-validate.ts`); the schema is an
 editor and documentation artifact, not a runtime validator.
 
-Precedence: defaults < config file < env. The plugin reads config once, at
+Precedence: defaults < config file < project file (`.opencode/turnstile.json`,
+found by walking up from the working directory to the repository root) < env.
+The plugin reads config once, at
 setup; restart sessions to apply. Invalid keys are ignored, journaled, and
 summarized once into the session context on the first tool result after
 load: a `[turnstile] config:` block naming up to 5 warnings (beyond that,
@@ -154,3 +156,6 @@ Environment variables (override the file):
   paths only; a relative value is warned about and ignored, leaving the
   default directory in place)
 - `TURNSTILE_CONFIG=<path>`: use a different config file
+- `TURNSTILE_PROJECT_CONFIG=<path>`: name the project config file directly
+  (absolute paths only; a relative or empty value is warned about and
+  ignored, falling back to the `.opencode/turnstile.json` walk-up)
