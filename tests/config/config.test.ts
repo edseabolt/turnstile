@@ -24,6 +24,7 @@ const {
   BARE_OUTPUT_UNSET,
   CONFIG_PATH,
   ENV_KEYS,
+  PROJECT_CONFIG_RELPATH,
   loadConfig,
   mergeConfig,
   validateResolved,
@@ -317,6 +318,157 @@ test("TURNSTILE_METRICS_DIR overrides the metrics directory", () => {
 test("injected overrides win over the env layer", () => {
   const { config } = loadConfig({ [ENV_KEYS.trace]: "0" }, { trace: true })
   assert.equal(config.trace, true)
+})
+
+/**
+ * Builds a fake repository root: a tempdir with a `.git` directory, an
+ * optional `.opencode/turnstile.json`, and an optional global config file.
+ * @param opts Global patch, project patch, and whether to create `.git`.
+ * @returns The repo root path and the global config file path.
+ */
+function makeRepo(opts: { global?: object; project?: object; git?: boolean }): {
+  root: string
+  globalFile: string
+} {
+  const root = fs.mkdtempSync(path.join(os.tmpdir(), "turnstile-proj-"))
+  if (opts.git !== false) fs.mkdirSync(path.join(root, ".git"))
+  if (opts.project !== undefined) {
+    fs.mkdirSync(path.join(root, ".opencode"))
+    fs.writeFileSync(path.join(root, PROJECT_CONFIG_RELPATH), JSON.stringify(opts.project))
+  }
+  const globalFile = path.join(root, "global.json")
+  if (opts.global !== undefined) fs.writeFileSync(globalFile, JSON.stringify(opts.global))
+  return { root, globalFile }
+}
+
+/** The project layer applies over defaults when the file exists at the start dir. */
+test("project layer is applied", () => {
+  const { root } = makeRepo({ project: { readWarn: 10 } })
+  const { config, warnings } = loadConfig({}, undefined, root)
+  assert.equal(config.readWarn, 10)
+  assert.deepEqual(warnings, [])
+})
+
+/** The walk-up finds the project file at the repo root from a subdirectory. */
+test("project file is found from a subdirectory", () => {
+  const { root } = makeRepo({ project: { readWarn: 10 } })
+  const sub = path.join(root, "deep", "sub")
+  fs.mkdirSync(sub, { recursive: true })
+  const { config } = loadConfig({}, undefined, sub)
+  assert.equal(config.readWarn, 10)
+})
+
+/** The walk-up stops at the repository root: a file above `.git` is not picked up. */
+test("walk-up stops at the repository root", () => {
+  const outside = fs.mkdtempSync(path.join(os.tmpdir(), "turnstile-outside-"))
+  fs.mkdirSync(path.join(outside, ".opencode"))
+  fs.writeFileSync(path.join(outside, PROJECT_CONFIG_RELPATH), JSON.stringify({ readWarn: 10 }))
+  const repo = path.join(outside, "repo")
+  fs.mkdirSync(repo)
+  fs.mkdirSync(path.join(repo, ".git"))
+  const { config } = loadConfig({}, undefined, path.join(repo, "sub"))
+  assert.equal(config.readWarn, 8)
+})
+
+/** No project file (and no `.git` ancestor) resolves to defaults, silently. */
+test("no project file resolves to defaults", () => {
+  const root = fs.mkdtempSync(path.join(os.tmpdir(), "turnstile-noproj-"))
+  const { config, warnings } = loadConfig({}, undefined, root)
+  assert.equal(config.readWarn, 8)
+  assert.deepEqual(warnings, [])
+})
+
+/** An absolute TURNSTILE_PROJECT_CONFIG names the project file directly. */
+test("env override names the project file", () => {
+  const { root } = makeRepo({ project: { readWarn: 10 } })
+  const other = path.join(root, "other.json")
+  fs.writeFileSync(other, JSON.stringify({ readWarn: 12 }))
+  const { config } = loadConfig({ [ENV_KEYS.projectConfig]: other }, undefined, root)
+  assert.equal(config.readWarn, 12)
+})
+
+/** An absolute TURNSTILE_PROJECT_CONFIG pointing at a missing file is silent. */
+test("env override to a missing project file is silent", () => {
+  const { root } = makeRepo({ project: { readWarn: 10 } })
+  const missing = path.join(root, "missing.json")
+  const { config, warnings } = loadConfig({ [ENV_KEYS.projectConfig]: missing }, undefined, root)
+  assert.equal(config.readWarn, 8)
+  assert.deepEqual(warnings, [])
+})
+
+/** A relative TURNSTILE_PROJECT_CONFIG warns, journals, and falls through to the walk-up. */
+test("relative TURNSTILE_PROJECT_CONFIG is ignored with a warning", () => {
+  const { root } = makeRepo({ project: { readWarn: 10 } })
+  const { config, warnings } = loadConfig(
+    { [ENV_KEYS.projectConfig]: "rel/turnstile.json" },
+    undefined,
+    root,
+  )
+  assert.equal(config.readWarn, 10)
+  assert.ok(
+    warnings.some(
+      (w) =>
+        w ===
+        `project config file: env ${ENV_KEYS.projectConfig}="rel/turnstile.json" is relative; ignored`,
+    ),
+  )
+})
+
+/** The project layer overrides the global file layer for the same key. */
+test("project layer overrides the global file layer", () => {
+  const { root, globalFile } = makeRepo({ global: { readWarn: 9 }, project: { readWarn: 10 } })
+  const { config, warnings } = loadConfig({ [ENV_KEYS.config]: globalFile }, undefined, root)
+  assert.equal(config.readWarn, 10)
+  assert.deepEqual(warnings, [])
+})
+
+/** The env layer overrides the project layer. */
+test("env layer overrides the project layer", () => {
+  const { root } = makeRepo({ project: { trace: true } })
+  const { config } = loadConfig({ [ENV_KEYS.trace]: "0" }, undefined, root)
+  assert.equal(config.trace, false)
+})
+
+/** Injected overrides override the project layer. */
+test("injected overrides override the project layer", () => {
+  const { root } = makeRepo({ project: { readWarn: 10 } })
+  const { config } = loadConfig({}, { readWarn: 11 }, root)
+  assert.equal(config.readWarn, 11)
+})
+
+/** A malformed project file warns, journals once, and defaults continue. */
+test("malformed project file warns and is skipped", () => {
+  const root = fs.mkdtempSync(path.join(os.tmpdir(), "turnstile-badproj-"))
+  fs.mkdirSync(path.join(root, ".opencode"))
+  fs.writeFileSync(path.join(root, PROJECT_CONFIG_RELPATH), "{not json")
+  const { config, warnings } = loadConfig({}, undefined, root)
+  assert.equal(config.readWarn, 8)
+  const projectWarnings = warnings.filter((w) => w.startsWith("project config file"))
+  assert.equal(projectWarnings.length, 1)
+  const errors = fs
+    .readFileSync(journalFile(), "utf8")
+    .trim()
+    .split("\n")
+    .filter(Boolean)
+    .map((l) => JSON.parse(l))
+    .filter((l) => l.type === "error" && String(l.error).includes("unreadable/malformed"))
+  assert.equal(errors.length, 1)
+})
+
+/** A project config path that is a directory warns with the EISDIR message. */
+test("project config path that is a directory warns", () => {
+  const root = fs.mkdtempSync(path.join(os.tmpdir(), "turnstile-dirproj-"))
+  fs.mkdirSync(path.join(root, PROJECT_CONFIG_RELPATH), { recursive: true })
+  const { config, warnings } = loadConfig({}, undefined, root)
+  assert.equal(config.readWarn, 8)
+  assert.equal(
+    warnings.filter(
+      (w) =>
+        w ===
+        `project config file ${path.join(root, PROJECT_CONFIG_RELPATH)} is a directory; ignored`,
+    ).length,
+    1,
+  )
 })
 
 /** Fail-open contract: malformed JSON yields defaults and a journaled error. */

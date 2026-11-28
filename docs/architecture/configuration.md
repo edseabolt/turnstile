@@ -1,8 +1,15 @@
 # Configuration surface
 
-Config resolves in four layers: code defaults ⊕ `~/.config/opencode/turnstile.json`
-⊕ environment (`TURNSTILE_TRACE`, `TURNSTILE_METRICS_DIR`, `TURNSTILE_CONFIG`)
-⊕ injected options, with per-key validation. Invalid values are warned into
+Config resolves in five layers: code defaults ⊕ `~/.config/opencode/turnstile.json`
+⊕ the project file (`.opencode/turnstile.json`, found by walking up from the
+process cwd to the repository root, its `.git` directory marking the last
+candidate) ⊕ environment (`TURNSTILE_TRACE`, `TURNSTILE_METRICS_DIR`,
+`TURNSTILE_CONFIG`, `TURNSTILE_PROJECT_CONFIG`) ⊕ injected options, with
+per-key validation. The project layer carries per-repository policy (stricter
+gates, a custom `plansDir`, tool policy); it resolves once at plugin load from
+the launch directory, like every layer. `TURNSTILE_PROJECT_CONFIG` names the
+project file directly (absolute paths only; a relative value is ignored with a
+warning). Invalid values are warned into
 the journal (never thrown) and summarized once into the session context at
 startup (a `[turnstile] config:` block). A shipped JSON schema
 (`schemas/turnstile.schema.json`, editor opt-in via a `$schema` key that is
