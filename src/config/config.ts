@@ -1,7 +1,8 @@
 /**
  * @fileoverview Config boundary: layered configuration for the plugin.
- * Precedence: code defaults ⊕ JSON config file ⊕ environment variables ⊕
- * injected overrides (tests). Config is read once at setup; restart
+ * Precedence: code defaults ⊕ JSON config file ⊕ project-local config file
+ * (`.opencode/turnstile.json`) ⊕ environment variables ⊕ injected overrides
+ * (tests). Config is read once at setup; restart
  * sessions to apply. Invalid keys are ignored and journaled to the
  * env-resolved metrics directory (the journaler does not exist until
  * config resolves): config errors never crash the host, per the fail-open
@@ -30,11 +31,15 @@ import { DEFAULT_TEST_FILE_PATTERNS } from "../policy/overlap.ts"
 /** Default config file location. */
 export const CONFIG_PATH: string = path.join(os.homedir(), ".config", "opencode", "turnstile.json")
 
+/** Project-local config file path, relative to a repository directory. */
+export const PROJECT_CONFIG_RELPATH: string = path.join(".opencode", "turnstile.json")
+
 /** Environment variable names honored by the env layer. */
 export const ENV_KEYS = {
   trace: "TURNSTILE_TRACE",
   metricsDir: "TURNSTILE_METRICS_DIR",
   config: "TURNSTILE_CONFIG",
+  projectConfig: "TURNSTILE_PROJECT_CONFIG",
 } as const
 
 /**
@@ -464,6 +469,98 @@ function readFileLayer(env: Record<string, string | undefined>): {
 }
 
 /**
+ * Walks up from `projectDir` to find the nearest `.opencode/turnstile.json`.
+ * The directory containing `.git` is the last candidate, so a file above the
+ * repository root is never picked up; without a `.git` ancestor only the
+ * starting directory itself is a candidate (no unbounded home-dir pickup).
+ * @param projectDir Directory to start the walk from (resolved first).
+ * @returns The absolute path of the nearest project config file, or
+ *     undefined when none is found.
+ */
+export function resolveProjectConfigPath(projectDir: string): string | undefined {
+  const start = path.resolve(projectDir)
+  const limit = findGitAncestor(start) ?? start
+  let dir = start
+  for (;;) {
+    const candidate = path.join(dir, PROJECT_CONFIG_RELPATH)
+    if (fs.existsSync(candidate)) return candidate
+    if (dir === limit) return undefined
+    dir = path.dirname(dir)
+  }
+}
+
+/**
+ * Finds the nearest ancestor directory (inclusive) containing `.git`.
+ * @param dir Directory to start the search from.
+ * @returns The repository root directory, or undefined when no ancestor
+ *     (including `dir` itself) contains `.git`.
+ */
+function findGitAncestor(dir: string): string | undefined {
+  for (;;) {
+    if (fs.existsSync(path.join(dir, ".git"))) return dir
+    const parent = path.dirname(dir)
+    if (parent === dir) return undefined
+    dir = parent
+  }
+}
+
+/**
+ * Resolves the project config path from `TURNSTILE_PROJECT_CONFIG`: an
+ * absolute value names the file directly; any other defined value (empty or
+ * relative) warns, journals, and falls through to the walk-up resolution.
+ * @param env Environment providing TURNSTILE_PROJECT_CONFIG.
+ * @param projectDir Directory the walk-up resolution starts from.
+ * @returns The config file path (or undefined when only the walk-up ran and
+ *     found nothing) plus one warning per ignored override.
+ */
+function resolveProjectConfigOverride(
+  env: Record<string, string | undefined>,
+  projectDir: string,
+): { configPath: string | undefined; warnings: string[] } {
+  const override = env[ENV_KEYS.projectConfig]
+  if (override !== undefined && override.trim().length > 0 && path.isAbsolute(override)) {
+    return { configPath: override, warnings: [] }
+  }
+  const warnings: string[] = []
+  if (override !== undefined) {
+    const warning = `project config file: env ${ENV_KEYS.projectConfig}="${override}" is empty or relative; ignored`
+    journalConfigError(warning, env)
+    warnings.push(warning)
+  }
+  return { configPath: resolveProjectConfigPath(projectDir), warnings }
+}
+
+/**
+ * Reads and parses the project-local config file, returning a patch object.
+ * `TURNSTILE_PROJECT_CONFIG` names the file directly (absolute paths only; a
+ * relative or empty value warns and falls through to the walk-up path).
+ * Read/parse errors mirror `readFileLayer`: ENOENT silent, EISDIR and other
+ * errors warn and journal, never throw.
+ * @param env Environment providing TURNSTILE_PROJECT_CONFIG.
+ * @param projectDir Directory the walk-up resolution starts from.
+ * @returns The parsed patch (or undefined) plus any warning.
+ */
+function readProjectLayer(
+  env: Record<string, string | undefined>,
+  projectDir: string,
+): { patch: unknown; warnings: string[] } {
+  const { configPath, warnings } = resolveProjectConfigOverride(env, projectDir)
+  if (configPath === undefined) return { patch: undefined, warnings }
+  try {
+    return { patch: JSON.parse(fs.readFileSync(configPath, "utf8")), warnings }
+  } catch (e) {
+    const code = (e as NodeJS.ErrnoException).code
+    if (code === "ENOENT") return { patch: undefined, warnings: [] }
+    const warning =
+      code === "EISDIR"
+        ? `project config file ${configPath} is a directory; ignored`
+        : `project config file ${configPath} unreadable/malformed: ${e}`
+    journalConfigError(warning, env)
+    return { patch: undefined, warnings: [warning] }
+  }
+}
+
+/**
  * Applies the env layer on top of a merged config.
  * @param config The config to mutate.
  * @param env The environment to read.
@@ -516,24 +613,32 @@ function deriveBareOutput(agents: TurnstileConfig["agents"]): void {
 }
 
 /**
- * Resolves the full layered configuration: defaults ⊕ config file ⊕ env ⊕
- * injected overrides. Config-file and validation problems are journaled to
- * the default metrics directory and returned as warnings, never thrown.
+ * Resolves the full layered configuration: defaults ⊕ config file ⊕ project
+ * file ⊕ env ⊕ injected overrides. The project file is `.opencode/turnstile.json`,
+ * found by walking up from `projectDir` to the repository root. Config-file
+ * and validation problems are journaled to the default metrics directory and
+ * returned as warnings, never thrown.
  * @param env Environment providing XDG_DATA_HOME, TURNSTILE_* variables.
  * @param overrides Final-layer overrides (injected options; tests).
+ * @param projectDir Directory the project-layer walk-up starts from
+ *     (default `process.cwd()`; injected by tests).
  * @returns The resolved config plus one warning string per skipped/invalid
  *     key or file problem.
  */
 export function loadConfig(
   env: Record<string, string | undefined> = process.env,
   overrides?: Partial<TurnstileConfig>,
+  projectDir: string = process.cwd(),
 ): { config: TurnstileConfig; warnings: string[] } {
   const warnings: string[] = []
   const defaults = defaultConfig(env)
   const fileLayer = readFileLayer(env)
   const fileMerge = mergeConfig(defaults, fileLayer.patch)
-  const config = fileMerge.config
+  const projectLayer = readProjectLayer(env, projectDir)
+  const projectMerge = mergeConfig(fileMerge.config, projectLayer.patch)
+  const config = projectMerge.config
   warnings.push(...fileLayer.warnings, ...fileMerge.warnings)
+  warnings.push(...projectLayer.warnings, ...projectMerge.warnings)
   warnings.push(...applyEnvLayer(config, env))
   let resolved = config
   if (overrides !== undefined) {
@@ -544,7 +649,8 @@ export function loadConfig(
   warnings.push(...validateResolved(resolved))
   deriveBareOutput(resolved.agents)
   for (const warning of warnings) {
-    if (!warning.startsWith("config file")) journalConfigError(warning, env)
+    if (!warning.startsWith("config file") && !warning.startsWith("project config file"))
+      journalConfigError(warning, env)
   }
   return { config: resolved, warnings }
 }

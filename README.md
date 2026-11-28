@@ -360,8 +360,10 @@ is described in [`docs/usage/field-tested.md`](docs/usage/field-tested.md).
 ## Configuration
 
 Defaults live in code (`src/config/config.ts`); override via
-`~/.config/opencode/turnstile.json`, environment variables, or both
-(precedence: defaults < file < env; config is read once at setup; restart
+`~/.config/opencode/turnstile.json`, a project-local
+`.opencode/turnstile.json`, environment variables, or any combination
+(precedence: defaults < global file < project file (`.opencode/turnstile.json`,
+repo root) < env; config is read once at setup; restart
 sessions to apply). Copy
 [`examples/turnstile.example.json`](examples/turnstile.example.json) as a
 starting point: every key is optional and matches the code defaults. (One
@@ -401,7 +403,7 @@ The knobs most people touch:
 Invalid keys are ignored, journaled, and summarized once into the session
 context; a malformed config file never breaks the host. The full table
 (every key, default, and environment variable: `TURNSTILE_TRACE`,
-`TURNSTILE_METRICS_DIR`, `TURNSTILE_CONFIG`) is in
+`TURNSTILE_METRICS_DIR`, `TURNSTILE_CONFIG`, `TURNSTILE_PROJECT_CONFIG`) is in
 [`docs/usage/configuration.md`](docs/usage/configuration.md);
 `schemas/turnstile.schema.json` ships with the package for editor
 completion.
