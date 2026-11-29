@@ -157,3 +157,20 @@ test("policy config: the worktree/commit line instructs the evidence refresh", (
   assert.ok(line!.includes("before every push that adds commits to an open PR"))
   assert.ok(line!.includes(".turnstile/evidence.json"))
 })
+
+/** The Marker parsing line names the `loop-suspended` journal row and the
+ *  re-dispatch refusal: a suspended child is not re-dispatched without a
+ *  changed dispatch prompt. */
+test("policy config: the marker parsing line names the loop-suspended row and the re-dispatch refusal", () => {
+  const policy = expectedPolicy()
+  const line = policy.split("\n").find((l) => l.startsWith("Marker parsing (orchestrator):"))
+  assert.ok(line, "the marker parsing section is present")
+  assert.ok(
+    line!.includes("A `loop-suspended` journal row means a child (or this session) repeated"),
+    "the clause names the loop-suspended journal row",
+  )
+  assert.ok(
+    line!.includes("past its threshold: do not re-dispatch a child so suspended"),
+    "the clause carries the re-dispatch refusal",
+  )
+})

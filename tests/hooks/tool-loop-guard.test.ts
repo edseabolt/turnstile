@@ -191,7 +191,7 @@ test("tool loop guard: a nullish session ID is skipped", async () => {
  *  read-warning prepend is skipped when the result carries the
  *  `turnstile:"loop-suspended"` stamp. */
 test("tool loop guard: a suspended read skips the read-warning prepend", async () => {
-  const { h, dispose } = await bootLoop()
+  const { h, dispose, metricsDir } = await bootLoop()
   try {
     let event: Record<string, any> = {
       tool: "read",
@@ -214,6 +214,12 @@ test("tool loop guard: a suspended read skips the read-warning prepend", async (
     assert.ok(String(event.result.output).startsWith("[turnstile] loop suspended:"))
     assert.equal(String(event.result.output).includes("[turnstile] Warning:"), false)
     assert.equal(event.result.metadata.turnstile, "loop-suspended")
+    // The suspended read still journals its telemetry row (the before-hook
+    // already counted it); only the warning prepend is skipped.
+    const readRows = journalEntries(metricsDir).filter(
+      (e) => e.type === "tool" && e.tool === "read",
+    )
+    assert.equal(readRows.length, 4)
   } finally {
     dispose()
   }

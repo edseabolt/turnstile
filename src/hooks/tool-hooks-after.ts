@@ -344,13 +344,9 @@ function afterRead(ctx: TurnstileContext, event: ToolHookEvent): void {
   // Advisory intent nudge first: an armed nudge prepends to the parent's
   // own read delivery ahead of the read-budget telemetry below.
   ctx.prependIntentNudgeRead(event)
+  journalReadTelemetry(ctx, event)
   const sessionID = ctx.ledger.parentOf(asSessionID(event?.sessionID))
   const s = ctx.ledger.state(sessionID)
-  // The before-hook already incremented; a read that did not produce
-  // a string output never consumed budget — correct the charge down
-  // (floor 0).
-  if (typeof event.result?.output !== "string" && s.reads > 0) s.reads--
-  ctx.journaler.journal({ type: "tool", sessionID, tool: "read", reads: s.reads })
   // The warn prefix is once per task: the corrected `reads` counter
   // is not monotonic, so equality with readWarn could re-inject on
   // a later climb — the task-scoped flag (fresh on every task-scope
@@ -369,6 +365,22 @@ function afterRead(ctx: TurnstileContext, event: ToolHookEvent): void {
       event.result.output
     s.readWarned = true
   }
+}
+
+/**
+ * Journals the read's telemetry row: the running count with the budget
+ * correction (the before-hook already incremented; a read that did not
+ * produce a string output never consumed budget, floor 0). Split from
+ * `afterRead` so a loop-suspended read still journals its counted read
+ * while skipping the warning prepend.
+ * @param ctx The shared per-setup context.
+ * @param event The host execute.after tool-hook payload.
+ */
+function journalReadTelemetry(ctx: TurnstileContext, event: ToolHookEvent): void {
+  const sessionID = ctx.ledger.parentOf(asSessionID(event?.sessionID))
+  const s = ctx.ledger.state(sessionID)
+  if (typeof event.result?.output !== "string" && s.reads > 0) s.reads--
+  ctx.journaler.journal({ type: "tool", sessionID, tool: "read", reads: s.reads })
 }
 
 /**
@@ -567,8 +579,14 @@ export async function toolHooksAfter(ctx: TurnstileContext, event: ToolHookEvent
     if (event?.tool !== undefined && event?.tool !== "") guardToolLoop(ctx, event)
     if (event?.tool === "read") {
       // A suspended read's result is exactly the loop-suspension message;
-      // the read warning prepend would bury it.
-      if (event.result?.metadata?.turnstile !== "loop-suspended") afterRead(ctx, event)
+      // the read warning prepend would bury it. The telemetry row still
+      // journals (the before-hook already counted the read); only the
+      // warning prepend and its budget correction are skipped.
+      if (event.result?.metadata?.turnstile === "loop-suspended") {
+        journalReadTelemetry(ctx, event)
+        return
+      }
+      afterRead(ctx, event)
       return
     }
     if (event?.tool === "bash" || event?.tool === "shell") {
