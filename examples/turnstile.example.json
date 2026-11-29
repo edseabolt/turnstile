@@ -92,6 +92,12 @@
   "decisionLedger": {
     "enabled": true
   },
+  "loopGuard": {
+    "enabled": true,
+    "tool": { "threshold": 8 },
+    "test": { "threshold": 4 },
+    "review": { "threshold": 2 }
+  },
   "tamperEvidence": {
     "enabled": false,
     "anchor": "session-state",

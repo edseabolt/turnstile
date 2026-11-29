@@ -15,6 +15,7 @@ import {
   type VerdictCaptureState,
 } from "../../src/dispatch/verdict-capture.ts"
 import { createEvidenceTracker } from "../../src/policy/evidence.ts"
+import { createLoopGuard } from "../../src/policy/loop-guard.ts"
 import { defaultConfig } from "../../src/config/config.ts"
 import { newState } from "../../src/state/state-carry.ts"
 import type { GateState, MarkerEvent, TurnstileConfig } from "../../src/util/types.ts"
@@ -57,6 +58,7 @@ function makeState(
     gateRe: GATE_RE,
     verdictRe: VERDICT_RE,
     evidence,
+    loopGuard: createLoopGuard(config),
     taskWindows: new Map([["p1", 0]]),
     markerKindAllowed: (): ((kind: "gate" | "verdict") => boolean) => (): boolean => true,
     emitterAgent: (): string => "test-runner",

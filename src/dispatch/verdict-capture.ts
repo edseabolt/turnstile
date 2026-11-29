@@ -13,6 +13,13 @@ import type { GateLedger } from "../state/ledger.ts"
 import type { GateState, MarkerEvent, TestOverlapEvidence, TurnstileConfig } from "../util/types.ts"
 import { deTokenizeMarker, parseGateMarkers } from "../markers/markers.ts"
 import { computeTestOverlap } from "../policy/overlap.ts"
+import {
+  describeReviewTarget,
+  describeTarget,
+  normalizeReviewTarget,
+  normalizeTarget,
+} from "../policy/loop-guard.ts"
+import type { LoopGuard } from "../policy/loop-guard.ts"
 import type { EvidenceTracker } from "../policy/evidence.ts"
 
 /**
@@ -32,6 +39,8 @@ export interface VerdictCaptureState {
   verdictRe: RegExp
   /** Evidence tracker for plan-approval stamps. */
   evidence: EvidenceTracker
+  /** Loop-guard cycle counters (the test/review kinds feed from here). */
+  loopGuard: LoopGuard
   /** Parent → Date.now() of its latest admitted prompt (task window). */
   taskWindows: Map<string, number>
   /** Per-kind authority predicate for a session's emitter. */
@@ -212,6 +221,47 @@ function journalSuppressedObservationBody(
   })
 }
 /**
+ * Records one loop-guard cycle for a gate/verdict observation, fail-open:
+ * the target is recomputed from the live evidence window (test kind) or the
+ * BLOCK marker text (review kind), and any internal error journals
+ * `type:"error"` and returns — the marker event's own journaling is never
+ * disturbed. A disabled loopGuard returns before touching evidence.
+ * @param st The verdict-capture state.
+ * @param sid The parent session the cycle is keyed on.
+ * @param kind The loop kind (`test` or `review`).
+ * @param marker The marker text (the test-kind empty-evidence fallback and
+ *     the review-kind target source).
+ */
+function recordLoopCycleFailOpen(
+  st: VerdictCaptureState,
+  sid: string,
+  kind: "test" | "review",
+  marker: string,
+): void {
+  if (!st.config.loopGuard.enabled) return
+  try {
+    if (kind === "test") {
+      const window = st.taskWindows.get(sid) ?? 0
+      const testFiles = st.evidence.testFiles(sid, window)
+      const touchedFiles = st.evidence.touchedFiles(sid, window)
+      st.loopGuard.recordTestCycle(sid, {
+        target: normalizeTarget(testFiles, touchedFiles, marker),
+        text: describeTarget(testFiles, touchedFiles),
+        count: 0,
+      })
+      return
+    }
+    st.loopGuard.recordCycle("review", sid, {
+      target: normalizeReviewTarget([marker]),
+      text: describeReviewTarget(),
+      count: 0,
+    })
+  } catch (e) {
+    st.journaler.journal({ type: "error", sessionID: sid, error: `loop-guard: ${e}` })
+  }
+}
+
+/**
  * Journals a first-sight `GATE:` observation: keyed by parent session so
  * journal replay restores state where the reviewer gate looks it up; raw
  * child ID kept for forensics. Spreads the evidence stamp (present only
@@ -260,6 +310,11 @@ function journalGateEventBody(
   // starts a fresh scope.
   const flipped = event.verified !== false || event.mode === "flag"
   if (event.result === "PASS" && flipped) st.markTaskComplete(sid, s)
+  // Loop-guard observation: a first-sight FAIL records one test-kind cycle
+  // (snapshot semantics in the loop-guard boundary); a flipping PASS clears
+  // the test counter with its snapshot (the kind's success flip).
+  if (event.result === "FAIL") recordLoopCycleFailOpen(st, sid, "test", event.marker)
+  else if (event.result === "PASS" && flipped) st.loopGuard.clearKind("test", sid)
   st.journaler.traceEvent("test-runner", "gate", event.marker, sid)
   // Carry the de-tokenized marker text for the compaction snapshot; the
   // state boundary records it, the caller journals the event.
@@ -306,6 +361,12 @@ function journalVerdictEventBody(
     ...suppressedCount,
   })
   st.journaler.traceEvent("reviewer", "verdict", event.marker, sid)
+  // Loop-guard observation: a first-sight BLOCK records one review-kind
+  // cycle keyed on the normalized marker set; a first-sight APPROVE clears
+  // the review counter (the kind's success flip). Any other verdict shape
+  // leaves the counter untouched.
+  if (event.marker.includes("BLOCK")) recordLoopCycleFailOpen(st, sid, "review", event.marker)
+  else if (event.marker.includes("APPROVE")) st.loopGuard.clearKind("review", sid)
   s.lastVerdictMarker = deTokenizeMarker(event.marker)
 }
 

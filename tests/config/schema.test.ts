@@ -97,6 +97,11 @@ test("schema property names match the defaultConfig key sets exactly", () => {
     "decisionLedger key set",
   )
   assert.deepEqual(
+    Object.keys(schema.properties.loopGuard!.properties!).sort(),
+    Object.keys(cfg.loopGuard).sort(),
+    "loopGuard key set",
+  )
+  assert.deepEqual(
     Object.keys(schema.properties.secrets!.properties!).sort(),
     Object.keys(cfg.secrets).sort(),
     "secrets key set",

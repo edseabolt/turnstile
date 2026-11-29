@@ -87,6 +87,28 @@ the budget like every other dispatch cap, and a new task resets the counters
 (fresh 0, never replay-restored: a restart mid-task drops the running total,
 the fail-open direction).
 
+### Loop guard (loop suspensions)
+
+`loopGuard` (default on) suspends agents stuck in a repetition cycle, one
+counter per kind (`src/policy/loop-guard.ts`, thresholds
+`loopGuard.<kind>.threshold`: tool 8, test 4, review 2). The `tool` kind
+counts identical tool calls (same tool plus a hash of the arguments) per
+calling session in the `execute.after` arm; past the threshold the call's
+result is rewritten into a synthetic `[turnstile] loop suspended:` failure
+(journaled `loop-suspended`, kind `tool`) so the model experiences a failure
+and breaks the cycle. The `test` kind counts same-target `GATE: FAIL` cycles
+per task (snapshot semantics: the first FAIL's hashed target anchors the
+series, evidence growth between FAILs stays on it) and blocks executor
+dispatches past the threshold; the `review` kind counts same-marker
+`VERDICT: BLOCK` cycles per task and blocks reviewer dispatches. Both
+dispatch suspensions throw the standard `BLOCKED by turnstile:` message
+(journaled `loop-suspended` + `blocked`, reason `loop-suspended`), name what
+kept failing, and are exempted by a stage-scoped waiver. Recovery: a flipping
+`GATE: PASS` clears the test counter, a first-sight `VERDICT: APPROVE` clears
+the review counter, and a new user prompt resets both task-scoped counters
+(the tool kind is per session and dies by LRU eviction). Fail-open
+throughout: an internal guard error journals `type:"error"` and never blocks.
+
 ### Observe mode (adoption period)
 
 `observeSessions: N` (default `0`) suppresses the deliberate block for the

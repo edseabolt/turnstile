@@ -20,6 +20,8 @@ export interface SessionSummaryCounts {
   blockedDispatches: number
   /** Gate `WAIVED` entries (waivers). */
   waivers: number
+  /** `loop-suspended` entries (loop suspensions, all kinds). */
+  loopsSuspended: number
 }
 
 /**
@@ -30,7 +32,12 @@ export interface SessionSummaryCounts {
  * @returns True when the session had no counted activity.
  */
 export function isInactive(counts: SessionSummaryCounts): boolean {
-  return counts.verified === 0 && counts.blockedDispatches === 0 && counts.waivers === 0
+  return (
+    counts.verified === 0 &&
+    counts.blockedDispatches === 0 &&
+    counts.waivers === 0 &&
+    counts.loopsSuspended === 0
+  )
 }
 
 /**
@@ -45,7 +52,8 @@ export function isInactive(counts: SessionSummaryCounts): boolean {
  * still excluded by the same filter — the rotation undercount is documented
  * on the journal reader, not compensated here); dispatch entries stamped
  * `blocked:true` count premature dispatches blocked; gate `WAIVED` entries
- * count waivers. Pure; throws nothing.
+ * count waivers; `loop-suspended` entries count loop suspensions. Pure;
+ * throws nothing.
  * @param entries The parsed journal entries, oldest-first.
  * @param sessionID The session the counts are derived for.
  * @returns The counts for that session.
@@ -54,7 +62,12 @@ export function countSessionActivity(
   entries: JournalEntry[],
   sessionID: string,
 ): SessionSummaryCounts {
-  const counts: SessionSummaryCounts = { verified: 0, blockedDispatches: 0, waivers: 0 }
+  const counts: SessionSummaryCounts = {
+    verified: 0,
+    blockedDispatches: 0,
+    waivers: 0,
+    loopsSuspended: 0,
+  }
   for (const entry of entries) {
     if (entry.sessionID !== sessionID) continue
     if (entry.type === "gate" && entry.result === "PASS" && entry.event !== "promoted") {
@@ -63,6 +76,8 @@ export function countSessionActivity(
       counts.blockedDispatches++
     } else if (entry.type === "gate" && entry.result === "WAIVED") {
       counts.waivers++
+    } else if (entry.type === "loop-suspended") {
+      counts.loopsSuspended++
     }
   }
   return counts
@@ -193,6 +208,10 @@ export function formatSessionSummary(
   const dispatchNoun =
     counts.blockedDispatches === 1 ? "premature dispatch blocked" : "premature dispatches blocked"
   const waiverNoun = counts.waivers === 1 ? "waiver" : "waivers"
+  const loopSegment =
+    counts.loopsSuspended > 0
+      ? ` · ${counts.loopsSuspended} loop${counts.loopsSuspended === 1 ? "" : "s"} suspended`
+      : ""
   const tokenSegment =
     tokens &&
     !(
@@ -205,7 +224,7 @@ export function formatSessionSummary(
     )
       ? ` · ${fmtCompact(tokens.input)} in/${fmtCompact(tokens.output)} out tok · $${tokens.cost.toFixed(4)}`
       : ""
-  return `turnstile: ${counts.verified} test-claims verified · ${counts.blockedDispatches} ${dispatchNoun} · ${counts.waivers} ${waiverNoun}${tokenSegment} · journal ${journalPath}`
+  return `turnstile: ${counts.verified} test-claims verified · ${counts.blockedDispatches} ${dispatchNoun} · ${counts.waivers} ${waiverNoun}${loopSegment}${tokenSegment} · journal ${journalPath}`
 }
 
 /**

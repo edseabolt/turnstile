@@ -73,6 +73,8 @@ export interface PromptAdmissionState {
   planReviewTarget: Map<string, string[]>
   /** Evidence tracker (task-scoped correlation, cleared on scope change). */
   evidence: import("../policy/evidence.ts").EvidenceTracker
+  /** Loop-guard cycle counters (the task-scoped kinds clear on reset). */
+  loopGuard: import("../policy/loop-guard.ts").LoopGuard
   /** Parent → Date.now() of its latest admitted prompt (task window). */
   taskWindows: Map<string, number>
   /** Evicts the oldest task-window stamps past the cap. */
@@ -195,6 +197,9 @@ function dropTaskScopeBody(st: PromptAdmissionState, sessionID: string): void {
   st.nearMissPending.delete(sessionID)
   st.intentNudgePending.delete(sessionID)
   st.planImpactAdvisories.delete(sessionID)
+  // The gate/verdict loop counters are task-scoped: a new task starts from
+  // zero cycles (the tool kind is per session and untouched here).
+  st.loopGuard.clearTaskScoped(sessionID)
 }
 
 /**

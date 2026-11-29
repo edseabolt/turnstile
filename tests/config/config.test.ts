@@ -832,6 +832,104 @@ test("mergeConfig ignores unknown decisionLedger sub-keys", () => {
   assert.deepEqual(warnings, ['config: unknown decisionLedger key "bogus" ignored'])
 })
 
+/** loopGuard defaults: enabled with per-kind thresholds tightening by
+ *  evidence strength (tool 8, test 4, review 2). */
+test("defaultConfig ships loopGuard enabled with per-kind thresholds", () => {
+  assert.deepEqual(defaultConfig({}).loopGuard, {
+    enabled: true,
+    tool: { threshold: 8 },
+    test: { threshold: 4 },
+    review: { threshold: 2 },
+  })
+})
+
+/** A non-object loopGuard keeps every default and warns once. */
+test("mergeConfig rejects a non-object loopGuard and keeps defaults", () => {
+  const base = defaultConfig({})
+  const { config, warnings } = mergeConfig(base, { loopGuard: "nope" as unknown })
+  assert.deepEqual(config.loopGuard, base.loopGuard)
+  assert.deepEqual(warnings, ["config: loopGuard must be an object; keeping defaults"])
+})
+
+/** A valid per-kind patch merges two levels deep; other kinds keep defaults. */
+test("mergeConfig applies a valid loopGuard per-kind patch two levels deep", () => {
+  const { config, warnings } = mergeConfig(defaultConfig({}), {
+    loopGuard: { tool: { threshold: 12 } },
+  })
+  assert.equal(config.loopGuard.tool.threshold, 12)
+  assert.equal(config.loopGuard.test.threshold, 4)
+  assert.equal(config.loopGuard.review.threshold, 2)
+  assert.equal(config.loopGuard.enabled, true)
+  assert.deepEqual(warnings, [])
+})
+
+/** A boolean `enabled` patch applies (both true and false). */
+test("mergeConfig applies a boolean loopGuard.enabled patch", () => {
+  const off = mergeConfig(defaultConfig({}), { loopGuard: { enabled: false } })
+  assert.equal(off.config.loopGuard.enabled, false)
+  assert.deepEqual(off.warnings, [])
+  const on = mergeConfig(defaultConfig({}), {
+    loopGuard: { enabled: false },
+  })
+  const back = mergeConfig(on.config, { loopGuard: { enabled: true } })
+  assert.equal(back.config.loopGuard.enabled, true)
+  assert.deepEqual(back.warnings, [])
+})
+
+/** A non-boolean `enabled` keeps the default with a warning. */
+test("mergeConfig rejects a non-boolean loopGuard.enabled", () => {
+  const { config, warnings } = mergeConfig(defaultConfig({}), {
+    loopGuard: { enabled: "yes" },
+  })
+  assert.equal(config.loopGuard.enabled, true)
+  assert.deepEqual(warnings, ["config: loopGuard.enabled must be a boolean; keeping default"])
+})
+
+/** A non-object kind keeps that kind's default with a warning. */
+test("mergeConfig rejects a non-object loopGuard kind", () => {
+  const { config, warnings } = mergeConfig(defaultConfig({}), {
+    loopGuard: { tool: 8 },
+  })
+  assert.equal(config.loopGuard.tool.threshold, 8)
+  assert.deepEqual(warnings, ["config: loopGuard.tool must be an object; keeping default"])
+})
+
+/** A sub-1 or non-number threshold keeps the kind's default with a warning
+ *  (a 0 threshold would suspend on the first occurrence). */
+test("mergeConfig rejects a loopGuard threshold below 1 or non-numeric", () => {
+  const zero = mergeConfig(defaultConfig({}), { loopGuard: { tool: { threshold: 0 } } })
+  assert.equal(zero.config.loopGuard.tool.threshold, 8)
+  assert.ok(
+    zero.warnings.includes(
+      "config: loopGuard.tool.threshold must be a number >= 1; keeping default",
+    ),
+  )
+  const neg = mergeConfig(defaultConfig({}), { loopGuard: { test: { threshold: -1 } } })
+  assert.equal(neg.config.loopGuard.test.threshold, 4)
+  assert.ok(
+    neg.warnings.includes(
+      "config: loopGuard.test.threshold must be a number >= 1; keeping default",
+    ),
+  )
+  const str = mergeConfig(defaultConfig({}), { loopGuard: { review: { threshold: "2" } } })
+  assert.equal(str.config.loopGuard.review.threshold, 2)
+  assert.ok(
+    str.warnings.includes(
+      "config: loopGuard.review.threshold must be a number >= 1; keeping default",
+    ),
+  )
+})
+
+/** Unknown keys at both levels are ignored with a warning each. */
+test("mergeConfig ignores unknown loopGuard keys at both levels", () => {
+  const top = mergeConfig(defaultConfig({}), { loopGuard: { bogus: 1 } })
+  assert.deepEqual(top.config.loopGuard, defaultConfig({}).loopGuard)
+  assert.deepEqual(top.warnings, ['config: unknown loopGuard key "bogus" ignored'])
+  const nested = mergeConfig(defaultConfig({}), { loopGuard: { tool: { bogus: 1 } } })
+  assert.deepEqual(nested.config.loopGuard, defaultConfig({}).loopGuard)
+  assert.deepEqual(nested.warnings, ['config: unknown loopGuard.tool key "bogus" ignored'])
+})
+
 /** The default commitFormat compiles as a `^…$` + `"s"` pattern. */
 test("defaultConfig commitFormat compiles as a conventional-commit regex", () => {
   const re = new RegExp(`^${DEFAULT_COMMIT_FORMAT}$`, "s")

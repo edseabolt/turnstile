@@ -73,6 +73,8 @@ export interface ToolResult {
     sessionID?: unknown
     /** Dispatch state on structured subagent results (e.g. `"completed"`). */
     status?: unknown
+    /** Loop-guard suspension stamp on rewritten tool results. */
+    turnstile?: unknown
   }
 }
 
@@ -360,6 +362,33 @@ export interface TurnstileDecisionLedger {
    * behavior changes.
    */
   enabled: boolean
+}
+
+/** Per-kind loop-guard configuration: one threshold per cycle kind. */
+export interface TurnstileLoopGuardKind {
+  /**
+   * Suspends after this many same-target cycles of this kind (default 8 for
+   * tool, 4 for test, 2 for review). Evidence strength rises from tool calls
+   * to gate failures to review blocks, so the thresholds tighten in the same
+   * order; must be >= 1 (a 0 threshold would suspend on the first occurrence).
+   */
+  threshold: number
+}
+
+/**
+ * Loop-guard configuration backing the `loop-suspended` journal rows and the
+ * synthetic tool error / dispatch suspensions in `src/policy/loop-guard.ts`.
+ * `enabled: false` disables all three kinds (no rows, no errors, no blocks).
+ */
+export interface TurnstileLoopGuard {
+  /** Master switch; false disables all three kinds (no rows, no errors). */
+  enabled: boolean
+  /** Identical tool-call repetitions per session before a synthetic error. */
+  tool: TurnstileLoopGuardKind
+  /** Same-target GATE: FAIL cycles per task before the executor blocks. */
+  test: TurnstileLoopGuardKind
+  /** Same-marker VERDICT: BLOCK cycles per task before the reviewer blocks. */
+  review: TurnstileLoopGuardKind
 }
 
 /**
@@ -1307,6 +1336,13 @@ export interface TurnstileConfig {
    * behavior. See `src/decision-ledger.ts`.
    */
   decisionLedger: TurnstileDecisionLedger
+  /**
+   * Loop-guard configuration: per-kind cycle thresholds that suspend an agent
+   * stuck repeating the same tool call (`tool`), the same failing test cycle
+   * (`test`), or the same reviewer BLOCK verdict (`review`). See
+   * `src/policy/loop-guard.ts`.
+   */
+  loopGuard: TurnstileLoopGuard
   /**
    * Tamper-evidence configuration: the per-record journal hash chain
    * (`enabled`, default false — legacy row shape), the anchor-sink

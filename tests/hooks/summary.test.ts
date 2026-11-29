@@ -82,7 +82,7 @@ test("countSessionActivity derives counts from matching entries only", () => {
     [...activeEntries("p1"), pass("p2"), blockedDispatch("p2"), waived("other")],
     "p1",
   )
-  assert.deepEqual(counts, { verified: 1, blockedDispatches: 1, waivers: 1 })
+  assert.deepEqual(counts, { verified: 1, blockedDispatches: 1, waivers: 1, loopsSuspended: 0 })
 })
 
 /** The `event:"promoted"` filter prevents a promoted claim double-counting. */
@@ -98,7 +98,7 @@ test("countSessionActivity does not double-count a promoted PASS", () => {
  *  only via a journal-rotation straddle) still counts zero, per the filter. */
 test("countSessionActivity excludes a standalone promoted PASS entry", () => {
   const counts = countSessionActivity([promoted("p1")], "p1")
-  assert.deepEqual(counts, { verified: 0, blockedDispatches: 0, waivers: 0 })
+  assert.deepEqual(counts, { verified: 0, blockedDispatches: 0, waivers: 0, loopsSuspended: 0 })
 })
 
 /** Mixed non-matching entries (other types, other results) are ignored. */
@@ -112,21 +112,40 @@ test("countSessionActivity ignores non-counted entry shapes", () => {
     ],
     "p1",
   )
-  assert.deepEqual(counts, { verified: 0, blockedDispatches: 0, waivers: 0 })
+  assert.deepEqual(counts, { verified: 0, blockedDispatches: 0, waivers: 0, loopsSuspended: 0 })
 })
 
 /** Every count zero is the inactive condition; any activity is not. */
 test("isInactive is true only when all counts are zero", () => {
-  assert.equal(isInactive({ verified: 0, blockedDispatches: 0, waivers: 0 }), true)
-  assert.equal(isInactive({ verified: 1, blockedDispatches: 0, waivers: 0 }), false)
-  assert.equal(isInactive({ verified: 0, blockedDispatches: 2, waivers: 0 }), false)
-  assert.equal(isInactive({ verified: 0, blockedDispatches: 0, waivers: 1 }), false)
+  assert.equal(
+    isInactive({ verified: 0, blockedDispatches: 0, waivers: 0, loopsSuspended: 0 }),
+    true,
+  )
+  assert.equal(
+    isInactive({ verified: 1, blockedDispatches: 0, waivers: 0, loopsSuspended: 0 }),
+    false,
+  )
+  assert.equal(
+    isInactive({ verified: 0, blockedDispatches: 2, waivers: 0, loopsSuspended: 0 }),
+    false,
+  )
+  assert.equal(
+    isInactive({ verified: 0, blockedDispatches: 0, waivers: 1, loopsSuspended: 0 }),
+    false,
+  )
+  assert.equal(
+    isInactive({ verified: 0, blockedDispatches: 0, waivers: 0, loopsSuspended: 1 }),
+    false,
+  )
 })
 
 /** The recap line matches the issue's example wording with singular nouns. */
 test("formatSessionSummary singularizes 1-counts and names the journal", () => {
   assert.equal(
-    formatSessionSummary({ verified: 5, blockedDispatches: 1, waivers: 0 }, "/m/t.jsonl"),
+    formatSessionSummary(
+      { verified: 5, blockedDispatches: 1, waivers: 0, loopsSuspended: 0 },
+      "/m/t.jsonl",
+    ),
     "turnstile: 5 test-claims verified · 1 premature dispatch blocked · 0 waivers · journal /m/t.jsonl",
   )
 })
@@ -134,9 +153,42 @@ test("formatSessionSummary singularizes 1-counts and names the journal", () => {
 /** Zero and ≥2 counts use the plural noun forms. */
 test("formatSessionSummary pluralizes 0 and multi-counts", () => {
   assert.equal(
-    formatSessionSummary({ verified: 0, blockedDispatches: 2, waivers: 3 }, "/m/t.jsonl"),
+    formatSessionSummary(
+      { verified: 0, blockedDispatches: 2, waivers: 3, loopsSuspended: 0 },
+      "/m/t.jsonl",
+    ),
     "turnstile: 0 test-claims verified · 2 premature dispatches blocked · 3 waivers · journal /m/t.jsonl",
   )
+})
+
+/** A non-zero loopsSuspended count appends the loop segment (singular at 1). */
+test("formatSessionSummary appends the loop segment when loops suspended", () => {
+  assert.equal(
+    formatSessionSummary(
+      { verified: 0, blockedDispatches: 0, waivers: 0, loopsSuspended: 1 },
+      "/m/t.jsonl",
+    ),
+    "turnstile: 0 test-claims verified · 0 premature dispatches blocked · 0 waivers · 1 loop suspended · journal /m/t.jsonl",
+  )
+  assert.equal(
+    formatSessionSummary(
+      { verified: 0, blockedDispatches: 0, waivers: 0, loopsSuspended: 2 },
+      "/m/t.jsonl",
+    ),
+    "turnstile: 0 test-claims verified · 0 premature dispatches blocked · 0 waivers · 2 loops suspended · journal /m/t.jsonl",
+  )
+})
+
+/** A `loop-suspended` journal entry counts into loopsSuspended. */
+test("countSessionActivity counts loop-suspended entries", () => {
+  const counts = countSessionActivity(
+    [
+      { type: "loop-suspended", sessionID: "p1", kind: "tool" },
+      { type: "loop-suspended", sessionID: "p2", kind: "test" },
+    ],
+    "p1",
+  )
+  assert.equal(counts.loopsSuspended, 1)
 })
 
 /** Non-null non-zero totals append the token segment before the journal
@@ -144,7 +196,11 @@ test("formatSessionSummary pluralizes 0 and multi-counts", () => {
 test("formatSessionSummary appends the token rollup when totals exist", () => {
   const t = { ...zeroTotals(), input: 12300, output: 1200, cost: 0.045 }
   assert.equal(
-    formatSessionSummary({ verified: 1, blockedDispatches: 0, waivers: 0 }, "/m/t.jsonl", t),
+    formatSessionSummary(
+      { verified: 1, blockedDispatches: 0, waivers: 0, loopsSuspended: 0 },
+      "/m/t.jsonl",
+      t,
+    ),
     "turnstile: 1 test-claims verified · 0 premature dispatches blocked · 0 waivers · 12.3k in/1.2k out tok · $0.0450 · journal /m/t.jsonl",
   )
 })
@@ -153,7 +209,7 @@ test("formatSessionSummary appends the token rollup when totals exist", () => {
 test("formatSessionSummary renders sub-1000 token counts raw", () => {
   const t = { ...zeroTotals(), input: 999, output: 12, cost: 0.0001 }
   const line = formatSessionSummary(
-    { verified: 0, blockedDispatches: 0, waivers: 0 },
+    { verified: 0, blockedDispatches: 0, waivers: 0, loopsSuspended: 0 },
     "/m/t.jsonl",
     t,
   )
@@ -162,7 +218,7 @@ test("formatSessionSummary renders sub-1000 token counts raw", () => {
 
 /** Null and all-zero totals keep the two-argument output byte-identical. */
 test("formatSessionSummary omits the token segment for null and zero totals", () => {
-  const counts = { verified: 1, blockedDispatches: 0, waivers: 0 }
+  const counts = { verified: 1, blockedDispatches: 0, waivers: 0, loopsSuspended: 0 }
   const twoArg = formatSessionSummary(counts, "/m/t.jsonl")
   assert.equal(formatSessionSummary(counts, "/m/t.jsonl", null), twoArg)
   assert.equal(formatSessionSummary(counts, "/m/t.jsonl", zeroTotals()), twoArg)
