@@ -282,6 +282,18 @@ function isLedgerRow(e) {
 }
 
 /**
+ * Deduplicates journal lines across sinks and parses each row, keeping the
+ * malformed-line sentinels: the result may contain `null` entries, which
+ * callers filter or skip.
+ * @param {string[]} lines Raw journal lines from all walked sinks.
+ * @returns {(Record<string, unknown> | null)[]} Parsed entries, deduped,
+ *     oldest-first.
+ */
+export function telemetryEntriesOf(lines) {
+  return dedupeSinks(lines).map(parseLine)
+}
+
+/**
  * Filters raw journal lines to ledger rows (`prov:*` plus `gate`/`verdict`),
  * ts-orders them (missing or
  * unparseable sorts oldest), and keeps the tail bound.
