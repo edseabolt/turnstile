@@ -1,5 +1,5 @@
 <!-- turnstile:evidence -->
-> **turnstile ✗** — tests claimed but unverified (no correlated exit-0 run)
-> `VERDICT: APPROVE crit=0 high=0 med=1 low=0` · `GATE: PASS tests=2225 passed=2225 failed=0` · 1 exit-0 run · task `t-289dad6a` · journal head `sha256:90b7da4c15e2` · blocks 3
+> **turnstile ✓** — plan approved, tests verified, reviewer 2/2.
+> `VERDICT: APPROVE crit=0 high=0 med=0 low=0` · `GATE: PASS tests=2210 passed=2210 failed=0` · 2 exit-0 runs · task `t-49d36e0c` · journal head `sha256:2b98857def40` · blocks 4
 >
 > _Not proof: a correlated claim from the local journal. Ask for the journal to audit._
