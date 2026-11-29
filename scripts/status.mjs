@@ -282,6 +282,19 @@ function resolveObserveSessions(value) {
   return Number.isInteger(value) && value >= 0 ? value : 0
 }
 
+/** Counts waiver applications recorded for the plan and reviewer gates. */
+function countGateWaivers(lines) {
+  const counts = { plan: 0, reviewer: 0 }
+  for (const line of dedupeSinks(lines)) {
+    const entry = parseLine(line)
+    if (entry?.result !== "WAIVED") continue
+    if (typeof entry.sessionID !== "string" || !REPLAY_SESSION_RE.test(entry.sessionID)) continue
+    if (entry.type === "plan") counts.plan++
+    if (entry.type === "gate") counts.reviewer++
+  }
+  return counts.plan || counts.reviewer ? counts : null
+}
+
 /**
  * Resolves the suspension block for the `--json` document: the resolved
  * `allowSuspend` kill-switch, the suspend/resume markers, the config path
@@ -1249,6 +1262,7 @@ async function main(argv) {
     base.sessions[id] = a
   }
 
+  const waiverCounts = countGateWaivers(lines)
   const tokenRows = tokenRowsOf(lines)
   const tokenUsage =
     tokenRows.length > 0 ? buildTokenUsage(tokenRows, agentBySessionOf(lines)) : null
@@ -1265,6 +1279,7 @@ async function main(argv) {
           ...(markerNearMisses.total ? { markerNearMisses } : {}),
           ...(blockedReasons.length ? { blockedReasons: Object.fromEntries(blockedReasons) } : {}),
           ...(pluginLoad ? { pluginLoad } : {}),
+          ...(waiverCounts ? { waiverCounts } : {}),
           ...(update ? { update } : {}),
           ...(advisory ? { advisories: [advisory] } : {}),
         },
@@ -1287,6 +1302,9 @@ async function main(argv) {
     }
     if (markerNearMisses.total) table += `\nmarker near misses: ${markerNearMisses.total}`
     if (tokenUsage) table += `\n${renderTokenLines(tokenUsage)}`
+    if (waiverCounts) {
+      table += `\nwaiver events by gate: plan=${waiverCounts.plan}, reviewer=${waiverCounts.reviewer}`
+    }
     const loaded = loadedPluginLine(setupRow)
     if (loaded) table += `\n${loaded}`
     if (update) {

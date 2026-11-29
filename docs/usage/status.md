@@ -42,6 +42,14 @@ their total. The `--json` report includes a `markerNearMisses` object with
 `total` and `byDay` counts for UTC dates in the journal window. The report
 contains counts only.
 
+### Waiver counts
+
+When the journal contains applied waivers, status reports separate counts
+for the plan and reviewer gates. In JSON these appear under `waiverCounts`.
+The counts cover distinct waiver applications in the status journal window.
+A waiver can be applied more than once. The journal rows do not identify
+a worktree for each application.
+
 ### Token usage
 
 When the journal contains `token-usage` rows, `status` appends a rollup: one
