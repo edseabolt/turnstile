@@ -3,44 +3,48 @@
   "generatedAt": "1970-01-01T00:00:00.000Z",
   "noJournal": false,
   "noTask": false,
-  "task": "t-9b5caa9b",
+  "task": "t-befff51a",
   "green": true,
-  "emittedAt": "2026-11-29T03:51:22.057Z",
+  "emittedAt": "2026-11-29T18:25:26.780Z",
   "plan": {
     "verdict": "APPROVE",
-    "marker": "VERDICT: APPROVE crit=0 high=0 med=0 low=0",
-    "at": "2026-11-29T03:50:04.499Z",
+    "marker": "VERDICT: APPROVE crit=0 high=0 med=1 low=1",
+    "at": "2026-11-29T17:58:49.548Z",
     "source": "subagent-synthetic",
     "stale": false
   },
   "tests": {
     "result": "PASS",
-    "marker": "GATE: PASS tests=2155 passed=2155 failed=0",
-    "at": "2026-11-29T03:46:13.918Z",
+    "marker": "GATE: PASS tests=2206 passed=2206 failed=0",
+    "at": "2026-11-29T18:08:41.895Z",
     "verified": true,
     "mode": "enforce",
-    "exitZeroRuns": 0
+    "exitZeroRuns": 1
   },
   "review": {
     "approves": 2,
     "expected": 2
   },
   "waivers": 0,
-  "blocks": 0,
-  "dispatches": 6,
+  "blocks": 1,
+  "dispatches": 18,
   "nearMisses": 0,
   "journal": {
     "files": [
-      "ses_ddafd7b99ffe4mwNZ1eXcBopcK.jsonl",
-      "ses_ddafd246effe0sO9yzZBGmuCWw.jsonl",
-      "ses_dda9e209dffebynG74wSsB2pQa.jsonl",
-      "ses_dda9cf365ffeb20SVoF77qicfq.jsonl",
-      "ses_dda994897ffe6OexeHk9TtLuw6.jsonl",
-      "ses_dda9694dcffejnibkc8TGrRTkX.jsonl",
-      "ses_dda9694dbffeCZiNzYzx1dwN5z.jsonl",
+      "ses_dda901a16ffeN0up0JRpw6oEfI.jsonl",
+      "ses_dda8fce9cffeyC0gXR4oqYrJFN.jsonl",
+      "ses_dd7eee9a0ffeR2ZaKTCynm8wa7.jsonl",
+      "ses_dd7de4867ffeXCBp92odJXdxOn.jsonl",
+      "ses_dd7a7f0c7ffe36BEUBbE68HQOc.jsonl",
+      "ses_dd7a4478cffeYSgHOm2wTTbCY2.jsonl",
+      "ses_dd7a4478cffdlfSDBhGJlP4CjI.jsonl",
+      "ses_dd79525a7ffeDvht8APxv7NR0E.jsonl",
+      "ses_dd78feabbffehxHNHtJzvLFpHn.jsonl",
+      "ses_dd78feabbffd3ikHFx560oT97F.jsonl",
+      "ses_dd78511caffezFQiKacxsYoint.jsonl",
       "turnstile.jsonl"
     ],
-    "lines": 231,
-    "head": "sha256:4f9cf8583582"
+    "lines": 1184,
+    "head": "sha256:cebbf11c40a1"
   }
 }
