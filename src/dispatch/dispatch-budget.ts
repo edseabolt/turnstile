@@ -232,38 +232,38 @@ function guardTokenBudget(
 ): void {
   const { tokenBudgetMode: mode, maxTokensPerTask, maxCostPerTaskUsd } = st.config
   if (mode === "off" || (maxTokensPerTask === 0 && maxCostPerTaskUsd === 0)) return
-  if (maxTokensPerTask > 0 && s.tokensUsed >= maxTokensPerTask) {
-    if (mode === "enforce")
-      blockTokenBudget(st, sessionID, agent, edge, s, "tokens", s.tokensUsed, maxTokensPerTask)
-    if (!s.tokenBudgetAdvisedTokens) {
+  // Check order is the reason precedence: token cap first, then cost cap.
+  const caps = [
+    {
+      kind: "tokens" as const,
+      used: s.tokensUsed,
+      cap: maxTokensPerTask,
+      advised: s.tokenBudgetAdvisedTokens,
+    },
+    {
+      kind: "cost" as const,
+      used: s.costUsed,
+      cap: maxCostPerTaskUsd,
+      advised: s.tokenBudgetAdvisedCost,
+    },
+  ]
+  for (const c of caps) {
+    if (c.cap <= 0 || c.used < c.cap) continue
+    if (mode === "enforce") blockTokenBudget(st, sessionID, agent, edge, s, c.kind, c.used, c.cap)
+    if (!c.advised) {
       st.journaler.journal({
         type: "token-budget",
         sessionID,
         agent,
-        kind: "tokens",
-        used: s.tokensUsed,
-        cap: maxTokensPerTask,
+        kind: c.kind,
+        used: c.used,
+        cap: c.cap,
         enforced: false,
       })
-      s.tokenBudgetAdvisedTokens = true
+      if (c.kind === "tokens") s.tokenBudgetAdvisedTokens = true
+      else s.tokenBudgetAdvisedCost = true
     }
-    return
-  }
-  if (maxCostPerTaskUsd > 0 && s.costUsed >= maxCostPerTaskUsd) {
-    if (mode === "enforce")
-      blockTokenBudget(st, sessionID, agent, edge, s, "cost", s.costUsed, maxCostPerTaskUsd)
-    if (!s.tokenBudgetAdvisedCost) {
-      st.journaler.journal({
-        type: "token-budget",
-        sessionID,
-        agent,
-        kind: "cost",
-        used: s.costUsed,
-        cap: maxCostPerTaskUsd,
-        enforced: false,
-      })
-      s.tokenBudgetAdvisedCost = true
-    }
+    if (c.kind === "tokens") return
   }
 }
 

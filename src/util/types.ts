@@ -696,7 +696,7 @@ export interface GateState {
    * task root's own turns and its registered children's, advanced from the
    * same turn-usage stream that feeds the `token-usage` rows. Fresh `0` on
    * each task-scope reset, never carried through `mergeAfterReplay`, never
-   * replay-restored (a restart mid-task drops the running total — the
+   * replay-restored (a restart mid-task drops the running total: the
    * fail-open direction, mirroring `handsOnBlocks`).
    */
   tokensUsed: number
@@ -1038,12 +1038,12 @@ export interface TurnstileConfig {
    * Per-task token ceiling: the sum of all five token components
    * (input + output + reasoning + cacheRead + cacheWrite) accumulated across
    * the task root's own turns and its children's. 0 (default) means
-   * unlimited — the cap never fires.
+   * unlimited (the cap never fires).
    */
   maxTokensPerTask: number
   /**
    * Per-task cost ceiling in USD (host-precomputed turn cost, fractional).
-   * 0 (default) means unlimited — the cap never fires.
+   * 0 (default) means unlimited (the cap never fires).
    */
   maxCostPerTaskUsd: number
   /** Cap on tracked sessions (LRU); oldest state evicted beyond this. */
