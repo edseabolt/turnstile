@@ -2,9 +2,10 @@
  * @fileoverview Tests for the `turnstile prov` surface (scripts/prov.mjs),
  * driven by spawning the script the same way bin/cli.mjs does. It covers:
  *
- *  - the prov-row filter (a sink seeded with prov:* and gate rows renders
- *    only prov rows, each kind rendered correctly — stated text, denied
- *    kind, waiver stages);
+ *  - the ledger-row filter (a sink seeded with prov:*, gate, and verdict
+ *    rows renders exactly those rows, each kind rendered correctly — stated
+ *    text, denied kind, waiver stages, gate/verdict credit with the
+ *    producer identity when present);
  *  - `--json` printing the raw rows (parseable, types preserved);
  *  - `--tail` bounding the output and the default tail;
  *  - session filtering (an explicit sessionID covers its per-session sink
@@ -84,11 +85,17 @@ function writeSharedJournal(dir: string, lines: Entry[]) {
   writeFileSync(join(dir, "turnstile.jsonl"), lines.map((l) => JSON.stringify(l)).join("\n") + "\n")
 }
 
-test("renders only prov rows from a sink seeded with prov and gate rows", () => {
+test("renders ledger rows from a sink seeded with prov and gate rows", () => {
   const dir = metricsDir()
   try {
     writeSessionJournal(dir, "ses1", [
-      { ts: "2026-01-01T10:00:00Z", type: "gate", sessionID: "ses1", result: "PASS", tests: 3 },
+      {
+        ts: "2026-01-01T10:00:00Z",
+        type: "gate",
+        sessionID: "ses1",
+        result: "PASS",
+        marker: "GATE: PASS tests=3 passed=3 failed=0",
+      },
       {
         ts: "2026-01-01T10:00:05Z",
         type: "prov:stated",
@@ -115,12 +122,96 @@ test("renders only prov rows from a sink seeded with prov and gate rows", () => 
     const r = runProv(dir, ["ses1"])
     assert.equal(code(r), 0)
     const lines = r.stdout.trim().split("\n")
-    assert.equal(lines.length, 4)
-    assert.match(lines[0]!, /10:00:05 {2}stated {2}add \[REDACTED\] to env$/)
-    assert.match(lines[1]!, /10:00:10 {2}denied {2}kind=plan/)
-    assert.match(lines[2]!, /10:00:15 {2}waiver {2}stages=plan,review/)
-    assert.match(lines[3]!, /10:00:20 {2}override {2}tool=edit child=c1 path=\/r\/a\.ts/)
-    assert.doesNotMatch(r.stdout, /gate/)
+    assert.equal(lines.length, 5)
+    assert.match(lines[0]!, /10:00:00 {2}gate {2}PASS GATE: PASS tests=3 passed=3 failed=0$/)
+    assert.match(lines[1]!, /10:00:05 {2}stated {2}add \[REDACTED\] to env$/)
+    assert.match(lines[2]!, /10:00:10 {2}denied {2}kind=plan/)
+    assert.match(lines[3]!, /10:00:15 {2}waiver {2}stages=plan,review/)
+    assert.match(lines[4]!, /10:00:20 {2}override {2}tool=edit child=c1 path=\/r\/a\.ts/)
+  } finally {
+    rmSync(dir, { recursive: true, force: true })
+  }
+})
+
+/** A gate row with producer identity renders both segments. */
+test("a gate row with identity renders model and host", () => {
+  const dir = metricsDir()
+  try {
+    writeSessionJournal(dir, "ses1", [
+      {
+        ts: "2026-01-01T10:00:00Z",
+        type: "gate",
+        sessionID: "ses1",
+        result: "PASS",
+        marker: "GATE: PASS tests=1 passed=1 failed=0",
+        model: "oQ/GLM-test",
+        host: "lab01",
+      },
+    ])
+    const r = runProv(dir, ["ses1"])
+    assert.match(
+      r.stdout,
+      /gate {2}PASS GATE: PASS tests=1 passed=1 failed=0 model=oQ\/GLM-test host=lab01/,
+    )
+  } finally {
+    rmSync(dir, { recursive: true, force: true })
+  }
+})
+
+/** A legacy gate row without identity fields renders without a segment. */
+test("legacy gate and verdict rows without identity render unchanged", () => {
+  const dir = metricsDir()
+  try {
+    writeSessionJournal(dir, "ses1", [
+      {
+        ts: "2026-01-01T10:00:00Z",
+        type: "gate",
+        sessionID: "ses1",
+        result: "FAIL",
+        marker: "GATE: FAIL tests=1 passed=0 failed=1",
+      },
+      {
+        ts: "2026-01-01T10:00:05Z",
+        type: "verdict",
+        sessionID: "ses1",
+        agent: "reviewer",
+        marker: "VERDICT: APPROVE crit=0 high=0 med=0 low=0",
+        rounds: 1,
+      },
+    ])
+    const r = runProv(dir, ["ses1"])
+    assert.equal(code(r), 0)
+    const lines = r.stdout.trim().split("\n")
+    assert.equal(lines.length, 2)
+    assert.match(lines[0]!, /gate {2}FAIL GATE: FAIL tests=1 passed=0 failed=1$/)
+    assert.match(lines[1]!, /verdict {2}reviewer VERDICT: APPROVE crit=0 high=0 med=0 low=0$/)
+    assert.doesNotMatch(r.stdout, /model=|host=/)
+  } finally {
+    rmSync(dir, { recursive: true, force: true })
+  }
+})
+
+/** A verdict row with producer identity renders both segments. */
+test("a verdict row with identity renders model and host", () => {
+  const dir = metricsDir()
+  try {
+    writeSessionJournal(dir, "ses1", [
+      {
+        ts: "2026-01-01T10:00:00Z",
+        type: "verdict",
+        sessionID: "ses1",
+        agent: "reviewer",
+        marker: "VERDICT: BLOCK crit=1 high=0 med=0 low=0",
+        rounds: 1,
+        model: "oQ/GLM-test",
+        host: "lab01",
+      },
+    ])
+    const r = runProv(dir, ["ses1"])
+    assert.match(
+      r.stdout,
+      /verdict {2}reviewer VERDICT: BLOCK crit=1 high=0 med=0 low=0 model=oQ\/GLM-test host=lab01/,
+    )
   } finally {
     rmSync(dir, { recursive: true, force: true })
   }
@@ -225,14 +316,21 @@ test("a sessionID argument filters both the per-session sink and the shared jour
     writeSharedJournal(dir, [
       { ts: "2026-01-01T10:00:10Z", type: "prov:stated", sessionID: "ses1", text: "shared mine" },
       { ts: "2026-01-01T10:00:15Z", type: "prov:stated", sessionID: "ses2", text: "theirs" },
-      { ts: "2026-01-01T10:00:20Z", type: "gate", sessionID: "ses1", result: "FAIL" },
+      {
+        ts: "2026-01-01T10:00:20Z",
+        type: "gate",
+        sessionID: "ses1",
+        result: "FAIL",
+        marker: "GATE: FAIL tests=1 passed=0 failed=1",
+      },
     ])
     const r = runProv(dir, ["ses1"])
     assert.equal(code(r), 0)
     const lines = r.stdout.trim().split("\n")
-    assert.equal(lines.length, 2)
+    assert.equal(lines.length, 3)
     assert.match(lines[0]!, /mine/)
     assert.match(lines[1]!, /shared mine/)
+    assert.match(lines[2]!, /gate {2}FAIL/)
     assert.doesNotMatch(r.stdout, /theirs/)
   } finally {
     rmSync(dir, { recursive: true, force: true })
@@ -317,11 +415,11 @@ test("an empty journal exits 0 with no output", () => {
   }
 })
 
-test("a journal with no prov rows exits 0 with no output", () => {
+test("a journal with no ledger rows exits 0 with no output", () => {
   const dir = metricsDir()
   try {
     writeSessionJournal(dir, "ses1", [
-      { ts: "2026-01-01T10:00:00Z", type: "gate", sessionID: "ses1", result: "PASS", tests: 1 },
+      { ts: "2026-01-01T10:00:00Z", type: "dispatch", sessionID: "ses1", agent: "executor" },
     ])
     const r = runProv(dir, ["ses1"])
     assert.equal(code(r), 0)

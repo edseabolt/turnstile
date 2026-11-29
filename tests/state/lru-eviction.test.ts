@@ -13,6 +13,7 @@
 import { test } from "node:test"
 import assert from "node:assert/strict"
 import * as fs from "node:fs"
+import * as os from "node:os"
 import * as path from "node:path"
 
 import { createLedger } from "../../src/state/ledger.ts"
@@ -344,6 +345,7 @@ test("delta-window churn evicts a live child mid-marker without mis-delivering",
       marker: GATE_PASS,
       verified: false,
       mode: "flag",
+      host: os.hostname(),
     })
     const errors = journalEntries(metricsDir).filter((l) => l.type === "error")
     assert.equal(errors.length, 0, "the churn never crashes the stream")

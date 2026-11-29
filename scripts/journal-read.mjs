@@ -270,17 +270,27 @@ export function dedupeSinks(lines) {
 }
 
 /**
- * Filters raw journal lines to `prov:*` rows, ts-orders them (missing or
+ * Whether a parsed journal row belongs to the decision-ledger surface: the
+ * `prov:*` human-decision rows plus the child-produced `gate`/`verdict`
+ * credit rows (which carry the optional producer-identity fields).
+ * @param {Record<string, unknown> | null} e The parsed row.
+ * @returns {boolean} True when the row renders on the ledger surfaces.
+ */
+function isLedgerRow(e) {
+  if (e === null || typeof e.type !== "string") return false
+  return e.type.startsWith("prov:") || e.type === "gate" || e.type === "verdict"
+}
+
+/**
+ * Filters raw journal lines to ledger rows (`prov:*` plus `gate`/`verdict`),
+ * ts-orders them (missing or
  * unparseable sorts oldest), and keeps the tail bound.
  * @param {string[]} lines Raw JSONL journal lines from the walked sinks.
- * @param {number} tailLines The tail bound in prov rows.
- * @returns {Record<string, unknown>[]} The parsed prov entries, oldest-first.
+ * @param {number} tailLines The tail bound in ledger rows.
+ * @returns {Record<string, unknown>[]} The parsed ledger entries, oldest-first.
  */
 export function provEntriesOf(lines, tailLines) {
-  const prov = dedupeSinks(lines).filter((line) => {
-    const e = parseLine(line)
-    return e !== null && typeof e.type === "string" && e.type.startsWith("prov:")
-  })
+  const prov = dedupeSinks(lines).filter((line) => isLedgerRow(parseLine(line)))
   prov.sort((a, b) => {
     const ka = tsKey(a)
     const kb = tsKey(b)
@@ -290,7 +300,8 @@ export function provEntriesOf(lines, tailLines) {
 }
 
 /**
- * Reads the `prov:*` lines for one explicit session: its per-session sink
+ * Reads the ledger-row lines (`prov:*` plus `gate`/`verdict`) for one
+ * explicit session: its per-session sink
  * family plus the shared file filtered to that session. Fail-open:
  * unreadable files contribute nothing.
  * @param {string} metricsDir The metrics directory.
@@ -318,7 +329,8 @@ export function readSessionProvLines(metricsDir, sessionID, tailLines) {
 }
 
 /**
- * Reads the `prov:*` lines across every per-session sink plus the shared
+ * Reads the ledger-row lines (`prov:*` plus `gate`/`verdict`) across every
+ * per-session sink plus the shared
  * file (the no-sessionID walk). Fail-open: unreadable files contribute
  * nothing.
  * @param {string} metricsDir The metrics directory.

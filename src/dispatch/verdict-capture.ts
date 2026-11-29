@@ -21,6 +21,7 @@ import {
 } from "../policy/loop-guard.ts"
 import type { LoopGuard } from "../policy/loop-guard.ts"
 import type { EvidenceTracker } from "../policy/evidence.ts"
+import { producerStamp } from "./session-identity.ts"
 
 /**
  * The state the verdict-capture concern reads and mutates: the shared deps
@@ -47,6 +48,11 @@ export interface VerdictCaptureState {
   markerKindAllowed(sessionID: string): (kind: "gate" | "verdict") => boolean
   /** Returns the session's resolved emitter agent, or "" when unresolved. */
   emitterAgent(sessionID: string): string
+  /** The execution host hostname ("" when unknown; an empty host stamps
+   *  nothing, keeping rows byte-identical to legacy output). */
+  host: string
+  /** Returns the session's observed model ID, or "" when unrecorded. */
+  resolveSessionModel(sessionID: string): string
   /** Marks the parent's active task retired (a flipping PASS boundary). */
   markTaskComplete(sessionID: string, s: GateState): void
 }
@@ -264,7 +270,10 @@ function recordLoopCycleFailOpen(
 /**
  * Journals a first-sight `GATE:` observation: keyed by parent session so
  * journal replay restores state where the reviewer gate looks it up; raw
- * child ID kept for forensics. Spreads the evidence stamp (present only
+ * child ID kept for forensics. Spreads the producer-identity stamp (the
+ * execution host, plus the child's observed model when one was recorded;
+ * omitted entirely when no host is known, keeping rows byte-identical to
+ * legacy output), the evidence stamp (present only
  * when the evidence mode is not "off"), the test-overlap evidence (present
  * only when the overlap computation ran), the task fingerprint (only when
  * the parent's bucket has stamped one, so replay can restore the carry
@@ -292,12 +301,14 @@ function journalGateEventBody(
     event.verified !== undefined ? { verified: event.verified, mode: event.mode } : {}
   const overlapStamp = event.overlap !== undefined ? { overlap: event.overlap } : {}
   const fp = s.taskFingerprint !== "" ? { fp: s.taskFingerprint } : {}
+  const producer = producerStamp(st.host, st.resolveSessionModel(sessionID))
   st.journaler.journal({
     type: "gate",
     sessionID: sid,
     raw: sessionID,
     result: event.result,
     source,
+    ...producer,
     marker: event.marker,
     ...evidenceStamp,
     ...overlapStamp,
@@ -327,6 +338,8 @@ function journalGateEventBody(
  * authority-checked emitter — the same resolution `markerKindAllowed` used
  * to authorize this event one synchronous step earlier — so replay
  * attributes the verdict and credits only reviewer-attributed ones),
+ * the producer-identity stamp (the execution host, plus the child's observed
+ * model when one was recorded; omitted entirely when no host is known),
  * spreading the suppressed-match count (only when > 0). Streaming verdict
  * dedup is per (child, marker, source) via the store (a source change with
  * an unchanged marker re-journals; identical re-delivery never emits an
@@ -358,6 +371,7 @@ function journalVerdictEventBody(
     marker: event.marker,
     rounds: event.rounds,
     source,
+    ...producerStamp(st.host, st.resolveSessionModel(sessionID)),
     ...suppressedCount,
   })
   st.journaler.traceEvent("reviewer", "verdict", event.marker, sid)
