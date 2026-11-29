@@ -25,6 +25,7 @@ import {
 import { BlockError, createGates, type EvidenceSearch, type Gates } from "../gates/gates.ts"
 import { wouldBlockEntry } from "../gates/gates-common.ts"
 import { createEvidenceTracker, type EvidenceTracker } from "../policy/evidence.ts"
+import { createLoopGuard, type LoopGuard } from "../policy/loop-guard.ts"
 import { createOverrideAdjacency, type OverrideAdjacency } from "./override-adjacency.ts"
 import { createToolPolicy, type ToolPolicy } from "../tool-policy/tool-policy.ts"
 import { compileSecretPatterns } from "../util/secret-patterns.ts"
@@ -117,6 +118,8 @@ export interface TurnstileContext {
   secretPatterns: RegExp[]
   /** Evidence tracker for plan-approval stamps. */
   evidence: EvidenceTracker
+  /** Loop-guard cycle counters (tool/test/review kinds). */
+  loopGuard: LoopGuard
   /** In-memory child-write adjacency for prov:override capture; not persisted. */
   overrideAdjacency: OverrideAdjacency
   /** Resolves a session's registration status (pipeline-child exemption). */
@@ -443,6 +446,7 @@ interface CoreState {
   toolPolicy: ToolPolicy
   secretPatterns: RegExp[]
   evidence: EvidenceTracker
+  loopGuard: LoopGuard
   overrideAdjacency: OverrideAdjacency
   subagentNames: Set<string>
   failedLookups: Map<string, { attempts: number; reason: string }>
@@ -1709,6 +1713,9 @@ function buildCoreLedger(opts: TurnstileOptions, st: CoreState): void {
   // bash/shell test executions attributed to the parent. Owns only the
   // *evidence* dimension; marker authority is separate.
   st.evidence = createEvidenceTracker(st.config, (raw) => st.ledger.parentOf(raw), st.journaler)
+  // Loop-guard cycle counters: per-session tool-call and per-task gate/
+  // verdict cycle counting for the loop suspensions (see src/policy/loop-guard.ts).
+  st.loopGuard = createLoopGuard(st.config)
   // Child-write adjacency for prov:override capture: in-process only, never
   // persisted; the journaled childWrite telemetry rows are the durable trail.
   st.overrideAdjacency = createOverrideAdjacency()
@@ -2244,6 +2251,7 @@ type CoreDeps = Pick<
   | "toolPolicy"
   | "secretPatterns"
   | "evidence"
+  | "loopGuard"
   | "overrideAdjacency"
   | "childStatus"
   | "subagentNames"
@@ -2261,6 +2269,7 @@ function coreDeps(st: CoreState): CoreDeps {
     toolPolicy: st.toolPolicy,
     secretPatterns: st.secretPatterns,
     evidence: st.evidence,
+    loopGuard: st.loopGuard,
     overrideAdjacency: st.overrideAdjacency,
     childStatus: st.childStatus,
     subagentNames: st.subagentNames,

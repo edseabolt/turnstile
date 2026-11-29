@@ -185,6 +185,13 @@ prepended to the first string-output result, journaled `type:"config"`), then
 surfaces pending near-miss marker diagnostics once per prompt batch (a
 `[turnstile] marker:` block prepended to the first string-output result of a
 parent with a parked hit, journaled `type:"marker"` / `surfaced`), then
+runs the tool-kind loop guard for every non-task tool under
+`loopGuard.enabled` (the (threshold+1)-th identical call — same tool plus a
+hash of the arguments, counted per calling session — has its result rewritten
+into a synthetic `[turnstile] loop suspended:` failure with a
+`turnstile:"loop-suspended"` metadata stamp and journals `loop-suspended`
+(kind `tool`); fail-open, an internal error journals `type:"error"` and the
+real result stands), then
 parses markers out of task deliveries, attributes plan verdicts, credits reviewer
 approval (ensemble-gated); both on the delivery's agent, resolved through the
 child→parent edge + host session record when the dispatch input names none;

@@ -78,8 +78,10 @@ test("gate-messages.ts exposes the shared gate-message builders", async () => {
   const mod = await import("../../src/gates/gate-messages.ts")
   assert.deepEqual(Object.keys(mod).sort(), [
     "capBlockMessage",
+    "loopSuspendedBlockMessage",
     "searchSummary",
     "searchedSessionIds",
+    "toolLoopSuspendedMessage",
     "unverifiedBlockMessage",
   ])
 })
@@ -232,6 +234,7 @@ test("config-merge.ts exposes the default sub-object builders and merge dispatch
     "mergeConfigKey",
     "mergeDecisionLedgerPatch",
     "mergeGitGatesPatch",
+    "mergeLoopGuardPatch",
     "mergeScalarKey",
     "mergeSecretsPatch",
     "mergeTamperEvidencePatch",

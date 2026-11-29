@@ -12,7 +12,11 @@ import assert from "node:assert/strict"
 import * as fs from "node:fs"
 import * as path from "node:path"
 
-import { capBlockMessage, unverifiedBlockMessage } from "../../src/gates/gate-messages.ts"
+import {
+  capBlockMessage,
+  toolLoopSuspendedMessage,
+  unverifiedBlockMessage,
+} from "../../src/gates/gate-messages.ts"
 import { defaultConfig } from "../../src/config/config.ts"
 import type { EvidenceSearch } from "../../src/gates/gate-messages.ts"
 import { turnstile } from "../../turnstile.ts"
@@ -134,6 +138,19 @@ test("unverifiedBlockMessage lists attributed children first with timestamp-fact
       "window), c2 (executions predate the current task window), c3 (edge: p2)). " +
       "Run the test-runner subagent first, or obtain an explicit user waiver " +
       "(a user prompt this task must contain the literal marker 'USER WAIVER:' followed by the user's words).",
+  )
+})
+
+/** The tool loop-suspension message pins its exact wording (the synthetic
+ *  result the suspended call's model sees). */
+test("toolLoopSuspendedMessage pins its exact wording", () => {
+  assert.equal(
+    toolLoopSuspendedMessage("bash", 3, 2),
+    "[turnstile] loop suspended: this exact bash call has now been made " +
+      "3 times (threshold 2) with identical arguments. The result above is " +
+      "withheld. Change the approach: different arguments, a different tool, " +
+      "or stop and report what is blocking you. If this repetition is " +
+      "legitimate, say so explicitly in your output.",
   )
 })
 

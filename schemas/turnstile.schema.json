@@ -337,6 +337,53 @@
         }
       }
     },
+    "loopGuard": {
+      "type": "object",
+      "additionalProperties": false,
+      "description": "Loop-guard configuration: per-kind cycle thresholds that suspend an agent stuck repeating the same tool call, gate-fail cycle, or reviewer BLOCK verdict (enabled default true).",
+      "properties": {
+        "enabled": {
+          "type": "boolean",
+          "description": "Master switch; false disables all three kinds (no loop-suspended rows, no synthetic tool errors, no dispatch blocks) (default true)."
+        },
+        "tool": {
+          "type": "object",
+          "additionalProperties": false,
+          "description": "Identical tool-call repetitions per session before a synthetic error (threshold default 8).",
+          "properties": {
+            "threshold": {
+              "type": "integer",
+              "minimum": 1,
+              "description": "Suspends after this many same-target cycles of this kind."
+            }
+          }
+        },
+        "test": {
+          "type": "object",
+          "additionalProperties": false,
+          "description": "Same-target GATE: FAIL cycles per task before the executor blocks (threshold default 4).",
+          "properties": {
+            "threshold": {
+              "type": "integer",
+              "minimum": 1,
+              "description": "Suspends after this many same-target cycles of this kind."
+            }
+          }
+        },
+        "review": {
+          "type": "object",
+          "additionalProperties": false,
+          "description": "Same-marker VERDICT: BLOCK cycles per task before the reviewer blocks (threshold default 2).",
+          "properties": {
+            "threshold": {
+              "type": "integer",
+              "minimum": 1,
+              "description": "Suspends after this many same-target cycles of this kind."
+            }
+          }
+        }
+      }
+    },
     "tamperEvidence": {
       "type": "object",
       "additionalProperties": false,

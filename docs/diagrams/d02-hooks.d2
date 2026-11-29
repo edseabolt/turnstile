@@ -23,7 +23,7 @@ permission: "permission.hook('evaluate') (hooks-permission.ts)\nnever blocks, fo
 
 tool: "tool.hook (hooks-tool.ts)" {
   before: "execute.before\n(all gating lives here)"
-  after: "execute.after\n(observation only; first surfaces config\nwarnings once per load → type:\"config\",\nnear-miss diagnostics → type:\"marker\")"
+  after: "execute.after\n(observation only; first surfaces config\nwarnings once per load → type:\"config\",\nnear-miss diagnostics → type:\"marker\",\nloop guard: identical tool calls →\nsynthetic failure past threshold)"
 }
 
 before-task: "task/subagent: dispatch budget ▸ per-leg caps\n(planner/plan-reviewer/test-runner/requirements) ▸\nreviewer gate ▸ once-grant short-circuit ▸ plan-gate ▸\ndecomposition ▸ dispatch counted + journaled at guard exit\n▸ waiver-covered dispatch → journalProvWaiver →\nprov:waiver (decisionLedger.enabled)"

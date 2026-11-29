@@ -11,6 +11,8 @@ import type {
   TurnstileConfig,
   TurnstileGitGates,
   TurnstileDecisionLedger,
+  TurnstileLoopGuard,
+  TurnstileLoopGuardKind,
   TurnstileSecrets,
   TurnstileTamperEvidence,
   TurnstileToolPolicy,
@@ -562,6 +564,94 @@ export function mergeDecisionLedgerPatch(
 }
 
 /**
+ * Validates one `loopGuard` sub-key: `enabled` must be a boolean; each kind
+ * (`tool` / `test` / `review`) must be an object whose `threshold` is a
+ * number >= 1; unknown sub-keys warn.
+ * @param merged The loop-guard block being built.
+ * @param pk The sub-key name.
+ * @param pv The candidate sub-key value.
+ * @param warnings The warning list to append to.
+ */
+function mergeLoopGuardKey(
+  merged: TurnstileLoopGuard,
+  pk: string,
+  pv: unknown,
+  warnings: string[],
+): void {
+  if (pk === "enabled") {
+    if (typeof pv === "boolean") merged.enabled = pv
+    else warnings.push("config: loopGuard.enabled must be a boolean; keeping default")
+    return
+  }
+  if (pk !== "tool" && pk !== "test" && pk !== "review") {
+    warnings.push(`config: unknown loopGuard key "${pk}" ignored`)
+    return
+  }
+  mergeLoopGuardKind(merged, pk, pv, warnings)
+}
+
+/**
+ * Validates one `loopGuard` kind patch value: a non-object keeps the kind's
+ * default; a `threshold` that is not a number >= 1 keeps the default (a 0
+ * threshold would suspend on the first occurrence); unknown nested keys warn.
+ * @param merged The loop-guard block being built.
+ * @param kind The kind name (`tool`, `test`, or `review`).
+ * @param value The candidate kind value.
+ * @param warnings The warning list to append to.
+ */
+function mergeLoopGuardKind(
+  merged: TurnstileLoopGuard,
+  kind: "tool" | "test" | "review",
+  value: unknown,
+  warnings: string[],
+): void {
+  if (value === null || typeof value !== "object" || Array.isArray(value)) {
+    warnings.push(`config: loopGuard.${kind} must be an object; keeping default`)
+    return
+  }
+  const mergedKind: TurnstileLoopGuardKind = { ...merged[kind] }
+  for (const [pk, pv] of Object.entries(value as Record<string, unknown>)) {
+    if (pk !== "threshold") {
+      warnings.push(`config: unknown loopGuard.${kind} key "${pk}" ignored`)
+      continue
+    }
+    if (typeof pv === "number" && Number.isInteger(pv) && pv >= 1) mergedKind.threshold = pv
+    else warnings.push(`config: loopGuard.${kind}.threshold must be a number >= 1; keeping default`)
+  }
+  merged[kind] = mergedKind
+}
+
+/**
+ * Merges the `loopGuard` patch section two levels deep like the other
+ * sections. A non-object keeps all defaults; each sub-key is validated
+ * individually with a journaled warning so a config typo is visible, never
+ * silent.
+ * @param config The config to mutate.
+ * @param value The `loopGuard` patch value.
+ * @param warnings The warning list to append to.
+ */
+export function mergeLoopGuardPatch(
+  config: TurnstileConfig,
+  value: unknown,
+  warnings: string[],
+): void {
+  if (value === null || typeof value !== "object" || Array.isArray(value)) {
+    warnings.push("config: loopGuard must be an object; keeping defaults")
+    return
+  }
+  const merged: TurnstileLoopGuard = {
+    ...config.loopGuard,
+    tool: { ...config.loopGuard.tool },
+    test: { ...config.loopGuard.test },
+    review: { ...config.loopGuard.review },
+  }
+  for (const [pk, pv] of Object.entries(value as Record<string, unknown>)) {
+    mergeLoopGuardKey(merged, pk, pv, warnings)
+  }
+  config.loopGuard = merged
+}
+
+/**
  * Validates and appends one `secrets.patterns` element: a non-empty string
  * that compiles as a regex (compiled with `"g"` by the consumer). Bad
  * elements are dropped individually with one warning each so a single typo
@@ -816,6 +906,7 @@ export function mergeConfigKey(
   if (key === "toolPolicy") return mergeToolPolicyPatch(config, value, warnings)
   if (key === "gitGates") return mergeGitGatesPatch(config, value, warnings)
   if (key === "decisionLedger") return mergeDecisionLedgerPatch(config, value, warnings)
+  if (key === "loopGuard") return mergeLoopGuardPatch(config, value, warnings)
   if (key === "secrets") return mergeSecretsPatch(config, value, warnings)
   if (key === "tamperEvidence") return mergeTamperEvidencePatch(config, value, warnings)
   if (key === "$schema") return mergeSchemaKey(value, warnings)

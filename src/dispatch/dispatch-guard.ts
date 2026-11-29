@@ -25,6 +25,9 @@ import {
 } from "../gates/maintenance.ts"
 import { BlockError } from "../gates/gates.ts"
 import { sha256Hex16 } from "../journal/chain.ts"
+import { loopSuspendedBlockMessage } from "../gates/gate-messages.ts"
+import { waiverCovers } from "../gates/gates-common.ts"
+import type { LoopGuard } from "../policy/loop-guard.ts"
 import { evictTo } from "../util/bounded.ts"
 import * as fs from "node:fs"
 import * as path from "node:path"
@@ -43,6 +46,8 @@ export interface DispatchGuardState {
   ledger: GateLedger
   /** Gate decision service (budget, reviewer, plan, decomposition gates). */
   gates: Gates
+  /** Loop-guard cycle counters (the test/review enforcement reads). */
+  loopGuard: LoopGuard
   /** Per-session sliding window of streamed child text (aged out per task). */
   deltaWindows: Map<string, string>
   /** Parent → Date.now() of its latest plan-reviewer dispatch. */
@@ -496,6 +501,82 @@ function maintenanceCappedBlockBody(
 }
 
 /**
+ * The loop-suspension dispatch guard: when the session's live cycle for the
+ * kind has reached the configured threshold, journals the `loop-suspended`
+ * and `blocked` rows and throws the deliberate block naming the target,
+ * count, threshold, and what kept failing. A waiver covering the kind's
+ * stage exempts the guard.
+ * @param st The dispatch-guard state.
+ * @param sessionID The dispatching session ID.
+ * @param kind The suspended loop kind (`test` or `review`).
+ * @param edge The session's registered parent (undefined when none).
+ * @param s The parent's gate state (waiver read + block message).
+ */
+function guardLoopSuspension(
+  st: DispatchGuardState,
+  sessionID: string,
+  kind: "test" | "review",
+  edge: string | undefined,
+  s: GateState,
+): void {
+  if (!st.config.loopGuard.enabled) return
+  const threshold = st.config.loopGuard[kind].threshold
+  const agent = kind === "test" ? st.config.agents.executor : st.config.agents.reviewer
+  if (waiverCovers(s, [agent])) return
+  const cycle = st.loopGuard.cycle(kind, sessionID)
+  if (cycle === null || cycle.count < threshold) return
+  st.journaler.journal({
+    type: "loop-suspended",
+    sessionID,
+    agent,
+    kind,
+    target: cycle.target,
+    cycles: cycle.count,
+    threshold,
+  })
+  st.journaler.journal({
+    type: "blocked",
+    sessionID,
+    agent,
+    reason: "loop-suspended",
+    kind,
+    target: cycle.target,
+    cycles: cycle.count,
+  })
+  throw new BlockError(
+    loopSuspendedBlockMessage(st.config, kind, cycle.text, cycle.count, threshold, edge, s),
+    "loop-guard",
+  )
+}
+
+/**
+ * Runs the loop-suspension guard wrapped fail-open: an internal error
+ * journals and falls through (dispatch allowed) — only the deliberate
+ * block rethrows for the outer fail-open catch.
+ * @param st The dispatch-guard state.
+ * @param sessionID The dispatching session ID.
+ * @param kind The suspended loop kind (`test` or `review`).
+ */
+function loopSuspensionFailOpen(
+  st: DispatchGuardState,
+  sessionID: string,
+  kind: "test" | "review",
+): void {
+  try {
+    guardLoopSuspension(
+      st,
+      sessionID,
+      kind,
+      st.ledger.childToParent.get(sessionID),
+      st.ledger.state(sessionID),
+    )
+  } catch (e) {
+    if (e instanceof BlockError) throw e
+    st.journaler.journal({ type: "error", sessionID, error: `loop-guard: ${e}` })
+  }
+}
+
+/**
  * The executor branch of the guard chain: maintenance classification first
  * (an admitted dispatch is allowed without touching the plan gates; a capped
  * one escalates), then the deferred plan-gate once-grant consume (an
@@ -527,6 +608,9 @@ async function guardExecutorDispatch(
   if (maintenance === "capped") {
     maintenanceCappedBlockBody(st, sessionID, st.ledger.state(sessionID).approvedPlan)
   }
+  // Test-kind loop suspension: a maintenance admit never reaches this line;
+  // a waiver-covered executor dispatch is exempted inside the guard.
+  loopSuspensionFailOpen(st, sessionID, "test")
   if (consumePlanGrantBody(st, sessionID, agent)) {
     allowDispatchBody(st, sessionID, agent, description, waived, promptHash)
     return true
@@ -787,7 +871,12 @@ async function guardedTaskDispatchBody(
   try {
     if (dormantDispatchArm(st, sessionID, agent, description, promptHash)) return prompt
     waived = dispatchBudgetBody(st, sessionID, agent)
-    if (agent === st.config.agents.reviewer) reviewerDecisionRecheckBody(st, sessionID)
+    if (agent === st.config.agents.reviewer) {
+      // Review-kind loop suspension sits before the evidence recheck: a
+      // wedged review loop is named before the recheck runs.
+      loopSuspensionFailOpen(st, sessionID, "review")
+      reviewerDecisionRecheckBody(st, sessionID)
+    }
     // The user-review pause sits after the reviewer recheck and before the
     // executor branch; unreachable while dormant (arming implies engagement).
     // Fail-open: only the deliberate block throws.

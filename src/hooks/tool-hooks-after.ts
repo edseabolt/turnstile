@@ -15,6 +15,8 @@ import { asSessionID, classifyDelivery } from "./delivery.ts"
 import { provOverrideEntry } from "../journal/decision-ledger.ts"
 import { sha256Hex16 } from "../journal/chain.ts"
 import { QUESTION_RE, parseQuestionMarker } from "../markers/markers.ts"
+import { describeToolTarget, normalizeToolTarget } from "../policy/loop-guard.ts"
+import { toolLoopSuspendedMessage } from "../gates/gate-messages.ts"
 import type { TurnstileContext } from "./hooks-core.ts"
 import type { MarkerEvent, ToolHookEvent, ToolResult } from "../util/types.ts"
 
@@ -487,6 +489,56 @@ function afterWriteEdit(ctx: TurnstileContext, event: ToolHookEvent): void {
 }
 
 /**
+ * The tool-kind loop guard: counts identical tool calls (tool name + hash of
+ * the arguments) per calling session and, past `loopGuard.tool.threshold`,
+ * rewrites the call's result into a synthetic failure so the agent
+ * experiences a failure and breaks the cycle. Task/subagent deliveries never
+ * reach this body (their loops are the dispatch caps' and the gate/verdict
+ * guards' domain). Fail-open: any internal error journals `type:"error"` and
+ * returns — the real result stands and nothing throws out of execute.after.
+ * @param ctx The shared per-setup context.
+ * @param event The host execute.after tool-hook payload (mutated in place on
+ *     a suspension).
+ */
+function guardToolLoop(ctx: TurnstileContext, event: ToolHookEvent): void {
+  try {
+    if (!ctx.config.loopGuard.enabled) return
+    const sid = asSessionID(event?.sessionID)
+    if (sid === "") return
+    const tool = String(event.tool)
+    const target = normalizeToolTarget(tool, event.input ?? {})
+    const count = ctx.loopGuard.recordCycle("tool", sid, {
+      target,
+      text: describeToolTarget(tool),
+      count: 0,
+    })
+    const threshold = ctx.config.loopGuard.tool.threshold
+    // The threshold-th identical call still delivers its real result; the
+    // next one is suspended.
+    if (count <= threshold) return
+    ctx.journaler.journal({
+      type: "loop-suspended",
+      sessionID: sid,
+      kind: "tool",
+      tool,
+      target,
+      cycles: count,
+      threshold,
+    })
+    if (!event.result) return
+    event.result.output = toolLoopSuspendedMessage(tool, count, threshold)
+    const meta = (event.result.metadata ??= {})
+    ;(meta as Record<string, unknown>)["turnstile"] = "loop-suspended"
+  } catch (e) {
+    ctx.journaler.journal({
+      type: "error",
+      sessionID: asSessionID(event?.sessionID),
+      error: `tool loop-guard: ${e}`,
+    })
+  }
+}
+
+/**
  * execute.after body: surfaces the once-per-scope blocks FIRST — the
  * end-of-period observe summary, the once-per-plugin-load config block, and
  * the once-per-prompt near-miss diagnostics (ordering invariant documented at
@@ -508,6 +560,11 @@ export async function toolHooksAfter(ctx: TurnstileContext, event: ToolHookEvent
       await afterTaskDelivery(ctx, event)
       return
     }
+    // Tool-kind loop guard: a default arm for every non-task tool the host
+    // fires (bash, read, write, edit, grep, glob, and anything else) — it
+    // counts identical calls and rewrites the result past the threshold.
+    // Runs before the per-tool routing so every fired tool is counted.
+    if (event?.tool !== undefined && event?.tool !== "") guardToolLoop(ctx, event)
     if (event?.tool === "read") {
       afterRead(ctx, event)
       return

@@ -7,7 +7,8 @@
  * keeps its own export list untouched. Pure text: no I/O, no state.
  */
 
-import type { TurnstileConfig } from "../util/types.ts"
+import type { GateState, TurnstileConfig } from "../util/types.ts"
+import { waiverStateNote } from "./gates-common.ts"
 
 /**
  * Attribution diagnostic for a gate-unverified refusal: which journaled test
@@ -78,6 +79,70 @@ export function capBlockMessage(
   clause: string,
 ): string {
   return body + (edge ? childRecoveryTail(what) : parentTail) + clause
+}
+
+/**
+ * Composes the synthetic tool result that replaces a suspended tool call's
+ * real output: the model must experience a failed call so it breaks the
+ * repetition cycle. The real output is replaced, not appended: an appended
+ * note would still hand the model the same successful result. The withheld
+ * content is recoverable from the journal/trace only when the trace is on.
+ * @param tool The suspended tool's name.
+ * @param count The identical-call count that triggered the suspension.
+ * @param threshold The configured `loopGuard.tool.threshold`.
+ * @returns The synthetic result text.
+ */
+export function toolLoopSuspendedMessage(tool: string, count: number, threshold: number): string {
+  return (
+    `[turnstile] loop suspended: this exact ${tool} call has now been made ` +
+    `${count} times (threshold ${threshold}) with identical arguments. The ` +
+    `result above is withheld. Change the approach: different arguments, a ` +
+    `different tool, or stop and report what is blocking you. If this ` +
+    `repetition is legitimate, say so explicitly in your output.`
+  )
+}
+
+/**
+ * Composes the dispatch-block message for a gate/verdict loop suspension:
+ * names the kind, the cycle count, the threshold, and what kept failing, and
+ * routes through the shared cap composer so the edge-aware recovery tails
+ * and the waiver-state clause land like any other dispatch block.
+ * @param config The resolved plugin configuration (agent names).
+ * @param kind The suspended loop kind (`test` or `review`).
+ * @param target The observation-time human-readable target render.
+ * @param count The recorded cycle count.
+ * @param threshold The kind's configured threshold.
+ * @param edge The blocked session's registered parent (undefined when none).
+ * @param s The parent's gate state (the waiver-state clause).
+ * @returns The composed block message.
+ */
+export function loopSuspendedBlockMessage(
+  config: TurnstileConfig,
+  kind: "test" | "review",
+  target: string,
+  count: number,
+  threshold: number,
+  edge: string | undefined,
+  s: GateState,
+): string {
+  const stage = kind === "test" ? config.agents.executor : config.agents.reviewer
+  const what = kind === "test" ? "GATE: FAIL cycles" : "VERDICT: BLOCK verdicts"
+  const body =
+    `BLOCKED by turnstile: ${kind === "test" ? "gate-fail" : "review-block"} loop ` +
+    `suspected — ${count} consecutive ${what} against the same target ` +
+    `(${target}) this task (threshold ${threshold}). STOP: do not re-dispatch ` +
+    `the ${stage}. The same ${kind === "test" ? "tests kept failing" : "findings keep blocking"}; ` +
+    `change the approach or escalate to the user: report the repeated failures`
+  const parentTail =
+    ` and wait for new instructions (a new user prompt resets the loop ` +
+    `guard; raise loopGuard.${kind}.threshold in your config to widen it).`
+  return capBlockMessage(
+    body,
+    edge,
+    "the repeated failures",
+    parentTail,
+    waiverStateNote(s, `the ${stage} stage`),
+  )
 }
 
 /**

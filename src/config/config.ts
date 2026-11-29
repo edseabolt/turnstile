@@ -349,6 +349,31 @@ function defaultDecisionLedgerScalars(): Pick<TurnstileConfig, "decisionLedger">
 }
 
 /**
+ * Builds the loop-guard defaults. Evidence strength rises from tool calls to
+ * gate failures to review blocks, so the thresholds tighten in the same
+ * order. tool: 8 — an identical tool call is weak evidence per occurrence
+ * (legitimate retries of a flaky command or a long-running check repeat 2-4
+ * times, and a read-then-act cadence can legitimately revisit one file), so
+ * suspension waits for clear repetition. test: 4 — an identical gate-fail
+ * cycle means the same fix attempt failed four times; the existing
+ * maxTestRunnerRounds cap (4) bounds the leg, and this names the loop one
+ * round earlier on the executor side. review: 2 — a repeated identical BLOCK
+ * marker set means the ensemble blocked the same findings twice; one full
+ * uniform round is already strong evidence the findings were not addressed.
+ * @returns The loop-guard-shaped default fields.
+ */
+function defaultLoopGuardScalars(): Pick<TurnstileConfig, "loopGuard"> {
+  return {
+    loopGuard: {
+      enabled: true,
+      tool: { threshold: 8 },
+      test: { threshold: 4 },
+      review: { threshold: 2 },
+    },
+  }
+}
+
+/**
  * Builds the tamper-evidence defaults. The chain is off by default so
  * existing journal consumers and exact-shape tests keep the unchained row
  * shape; `enabled: true` opts in.
@@ -386,6 +411,7 @@ export function defaultConfig(
     ...defaultEnforcementScalars(),
     ...defaultQuestionScalars(),
     ...defaultDecisionLedgerScalars(),
+    ...defaultLoopGuardScalars(),
     ...defaultTamperEvidence(),
     agents: defaultAgents(),
     ...defaultMarkerSources(),
@@ -416,6 +442,12 @@ export function mergeConfig(
     toolPolicy: { ...base.toolPolicy },
     gitGates: { ...base.gitGates },
     decisionLedger: { ...base.decisionLedger },
+    loopGuard: {
+      ...base.loopGuard,
+      tool: { ...base.loopGuard.tool },
+      test: { ...base.loopGuard.test },
+      review: { ...base.loopGuard.review },
+    },
     tamperEvidence: { ...base.tamperEvidence },
     secrets: { ...base.secrets },
   }

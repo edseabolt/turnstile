@@ -39,6 +39,7 @@ core: "src/ — one concern per boundary" {
   bashwrite: "bash-write.ts\nwrite-shape classifier (classifyBashWrite)\n(parser in shell-parse.ts)"
   emptydiff: "empty-diff.ts\nempty-diff probe: planPushRefs (static)\n+ ref-equality check (exec seam)"
   evidence: "evidence.ts\nevidence tracker factory (hits map in\nevidence-hits.ts)"
+  loopguard: "loop-guard.ts\nloop-guard boundary: per-kind cycle\ncounting (tool/test/review) over hashed\ntargets, snapshot semantics, LRU bound"
   fingerprint: "fingerprint.ts\nworktree fingerprint, continuation-carry predicate"
   bounded: "bounded.ts\nbounded-map FIFO eviction"
   journal: "journal.ts\njournaler factory + fail-open reader\n(sinks/rotation in journal-sinks.ts)"
@@ -143,6 +144,7 @@ core.config -> core.configvalidate
 core.state -> core.statecarry
 core.ledger -> core.ledgerregistry
 core.evidence -> core.evidencehits
+core.hookscore -> core.loopguard
 core.journal -> core.journalsinks
 core.journal -> core.lockfile
 core.journalsinks -> core.lockfile
