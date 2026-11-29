@@ -24,7 +24,7 @@
 import { test } from "node:test"
 import assert from "node:assert/strict"
 import { spawnSync } from "node:child_process"
-import { mkdtempSync, rmSync, readFileSync, writeFileSync, existsSync } from "node:fs"
+import { mkdirSync, mkdtempSync, rmSync, readFileSync, writeFileSync, existsSync } from "node:fs"
 import { tmpdir } from "node:os"
 import { dirname, join } from "node:path"
 import { fileURLToPath } from "node:url"
@@ -1258,7 +1258,10 @@ test("status counts distinct plan and reviewer waiver events", () => {
   const dir = metricsDir()
   try {
     const plan = line(1, { type: "plan", result: "WAIVED", sessionID: "p1" })
-    writeJournal(dir, "turnstile.jsonl.1", [plan])
+    const sessionsDir = join(dir, "sessions")
+    mkdirSync(sessionsDir)
+    const permissionAsk = line(7, { type: "permission", action: "ask", sessionID: "p1" })
+    writeJournal(sessionsDir, "p1.jsonl", [plan, permissionAsk])
     writeJournal(dir, "turnstile.jsonl", [
       plan,
       line(2, { type: "gate", result: "WAIVED", sessionID: "p2", scope: "test" }),
@@ -1266,10 +1269,15 @@ test("status counts distinct plan and reviewer waiver events", () => {
       line(4, { type: "gate", result: "PASS", sessionID: "p2" }),
       line(5, { type: "plan", result: "WAIVED", sessionID: "invalid/session" }),
       line(6, { type: "permission", decision: "waiver", sessionID: "p1" }),
+      permissionAsk,
     ])
     const result = runStatus(dir, ["--json"])
     assert.equal(code(result), 0)
-    assert.deepEqual(JSON.parse(result.stdout).waiverCounts, { plan: 1, reviewer: 2 })
+    const status = JSON.parse(result.stdout)
+    assert.deepEqual(status.waiverCounts, { plan: 1, reviewer: 2 })
+    assert.equal(oSession(status, "p1").waivers.length, 1)
+    assert.equal(oSession(status, "p2").waivers.length, 2)
+    assert.equal(oSession(status, "p1").permissionAsks, 1)
     assert.match(runStatus(dir).stdout, /waiver events by gate: plan=1, reviewer=2/)
   } finally {
     rmSync(dir, { recursive: true, force: true })
