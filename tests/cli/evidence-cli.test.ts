@@ -1720,3 +1720,37 @@ test("evidence: a failed mirror write degrades to a stderr note with exit 0", ()
     rmSync(dir, { recursive: true, force: true })
   }
 })
+
+test("evidence: generatedAt is the emit wall-clock, not the epoch", () => {
+  // docstring: the task document's generatedAt records when the artifact was
+  // emitted, so it parses as ISO-8601 and sits within a minute of the run.
+  const dir = metricsDir()
+  try {
+    writeJournal(dir, "turnstile.jsonl", greenTask("sp-gen"))
+    const doc = JSON.parse(runEvidence(dir, ["--format", "json"]).stdout) as EvidenceDoc
+    const at = Date.parse(doc.generatedAt)
+    assert.ok(!Number.isNaN(at), "generatedAt parses as ISO-8601")
+    assert.ok(Math.abs(Date.now() - at) < 60_000, "within a minute of the run")
+    assert.notEqual(doc.generatedAt, "1970-01-01T00:00:00.000Z")
+  } finally {
+    rmSync(dir, { recursive: true, force: true })
+  }
+})
+
+test("evidence: the noJournal document also carries a real generatedAt", () => {
+  // docstring: even the degraded noJournal document stamps the wall-clock
+  // emit time, so the same parse and recency guarantees hold without a task.
+  const dir = metricsDir()
+  try {
+    const res = runEvidence(dir, ["--format", "json"])
+    assert.equal(code(res), 0)
+    const obj = JSON.parse(res.stdout) as EvidenceDoc
+    assert.equal(obj.noJournal, true)
+    const at = Date.parse(obj.generatedAt)
+    assert.ok(!Number.isNaN(at), "generatedAt parses as ISO-8601")
+    assert.ok(Math.abs(Date.now() - at) < 60_000, "within a minute of the run")
+    assert.notEqual(obj.generatedAt, "1970-01-01T00:00:00.000Z")
+  } finally {
+    rmSync(dir, { recursive: true, force: true })
+  }
+})

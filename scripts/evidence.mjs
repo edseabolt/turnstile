@@ -643,7 +643,9 @@ function foldTask(acc) {
  * document is built key by key from whitelisted values, so a journal field
  * cannot leak by omission; the task is named by a one-way handle (a sha256
  * of the session ID, truncated) and the journal by the sha256 of the
- * task's last journaled entry line.
+ * task's last journaled entry line. The document's `generatedAt` is the
+ * wall-clock time the artifact was emitted, distinct from the
+ * journal-derived `emittedAt`.
  * @param {{ entries: Record<string, unknown>[], head: string | null, expected: number }} window
  *     The task's journaled entries, the journal-head line, and the reviewer bar.
  * @param {string} sessionID The parent session the task is named after.
@@ -654,7 +656,7 @@ function buildDoc(window, sessionID) {
   const { plan, tests, review, waivers, blocks, dispatches, nearMisses, emitTs } = foldTask(window)
   return {
     schema: SCHEMA,
-    generatedAt: new Date(0).toISOString(),
+    generatedAt: new Date().toISOString(),
     noJournal: false,
     noTask: false,
     task: "t-" + hash(sessionID).slice(0, 8),
@@ -678,6 +680,8 @@ function buildDoc(window, sessionID) {
 /**
  * The degraded document emitted when there is no journal or no task in the
  * tail. It carries the schema and the honest flags the validator re-checks.
+ * The document's `generatedAt` is the wall-clock time the artifact was
+ * emitted, distinct from the journal-derived `emittedAt`.
  * @param {{ noJournal: boolean, noTask: boolean, files: string[], lines: number, head: string | null, expected: number }} info
  *     The document's flags and the (empty) journal window.
  * @returns {Record<string, unknown>} The degraded document.
@@ -685,7 +689,7 @@ function buildDoc(window, sessionID) {
 function emptyDoc(info) {
   return {
     schema: SCHEMA,
-    generatedAt: new Date(0).toISOString(),
+    generatedAt: new Date().toISOString(),
     noJournal: info.noJournal,
     noTask: info.noTask,
     task: null,
