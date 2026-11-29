@@ -282,6 +282,19 @@ function resolveObserveSessions(value) {
   return Number.isInteger(value) && value >= 0 ? value : 0
 }
 
+/** Counts waiver applications recorded for the plan and reviewer gates. */
+function countGateWaivers(lines) {
+  const counts = { plan: 0, reviewer: 0 }
+  for (const line of dedupeSinks(lines)) {
+    const entry = parseLine(line)
+    if (entry?.result !== "WAIVED") continue
+    if (typeof entry.sessionID !== "string" || !REPLAY_SESSION_RE.test(entry.sessionID)) continue
+    if (entry.type === "plan") counts.plan++
+    if (entry.type === "gate") counts.reviewer++
+  }
+  return counts.plan || counts.reviewer ? counts : null
+}
+
 /**
  * Resolves the suspension block for the `--json` document: the resolved
  * `allowSuspend` kill-switch, the suspend/resume markers, the config path
@@ -469,19 +482,6 @@ function suppressedMarkerCounts(entries) {
     total++
   }
   return { bySession, total }
-}
-
-/** Counts waiver applications recorded for the plan and reviewer gates. */
-function countGateWaivers(lines) {
-  const counts = { plan: 0, reviewer: 0 }
-  for (const line of dedupeSinks(lines)) {
-    const entry = parseLine(line)
-    if (entry?.result !== "WAIVED") continue
-    if (typeof entry.sessionID !== "string" || !REPLAY_SESSION_RE.test(entry.sessionID)) continue
-    if (entry.type === "plan") counts.plan++
-    if (entry.type === "gate") counts.reviewer++
-  }
-  return counts.plan || counts.reviewer ? counts : null
 }
 
 /** Counts marker near misses by UTC day without carrying marker text into the report. */
