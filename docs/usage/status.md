@@ -22,11 +22,12 @@ also carries a scope in the journal, which status does not currently render.
 Blocked dispatches are journaled with a `reason` (`round-limit`, `loop-cap`,
 `dispatch-budget`, …) and every loop-cap exhaustion additionally writes a
 paired `escalation` entry, so a stuck pipeline leaves a visible trail in the
-journal. Blocked entries (including `loop-cap` and `dispatch-budget`
-reasons) are counted in the BLK column, but status does not yet break them
-out by reason, and it does not parse or render the paired `escalation`
-entries. That is a documented gap, not a silence: the entries are written;
-they are just not rendered by status yet. The journal reflects the last prompt-cycle;
+journal. The BLK column counts blocked entries per session. The footer and
+the JSON `blockedReasons` object summarize deduplicated blocked entries by
+reason in the journal window. Entries without a valid reason code appear
+under `unspecified`. Paired `escalation` entries are excluded from the
+breakdown. With no blocked entries in the window, the footer line and the
+JSON key are omitted. The journal reflects the last prompt-cycle;
 in-memory state can be fresher (a session that has prompted since is newer
 than the journal records), so treat status as the durable state of the
 previous cycle rather than a live snapshot. The `--json` document also
@@ -40,6 +41,14 @@ When the journal contains mistyped marker events, the status table shows
 their total. The `--json` report includes a `markerNearMisses` object with
 `total` and `byDay` counts for UTC dates in the journal window. The report
 contains counts only.
+
+### Waiver counts
+
+When the journal contains applied waivers, status reports separate counts
+for the plan and reviewer gates. In JSON these appear under `waiverCounts`.
+The counts cover distinct waiver applications in the status journal window.
+A waiver can be applied more than once. The journal rows do not identify
+a worktree for each application.
 
 ### Token usage
 

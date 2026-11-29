@@ -282,6 +282,19 @@ function resolveObserveSessions(value) {
   return Number.isInteger(value) && value >= 0 ? value : 0
 }
 
+/** Counts waiver applications recorded for the plan and reviewer gates. */
+function countGateWaivers(lines) {
+  const counts = { plan: 0, reviewer: 0 }
+  for (const line of dedupeSinks(lines)) {
+    const entry = parseLine(line)
+    if (entry?.result !== "WAIVED") continue
+    if (typeof entry.sessionID !== "string" || !REPLAY_SESSION_RE.test(entry.sessionID)) continue
+    if (entry.type === "plan") counts.plan++
+    if (entry.type === "gate") counts.reviewer++
+  }
+  return counts.plan || counts.reviewer ? counts : null
+}
+
 /**
  * Resolves the suspension block for the `--json` document: the resolved
  * `allowSuspend` kill-switch, the suspend/resume markers, the config path
@@ -471,6 +484,23 @@ function suppressedMarkerCounts(entries) {
   return { bySession, total }
 }
 
+/** Counts distinct blocked events by their structured reason code. */
+function countBlockedReasons(entries) {
+  const counts = new Map()
+  for (const entry of entries) {
+    if (entry?.type !== "blocked") continue
+    if (typeof entry.sessionID !== "string" || !REPLAY_SESSION_RE.test(entry.sessionID)) continue
+    const reason =
+      typeof entry.reason === "string" && /^[a-z][a-z0-9-]{0,63}$/.test(entry.reason)
+        ? entry.reason
+        : "unspecified"
+    counts.set(reason, (counts.get(reason) ?? 0) + 1)
+  }
+  return [...counts].sort(
+    ([left, leftCount], [right, rightCount]) => rightCount - leftCount || left.localeCompare(right),
+  )
+}
+
 /** Counts marker near misses by UTC day without carrying marker text into the report. */
 function countMarkerNearMisses(entries) {
   const byDay = new Map()
@@ -519,7 +549,7 @@ function countMarkerNearMisses(entries) {
  * `"verdict"`) count per session into `suppressedMarkers` via
  * {@link suppressedMarkerCounts}; they mutate no state and stay outside the
  * replay-parity fold (replay-inert by design).
- * @returns {{ sessions: Map<string, Record<string, unknown>>, observe: { seen: number, observed: number, wouldBlocks: number }, rekeys: Array<{ ts: string, plan: string }>, suppressedTotal: number, markerNearMisses: { total: number, byDay: Record<string, number> } }}
+ * @returns {{ sessions: Map<string, Record<string, unknown>>, observe: { seen: number, observed: number, wouldBlocks: number }, rekeys: Array<{ ts: string, plan: string }>, suppressedTotal: number, markerNearMisses: { total: number, byDay: Record<string, number> }, blockedReasons: Array<[string, number]> }}
  *     sessionID → accumulator, plus the folded observe-mode state, the
  *     `plan-rekey` rows (the durable-store scheme-migration audit), and the
  *     global suppressed marker-attempt total.
@@ -531,6 +561,7 @@ function aggregate(lines) {
   const telemetryEntries = dedupeSinks(lines).map(parseLine)
   const suppressed = suppressedMarkerCounts(telemetryEntries)
   const markerNearMisses = countMarkerNearMisses(telemetryEntries)
+  const blockedReasons = countBlockedReasons(telemetryEntries)
   const forSession = (id) => {
     let a = sessions.get(id)
     if (!a) {
@@ -697,7 +728,14 @@ function aggregate(lines) {
   // state replay so a session with only suppressed rows still surfaces.
   for (const [sid, n] of suppressed.bySession) forSession(sid).suppressedMarkers = n
 
-  return { sessions, observe, rekeys, suppressedTotal: suppressed.total, markerNearMisses }
+  return {
+    sessions,
+    observe,
+    rekeys,
+    suppressedTotal: suppressed.total,
+    markerNearMisses,
+    blockedReasons,
+  }
 }
 
 // Local fold helpers: standalone scripts cannot import src/, so this fold is
@@ -1218,11 +1256,13 @@ async function main(argv) {
     return 0
   }
 
-  const { sessions, observe, rekeys, suppressedTotal, markerNearMisses } = aggregate(lines)
+  const { sessions, observe, rekeys, suppressedTotal, markerNearMisses, blockedReasons } =
+    aggregate(lines)
   for (const [id, a] of sessions) {
     base.sessions[id] = a
   }
 
+  const waiverCounts = countGateWaivers(lines)
   const tokenRows = tokenRowsOf(lines)
   const tokenUsage =
     tokenRows.length > 0 ? buildTokenUsage(tokenRows, agentBySessionOf(lines)) : null
@@ -1237,7 +1277,9 @@ async function main(argv) {
           ...base,
           ...(tokenUsage ? { tokenUsage } : {}),
           ...(markerNearMisses.total ? { markerNearMisses } : {}),
+          ...(blockedReasons.length ? { blockedReasons: Object.fromEntries(blockedReasons) } : {}),
           ...(pluginLoad ? { pluginLoad } : {}),
+          ...(waiverCounts ? { waiverCounts } : {}),
           ...(update ? { update } : {}),
           ...(advisory ? { advisories: [advisory] } : {}),
         },
@@ -1254,8 +1296,15 @@ async function main(argv) {
       rekeys,
       suppressedTotal,
     )
+    if (blockedReasons.length) {
+      const reasons = blockedReasons.map(([reason, count]) => `${reason}=${count}`).join(", ")
+      table += `\nblocked events by reason: ${reasons}`
+    }
     if (markerNearMisses.total) table += `\nmarker near misses: ${markerNearMisses.total}`
     if (tokenUsage) table += `\n${renderTokenLines(tokenUsage)}`
+    if (waiverCounts) {
+      table += `\nwaiver events by gate: plan=${waiverCounts.plan}, reviewer=${waiverCounts.reviewer}`
+    }
     const loaded = loadedPluginLine(setupRow)
     if (loaded) table += `\n${loaded}`
     if (update) {

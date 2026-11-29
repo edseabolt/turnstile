@@ -1194,6 +1194,39 @@ test("status counts suppressed marker rows per session, skips replay drops, and 
   }
 })
 
+test("status summarizes journaled blocks by reason", () => {
+  const dir = metricsDir()
+  try {
+    const blocked = { type: "blocked", sessionID: "p1" }
+    const roundLimit = line(1, { ...blocked, reason: "round-limit" })
+    writeJournal(dir, "turnstile.jsonl.1", [roundLimit])
+    writeJournal(dir, "turnstile.jsonl", [
+      roundLimit,
+      line(2, { ...blocked, reason: "round-limit" }),
+      line(3, { ...blocked, sessionID: "p2", reason: "read-limit" }),
+      line(4, blocked),
+      line(5, { ...blocked, reason: "raw journal text" }),
+      line(6, { ...blocked, sessionID: "invalid/session", reason: "ignored" }),
+      line(7, { type: "dispatch", sessionID: "p1", blocked: true, reason: "round-limit" }),
+      line(8, { type: "escalation", sessionID: "p1", reason: "round-limit" }),
+    ])
+    const result = runStatus(dir, ["--json"])
+    assert.equal(code(result), 0)
+    assert.deepEqual(JSON.parse(result.stdout).blockedReasons, {
+      "read-limit": 1,
+      "round-limit": 2,
+      unspecified: 2,
+    })
+    assert.doesNotMatch(result.stdout, /raw journal text/)
+    assert.match(
+      runStatus(dir).stdout,
+      /blocked events by reason: round-limit=2, unspecified=2, read-limit=1/,
+    )
+  } finally {
+    rmSync(dir, { recursive: true, force: true })
+  }
+})
+
 test("status counts journaled near misses by UTC day without exposing marker text", () => {
   const dir = metricsDir()
   try {
@@ -1216,6 +1249,28 @@ test("status counts journaled near misses by UTC day without exposing marker tex
     })
     assert.doesNotMatch(result.stdout, /typo/)
     assert.match(runStatus(dir).stdout, /marker near misses: 3/)
+  } finally {
+    rmSync(dir, { recursive: true, force: true })
+  }
+})
+
+test("status counts distinct plan and reviewer waiver events", () => {
+  const dir = metricsDir()
+  try {
+    const plan = line(1, { type: "plan", result: "WAIVED", sessionID: "p1" })
+    writeJournal(dir, "turnstile.jsonl.1", [plan])
+    writeJournal(dir, "turnstile.jsonl", [
+      plan,
+      line(2, { type: "gate", result: "WAIVED", sessionID: "p2", scope: "test" }),
+      line(3, { type: "gate", result: "WAIVED", sessionID: "p2" }),
+      line(4, { type: "gate", result: "PASS", sessionID: "p2" }),
+      line(5, { type: "plan", result: "WAIVED", sessionID: "invalid/session" }),
+      line(6, { type: "permission", decision: "waiver", sessionID: "p1" }),
+    ])
+    const result = runStatus(dir, ["--json"])
+    assert.equal(code(result), 0)
+    assert.deepEqual(JSON.parse(result.stdout).waiverCounts, { plan: 1, reviewer: 2 })
+    assert.match(runStatus(dir).stdout, /waiver events by gate: plan=1, reviewer=2/)
   } finally {
     rmSync(dir, { recursive: true, force: true })
   }
