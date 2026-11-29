@@ -10,6 +10,7 @@
  */
 
 import { evictTo } from "../util/bounded.ts"
+import * as os from "node:os"
 import { loadConfig } from "../config/config.ts"
 import { sha256Hex16 } from "../journal/chain.ts"
 import { createJournaler, type Journaler } from "../journal/journal.ts"
@@ -38,6 +39,7 @@ import type { TokenUsageTotals } from "../dispatch/token-usage.ts"
 import { createContextSurface, type ContextSurfaceFlags } from "./context-surface.ts"
 import { createParentResolution } from "./parent-resolution.ts"
 import { createVerdictCapture } from "../dispatch/verdict-capture.ts"
+import { createSessionIdentity, type SessionIdentity } from "../dispatch/session-identity.ts"
 import { createPlanVerdict } from "../dispatch/plan-verdict.ts"
 import { createDispatchGuard } from "../dispatch/dispatch-guard.ts"
 import { createBashWriteGuard } from "./bash-write-guard.ts"
@@ -183,6 +185,12 @@ export interface TurnstileContext {
   tokenUsageSeen: Set<string>
   /** Per-session token/cost accumulator for the summary-mode rollup. */
   tokenUsageTotals: Map<string, TokenUsageTotals>
+  /** The execution host hostname, captured once at setup. */
+  host: string
+  /** Records a session's latest observed model ID (producer identity). */
+  recordSessionModel(sessionID: string, modelID: string): void
+  /** Returns the session's observed model ID, or "" when unrecorded. */
+  resolveSessionModel(sessionID: string): string
   // ── constants ─────────────────────────────────────────────────────────────
   /** Cap on parents holding pending near-miss diagnostics. */
   maxTrackedNearMiss: number
@@ -492,6 +500,10 @@ interface CoreState {
   summarizedSessions: Set<string>
   tokenUsageSeen: Set<string>
   tokenUsageTotals: Map<string, TokenUsageTotals>
+  host: string
+  sessionIdentity: SessionIdentity
+  recordSessionModel(sessionID: string, modelID: string): void
+  resolveSessionModel(sessionID: string): string
   maintenanceCounts: Map<string, number>
   maxTrackedMaintenancePlans: number
   config: TurnstileConfig
@@ -1836,6 +1848,15 @@ function buildCoreSummaryMaps(st: CoreState): void {
   // summary dedupe (cap = maxSessions) via boundTokenUsage.
   st.tokenUsageSeen = new Set<string>()
   st.tokenUsageTotals = new Map<string, TokenUsageTotals>()
+
+  // Producer identity: the execution host (one capture per setup) and the
+  // bounded session→model map fed from `message.updated` snapshots, stamped
+  // onto gate/verdict journal rows. Bounded like the token-usage state
+  // (cap = maxSessions) via the identity map's own eviction.
+  st.host = os.hostname()
+  st.sessionIdentity = createSessionIdentity(st.config.maxSessions)
+  st.recordSessionModel = st.sessionIdentity.record
+  st.resolveSessionModel = st.sessionIdentity.resolve
 }
 
 function buildCoreDispatchMaps(st: CoreState): void {
@@ -2569,12 +2590,27 @@ function coreMethodViews(st: CoreState): CoreMethodViews {
   }
 }
 
+/** The `coreIdentityViews` view: producer-identity fields on the context. */
+type CoreIdentityViews = Pick<
+  TurnstileContext,
+  "host" | "recordSessionModel" | "resolveSessionModel"
+>
+
+function coreIdentityViews(st: CoreState): CoreIdentityViews {
+  return {
+    host: st.host,
+    recordSessionModel: st.recordSessionModel,
+    resolveSessionModel: st.resolveSessionModel,
+  }
+}
+
 function coreContext(st: CoreState): TurnstileContext {
   return {
     ...coreDeps(st),
     ...coreMapViews(st),
     ...coreConstViews(st),
     ...coreBounderViews(st),
+    ...coreIdentityViews(st),
     ...coreServiceViews1(st),
     ...coreServiceViews2(st),
     ...coreServiceViews3(st),

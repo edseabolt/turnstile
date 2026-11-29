@@ -13,6 +13,7 @@
 import { test } from "node:test"
 import assert from "node:assert/strict"
 import * as fs from "node:fs"
+import * as os from "node:os"
 import * as path from "node:path"
 
 import { turnstile } from "../../turnstile.ts"
@@ -207,6 +208,49 @@ test("tokenUsage off journals nothing on message.updated", async () => {
   const { dispose, metricsDir, fake } = await boot({ tokenUsage: "off" })
   await pushUpdated(fake, "p1", assistantInfo())
   assert.equal(usageEntries(metricsDir).length, 0)
+  dispose()
+})
+
+/**
+ * Producer identity is decoupled from the token-usage switch: with
+ * `tokenUsage: "off"` the snapshot's model is still recorded, so the child's
+ * gate row stamps `model` and the host while no token-usage row journals.
+ */
+test("tokenUsage off still records the model for producer stamping", async () => {
+  const { dispose, metricsDir, fake } = await boot({ tokenUsage: "off" })
+  await fake.pushEvent({
+    type: "session.created",
+    data: { sessionID: "c1", parentID: "p1", agent: "test-runner" },
+  })
+  await pushUpdated(fake, "c1", assistantInfo())
+  await fake.pushEvent({
+    type: "session.text.ended",
+    data: { sessionID: "c1", text: "GATE: PASS tests=1 passed=1 failed=0\n" },
+  })
+  await waitUntil(() => journalEntries(metricsDir).some((e) => e.type === "gate"))
+  const gate = journalEntries(metricsDir).find((e) => e.type === "gate")
+  assert.equal(gate!.model, "m")
+  assert.equal(gate!.host, os.hostname())
+  assert.equal(usageEntries(metricsDir).length, 0)
+  dispose()
+})
+
+/** A snapshot without a model ID records nothing: the gate row omits `model`. */
+test("a snapshot with an empty modelID leaves the gate row without a model", async () => {
+  const { dispose, metricsDir, fake } = await boot({ tokenUsage: "summary" })
+  await fake.pushEvent({
+    type: "session.created",
+    data: { sessionID: "c1", parentID: "p1", agent: "test-runner" },
+  })
+  await pushUpdated(fake, "c1", assistantInfo({ modelID: "" }))
+  await fake.pushEvent({
+    type: "session.text.ended",
+    data: { sessionID: "c1", text: "GATE: PASS tests=1 passed=1 failed=0\n" },
+  })
+  await waitUntil(() => journalEntries(metricsDir).some((e) => e.type === "gate"))
+  const gate = journalEntries(metricsDir).find((e) => e.type === "gate")
+  assert.equal(gate!.host, os.hostname())
+  assert.equal("model" in gate!, false)
   dispose()
 })
 

@@ -10,6 +10,9 @@
  *  - taste-drift aggregates (denied kinds incl. unknown kinds, overrides by
  *    tool with distinct children/paths, per-day bucketing, cross-session
  *    breakdown);
+ *  - the per-model producer aggregation over the gate/verdict credit rows
+ *    (per-model buckets with credit counts, distinct hosts, last-seen, and
+ *    the "(unknown)" bucket for rows without a model);
  *  - `--json` shape (origins/noiseRate/drift keys, read-time sha256 hash on
  *    stated rows only);
  *  - the read path shared with prov (--tail, sessionID filter, rotation,
@@ -459,17 +462,100 @@ test("an empty ledger exits 0 with no output", () => {
   }
 })
 
-test("a journal with no prov rows exits 0 with no output", () => {
-  // docstring: non-prov rows are dropped before the views; no prov rows means
-  // no output, exit 0.
+test("a journal with no ledger rows exits 0 with no output", () => {
+  // docstring: rows outside the ledger set are dropped before the views; no
+  // ledger rows means no output, exit 0.
   const dir = metricsDir()
   try {
     writeSessionJournal(dir, "ses1", [
-      { ts: "2026-01-01T10:00:00Z", type: "gate", sessionID: "ses1", result: "PASS", tests: 1 },
+      { ts: "2026-01-01T10:00:00Z", type: "dispatch", sessionID: "ses1", agent: "executor" },
     ])
     const r = runViews(dir, [])
     assert.equal(code(r), 0)
     assert.equal(r.stdout, "")
+  } finally {
+    rmSync(dir, { recursive: true, force: true })
+  }
+})
+
+test("producer rows group per model with counts, hosts, and last-seen", () => {
+  // docstring: gate/verdict rows aggregate per observed model; each bucket
+  // reports the credit counts by kind, the distinct hosts, and the
+  // last-seen timestamp.
+  const dir = metricsDir()
+  try {
+    writeSessionJournal(dir, "ses1", [
+      {
+        ts: "2026-01-01T10:00:00Z",
+        type: "gate",
+        sessionID: "ses1",
+        result: "PASS",
+        marker: "GATE: PASS tests=1 passed=1 failed=0",
+        model: "m1",
+        host: "lab01",
+      },
+      {
+        ts: "2026-01-01T10:00:05Z",
+        type: "verdict",
+        sessionID: "ses1",
+        agent: "reviewer",
+        marker: "VERDICT: APPROVE crit=0 high=0 med=0 low=0",
+        rounds: 1,
+        model: "m1",
+        host: "lab02",
+      },
+      {
+        ts: "2026-01-01T10:00:10Z",
+        type: "gate",
+        sessionID: "ses1",
+        result: "FAIL",
+        marker: "GATE: FAIL tests=1 passed=0 failed=1",
+        model: "m2",
+        host: "lab01",
+      },
+    ])
+    const r = runViews(dir, ["--json"])
+    const out = JSON.parse(r.stdout)
+    assert.deepEqual(out.producer.m1, {
+      rows: { gatePass: 1, verdictApprove: 1 },
+      hosts: ["lab01", "lab02"],
+      lastSeen: "2026-01-01T10:00:05Z",
+    })
+    assert.deepEqual(out.producer.m2, {
+      rows: { gateFail: 1 },
+      hosts: ["lab01"],
+      lastSeen: "2026-01-01T10:00:10Z",
+    })
+  } finally {
+    rmSync(dir, { recursive: true, force: true })
+  }
+})
+
+test("producer rows without a model group under the unknown bucket", () => {
+  // docstring: legacy rows (and rows whose model was unresolvable) carry no
+  // model field; they aggregate under "(unknown)".
+  const dir = metricsDir()
+  try {
+    writeSessionJournal(dir, "ses1", [
+      {
+        ts: "2026-01-01T10:00:00Z",
+        type: "verdict",
+        sessionID: "ses1",
+        agent: "reviewer",
+        marker: "VERDICT: BLOCK crit=1 high=0 med=0 low=0",
+        rounds: 1,
+        host: "lab01",
+      },
+      {
+        ts: "2026-01-01T10:00:05Z",
+        type: "prov:stated",
+        sessionID: "ses1",
+        text: "ship it",
+        truncated: false,
+      },
+    ])
+    const r = runViews(dir, [])
+    assert.match(r.stdout, /\(unknown\) \[verdictBlock=1 hosts=1 last=10:00:00\]/)
   } finally {
     rmSync(dir, { recursive: true, force: true })
   }

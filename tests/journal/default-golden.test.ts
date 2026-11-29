@@ -2,10 +2,13 @@
  * @fileoverview Byte-identity goldens: with default config, journal entry
  * shapes, trace format, and block messages must match the historical
  * behavior exactly. The bare-output blocked entry is deliberately excluded
- * (it gains an `agent` key by design, unlike the other block messages).
+ * (it gains an `agent` key by design, unlike the other block messages), and
+ * the gate/verdict goldens pin the producer-identity `host` stamp (the
+ * execution host hostname; `model` stays absent with no observed snapshot).
  */
 
 import * as fs from "node:fs"
+import * as os from "node:os"
 import * as path from "node:path"
 
 import { test } from "node:test"
@@ -81,6 +84,7 @@ test("golden: gate entry shape (parent-keyed with raw)", async () => {
       marker: "GATE: PASS tests=1 passed=1 failed=0",
       verified: false,
       mode: "enforce",
+      host: os.hostname(),
     },
   )
   dispose()
@@ -116,6 +120,7 @@ test("golden: gate entry shape with correlated bash evidence", async () => {
       marker: "GATE: PASS tests=1 passed=1 failed=0",
       verified: true,
       mode: "enforce",
+      host: os.hostname(),
     },
   )
   dispose()
@@ -151,6 +156,7 @@ test("golden: gate entry shape stamping flag under gateEvidence:flag", async () 
       marker: "GATE: PASS tests=1 passed=1 failed=0",
       verified: false,
       mode: "flag",
+      host: os.hostname(),
     },
   )
   dispose()
@@ -178,6 +184,7 @@ test("golden: verdict entry shape with rounds", async () => {
       marker: "VERDICT: APPROVE crit=0 high=0 med=1 low=2",
       rounds: 0,
       source: "task-result",
+      host: os.hostname(),
     },
   )
   dispose()

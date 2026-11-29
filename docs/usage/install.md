@@ -315,20 +315,22 @@ Shared caveats:
 
 The full install ships nine skills into `~/.config/opencode/skills/`:
 
-| Skill                  | What it does                                                                                                                     |
-| ---------------------- | -------------------------------------------------------------------------------------------------------------------------------- |
-| `turnstile-init`       | Install, check, uninstall, or inspect the turnstile install (`init` / `check` / `uninstall` / `status`).                         |
-| `turnstile-off`        | Compose a copy-ready suspend prompt for **you** to send (see below).                                                             |
-| `turnstile-on`         | Compose a copy-ready resume prompt for **you** to send.                                                                          |
-| `turnstile-evidence`   | Publish or inspect an evidence bundle (`evidence`, [status](status.md)).                                                         |
-| `turnstile-config`     | Show which config keys are overridden vs default, read-only.                                                                     |
-| `turnstile-status`     | Run `status` and present the result readably; forwards options the user names (e.g. `--json`).                                   |
-| `turnstile-log`        | Tail the JSONL journal via `log` (default `--tail 50`); forwards options the user names.                                         |
-| `turnstile-prov`       | Report the decision ledger via `prov` (`prov:stated` prompts, `prov:denied` denials, `prov:waiver` waivers); forwards options.   |
-| `turnstile-prov-views` | Show derived views over the decision ledger via `prov-views` (origin labels, chatter noise rate, taste-drift); forwards options. |
+| Skill                  | What it does                                                                                                                                                                                       |
+| ---------------------- | -------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| `turnstile-init`       | Install, check, uninstall, or inspect the turnstile install (`init` / `check` / `uninstall` / `status`).                                                                                           |
+| `turnstile-off`        | Compose a copy-ready suspend prompt for **you** to send (see below).                                                                                                                               |
+| `turnstile-on`         | Compose a copy-ready resume prompt for **you** to send.                                                                                                                                            |
+| `turnstile-evidence`   | Publish or inspect an evidence bundle (`evidence`, [status](status.md)).                                                                                                                           |
+| `turnstile-config`     | Show which config keys are overridden vs default, read-only.                                                                                                                                       |
+| `turnstile-status`     | Run `status` and present the result readably; forwards options the user names (e.g. `--json`).                                                                                                     |
+| `turnstile-log`        | Tail the JSONL journal via `log` (default `--tail 50`); forwards options the user names.                                                                                                           |
+| `turnstile-prov`       | Report the decision ledger via `prov` (`prov:stated` prompts, `prov:denied` denials, `prov:waiver` waivers, plus the `gate`/`verdict` credit rows with their producer identity); forwards options. |
+| `turnstile-prov-views` | Show derived views over the decision ledger via `prov-views` (origin labels, chatter noise rate, taste-drift, per-model producer aggregation); forwards options.                                   |
 
-Derived views (origin labels, noise rate, taste-drift) are available offline
-via `opencode-turnstile prov-views`; they read the same `prov:*` rows and
+Derived views (origin labels, noise rate, taste-drift, and the per-model
+aggregation of the `gate`/`verdict` credit rows, where rows without an
+observed model group under "(unknown)") are available offline
+via `opencode-turnstile prov-views`; they read the same ledger rows and
 never mutate them.
 
 The on/off skills never send the suspend/resume markers themselves: the

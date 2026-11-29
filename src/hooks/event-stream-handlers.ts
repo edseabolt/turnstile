@@ -928,10 +928,12 @@ function flushTokenUsageRollup(ctx: TurnstileContext, sid: string): void {
 }
 
 /**
- * Handles `message.updated`: on a completed assistant snapshot, journals a
- * `token-usage` row (`per-message` mode) or merges the turn into the
- * per-session accumulator (`summary` mode, journaled as one rollup row at
- * `session.idle`). Snapshots dedup by message ID so only the final completed
+ * Handles `message.updated`: on a completed assistant snapshot, records the
+ * snapshot's model ID into the producer-identity map (independent of the
+ * token-usage switch), then journals a `token-usage` row (`per-message`
+ * mode) or merges the turn into the per-session accumulator (`summary`
+ * mode, journaled as one rollup row at `session.idle`). Snapshots dedup by
+ * message ID so only the final completed
  * update of a turn counts. `parentID` resolves via the `childToParent` map
  * (own ID for parent sessions) so every row groups by task root. Fail-open —
  * the outer consume loop journals any throw.
@@ -939,7 +941,6 @@ function flushTokenUsageRollup(ctx: TurnstileContext, sid: string): void {
  * @param properties The resolved event properties.
  */
 function handleMessageUpdated(ctx: TurnstileContext, properties: EventProperties): void {
-  if (ctx.config.tokenUsage === "off") return
   const usage = extractUsage(properties.info)
   if (!usage) return
   // The real host carries the session ID only inside the snapshot
@@ -948,6 +949,10 @@ function handleMessageUpdated(ctx: TurnstileContext, properties: EventProperties
   // `handleTextUpdated`).
   const sid = asSessionID(properties.sessionID ?? usage.sessionID)
   if (sid === "") return
+  // Producer identity is recorded before the token-usage switch so gate and
+  // verdict rows carry the child's model even with token accounting off.
+  if (usage.modelID !== "") ctx.recordSessionModel(sid, usage.modelID)
+  if (ctx.config.tokenUsage === "off") return
   recordTurnUsage(ctx, { ...usage, sessionID: sid })
 }
 

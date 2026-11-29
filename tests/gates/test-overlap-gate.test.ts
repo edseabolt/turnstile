@@ -62,6 +62,8 @@ function makeState(
     taskWindows: new Map([["p1", 0]]),
     markerKindAllowed: (): ((kind: "gate" | "verdict") => boolean) => (): boolean => true,
     emitterAgent: (): string => "test-runner",
+    host: "",
+    resolveSessionModel: (): string => "",
     markTaskComplete: (): void => {},
   }
   return { st, rows, state }

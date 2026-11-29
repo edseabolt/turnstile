@@ -9,6 +9,7 @@
 
 import { test } from "node:test"
 import assert from "node:assert/strict"
+import * as os from "node:os"
 
 import { createHooksCore, type TurnstileContext } from "../../src/hooks/hooks-core.ts"
 import {
@@ -187,6 +188,7 @@ test("a first-sight marker observation journals gate and verdict rows with exact
       marker: "GATE: PASS tests=1 passed=1 failed=0",
       verified: false,
       mode: "enforce",
+      host: os.hostname(),
     },
   ])
   assert.deepEqual(entriesOfType(metricsDir, "verdict"), [
@@ -198,6 +200,7 @@ test("a first-sight marker observation journals gate and verdict rows with exact
       marker: "VERDICT: APPROVE crit=0 high=0 med=0 low=0",
       rounds: 0,
       source: "task-result",
+      host: os.hostname(),
     },
   ])
 })

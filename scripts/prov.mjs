@@ -6,7 +6,9 @@
 // decision events — `prov:stated` (captured prompts, redacted at write
 // time), `prov:denied` (human permission denials), `prov:waiver`
 // (human gate waivers; the row shape exists, wiring is post-MVP), and
-// `prov:override` (parent overrides of pipeline-child writes) —
+// `prov:override` (parent overrides of pipeline-child writes) — plus the
+// child-produced `gate`/`verdict` credit rows with their producer identity
+// (model/host when recorded) —
 // oldest-first. It never writes anything and never blocks. Like
 // scripts/log.mjs it is a plain ESM script outside the 100% coverage gate
 // (bin/ and scripts/ never are), exercised by tests/cli/prov-cli.test.ts via
@@ -15,8 +17,9 @@
 // Sources: every per-session sink `sessions/<sessionID>.jsonl` (+ rotated
 // generations) plus the shared `turnstile.jsonl` (+ generations). With an
 // explicit sessionID the walk covers that session's sink and the shared
-// journal filtered to it; without one, every session's `prov:*` rows are
-// shown. Rows whose `type` does not start with `prov:` are dropped.
+// journal filtered to it; without one, every session's ledger rows are
+// shown. Rows outside the ledger set (`prov:*`, `gate`, `verdict`) are
+// dropped.
 //
 //   opencode-turnstile prov [sessionID] [--json] [--tail <n>]
 //   opencode-turnstile prov --verify   Check the journal hash chain + anchors.
@@ -54,7 +57,9 @@ const USAGE = `Usage: opencode-turnstile prov [sessionID] [--json] [--tail <n>]
 
 Prints the decision-provenance ledger: the journaled human decision events
 (prompts stated, permission denials, gate waivers, parent overrides of
-pipeline-child writes) for one session, or for
+pipeline-child writes) plus the child-produced gate/verdict credit rows
+with their producer identity (model/host when recorded), for one session,
+or for
 every session when no sessionID is given. Read-only: nothing is written.
 
 With --verify, instead checks the journal hash chain: every journal file
@@ -187,6 +192,44 @@ function renderOverride(e) {
 }
 
 /**
+ * Renders the optional producer-identity suffix for a gate/verdict row:
+ * ` model=… host=…` segments only for the fields present, so legacy rows
+ * without the fields render exactly as before.
+ * @param {Record<string, unknown>} e The parsed entry.
+ * @returns {string} The identity suffix ("" when neither field is present).
+ */
+function identitySuffix(e) {
+  const parts = []
+  if (typeof e.model === "string" && e.model) parts.push(`model=${e.model}`)
+  if (typeof e.host === "string" && e.host) parts.push(`host=${e.host}`)
+  return parts.length > 0 ? ` ${parts.join(" ")}` : ""
+}
+
+/**
+ * Renders one `gate` row: the result and the (capped) marker text, with the
+ * producer identity when the row carries it.
+ * @param {Record<string, unknown>} e The parsed entry.
+ * @returns {string} The rendered line.
+ */
+function renderGate(e) {
+  const result = typeof e.result === "string" ? e.result : "?"
+  const marker = typeof e.marker === "string" ? e.marker : "?"
+  return `gate  ${result} ${truncateField(marker, STATED_RENDER_CAP)}${identitySuffix(e)}`
+}
+
+/**
+ * Renders one `verdict` row: the emitting agent and the (capped) marker
+ * text, with the producer identity when the row carries it.
+ * @param {Record<string, unknown>} e The parsed entry.
+ * @returns {string} The rendered line.
+ */
+function renderVerdict(e) {
+  const agent = typeof e.agent === "string" ? e.agent : "?"
+  const marker = typeof e.marker === "string" ? e.marker : "?"
+  return `verdict  ${agent} ${truncateField(marker, STATED_RENDER_CAP)}${identitySuffix(e)}`
+}
+
+/**
  * Renders one prov entry to its ledger line; an unrecognized `prov:*` type
  * renders its raw type so future journal types never break the surface.
  * @param {Record<string, unknown>} e The parsed entry.
@@ -198,6 +241,8 @@ function renderProv(e) {
   if (type === "prov:denied") return renderDenied(e)
   if (type === "prov:waiver") return renderWaiver(e)
   if (type === "prov:override") return renderOverride(e)
+  if (type === "gate") return renderGate(e)
+  if (type === "verdict") return renderVerdict(e)
   return `${type}  (unrecognized)`
 }
 
