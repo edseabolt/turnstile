@@ -691,6 +691,36 @@ export interface GateState {
    */
   handsOnBlocks: number
   /**
+   * Task-scoped running token total for the per-task token budget
+   * (`maxTokensPerTask`): the sum of all five token components across the
+   * task root's own turns and its registered children's, advanced from the
+   * same turn-usage stream that feeds the `token-usage` rows. Fresh `0` on
+   * each task-scope reset, never carried through `mergeAfterReplay`, never
+   * replay-restored (a restart mid-task drops the running total — the
+   * fail-open direction, mirroring `handsOnBlocks`).
+   */
+  tokensUsed: number
+  /**
+   * Task-scoped running cost total (USD) for the per-task cost budget
+   * (`maxCostPerTaskUsd`), advanced beside `tokensUsed` from the same
+   * turn-usage stream. Fresh `0` on each task-scope reset, never carried
+   * through `mergeAfterReplay`, never replay-restored.
+   */
+  costUsed: number
+  /**
+   * True once this task's token-cap exceedance has journaled its advisory
+   * `token-budget` row (advise mode). The row is once per task per cap kind:
+   * the flag is sticky until the task-scope reset clears it, so a sustained
+   * exceedance journals one row, not one per dispatch. Fresh `false` on every
+   * task-scope reset, never carried through `mergeAfterReplay`.
+   */
+  tokenBudgetAdvisedTokens: boolean
+  /**
+   * True once this task's cost-cap exceedance has journaled its advisory
+   * `token-budget` row (advise mode); sticky like `tokenBudgetAdvisedTokens`.
+   */
+  tokenBudgetAdvisedCost: boolean
+  /**
    * Task-scoped standing release from a human `always` reply to a hands-on
    * ask: the rest of this task's parent write/edit calls are allowed. Fresh
    * `false` on every task-scope reset; restart-restored by the sticky-decision
@@ -995,6 +1025,27 @@ export interface TurnstileConfig {
    * backstop; the cap counts dispatches and is bypassed by an explicit waiver.
    */
   maxTotalDispatches: number
+  /**
+   * Per-task token/cost budget mode. `off` disables the budget entirely;
+   * `advise` (default) journals one advisory `token-budget` row per exceeded
+   * cap kind per task and never blocks; `enforce` blocks further dispatches
+   * with a STOP-and-escalate error once a cap is exceeded. Requires the
+   * token-usage surface (`tokenUsage`) to be on: the budget consumes the same
+   * accumulated turn data, so `tokenUsage: "off"` disables the budget too.
+   */
+  tokenBudgetMode: "off" | "advise" | "enforce"
+  /**
+   * Per-task token ceiling: the sum of all five token components
+   * (input + output + reasoning + cacheRead + cacheWrite) accumulated across
+   * the task root's own turns and its children's. 0 (default) means
+   * unlimited — the cap never fires.
+   */
+  maxTokensPerTask: number
+  /**
+   * Per-task cost ceiling in USD (host-precomputed turn cost, fractional).
+   * 0 (default) means unlimited — the cap never fires.
+   */
+  maxCostPerTaskUsd: number
   /** Cap on tracked sessions (LRU); oldest state evicted beyond this. */
   maxSessions: number
   /**

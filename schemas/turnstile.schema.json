@@ -74,6 +74,21 @@
       "minimum": 1,
       "description": "Total task/subagent dispatches per task, the global loop backstop (default 16)."
     },
+    "tokenBudgetMode": {
+      "type": "string",
+      "enum": ["off", "advise", "enforce"],
+      "description": "Per-task token/cost budget mode: advise (default) journals one advisory token-budget row per exceeded cap kind per task and never blocks; enforce blocks further dispatches once a cap is exceeded; off disables. Requires tokenUsage != off."
+    },
+    "maxTokensPerTask": {
+      "type": "integer",
+      "minimum": 0,
+      "description": "Per-task token ceiling (sum of input + output + reasoning + cacheRead + cacheWrite across the task root and its children); 0 (default) means unlimited."
+    },
+    "maxCostPerTaskUsd": {
+      "type": "number",
+      "minimum": 0,
+      "description": "Per-task cost ceiling in USD (host-precomputed turn cost); 0 (default) means unlimited."
+    },
     "maxSessions": {
       "type": "integer",
       "minimum": 1,

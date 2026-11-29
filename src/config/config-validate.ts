@@ -63,6 +63,7 @@ const NON_EMPTY_STRING_KEYS: readonly (keyof TurnstileConfig)[] = [
 const LITERAL_KEYS: Partial<Record<keyof TurnstileConfig, readonly string[]>> = {
   sessionSummary: ["on", "quiet", "off"],
   tokenUsage: ["off", "summary", "per-message"],
+  tokenBudgetMode: ["off", "advise", "enforce"],
   escalation: ["ask", "block"],
   questionTimeoutAction: ["hold", "resume"],
 }
@@ -145,9 +146,15 @@ function isValidNumberKey(key: keyof TurnstileConfig, value: unknown): boolean {
     key === "observeSessions" ||
     key === "agentMarkerRetry" ||
     key === "journalArchiveGenerations" ||
-    key === "questionTimeoutMinutes"
+    key === "questionTimeoutMinutes" ||
+    key === "maxTokensPerTask"
   ) {
     return typeof value === "number" && Number.isInteger(value) && value >= 0
+  }
+  // Cost is fractional (USD), so the integer rule does not apply: any finite
+  // non-negative number is a valid ceiling.
+  if (key === "maxCostPerTaskUsd") {
+    return typeof value === "number" && Number.isFinite(value) && value >= 0
   }
   return typeof value === "number" && Number.isInteger(value) && value > 0
 }

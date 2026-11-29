@@ -1214,6 +1214,41 @@ test("configDigest flips on tokenUsage overrides", () => {
   assert.notEqual(configDigest(base), configDigest({ ...base, tokenUsage: "off" }))
 })
 
+/** The token-budget keys default inert: advise mode with both caps at 0
+ *  (unlimited), and the mode validates its three literals. */
+test("tokenBudgetMode defaults to advise and accepts off/advise/enforce", () => {
+  const cfg = defaultConfig({})
+  assert.equal(cfg.tokenBudgetMode, "advise")
+  assert.equal(cfg.maxTokensPerTask, 0)
+  assert.equal(cfg.maxCostPerTaskUsd, 0)
+  for (const mode of ["off", "advise", "enforce"] as const) {
+    const { config, warnings } = mergeConfig(defaultConfig({}), { tokenBudgetMode: mode })
+    assert.equal(config.tokenBudgetMode, mode)
+    assert.equal(warnings.length, 0)
+  }
+})
+
+/** An invalid tokenBudgetMode keeps the advise default and names the three
+ *  accepted literals; a non-string rejects the same way. */
+test("mergeConfig rejects an invalid tokenBudgetMode and keeps the advise default", () => {
+  const base = defaultConfig({})
+  for (const bad of ["block", 42, true]) {
+    const { config, warnings } = mergeConfig(base, { tokenBudgetMode: bad })
+    assert.equal(config.tokenBudgetMode, "advise")
+    assert.deepEqual(warnings, [
+      'config: tokenBudgetMode must be "off", "advise", or "enforce"; keeping default',
+    ])
+  }
+})
+
+/** The digest flips when a token-budget key overrides its default. */
+test("configDigest flips on token-budget overrides", () => {
+  const base = defaultConfig({})
+  assert.notEqual(configDigest(base), configDigest({ ...base, tokenBudgetMode: "enforce" }))
+  assert.notEqual(configDigest(base), configDigest({ ...base, maxTokensPerTask: 1000 }))
+  assert.notEqual(configDigest(base), configDigest({ ...base, maxCostPerTaskUsd: 0.5 }))
+})
+
 /** escalation defaults to block and validates its two literals. */
 test("escalation defaults to block and accepts block/ask", () => {
   assert.equal(defaultConfig({}).escalation, "block")

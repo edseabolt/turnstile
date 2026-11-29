@@ -174,6 +174,7 @@ const SCALAR_WARNINGS: Record<string, string> = {
   reviewEnsemble: `config: reviewEnsemble must be "enforce" or "advise"; keeping default`,
   sessionSummary: `config: sessionSummary must be "on", "quiet", or "off"; keeping default`,
   tokenUsage: `config: tokenUsage must be "off", "summary", or "per-message"; keeping default`,
+  tokenBudgetMode: `config: tokenBudgetMode must be "off", "advise", or "enforce"; keeping default`,
   escalation: `config: escalation must be "block" or "ask"; keeping default`,
   questionTimeoutAction: `config: questionTimeoutAction must be "hold" or "resume"; keeping default`,
 }

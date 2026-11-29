@@ -109,6 +109,9 @@ function defaultLoopCaps(): Pick<
   | "maxTotalDispatches"
   | "maxSessions"
   | "agentMarkerRetry"
+  | "tokenBudgetMode"
+  | "maxTokensPerTask"
+  | "maxCostPerTaskUsd"
 > {
   return {
     maxReviewerRounds: 2,
@@ -126,6 +129,15 @@ function defaultLoopCaps(): Pick<
     // once before it counts a violation — agent-compliance failure, not
     // work-quality. 0 disables the retry (first bare delivery violates).
     agentMarkerRetry: 1,
+    // Per-task token/cost budget: `advise` journals one advisory
+    // `token-budget` row per exceeded cap kind per task and never blocks;
+    // `enforce` blocks further dispatches; `off` disables. 0 caps (the
+    // default for both) mean unlimited, so the default config is inert.
+    // Requires `tokenUsage` ≠ "off": the budget consumes the same
+    // accumulated turn data.
+    tokenBudgetMode: "advise",
+    maxTokensPerTask: 0,
+    maxCostPerTaskUsd: 0,
   }
 }
 
