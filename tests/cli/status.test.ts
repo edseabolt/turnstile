@@ -1194,6 +1194,39 @@ test("status counts suppressed marker rows per session, skips replay drops, and 
   }
 })
 
+test("status summarizes journaled blocks by reason", () => {
+  const dir = metricsDir()
+  try {
+    const blocked = { type: "blocked", sessionID: "p1" }
+    const roundLimit = line(1, { ...blocked, reason: "round-limit" })
+    writeJournal(dir, "turnstile.jsonl.1", [roundLimit])
+    writeJournal(dir, "turnstile.jsonl", [
+      roundLimit,
+      line(2, { ...blocked, reason: "round-limit" }),
+      line(3, { ...blocked, sessionID: "p2", reason: "read-limit" }),
+      line(4, blocked),
+      line(5, { ...blocked, reason: "raw journal text" }),
+      line(6, { ...blocked, sessionID: "invalid/session", reason: "ignored" }),
+      line(7, { type: "dispatch", sessionID: "p1", blocked: true, reason: "round-limit" }),
+      line(8, { type: "escalation", sessionID: "p1", reason: "round-limit" }),
+    ])
+    const result = runStatus(dir, ["--json"])
+    assert.equal(code(result), 0)
+    assert.deepEqual(JSON.parse(result.stdout).blockedReasons, {
+      "read-limit": 1,
+      "round-limit": 2,
+      unspecified: 2,
+    })
+    assert.doesNotMatch(result.stdout, /raw journal text/)
+    assert.match(
+      runStatus(dir).stdout,
+      /blocked events by reason: round-limit=2, unspecified=2, read-limit=1/,
+    )
+  } finally {
+    rmSync(dir, { recursive: true, force: true })
+  }
+})
+
 test("status counts journaled near misses by UTC day without exposing marker text", () => {
   const dir = metricsDir()
   try {
