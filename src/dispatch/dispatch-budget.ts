@@ -159,12 +159,123 @@ function blockDispatchBudget(
 }
 
 /**
+ * Journals the token-budget `blocked` + `escalation` entries and trace, then
+ * throws the token-budget `BlockError` naming the exhausted cap kind. When
+ * the blocked session has a registered edge, both journal entries are
+ * stamped `parent` so the escalation is attributed to the actionable
+ * session.
+ * @param st The shared dispatch-gate state.
+ * @param sessionID The parent session ID.
+ * @param agent The dispatched agent name.
+ * @param edge The blocked session's registered parent (undefined when none).
+ * @param s The caller's resolved gate state (for the waiver-state note).
+ * @param kind The exhausted cap kind (`"tokens"` or `"cost"`).
+ * @param used The running total that crossed the cap.
+ * @param cap The configured ceiling.
+ * @throws Error with a `BLOCKED by turnstile:` prefix when the token budget
+ *     is exhausted in enforce mode.
+ */
+function blockTokenBudget(
+  st: DispatchGateState,
+  sessionID: string,
+  agent: string,
+  edge: string | undefined,
+  s: GateState,
+  kind: "tokens" | "cost",
+  used: number,
+  cap: number,
+): void {
+  blockWithEscalation(
+    st.journaler,
+    sessionID,
+    agent,
+    "token-budget",
+    used,
+    cap,
+    edge,
+    { kind, used, cap },
+    "token budget exhausted; escalate",
+    capBlockMessage(
+      `BLOCKED by turnstile: task ${kind === "tokens" ? "token" : "cost"} budget (${used} of ${cap}) exhausted — the task has spent its configured tokenBudget ceiling. STOP: do not dispatch further subagents. Escalate to the user: report the budget exhaustion`,
+      edge,
+      "the budget exhaustion",
+      " and wait for new instructions (a new task resets the counters; raise maxTokensPerTask/maxCostPerTaskUsd in your config to widen the budget).",
+      waiverStateNote(s, `the ${agent} stage`),
+    ),
+  )
+}
+
+/**
+ * Enforces the per-task token/cost budget at the dispatch boundary. Inert
+ * when `tokenBudgetMode` is `"off"` or both caps are 0 (unlimited); a waiver
+ * covering the dispatched stage exempted the whole guard upstream (the early
+ * `waiverCovers` return), mirroring the loop-cap precedent. Check order:
+ * token cap, then cost cap — the first exceeded reason wins. Under
+ * `enforce` an exceedance journals `blocked` + `escalation` and throws the
+ * STOP-and-escalate `BlockError`; under `advise` it journals one advisory
+ * `token-budget` row (`enforced:false`) per task per cap kind — a sticky
+ * flag dedups a sustained exceedance to a single row until the task-scope
+ * reset clears it — and the dispatch proceeds. Pure check otherwise: the
+ * counters advance only from turn-usage events, never here.
+ * @param st The shared dispatch-gate state.
+ * @param sessionID The parent session ID.
+ * @param agent The dispatched agent name.
+ * @param edge The blocked session's registered parent (undefined when none).
+ * @param s The caller's resolved gate state (the running totals + flags).
+ */
+function guardTokenBudget(
+  st: DispatchGateState,
+  sessionID: string,
+  agent: string,
+  edge: string | undefined,
+  s: GateState,
+): void {
+  const { tokenBudgetMode: mode, maxTokensPerTask, maxCostPerTaskUsd } = st.config
+  if (mode === "off" || (maxTokensPerTask === 0 && maxCostPerTaskUsd === 0)) return
+  // Check order is the reason precedence: token cap first, then cost cap.
+  const caps = [
+    {
+      kind: "tokens" as const,
+      used: s.tokensUsed,
+      cap: maxTokensPerTask,
+      advised: s.tokenBudgetAdvisedTokens,
+    },
+    {
+      kind: "cost" as const,
+      used: s.costUsed,
+      cap: maxCostPerTaskUsd,
+      advised: s.tokenBudgetAdvisedCost,
+    },
+  ]
+  for (const c of caps) {
+    if (c.cap <= 0 || c.used < c.cap) continue
+    if (mode === "enforce") blockTokenBudget(st, sessionID, agent, edge, s, c.kind, c.used, c.cap)
+    if (!c.advised) {
+      st.journaler.journal({
+        type: "token-budget",
+        sessionID,
+        agent,
+        kind: c.kind,
+        used: c.used,
+        cap: c.cap,
+        enforced: false,
+      })
+      if (c.kind === "tokens") s.tokenBudgetAdvisedTokens = true
+      else s.tokenBudgetAdvisedCost = true
+    }
+    if (c.kind === "tokens") return
+  }
+}
+
+/**
  * Enforces the per-leg loop caps and the per-task total-dispatch budget.
  * A waiver covering the dispatched stage exempts its leg cap and the total
  * budget without counting (an unscoped waiver covers every stage — the
  * legacy whole-task exemption). A leg cap exhausted throws a loop-cap block
  * naming the leg; the
- * total budget exhausted throws a dispatch-budget block. Either way the
+ * total budget exhausted throws a dispatch-budget block. The per-task
+ * token/cost budget (`guardTokenBudget`) is checked after both, so these
+ * reasons keep precedence. Either way the
  * dispatcher is looping, so both journal an `escalation` entry and throw a
  * STOP-and-escalate `BlockError`. A waiver covering the dispatched stage
  * returns before either check, so when a block fires a live waiver is
@@ -215,6 +326,9 @@ function guardDispatchBudget(
   // the budget are both exhausted the budget reason wins).
   if (s.totalDispatches >= st.config.maxTotalDispatches)
     blockDispatchBudget(st, sessionID, agent, edge, s)
+  // Per-task token/cost budget: checked last, so the existing cap reasons
+  // keep precedence when several are exhausted at once.
+  guardTokenBudget(st, sessionID, agent, edge, s)
   return false
 }
 

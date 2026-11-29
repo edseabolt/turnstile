@@ -986,7 +986,32 @@ function recordTurnUsage(ctx: TurnstileContext, usage: ExtractedUsage): void {
   ctx.tokenUsageSeen.add(usage.messageID)
   ctx.boundTokenUsage()
   accumulateTokenUsage(ctx, usage.sessionID, usage)
+  rollTokenBudget(ctx, usage.sessionID, usage)
   if (ctx.config.tokenUsage === "per-message") journalPerMessageRow(ctx, usage.sessionID, usage)
+}
+
+/**
+ * Rolls one completed turn's token/cost totals into the owning task root's
+ * gate-state budget counters (`tokensUsed`/`costUsed`), the data the
+ * per-task token budget (`maxTokensPerTask`/`maxCostPerTaskUsd`) reads at
+ * dispatch-guard time. The task root resolves through the childToParent map
+ * (own ID for parent sessions), so a child's usage draws down its parent's
+ * task budget. Read via the ledger's non-minting `peek`: a token event for a
+ * session with no gate-state bucket (nothing dispatched yet) is skipped, so
+ * a token event never inserts an LRU bucket. Only reached when
+ * `tokenUsage` ≠ "off" (the carriers early-return), so the budget shares the
+ * surface's off switch. Fail-open: pure counter arithmetic.
+ * @param ctx The shared per-setup context.
+ * @param sid The session the turn belongs to.
+ * @param usage The extracted turn usage.
+ */
+function rollTokenBudget(ctx: TurnstileContext, sid: string, usage: ExtractedUsage): void {
+  const root = ctx.ledger.childToParent.get(sid) ?? sid
+  const s = ctx.ledger.peek(root)
+  if (!s) return
+  const t = usage.totals
+  s.tokensUsed += t.input + t.output + t.reasoning + t.cacheRead + t.cacheWrite
+  s.costUsed += t.cost
 }
 
 /**

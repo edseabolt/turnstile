@@ -52,6 +52,10 @@ const LITERAL_KEYS: Record<string, { bad: unknown; warning: string }> = {
     bad: "loud",
     warning: `config: tokenUsage must be "off", "summary", or "per-message"; keeping default`,
   },
+  tokenBudgetMode: {
+    bad: "block",
+    warning: `config: tokenBudgetMode must be "off", "advise", or "enforce"; keeping default`,
+  },
 }
 
 /** The fall-through literal keys with their exact warning wording. */
@@ -150,10 +154,27 @@ test("positive-integer keys reject zero, negatives, fractions, and non-numbers",
 })
 
 test("non-negative integer keys reject negatives, fractions, and non-numbers", () => {
-  for (const key of ["observeSessions", "agentMarkerRetry"] as const) {
+  for (const key of ["observeSessions", "agentMarkerRetry", "maxTokensPerTask"] as const) {
     for (const value of [-1, 0.5, NaN, Infinity, "0", null, true]) {
       assertCell(key, value, [`config: invalid value for "${key}"; keeping default`])
     }
+  }
+})
+
+/** The fractional cost-ceiling key: any finite non-negative number is valid
+ *  (0.5 is a legal ceiling), negatives/fractions-of-nothing/non-numbers are
+ *  not — Infinity and NaN are non-finite, so rejected. */
+test("maxCostPerTaskUsd accepts fractional non-negative values, rejects the rest", () => {
+  const base = defaultConfig({})
+  for (const value of [0, 0.5, 12.25]) {
+    const { config, warnings } = mergeConfig(base, { maxCostPerTaskUsd: value })
+    assert.deepEqual(warnings, [])
+    assert.equal(config.maxCostPerTaskUsd, value)
+  }
+  for (const value of [-1, -0.01, NaN, Infinity, "0.5", null, true]) {
+    assertCell("maxCostPerTaskUsd", value, [
+      `config: invalid value for "maxCostPerTaskUsd"; keeping default`,
+    ])
   }
 })
 

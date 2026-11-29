@@ -141,6 +141,10 @@ function freshCounters(): Pick<
   | "landingBlocks"
   | "handsOnBlocks"
   | "reads"
+  | "tokensUsed"
+  | "costUsed"
+  | "tokenBudgetAdvisedTokens"
+  | "tokenBudgetAdvisedCost"
 > {
   return {
     reviewRounds: 0,
@@ -165,6 +169,17 @@ function freshCounters(): Pick<
     // (a restart mid-task drops it; the ladder re-blocks and re-arms).
     handsOnBlocks: 0,
     reads: 0,
+    // Per-task token/cost budget running totals: advanced from the same
+    // turn-usage stream that feeds the token-usage rows (task root + its
+    // children). Fresh 0 on every task-scope reset, never carried through
+    // mergeAfterReplay and never replay-restored (a restart mid-task drops
+    // the running total — the fail-open direction, mirroring handsOnBlocks).
+    tokensUsed: 0,
+    costUsed: 0,
+    // Advisory token-budget dedup flags: one advise row per task per cap
+    // kind; sticky until the task-scope reset clears them.
+    tokenBudgetAdvisedTokens: false,
+    tokenBudgetAdvisedCost: false,
   }
 }
 

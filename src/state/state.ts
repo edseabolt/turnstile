@@ -15,7 +15,8 @@ export { mergeAfterReplay, newState } from "./state-carry.ts"
  * re-admitted: the round and dispatch counters (`reviewRounds`,
  * `reviewWaiverRounds`, `plannerRounds`, `planReviewerRounds`,
  * `testRunnerRounds`, `requirementsRounds`, `totalDispatches`, `landingBlocks`, `handsOnBlocks`,
- * `reads`), the read warning flag, and any pending unverified gate-refusal
+ * `reads`, the token-budget running totals `tokensUsed`/`costUsed` and their
+ * advisory-row dedup flags), the read warning flag, and any pending unverified gate-refusal
  * claim. Earned credit
  * (the gate/plan/review flags, the ensemble dispatch count, approvals, and
  * waivers) is untouched — clearing a counter never withdraws credit already
@@ -37,7 +38,9 @@ export function clearMeteringCounters(s: GateState): boolean {
     s.totalDispatches !== 0 ||
     s.landingBlocks !== 0 ||
     s.handsOnBlocks !== 0 ||
-    s.reads !== 0
+    s.reads !== 0 ||
+    s.tokensUsed !== 0 ||
+    s.costUsed !== 0
   s.reviewRounds = 0
   s.reviewWaiverRounds = 0
   s.plannerRounds = 0
@@ -48,6 +51,10 @@ export function clearMeteringCounters(s: GateState): boolean {
   s.landingBlocks = 0
   s.handsOnBlocks = 0
   s.reads = 0
+  s.tokensUsed = 0
+  s.costUsed = 0
+  s.tokenBudgetAdvisedTokens = false
+  s.tokenBudgetAdvisedCost = false
   s.readWarned = false
   s.unverifiedPass = ""
   return wasMetering
