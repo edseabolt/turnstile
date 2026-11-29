@@ -32,7 +32,7 @@ import { fileURLToPath } from "node:url"
 // Shared journal-read helpers (plain ESM sibling): the generation walker (with
 // the gzip-archive walk CLI surfaces do) and the cross-sink dedupe/parse —
 // imported once here rather than re-implemented (DRY).
-import { dedupeSinks, parseLine, readFileGenerations } from "./journal-read.mjs"
+import { readFileGenerations, telemetryEntriesOf } from "./journal-read.mjs"
 
 const USAGE = `Usage: opencode-turnstile status [--json] [--check-updates]
 
@@ -557,7 +557,7 @@ function aggregate(lines) {
   const sessions = new Map()
   const observe = { seen: 0, observed: 0, wouldBlocks: 0 }
   const rekeys = []
-  const telemetryEntries = dedupeSinks(lines).map(parseLine)
+  const telemetryEntries = telemetryEntriesOf(lines)
   const suppressed = suppressedMarkerCounts(telemetryEntries)
   const markerNearMisses = countMarkerNearMisses(telemetryEntries)
   const blockedReasons = countBlockedReasons(telemetryEntries)
@@ -777,9 +777,7 @@ function addTokenRow(into, e) {
  * @returns {Record<string, unknown>[]} The parsed token-usage rows.
  */
 function tokenRowsOf(lines) {
-  return dedupeSinks(lines)
-    .map(parseLine)
-    .filter((e) => e !== null && e.type === "token-usage")
+  return telemetryEntriesOf(lines).filter((e) => e !== null && e.type === "token-usage")
 }
 
 /**
@@ -859,7 +857,7 @@ function groupByParent(sessionAcc) {
  */
 function agentBySessionOf(lines) {
   const agents = new Map()
-  for (const e of dedupeSinks(lines).map(parseLine)) {
+  for (const e of telemetryEntriesOf(lines)) {
     if (e === null || e.type !== "child-edge") continue
     if (typeof e.sessionID === "string" && e.sessionID && typeof e.agent === "string" && e.agent) {
       agents.set(e.sessionID, e.agent)
@@ -1148,7 +1146,7 @@ function autoacceptAdvisory(env) {
  */
 function newestSetupRow(lines) {
   let best = null
-  for (const e of dedupeSinks(lines).map(parseLine)) {
+  for (const e of telemetryEntriesOf(lines)) {
     if (e === null || e.type !== "setup") continue
     if (typeof e.version !== "string" || parseSemverJs(e.version) === null) continue
     best = e
