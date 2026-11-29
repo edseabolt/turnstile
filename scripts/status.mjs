@@ -283,10 +283,9 @@ function resolveObserveSessions(value) {
 }
 
 /** Counts waiver applications recorded for the plan and reviewer gates. */
-function countGateWaivers(lines) {
+function countGateWaivers(entries) {
   const counts = { plan: 0, reviewer: 0 }
-  for (const line of dedupeSinks(lines)) {
-    const entry = parseLine(line)
+  for (const entry of entries) {
     if (entry?.result !== "WAIVED") continue
     if (typeof entry.sessionID !== "string" || !REPLAY_SESSION_RE.test(entry.sessionID)) continue
     if (entry.type === "plan") counts.plan++
@@ -549,7 +548,7 @@ function countMarkerNearMisses(entries) {
  * `"verdict"`) count per session into `suppressedMarkers` via
  * {@link suppressedMarkerCounts}; they mutate no state and stay outside the
  * replay-parity fold (replay-inert by design).
- * @returns {{ sessions: Map<string, Record<string, unknown>>, observe: { seen: number, observed: number, wouldBlocks: number }, rekeys: Array<{ ts: string, plan: string }>, suppressedTotal: number, markerNearMisses: { total: number, byDay: Record<string, number> }, blockedReasons: Array<[string, number]> }}
+ * @returns {{ sessions: Map<string, Record<string, unknown>>, observe: { seen: number, observed: number, wouldBlocks: number }, rekeys: Array<{ ts: string, plan: string }>, suppressedTotal: number, markerNearMisses: { total: number, byDay: Record<string, number> }, blockedReasons: Array<[string, number]>, waiverCounts: { plan: number, reviewer: number } | null }}
  *     sessionID → accumulator, plus the folded observe-mode state, the
  *     `plan-rekey` rows (the durable-store scheme-migration audit), and the
  *     global suppressed marker-attempt total.
@@ -571,14 +570,8 @@ function aggregate(lines) {
     return a
   }
 
-  for (const line of lines) {
-    let e
-    try {
-      e = JSON.parse(line)
-    } catch {
-      continue // malformed line: skip, replay-parity.
-    }
-    if (!e || typeof e !== "object" || Array.isArray(e)) continue
+  for (const e of telemetryEntries) {
+    if (!e) continue
     const sid = e.sessionID
     if (typeof sid !== "string" || !REPLAY_SESSION_RE.test(sid)) continue
     const a = forSession(sid)
@@ -735,6 +728,7 @@ function aggregate(lines) {
     suppressedTotal: suppressed.total,
     markerNearMisses,
     blockedReasons,
+    waiverCounts: countGateWaivers(telemetryEntries),
   }
 }
 
@@ -1256,13 +1250,19 @@ async function main(argv) {
     return 0
   }
 
-  const { sessions, observe, rekeys, suppressedTotal, markerNearMisses, blockedReasons } =
-    aggregate(lines)
+  const {
+    sessions,
+    observe,
+    rekeys,
+    suppressedTotal,
+    markerNearMisses,
+    blockedReasons,
+    waiverCounts,
+  } = aggregate(lines)
   for (const [id, a] of sessions) {
     base.sessions[id] = a
   }
 
-  const waiverCounts = countGateWaivers(lines)
   const tokenRows = tokenRowsOf(lines)
   const tokenUsage =
     tokenRows.length > 0 ? buildTokenUsage(tokenRows, agentBySessionOf(lines)) : null
