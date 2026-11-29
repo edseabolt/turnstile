@@ -52,6 +52,7 @@ core: "src/ — one concern per boundary" {
   // hooks-core concern modules (one per concern, state threaded via CoreState)
   contextsurface: "context-surface.ts\nonce-per-load injections: config warnings,\nobserve summary, draft telemetry,\ncontext policy head"
   parentresolution: "parent-resolution.ts\nparent edge + project dir resolution,\nemitter authority, boot re-seed"
+  sessionidentity: "session-identity.ts\nbounded session→model map (createSessionIdentity,\nevictTo bounding) + producerStamp {host?, model?}\nspread for journal rows"
   verdictcapture: "verdict-capture.ts\nmarker parsing + first-sight journaling,\nstreamed verdict recording, lastMatch"
   planverdict: "plan-verdict.ts\nplan-verdict attribution + approval\nbinding + durable plan identity"
   dispatchguard: "dispatch-guard.ts\ntask/subagent dispatch prologue +\nguard-and-meter chain + admit exit"
@@ -111,6 +112,8 @@ core.setup -> core.hookscore
 core.hookscore -> core.contextsurface
 core.hookscore -> core.parentresolution
 core.hookscore -> core.verdictcapture
+core.hookscore -> core.sessionidentity
+core.verdictcapture -> core.sessionidentity
 core.hookscore -> core.planverdict
 core.hookscore -> core.dispatchguard
 core.hookscore -> core.bashwriteguard
