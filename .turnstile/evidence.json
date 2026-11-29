@@ -3,20 +3,20 @@
   "generatedAt": "1970-01-01T00:00:00.000Z",
   "noJournal": false,
   "noTask": false,
-  "task": "t-dbb1402f",
+  "task": "t-9b5caa9b",
   "green": true,
-  "emittedAt": "2026-11-29T01:32:51.970Z",
+  "emittedAt": "2026-11-29T03:51:22.057Z",
   "plan": {
     "verdict": "APPROVE",
     "marker": "VERDICT: APPROVE crit=0 high=0 med=0 low=0",
-    "at": "2026-11-29T01:00:05.835Z",
+    "at": "2026-11-29T03:50:04.499Z",
     "source": "subagent-synthetic",
     "stale": false
   },
   "tests": {
     "result": "PASS",
-    "marker": "GATE: PASS tests=2152 passed=2152 failed=0",
-    "at": "2026-11-29T00:54:54.487Z",
+    "marker": "GATE: PASS tests=2155 passed=2155 failed=0",
+    "at": "2026-11-29T03:46:13.918Z",
     "verified": true,
     "mode": "enforce",
     "exitZeroRuns": 0
@@ -27,22 +27,20 @@
   },
   "waivers": 0,
   "blocks": 0,
-  "dispatches": 9,
+  "dispatches": 6,
+  "nearMisses": 0,
   "journal": {
     "files": [
-      "ses_ddba3ce1cffea67y3dGe3lGFR7.jsonl",
-      "ses_ddba370b4ffew0il2hdSFIQsrh.jsonl",
-      "ses_ddb55d66affe9yB2Z2SXRs8wLZ.jsonl",
-      "ses_ddb53b486ffeqp5AIyawOHSom7.jsonl",
-      "ses_ddb44c209ffe4KYdXvyIpC0PBH.jsonl",
-      "ses_ddb422c2dffe1X5SP7oEF9SpP6.jsonl",
-      "ses_ddb422c2effeADyHJjFNc77GsW.jsonl",
-      "ses_ddb3b2930ffe0BbVO0wZIKL5Tz.jsonl",
-      "ses_ddb38656affeZ4xx2JgBYY3Zuk.jsonl",
-      "ses_ddb339ce4ffespZKu7nMp6IoL3.jsonl",
+      "ses_ddafd7b99ffe4mwNZ1eXcBopcK.jsonl",
+      "ses_ddafd246effe0sO9yzZBGmuCWw.jsonl",
+      "ses_dda9e209dffebynG74wSsB2pQa.jsonl",
+      "ses_dda9cf365ffeb20SVoF77qicfq.jsonl",
+      "ses_dda994897ffe6OexeHk9TtLuw6.jsonl",
+      "ses_dda9694dcffejnibkc8TGrRTkX.jsonl",
+      "ses_dda9694dbffeCZiNzYzx1dwN5z.jsonl",
       "turnstile.jsonl"
     ],
-    "lines": 487,
-    "head": "sha256:40f97bab67a7"
+    "lines": 231,
+    "head": "sha256:4f9cf8583582"
   }
 }
