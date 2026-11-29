@@ -187,6 +187,38 @@ test("tool loop guard: a nullish session ID is skipped", async () => {
   }
 })
 
+/** A suspended read's result stays exactly the suspension message: the
+ *  read-warning prepend is skipped when the result carries the
+ *  `turnstile:"loop-suspended"` stamp. */
+test("tool loop guard: a suspended read skips the read-warning prepend", async () => {
+  const { h, dispose } = await bootLoop()
+  try {
+    let event: Record<string, any> = {
+      tool: "read",
+      sessionID: "p1",
+      input: { filePath: "a.ts" },
+      result: { output: "file bytes", metadata: {} },
+    }
+    for (let i = 0; i < 3; i++) await callTool(h, "execute.after", event)
+    assert.ok(String(event.result.output).startsWith("[turnstile] loop suspended:"))
+    assert.equal(event.result.metadata.turnstile, "loop-suspended")
+    // The identical suspended read again: the output is exactly the
+    // suspension message, no read-warning prepend.
+    event = {
+      tool: "read",
+      sessionID: "p1",
+      input: { filePath: "a.ts" },
+      result: { output: "file bytes", metadata: {} },
+    }
+    await callTool(h, "execute.after", event)
+    assert.ok(String(event.result.output).startsWith("[turnstile] loop suspended:"))
+    assert.equal(String(event.result.output).includes("[turnstile] Warning:"), false)
+    assert.equal(event.result.metadata.turnstile, "loop-suspended")
+  } finally {
+    dispose()
+  }
+})
+
 /** Fail-open: an internal guard error journals `type:"error"` and the real
  *  result stands; nothing throws out of execute.after. */
 test("tool loop guard: an internal error journals and leaves the real result", async () => {

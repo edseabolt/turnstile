@@ -566,7 +566,9 @@ export async function toolHooksAfter(ctx: TurnstileContext, event: ToolHookEvent
     // Runs before the per-tool routing so every fired tool is counted.
     if (event?.tool !== undefined && event?.tool !== "") guardToolLoop(ctx, event)
     if (event?.tool === "read") {
-      afterRead(ctx, event)
+      // A suspended read's result is exactly the loop-suspension message;
+      // the read warning prepend would bury it.
+      if (event.result?.metadata?.turnstile !== "loop-suspended") afterRead(ctx, event)
       return
     }
     if (event?.tool === "bash" || event?.tool === "shell") {

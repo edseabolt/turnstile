@@ -363,9 +363,10 @@ function journalVerdictEventBody(
   st.journaler.traceEvent("reviewer", "verdict", event.marker, sid)
   // Loop-guard observation: a first-sight BLOCK records one review-kind
   // cycle keyed on the normalized marker set; a first-sight APPROVE clears
-  // the review counter (the kind's success flip).
+  // the review counter (the kind's success flip). Any other verdict shape
+  // leaves the counter untouched.
   if (event.marker.includes("BLOCK")) recordLoopCycleFailOpen(st, sid, "review", event.marker)
-  else st.loopGuard.clearKind("review", sid)
+  else if (event.marker.includes("APPROVE")) st.loopGuard.clearKind("review", sid)
   s.lastVerdictMarker = deTokenizeMarker(event.marker)
 }
 

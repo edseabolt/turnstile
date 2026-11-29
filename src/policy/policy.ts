@@ -119,7 +119,7 @@ function dispatchGateSection(c: PolicyConfig): string {
  * @returns The marker parsing line.
  */
 function markerParsingSection(): string {
-  return `Marker parsing (orchestrator): the test-runner emits a machine-parseable first line, one of \`GATE: PASS tests=<n> passed=<n> failed=<n>\` or \`GATE: FAIL tests=<n> passed=<n> failed=<n>\`; a reviewer and a plan-reviewer each emit \`VERDICT: APPROVE crit=<n> high=<n> med=<n> low=<n>\` or \`VERDICT: BLOCK crit=<n> high=<n> med=<n> low=<n>\` on their first line. All numeric fields are <n> placeholders. Repeating the same tool call, the same failing gate, or the same BLOCK verdict past the configured loopGuard thresholds suspends the loop: change the approach or escalate instead of retrying.`
+  return `Marker parsing (orchestrator): the test-runner emits a machine-parseable first line, one of \`GATE: PASS tests=<n> passed=<n> failed=<n>\` or \`GATE: FAIL tests=<n> passed=<n> failed=<n>\`; a reviewer and a plan-reviewer each emit \`VERDICT: APPROVE crit=<n> high=<n> med=<n> low=<n>\` or \`VERDICT: BLOCK crit=<n> high=<n> med=<n> low=<n>\` on their first line. All numeric fields are <n> placeholders. Repeating the same tool call, the same failing gate, or the same BLOCK verdict past the configured loopGuard thresholds suspends the loop: change the approach or escalate instead of retrying. A \`loop-suspended\` journal row means a child (or this session) repeated the same tool call or gate cycle past its threshold — do not re-dispatch a child so suspended without changing the dispatch prompt.`
 }
 
 /**

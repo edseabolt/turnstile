@@ -73,6 +73,8 @@ export interface ToolResult {
     sessionID?: unknown
     /** Dispatch state on structured subagent results (e.g. `"completed"`). */
     status?: unknown
+    /** Loop-guard suspension stamp on rewritten tool results. */
+    turnstile?: unknown
   }
 }
 

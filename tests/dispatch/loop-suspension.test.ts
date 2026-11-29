@@ -58,6 +58,7 @@ function makeState(
   config: TurnstileConfig,
   evidence: EvidenceTracker,
   loopGuard: LoopGuard = createLoopGuard(config),
+  verdictRe: RegExp = VERDICT_RE,
 ): { st: VerdictCaptureState; rows: Array<Record<string, unknown>>; state: GateState } {
   const rows: Array<Record<string, unknown>> = []
   const state = newState()
@@ -74,7 +75,7 @@ function makeState(
       state: (): GateState => state,
     } as unknown as VerdictCaptureState["ledger"],
     gateRe: GATE_RE,
-    verdictRe: VERDICT_RE,
+    verdictRe,
     evidence,
     loopGuard,
     taskWindows: new Map([["p1", 0]]),
@@ -121,16 +122,24 @@ test("loop observation: a flipping PASS clears the test counter", () => {
   assert.equal(st.loopGuard.cycle("test", "p1"), null)
 })
 
-/** A first-sight VERDICT: BLOCK records a review-kind cycle; a first-sight
- *  APPROVE clears it. */
-test("loop observation: BLOCK records a review cycle; APPROVE clears it", () => {
+/** A first-sight VERDICT: BLOCK records a review-kind cycle; only a
+ *  first-sight APPROVE clears it. A custom verdict regex admitting a
+ *  non-BLOCK non-APPROVE shape (the marker regexes are user-overridable)
+ *  pins that such a verdict leaves the counter intact. */
+test("loop observation: BLOCK records a review cycle; only APPROVE clears it", () => {
   const config = cfg()
-  const { st } = makeState(config, createEvidenceTracker(config, identityParent))
+  const evidence = createEvidenceTracker(config, identityParent)
+  const widened =
+    /^\s*[`>#*\s]*VERDICT: (APPROVE|BLOCK|PENDING) crit=\d+ high=\d+ med=\d+ low=\d+/gm
+  const { st } = makeState(config, evidence, createLoopGuard(config), widened)
   parse(st, "VERDICT: BLOCK crit=1 high=0 med=0 low=0\n", 5)
   assert.equal(st.loopGuard.cycle("review", "p1")?.count, 1)
   parse(st, "VERDICT: BLOCK crit=1 high=0 med=0 low=0\n", 6)
   assert.equal(st.loopGuard.cycle("review", "p1")?.count, 2)
-  parse(st, "VERDICT: APPROVE crit=0 high=0 med=0 low=0\n", 7)
+  // A non-BLOCK non-APPROVE verdict leaves the counter intact.
+  parse(st, "VERDICT: PENDING crit=0 high=0 med=0 low=0\n", 7)
+  assert.equal(st.loopGuard.cycle("review", "p1")?.count, 2)
+  parse(st, "VERDICT: APPROVE crit=0 high=0 med=0 low=0\n", 8)
   assert.equal(st.loopGuard.cycle("review", "p1"), null)
 })
 
