@@ -1221,6 +1221,28 @@ test("status counts journaled near misses by UTC day without exposing marker tex
   }
 })
 
+test("status counts distinct plan and reviewer waiver events", () => {
+  const dir = metricsDir()
+  try {
+    const plan = line(1, { type: "plan", result: "WAIVED", sessionID: "p1" })
+    writeJournal(dir, "turnstile.jsonl.1", [plan])
+    writeJournal(dir, "turnstile.jsonl", [
+      plan,
+      line(2, { type: "gate", result: "WAIVED", sessionID: "p2", scope: "test" }),
+      line(3, { type: "gate", result: "WAIVED", sessionID: "p2" }),
+      line(4, { type: "gate", result: "PASS", sessionID: "p2" }),
+      line(5, { type: "plan", result: "WAIVED", sessionID: "invalid/session" }),
+      line(6, { type: "permission", decision: "waiver", sessionID: "p1" }),
+    ])
+    const result = runStatus(dir, ["--json"])
+    assert.equal(code(result), 0)
+    assert.deepEqual(JSON.parse(result.stdout).waiverCounts, { plan: 1, reviewer: 2 })
+    assert.match(runStatus(dir).stdout, /waiver events by gate: plan=1, reviewer=2/)
+  } finally {
+    rmSync(dir, { recursive: true, force: true })
+  }
+})
+
 // ── --check-updates (opt-in registry check, 24h cache, fail-open) ───────────
 //
 // These tests run status.mjs with an async spawn (not spawnSync): the stub
