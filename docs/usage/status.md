@@ -23,10 +23,11 @@ Blocked dispatches are journaled with a `reason` (`round-limit`, `loop-cap`,
 `dispatch-budget`, …) and every loop-cap exhaustion additionally writes a
 paired `escalation` entry, so a stuck pipeline leaves a visible trail in the
 journal. The BLK column counts blocked entries per session. The footer and
-the JSON `blockedReasons` object summarize distinct blocked entries by
+the JSON `blockedReasons` object summarize deduplicated blocked entries by
 reason in the journal window. Entries without a valid reason code appear
 under `unspecified`. Paired `escalation` entries are excluded from the
-breakdown. The journal reflects the last prompt-cycle;
+breakdown. With no blocked entries in the window, the footer line and the
+JSON key are omitted. The journal reflects the last prompt-cycle;
 in-memory state can be fresher (a session that has prompted since is newer
 than the journal records), so treat status as the durable state of the
 previous cycle rather than a live snapshot. The `--json` document also
