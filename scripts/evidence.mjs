@@ -509,7 +509,7 @@ function reviewCredit(state, expected) {
  * the plan red. Malformed lines and lines whose sessionID fails the shape
  * check are skipped before any fold.
  * @param {Record<string, unknown>} acc The task-window accumulator.
- * @returns {{ plan: Record<string, unknown>, tests: Record<string, unknown>, review: Record<string, number>, waivers: number, blocks: number, dispatches: number, exitZeroRuns: number, emitTs: string }}
+ * @returns {{ plan: Record<string, unknown>, tests: Record<string, unknown>, review: Record<string, number>, waivers: number, blocks: number, dispatches: number, nearMisses: number, exitZeroRuns: number, emitTs: string }}
  *     The folded sections, running counts, and the last emit-event timestamp.
  */
 function foldTask(acc) {
@@ -529,6 +529,7 @@ function foldTask(acc) {
   let dispatches = 0
   let blocks = 0
   let waivers = 0
+  let nearMisses = 0
   let exitZeroRuns = 0
   let emitTs = ""
   // The ensemble fold mirrors src/state/ledger.ts's replay (foldEnsemble +
@@ -583,6 +584,10 @@ function foldTask(acc) {
       if (isExitZero(e)) exitZeroRuns++
     } else if (type === "ensemble") {
       foldEnsembleEntry(e, acc.expected, ensemble)
+    } else if (type === "marker" && e.event === "near-miss") {
+      // Only the detection row counts: the later `event:"surfaced"` row
+      // reports the same near-miss, so counting both would double-report.
+      nearMisses++
     }
   }
 
@@ -627,6 +632,7 @@ function foldTask(acc) {
     waivers,
     blocks,
     dispatches,
+    nearMisses,
     exitZeroRuns,
     emitTs,
   }
@@ -645,7 +651,7 @@ function foldTask(acc) {
  */
 function buildDoc(window, sessionID) {
   const hash = (s) => crypto.createHash("sha256").update(s).digest("hex")
-  const { plan, tests, review, waivers, blocks, dispatches, emitTs } = foldTask(window)
+  const { plan, tests, review, waivers, blocks, dispatches, nearMisses, emitTs } = foldTask(window)
   return {
     schema: SCHEMA,
     generatedAt: new Date(0).toISOString(),
@@ -660,6 +666,7 @@ function buildDoc(window, sessionID) {
     waivers,
     blocks,
     dispatches,
+    nearMisses,
     journal: {
       files: window.files,
       lines: window.lines,
@@ -690,6 +697,7 @@ function emptyDoc(info) {
     waivers: 0,
     blocks: 0,
     dispatches: 0,
+    nearMisses: 0,
     journal: { files: info.files, lines: info.lines, head: info.head },
   }
 }
@@ -740,6 +748,7 @@ function render(doc) {
   const extras = []
   if (doc.waivers > 0) extras.push(`· waivers ${doc.waivers}`)
   if (doc.blocks > 0) extras.push(`· blocks ${doc.blocks}`)
+  if (doc.nearMisses > 0) extras.push(`· near-misses ${doc.nearMisses}`)
   if (extras.length) line3 += ` ${extras.join(" ")}`
   return [
     "<!-- turnstile:evidence -->",
@@ -820,6 +829,7 @@ function checkShapes(doc) {
     "waivers",
     "blocks",
     "dispatches",
+    "nearMisses",
     "journal",
   ])
   for (const k of Object.keys(doc)) if (!TOP.has(k)) v.push(`unknown key ${k}`)
@@ -836,6 +846,10 @@ function checkShapes(doc) {
     (!str(doc.emittedAt) || (doc.emittedAt !== "" && !TS_RE.test(doc.emittedAt)))
   )
     v.push("emittedAt: bad timestamp")
+  // Legacy artifacts predate `nearMisses`; like `emittedAt`, the rule is
+  // conditional on the key's presence so they stay valid.
+  if (doc.nearMisses !== undefined && !isCount(doc.nearMisses))
+    v.push("nearMisses: must be a non-negative integer")
 
   for (const k of ["waivers", "blocks", "dispatches"])
     if (!isCount(doc[k])) v.push(`${k}: must be a non-negative integer`)

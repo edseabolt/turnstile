@@ -118,7 +118,9 @@ one unchained `evidence` `event:"emit"` row to the task's journal sink, so
 a re-emit is visible in the audit trail and carries the emit timestamp
 into the committed artifact's `emittedAt` field, and mirrors the artifact
 to `sessions/<parentID>/evidence.json` beside the sink (best-effort,
-fail-open).
+fail-open). The document also carries `nearMisses`, the count of journaled
+`marker`/`near-miss` detection rows inside the task window, rendered as a
+`· near-misses N` extra only when non-zero.
 
 ## Badge staleness
 

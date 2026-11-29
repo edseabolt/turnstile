@@ -72,6 +72,7 @@ interface EvidenceDoc {
   waivers: number
   blocks: number
   dispatches: number
+  nearMisses: number
   journal: { files: string[]; lines: number; head: string | null }
 }
 
@@ -659,6 +660,80 @@ test("evidence: a waived gate surfaces in the count and the markdown", () => {
     assert.equal(doc.waivers, 1)
     const md = runEvidence(dir, ["--format", "markdown"]).stdout
     assert.match(md, /· waivers 1/)
+  } finally {
+    rmSync(dir, { recursive: true, force: true })
+  }
+})
+
+test("evidence: near-miss detection rows count once; surfaced rows do not double-count", () => {
+  // docstring: the fold counts journaled marker/near-miss detection rows, and
+  // the later surfaced row reporting the same near-miss adds nothing, so the
+  // count reflects detections rather than detections plus their surfacing.
+  const dir = metricsDir()
+  try {
+    writeJournal(dir, "turnstile.jsonl", [
+      ...greenTask("sp-nm"),
+      line(6, { type: "marker", sessionID: "sp-nm", event: "near-miss", found: true }),
+      line(7, {
+        type: "marker",
+        sessionID: "sp-nm",
+        event: "surfaced",
+        surfaced: true,
+        count: 1,
+      }),
+    ])
+    const doc = JSON.parse(runEvidence(dir, ["--format", "json"]).stdout) as EvidenceDoc
+    assert.equal(doc.nearMisses, 1)
+    const md = runEvidence(dir, ["--format", "markdown"]).stdout
+    assert.match(md, /· near-misses 1/)
+  } finally {
+    rmSync(dir, { recursive: true, force: true })
+  }
+})
+
+test("evidence: zero near-misses renders no extra and a degraded doc carries 0", () => {
+  // docstring: the near-misses extra appears only when the count is non-zero,
+  // and a noTask degraded document carries the zero form.
+  const dir = metricsDir()
+  try {
+    writeJournal(dir, "turnstile.jsonl", greenTask("sp-nm0"))
+    const doc = JSON.parse(runEvidence(dir, ["--format", "json"]).stdout) as EvidenceDoc
+    assert.equal(doc.nearMisses, 0)
+    const md = runEvidence(dir, ["--format", "markdown"]).stdout
+    assert.doesNotMatch(md, /near-misses/)
+    writeFileSync(
+      join(dir, "turnstile.jsonl"),
+      JSON.stringify({ ts: new Date(1).toISOString(), type: "gate", result: "PASS" }) + "\n",
+    )
+    const empty = JSON.parse(runEvidence(dir, ["--format", "json"]).stdout) as EvidenceDoc
+    assert.equal(empty.noTask, true)
+    assert.equal(empty.nearMisses, 0)
+  } finally {
+    rmSync(dir, { recursive: true, force: true })
+  }
+})
+
+test("evidence: a legacy artifact without nearMisses validates; a malformed one does not", () => {
+  // docstring: the nearMisses rule is conditional on the key's presence, so a
+  // pre-change artifact stays valid, while a present-but-invalid value is
+  // named by the validator.
+  const dir = metricsDir()
+  try {
+    writeJournal(dir, "turnstile.jsonl", greenTask("sp-nm-legacy"))
+    const p = join(dir, "e.json")
+    runEvidence(dir, ["--task", "sp-nm-legacy", "--out", p])
+    const legacy: Record<string, unknown> = JSON.parse(readFileSync(p, "utf8"))
+    delete legacy.nearMisses
+    writeFileSync(p, JSON.stringify(legacy))
+    assert.equal(code(runEvidence(dir, ["--validate", p])), 0, "absent nearMisses is valid")
+    for (const bad of [-1, 1.5, "x"]) {
+      const doc = JSON.parse(readFileSync(p, "utf8")) as Record<string, unknown>
+      doc.nearMisses = bad
+      writeFileSync(p, JSON.stringify(doc))
+      const res = runEvidence(dir, ["--validate", p])
+      assert.equal(code(res), 1)
+      assert.match(res.stderr, /nearMisses: must be a non-negative integer/)
+    }
   } finally {
     rmSync(dir, { recursive: true, force: true })
   }
