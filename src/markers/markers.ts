@@ -415,4 +415,30 @@ export function markerRetryPrompt(
   )
 }
 
+/** Grounding re-prompt for an ungrounded reviewer APPROVE: the verdict was
+ *  received but no verified gate pass or test-run evidence correlates with
+ *  the task's journal, so it is not counted as credit. The ask is a citation
+ *  of the verification that already happened, never a re-review. Exported
+ *  like {@link markerRetryPrompt} for the marker-stripping unit tests. */
+export function reviewerGroundingRetryPrompt(
+  agents: TurnstileConfig["agents"],
+  agent: string,
+  gateRe: RegExp,
+  verdictRe: RegExp,
+  priorOutput: string,
+): string {
+  return (
+    "[turnstile] Your APPROVE verdict was received, but no verified gate " +
+    "pass correlates with this task's journal: no prior GATE: PASS row and " +
+    "no recorded test-run evidence ground it, so the verdict is not counted " +
+    "as credit. Do not re-review or start new work. If verification already " +
+    "happened, restate the marker and cite the verified gate pass or test " +
+    "run it rests on (the gate row's tests=N counts). If verification has " +
+    "not happened, change your first line to VERDICT: BLOCK with the " +
+    "missing verification named in your findings. Your marker: " +
+    `${markerExampleOf(agents, agent)}.` +
+    priorOutputTail(gateRe, verdictRe, priorOutput)
+  )
+}
+
 export { parseGateMarkers, parseQuestionMarker } from "./gate-markers-parse.ts"

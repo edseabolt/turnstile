@@ -12,6 +12,7 @@ import * as fs from "node:fs"
 import * as path from "node:path"
 
 import turnstileModule, { turnstile } from "../../turnstile.ts"
+import { createHooksCore } from "../../src/hooks/hooks-core.ts"
 import { readPluginVersion } from "../../src/hooks/setup.ts"
 import { validateResolved, defaultConfig } from "../../src/config/config.ts"
 import { createGates, BlockError } from "../../src/gates/gates.ts"
@@ -1452,4 +1453,28 @@ test("bash write gate: parent gate-tier write blocks, capture shapes pass", asyn
   } finally {
     dispose()
   }
+})
+
+/** A reviewer-credit correlation error fails open: the error is journaled
+ *  (type:"error") and the approval still credits exactly as before the
+ *  grounding check existed. */
+test("review-credit correlation throw journals an error and still credits", () => {
+  const metricsDir = tmpDir()
+  const ctx = createHooksCore({
+    env: isolatedEnv(metricsDir),
+    config: { metricsDir, reviewEnsemble: "advise" },
+  })
+  ctx.seedEmitter("c1", "reviewer")
+  ctx.ledger.childToParent.set("c1", "p1")
+  const events = ctx.parseMarkers(APPROVE, "c1", "task-result", "scope-fail-open")
+  const evidence = ctx.evidence as unknown as { has: () => boolean }
+  evidence.has = () => {
+    throw new Error("tracker boom")
+  }
+  ctx.creditReviewApproval("c1", events, APPROVE)
+  assert.equal(ctx.ledger.state("p1").hasReviewApprove, true, "the credit fails open")
+  const errors = journalEntries(metricsDir).filter(
+    (e) => e.type === "error" && String(e.error).includes("review-credit correlation"),
+  )
+  assert.equal(errors.length, 1, "the correlation error is journaled")
 })

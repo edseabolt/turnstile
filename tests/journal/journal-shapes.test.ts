@@ -271,3 +271,29 @@ test("a task dispatch through the dispatch guard journals the allowed dispatch r
     },
   ])
 })
+
+test("a reviewer-credit correlation journals the review-credit row with all hits", () => {
+  const { ctx, metricsDir } = coreWith({ reviewEnsemble: "advise" })
+  ctx.seedEmitter("c1", "reviewer")
+  ctx.ledger.childToParent.set("c1", "p1")
+  const s = ctx.ledger.state("p1")
+  s.hasGatePass = true
+  s.taskFingerprint = "fp-1"
+  const events = ctx.parseMarkers(
+    "VERDICT: APPROVE crit=0 high=0 med=0 low=0",
+    "c1",
+    "task-result",
+    "scope-rc",
+  )
+  ctx.creditReviewApproval("c1", events)
+  assert.deepEqual(entriesOfType(metricsDir, "review-credit"), [
+    {
+      type: "review-credit",
+      sessionID: "p1",
+      child: "c1",
+      decision: "credited",
+      hits: { gatePass: true, evidence: false, dispatch: false, touchedFiles: 0 },
+      fp: "fp-1",
+    },
+  ])
+})

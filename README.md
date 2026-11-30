@@ -104,7 +104,12 @@ PLAN APPROVED: ship it as-is, the retry heuristic is good enough for now
 task's history.
 
 **5. The reviewer closes the loop.** Approval requires two unwaived reviewer
-dispatches (ensemble); once credited, the landing gate releases `git push`.
+dispatches (ensemble), and a counted `VERDICT: APPROVE` must be grounded in
+the task's journaled verification facts: a prior `GATE: PASS` or a recorded
+test-run evidence hit. An ungrounded verdict is not counted; the reviewer is
+re-prompted once (bounded by the shared marker-retry budget) to cite the
+verified gate pass or test run it rests on. Once credited, the landing gate
+releases `git push`.
 A provably no-op push is exempt by default (`emptyDiffExempt`).
 
 Enforcement is dormant until engaged: turnstile arms when your prompt
@@ -138,7 +143,7 @@ hatch. Full detail (guards, state fields, escape ladders, diagrams) lives in
 | Plan approval          | `executor` dispatches blocked while the plans dir holds a pending plan (no reviewer `VERDICT: APPROVE` or human approval); editing the plan's spec region invalidates an earlier approval                                                                                |
 | Reviewer dispatch gate | `reviewer` dispatches blocked until a `GATE: PASS` verified by a real exit-0 test execution in this task                                                                                                                                                                 |
 | Reviewer round cap     | Max 2 `reviewer` dispatches per task; waived dispatches bypass and don't count                                                                                                                                                                                           |
-| Reviewer ensemble      | A reviewer APPROVE credits the landing gate only at ≥2 unwaived reviewer dispatches                                                                                                                                                                                      |
+| Reviewer ensemble      | A reviewer APPROVE credits the landing gate only at ≥2 unwaived reviewer dispatches, and only when grounded in a journaled `GATE: PASS` or test-run evidence hit (ungrounded verdicts are uncounted and re-prompted once for a citation)                                 |
 | Loop caps              | Per task: planner 3, plan-reviewer 3, test-runner 4, 16 total dispatches; exhaustion blocks and journals an `escalation` entry                                                                                                                                           |
 | Decomposition gate     | `executor` dispatches must cite `chunk-N` / `AC-n` when a plan has a `## Decomposition` block                                                                                                                                                                            |
 | Read horizon           | Warns at 8 whole-file `read` calls per session, blocks at 15 (prefer grep/glob)                                                                                                                                                                                          |
