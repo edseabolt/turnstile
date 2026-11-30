@@ -13,6 +13,7 @@
 //   opencode-turnstile ps         Show the live pipeline view (in-flight children, wait state)
 //   opencode-turnstile prov       Render the decision-provenance ledger (prov:* rows) from the JSONL journal
 //   opencode-turnstile prov-views Derive views over the decision ledger (origin labels, noise rate, taste-drift)
+//   opencode-turnstile review     Render a per-task review bundle (plan-delta evidence chain)
 //   opencode-turnstile evidence   Emit a shareable evidence summary for one task
 //   opencode-turnstile version    Print the installed package version
 //
@@ -36,6 +37,7 @@ const logScript = join(repoRoot, "scripts/log.mjs")
 const psScript = join(repoRoot, "scripts/ps.mjs")
 const provScript = join(repoRoot, "scripts/prov.mjs")
 const provViewsScript = join(repoRoot, "scripts/prov-views.mjs")
+const reviewScript = join(repoRoot, "scripts/review.mjs")
 
 const USAGE = `Usage: opencode-turnstile <command>
 
@@ -72,6 +74,12 @@ Commands:
             prompts, the chatter noise rate, and taste-drift aggregates over
             denials and overrides (read-only; prov-views [sessionID];
             --json prints machine-readable output)
+  review     Render a per-task review bundle: the plan-delta evidence chain
+             (plan verdicts, decomposition items with per-item evidence,
+             files touched, gate history, reviewer verdicts, recovery rows)
+             (read-only; review [sessionID|latest] defaults to the most recent
+             session; --json prints machine-readable output; --plans-dir
+             overrides the plan-file directory, default .opencode/plans)
   version   Print the installed package version
 
 init also accepts convenience flags (passthrough to scripts/install.mjs); separate them from the subcommand with a leading "--":
@@ -178,6 +186,13 @@ async function main() {
       // leading-"--" strip as the status case).
       const viewsPassthrough = passthrough[0] === "--" ? passthrough.slice(1) : passthrough
       return process.exit(await spawnInstaller(provViewsScript, viewsPassthrough))
+    }
+    case "review": {
+      // Read-only review-bundle surface over the JSONL journal (writes
+      // nothing): spawn scripts/review.mjs with passthrough args (same
+      // leading-"--" strip as the status case).
+      const reviewPassthrough = passthrough[0] === "--" ? passthrough.slice(1) : passthrough
+      return process.exit(await spawnInstaller(reviewScript, reviewPassthrough))
     }
     default:
       console.log(USAGE)

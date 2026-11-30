@@ -48,6 +48,8 @@ import * as fs from "node:fs"
 import * as os from "node:os"
 import * as path from "node:path"
 
+import { parseLine, readSessionTreeLines, tsKey } from "./journal-read.mjs"
+
 const USAGE = `Usage: opencode-turnstile evidence [--task <session|latest>] [--format json|markdown]
                                      [--out <path>] [--validate <path>] [--help]
 
@@ -310,118 +312,9 @@ function readJournal(journalPath, sessionsDir, tailLines) {
   }
 }
 
-/**
- * Parses one raw JSONL journal line into an object, or null when the line is
- * not JSON or not a plain object (fail-open: malformed rows are skipped).
- * @param {string} line A raw JSONL journal line.
- * @returns {Record<string, unknown> | null} The parsed entry, or null.
- */
-function parseLine(line) {
-  try {
-    const e = JSON.parse(line)
-    return e && typeof e === "object" && !Array.isArray(e) ? e : null
-  } catch {
-    return null
-  }
-}
-
-/**
- * Collects the child session IDs of one parent from `child-edge` rows
- * (mirroring scripts/log.mjs's `childIDsOf`): child-keyed rows carry the
- * child session ID, so the session-tree read must walk their sinks too.
- * @param {Record<string, unknown>[]} entries Parsed shared-file entries.
- * @param {string} sessionID The requested parent session ID.
- * @returns {Set<string>} The valid child IDs whose parent is the session.
- */
-function childIDsOf(entries, sessionID) {
-  const children = new Set()
-  for (const e of entries) {
-    if (
-      e.type === "child-edge" &&
-      e.parent === sessionID &&
-      typeof e.sessionID === "string" &&
-      REPLAY_SESSION_RE.test(e.sessionID)
-    ) {
-      children.add(e.sessionID)
-    }
-  }
-  return children
-}
-
-/**
- * Drops exact duplicate lines (a row can exist in both a sink and the shared
- * file after a routing change). Local copy for standalone use — the canonical
- * implementation is `dedupeSinks` in scripts/journal-read.mjs.
- * @param {string[]} lines Journal lines, any order.
- * @returns {string[]} The deduplicated lines, first-occurrence order.
- */
-function dedupeLines(lines) {
-  return [...new Set(lines)]
-}
-
-/**
- * Reads one session's journal tree: the session's per-session sink family,
- * the sink families of the child sessions its shared-file `child-edge` rows
- * name, and the shared file filtered to those sessions (parse-failed lines
- * dropped, fail-open). Merged lines are exact-deduped, `ts`-ordered (missing/
- * unparseable sorts oldest) — a quiet session's rows are not evicted by a
- * hot shared tail because its sink family is walked in full (rotation already
- * bounds it), while the shared file stays within the replay tail. Fail-open:
- * unreadable or absent files contribute nothing.
- * @param {string} metricsDir The resolved metrics directory.
- * @param {string} sessionID The requested parent session ID.
- * @param {number} tailLines The replay tail bound in lines to keep.
- * @returns {{ files: string[], lines: string[] }} The files read (oldest-first
- *     basenames) and the tail-bounded lines, oldest-first.
- */
-function readSessionTree(metricsDir, sessionID, tailLines) {
-  if (tailLines <= 0) return { files: [], lines: [] }
-  const sessionsDir = path.join(metricsDir, "sessions")
-  const sharedBlocks = readFileGenerations(path.join(metricsDir, "turnstile.jsonl"), tailLines)
-  const sharedLines = sharedBlocks.flatMap((b) => b.lines)
-  const children = childIDsOf(
-    sharedLines.map(parseLine).filter((e) => e !== null),
-    sessionID,
-  )
-  const keep = new Set([sessionID, ...children])
-  const sinkBlocks = [sessionID, ...children].flatMap((id) =>
-    // The sink family is walked in full: it is the session's own record and
-    // rotation bounds it, so a hot shared tail can never evict these rows.
-    readFileGenerations(path.join(sessionsDir, id + ".jsonl"), Number.POSITIVE_INFINITY),
-  )
-  const inTree = sharedLines.filter((l) => {
-    const e = parseLine(l)
-    return e !== null && typeof e.sessionID === "string" && keep.has(e.sessionID)
-  })
-  // The shared file's contribution honors the replay tail (the sink family
-  // does not — it is the session's own record, bounded by rotation).
-  const sharedTail = inTree.slice(-tailLines)
-  const lines = dedupeLines([...sinkBlocks.flatMap((b) => b.lines), ...sharedTail])
-  lines.sort((a, b) => {
-    const ka = tsKey(a)
-    const kb = tsKey(b)
-    return ka === kb ? 0 : ka < kb ? -1 : 1
-  })
-  return {
-    files: [...sinkBlocks, ...sharedBlocks].map((b) => b.name),
-    lines,
-  }
-}
-
-/**
- * Extracts a lexicographic sort key from a journal line's `ts` field. A
- * missing or unparseable `ts` sorts oldest (empty string).
- * @param {string} line A raw JSONL journal line.
- * @returns {string} The sort key.
- */
-function tsKey(line) {
-  try {
-    const ts = JSON.parse(line).ts
-    return typeof ts === "string" && !Number.isNaN(Date.parse(ts)) ? ts : ""
-  } catch {
-    return ""
-  }
-}
+// parseLine, readSessionTreeLines, and tsKey are the session-tree scoping
+// helpers, extracted to scripts/journal-read.mjs (the one canonical tree
+// read, shared with the review surface) and imported above.
 
 /**
  * True when a journal entry is exit-0 evidence: the journaled `exit` is 0
@@ -1251,7 +1144,7 @@ async function main(argv) {
   // An explicit task reads only that session's tree — no global scan — so a
   // quiet session's rows are emitted even when a hot shared tail evicted them.
   if (taskArg !== "latest") {
-    let scoped = readSessionTree(metricsDir, taskArg, replayTailLines)
+    let scoped = readSessionTreeLines(metricsDir, taskArg, replayTailLines)
     if (scoped.lines.length === 0) {
       // An explicit id that names no session is an input error, not an empty
       // result: it fails loudly so a mistyped id is never mistaken for "no task".
@@ -1264,7 +1157,7 @@ async function main(argv) {
     // the post-append tail.
     if (flags.out !== null) {
       journalEmit(metricsDir, taskArg)
-      scoped = readSessionTree(metricsDir, taskArg, replayTailLines)
+      scoped = readSessionTreeLines(metricsDir, taskArg, replayTailLines)
     }
     return emit(flags, buildDoc(taskWindow(scoped, taskArg, bar), taskArg), metricsDir, taskArg)
   }
@@ -1327,13 +1220,13 @@ async function main(argv) {
   // freshness signal. An unresolved id (no edge row) is used as-is.
   const taskSid = parentOf.get(sid) ?? sid
   // The window is scoped to the task's session tree, not the global walk.
-  let window = taskWindow(readSessionTree(metricsDir, taskSid, replayTailLines), taskSid, bar)
+  let window = taskWindow(readSessionTreeLines(metricsDir, taskSid, replayTailLines), taskSid, bar)
   // An artifact write journals one emit event, then the tree is re-read so
   // the emit row is inside the folded window and `journal.head` reflects the
   // post-append tail. The task selection stays from the global read.
   if (flags.out !== null) {
     journalEmit(metricsDir, taskSid)
-    const reread = readSessionTree(metricsDir, taskSid, replayTailLines)
+    const reread = readSessionTreeLines(metricsDir, taskSid, replayTailLines)
     if (reread.lines.length > 0) window = taskWindow(reread, taskSid, bar)
   }
   const doc = buildDoc(window, taskSid)

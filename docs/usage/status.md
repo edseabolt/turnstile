@@ -114,3 +114,36 @@ under `"advise"`), not against `maxReviewerRounds`, which only caps dispatches.
 A refusal stamp keeps the section red, and a human release satisfies it: the
 same credit rule the landing gate applies. It
 is a correlated claim, not proof; say so in the comment you post.
+
+### The review bundle
+
+`opencode-turnstile review` answers "what did this task claim, and what does
+the journal back it with?" for one task. It renders the plan-delta evidence
+chain from the journal sinks alone: the plan verdict history, the bound plan
+file's `## Decomposition` items with their per-item journal evidence
+(dispatches citing the item, writes to paths the item names, plan-impact
+classifications), the files touched (writes not matched to a plan item are
+grouped explicitly), the gate history with test evidence, waivers, and
+refusal stamps, the reviewer verdicts (credited and uncredited, with the
+final credit state), and the recovery/continuation rows. Empty sections
+render an explicit "none" line: the bundle shows absence rather than hiding
+it.
+
+It is read-only: it writes nothing (no journal row, unlike `evidence --out`,
+which journals an emit event) and never touches the trace file, so it works
+with `trace: false`. The window is scoped to the task's session tree and
+includes rotated generations and gzip archives. The plan file itself is read
+from `.opencode/plans/` under the cwd (override with `--plans-dir`); when it
+is absent or the plan row is unbound, the decomposition section says so
+honestly and the identity fields still render.
+
+```
+opencode-turnstile review                 # most recent session
+opencode-turnstile review <sessionID>     # a specific session
+opencode-turnstile review --json          # machine-readable output
+opencode-turnstile review --plans-dir <path>
+opencode-turnstile review --tail <n>      # bound the shared-file side
+```
+
+An explicit session ID that names no session is an input error (exit 2); the
+default `latest` with no rows renders a degraded bundle and exits 0.

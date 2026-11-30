@@ -3,8 +3,8 @@
 Day-to-day operation of the turnstile plugin: a worked session from planner
 to landing, waivers and approvals in full, installing and maintaining the
 plugin, the complete configuration reference, journals and retention, and
-the `status` command (with the `log` timeline and the `ps` live pipeline
-view, the read-only CLI surfaces over the journal). Turnstile is an OpenCode v2 promise-plugin
+the `status` command (with the `log` timeline, the `ps` live pipeline view,
+and the `review` bundle, the read-only CLI surfaces over the journal). Turnstile is an OpenCode v2 promise-plugin
 (`{ tool.hook, session.hook, permission.hook, event.subscribe }`): the
 orchestrator policy is injected at runtime by the plugin, and nothing is
 written to any instructions file. For how the plugin works inside (hook
@@ -24,6 +24,7 @@ in [`journal.md`](journal.md).
 | Files and journals                                     | [usage/files-and-journals.md](usage/files-and-journals.md)                       |
 | Status                                                 | [usage/status.md](usage/status.md)                                               |
 | Live pipeline view (`ps`)                              | [usage/status.md](usage/status.md)                                               |
+| Review bundle (`review`)                               | [usage/status.md](usage/status.md)                                               |
 | Field-tested on itself                                 | [usage/field-tested.md](usage/field-tested.md)                                   |
 | Differential characterization harness (worked example) | [usage/differential-characterization.md](usage/differential-characterization.md) |
 

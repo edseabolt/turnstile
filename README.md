@@ -283,6 +283,25 @@ no derived value feeds gates.
     opencode-turnstile prov-views <sessionID>     # a specific session
     opencode-turnstile prov-views --json          # machine-readable output
 
+### `opencode-turnstile review`
+
+Renders a per-task review bundle: the plan-delta evidence chain for one task,
+read from the journal sinks alone (including rotated and archived
+generations). It folds the plan verdict history, the bound plan file's
+`## Decomposition` items with their per-item journal evidence (dispatches,
+writes to paths the item names, plan-impact classifications), the files
+touched (unmatched writes called out), the gate history with waivers and
+refusal stamps, the reviewer verdicts (credited and uncredited), and the
+recovery/continuation rows. Read-only: nothing is written, and it works with
+`trace: false` (the JSONL journal is always written; the trace file is never
+touched).
+
+    opencode-turnstile review                 # most recent session
+    opencode-turnstile review <sessionID>     # a specific session
+    opencode-turnstile review --json          # machine-readable output
+    opencode-turnstile review --plans-dir <path>   # plan-file directory
+                                                   # (default .opencode/plans)
+
 ## Markers
 
 Subagents must emit these as the first line of their output. These examples

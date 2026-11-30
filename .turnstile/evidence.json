@@ -1,22 +1,22 @@
 {
   "schema": "turnstile-evidence/v1",
-  "generatedAt": "2026-11-30T18:08:54.028Z",
+  "generatedAt": "2026-11-30T21:15:03.683Z",
   "noJournal": false,
   "noTask": false,
-  "task": "t-64edaf35",
+  "task": "t-25d33b2a",
   "green": true,
-  "emittedAt": "2026-11-30T18:08:54.000Z",
+  "emittedAt": "2026-11-30T21:15:03.654Z",
   "plan": {
     "verdict": "APPROVE",
     "marker": "VERDICT: APPROVE crit=0 high=0 med=0 low=1",
-    "at": "2026-11-30T18:08:34.237Z",
+    "at": "2026-11-30T21:04:03.322Z",
     "source": "subagent-synthetic",
     "stale": false
   },
   "tests": {
     "result": "PASS",
-    "marker": "GATE: PASS tests=2247 passed=2247 failed=0",
-    "at": "2026-11-30T18:04:35.963Z",
+    "marker": null,
+    "at": "2026-11-30T20:56:48.193Z",
     "verified": true,
     "mode": "enforce",
     "exitZeroRuns": 0
@@ -26,21 +26,26 @@
     "expected": 2
   },
   "waivers": 0,
-  "blocks": 1,
-  "dispatches": 8,
+  "blocks": 0,
+  "dispatches": 11,
   "nearMisses": 0,
   "journal": {
     "files": [
-      "ses_dd27b8141ffeiKh6YliDox8MA1.jsonl",
-      "ses_dd277c3bbffeM85iWX34fsOBSA.jsonl",
-      "ses_dd2697637ffePplUq8cgkA21H0.jsonl",
-      "ses_dd2634358ffek9zmSZWUxXN7ks.jsonl",
-      "ses_dd2612da9ffesr9UQr6sVa2k82.jsonl",
-      "ses_dd25e7ac3ffelnff87814KBo7B.jsonl",
-      "ses_dd25e7ac3ffdbTC70PorroPID0.jsonl",
+      "ses_dd24e7d52ffem4uREhNEEYmLto.jsonl",
+      "ses_dd24e3057ffejWeQg2d5P8xrqm.jsonl",
+      "ses_dd1e77581ffeeD0iP34uvZ2tXC.jsonl",
+      "ses_dd1e5dff4ffeGDvjGkT2xIERSo.jsonl",
+      "ses_dd1d678baffewmsnD9X9YWrNi9.jsonl",
+      "ses_dd1d33286ffeEwNvxV8ArsmfrI.jsonl",
+      "ses_dd1d33285ffeURd3SY9Y8sDVBV.jsonl",
+      "ses_dd1ccbba7ffe318T9pFVCFZLEx.jsonl",
+      "ses_dd1c705b3ffe4P4TJxRKBJgD90.jsonl",
+      "ses_dd1c37cbbffeFHRysPuBzs708b.jsonl",
+      "ses_dd1c0b361ffe1Vfegw1jm0foo1.jsonl",
+      "ses_dd1c0b362ffe1ssZw0vXKlS868.jsonl",
       "turnstile.jsonl"
     ],
-    "lines": 224,
-    "head": "sha256:6a736a2370dd"
+    "lines": 585,
+    "head": "sha256:5e7da501da0d"
   }
 }
