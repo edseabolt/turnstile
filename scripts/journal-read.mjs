@@ -1,5 +1,5 @@
 // Shared read-only helpers for the journal-reading CLI surfaces
-// (scripts/log.mjs, scripts/prov.mjs, scripts/prov-views.mjs).
+// (scripts/log.mjs, scripts/ps.mjs, scripts/prov.mjs, scripts/prov-views.mjs).
 //
 // These were standalone copies duplicated across the surfaces; they now live
 // here once (DRY). Every helper is fail-open: missing files, malformed lines,
@@ -384,4 +384,256 @@ export function clockOf(ts) {
  */
 export function truncateField(value, max) {
   return value.length <= max ? value : `${value.slice(0, max)}…`
+}
+
+/**
+ * Marker length bound for credited verdicts; mirrors the replay fold's
+ * MAX_REPLAY_MARKER_LEN in src/state/ledger.ts (a longer marker is a shape drop).
+ */
+export const MAX_REPLAY_MARKER_LEN = 512
+
+/**
+ * Folds the final gate state with the replay flip rule (status.mjs parity):
+ * last PASS/FAIL wins; an enforce-mode `verified:false` PASS never flips.
+ * Note: status.mjs's gate fold is not migrated onto this helper — its fold is
+ * embedded in a multi-purpose per-session aggregate (waivers, last markers,
+ * plan scope) with a different accumulator shape, so the deferral is recorded
+ * here rather than forced.
+ * @param {Record<string, unknown>[]} entries Parsed journal entries, oldest-first.
+ * @returns {"PASS" | "FAIL" | "none"} The final gate state.
+ */
+export function finalGateState(entries) {
+  let gate = "none"
+  for (const e of entries) {
+    if (e.type !== "gate") continue
+    if (e.result !== "PASS" && e.result !== "FAIL") continue
+    const flips = !(e.result === "PASS" && e.verified === false && e.mode !== "flag")
+    if (flips) gate = e.result
+  }
+  return gate
+}
+
+/**
+ * Folds the credited-approval status the way the replay fold does
+ * (src/state/ledger.ts foldVerdict/foldEnsemble/restoreReviewApprovals/
+ * restoreHumanGrants): only `verdict` rows with `source === "task-result"`
+ * count, last task-result verdict wins, and a shape-invalid marker (non-string
+ * or over the marker bound) is dropped — the previous verdict stays intact.
+ * `ensemble` rows carry the last-wins refusal stamp: `refusedApprove:true`
+ * stamps a refusal, `refusedApprove:false` is a human-grant clear, and an
+ * absent field un-stamps a prior refusal (foldEnsemble parity).
+ * Credited when either the final stamp is an explicit human-grant clear
+ * (independent of any verdict, like restoreHumanGrants) or the last
+ * task-result verdict is APPROVE, unrefused, and attributed to the configured
+ * reviewer agent. Deliberate simplification: a verdict row with an absent or
+ * non-string `agent` falls back to crediting, where the replay fold requires
+ * the exact reviewer name (legacy unattributed rows stay visible as credited
+ * in the log rather than silently "no").
+ * @param {Record<string, unknown>[]} entries Parsed journal entries, oldest-first.
+ * @param {string} reviewerAgent The configured reviewer agent name.
+ * @returns {"yes" | "no"} Whether the approval stands credited.
+ */
+export function finalPlanApproval(entries, reviewerAgent) {
+  let approved = false
+  let lastAgent = null
+  let refused = null
+  for (const e of entries) {
+    if (e.type === "ensemble") {
+      refused = e.refusedApprove === true ? true : e.refusedApprove === false ? false : null
+    } else if (e.type === "verdict" && e.source === "task-result") {
+      if (typeof e.marker !== "string" || e.marker.length > MAX_REPLAY_MARKER_LEN) continue
+      approved = e.marker.includes("APPROVE")
+      lastAgent = typeof e.agent === "string" ? e.agent : null
+    }
+  }
+  if (refused === false) return "yes"
+  const agentOk = lastAgent === null || lastAgent === reviewerAgent
+  return approved && agentOk && refused !== true ? "yes" : "no"
+}
+
+/**
+ * Picks the newest per-session journal sink by mtime (ties and stat failures
+ * fall back to the lexicographically-last entry). Shared by the log and ps
+ * surfaces, which previously carried line-for-line copies of this fold.
+ * @param {string[]} paths Absolute paths of the current per-session files.
+ * @returns {string} The chosen session ID (basename without `.jsonl`), or ""
+ *     when the list is empty.
+ */
+export function newestSinkSessionID(paths) {
+  let best = ""
+  let bestKey = -1
+  for (const p of [...paths].sort()) {
+    let mtime = 0
+    try {
+      mtime = fs.statSync(p).mtimeMs
+    } catch {
+      // unreadable stat: mtime 0, lexicographic order still applies
+    }
+    if (mtime >= bestKey) {
+      bestKey = mtime
+      best = path.basename(p).replace(/\.jsonl$/, "")
+    }
+  }
+  return best
+}
+
+/**
+ * Finds the last distinct sessionID in the shared journal's tail (fail-open:
+ * any read or parse problem yields ""). This is the shared-file fallback both
+ * log and ps use for `journalPerSession: false` legacy layouts with no
+ * per-session sinks.
+ * @param {string} journalPath Absolute path of the shared journal file.
+ * @param {number} tailLines How many trailing lines to scan.
+ * @returns {string} The last distinct session ID, or "".
+ */
+export function lastSharedSessionID(journalPath, tailLines) {
+  try {
+    const lines = fs.readFileSync(journalPath, "utf8").split("\n").filter(Boolean).slice(-tailLines)
+    for (let i = lines.length - 1; i >= 0; i--) {
+      try {
+        const sid = JSON.parse(lines[i]).sessionID
+        if (typeof sid === "string" && REPLAY_SESSION_RE.test(sid)) return sid
+      } catch {
+        // malformed line: keep scanning backwards
+      }
+    }
+  } catch {
+    // missing/unreadable shared journal: nothing recorded
+  }
+  return ""
+}
+
+/**
+ * Folds the per-agent dispatch rounds of one parent from its `dispatch` rows
+ * (blocked attempts are excluded — they never started a child).
+ * @param {Record<string, unknown>[]} entries Parsed journal entries, oldest-first.
+ * @param {string} sessionID The parent session ID.
+ * @returns {Map<string, { round: number, lastDispatchTs: number }>} Per agent:
+ *     the 1-based dispatch ordinal and the epoch-ms timestamp of the last
+ *     unblocked dispatch.
+ */
+export function childRounds(entries, sessionID) {
+  const rounds = new Map()
+  for (const e of entries) {
+    if (e.type !== "dispatch" || e.sessionID !== sessionID || e.blocked === true) continue
+    if (typeof e.agent !== "string" || !e.agent) continue
+    const ts = typeof e.ts === "string" ? Date.parse(e.ts) : NaN
+    const prev = rounds.get(e.agent)
+    rounds.set(e.agent, {
+      round: (prev?.round ?? 0) + 1,
+      lastDispatchTs: Number.isNaN(ts) ? (prev?.lastDispatchTs ?? 0) : ts,
+    })
+  }
+  return rounds
+}
+
+/**
+ * Derives the in-flight view of one parent's pipeline children: an agent is
+ * `running` when no `verdict` row attributed to that agent follows its last
+ * unblocked dispatch, else `done` (aged from the completing verdict). A
+ * crashed child over-reports `running` with a growing age; the age field
+ * keeps that legible.
+ * @param {Record<string, unknown>[]} entries Parsed journal entries, oldest-first.
+ * @param {string} sessionID The parent session ID.
+ * @param {number} nowMs The current epoch-ms clock (injected for testability).
+ * @returns {{ agent: string, round: number, lastDispatchTs: number, ageSeconds: number, state: "running" | "done" }[]} The children, sorted by last dispatch time (oldest first).
+ */
+export function inFlightChildren(entries, sessionID, nowMs) {
+  const rounds = childRounds(entries, sessionID)
+  if (rounds.size === 0) return []
+  // Last verdict ts per agent (a verdict row's `agent` names the child that
+  // produced it; rows without one complete nothing).
+  const doneAt = new Map()
+  for (const e of entries) {
+    if (e.type !== "verdict" || typeof e.agent !== "string") continue
+    const ts = typeof e.ts === "string" ? Date.parse(e.ts) : NaN
+    if (Number.isNaN(ts)) continue
+    doneAt.set(e.agent, Math.max(doneAt.get(e.agent) ?? 0, ts))
+  }
+  const rows = []
+  for (const [agent, { round, lastDispatchTs }] of rounds) {
+    const doneTs = doneAt.get(agent)
+    const completed = doneTs !== undefined && doneTs >= lastDispatchTs
+    const ageMs = completed ? nowMs - doneTs : nowMs - lastDispatchTs
+    rows.push({
+      agent,
+      round,
+      lastDispatchTs,
+      ageSeconds: Math.max(0, Math.floor(ageMs / 1000)),
+      state: completed ? "done" : "running",
+    })
+  }
+  return rows.sort((a, b) => a.lastDispatchTs - b.lastDispatchTs)
+}
+
+/**
+ * Folds what the parent is blocked waiting on, precedence-ordered: an
+ * approved plan awaiting the executor (only when the current ensemble refusal
+ * stamp is not set, mirroring `finalPlanApproval`) outranks a pending reviewer
+ * ensemble, which outranks a failing test gate, then a green gate, then idle.
+ * Derived
+ * only from the journal tail; fail-open (no rows → the idle string).
+ * @param {Record<string, unknown>[]} entries Parsed journal entries for the
+ *     session, oldest-first.
+ * @returns {string} The wait-state text.
+ */
+export function parentWaitState(entries) {
+  let lastDispatchTs = 0
+  let lastVerdict = null // { approved, ts }
+  let lastEnsemble = null // { refusedApprove, ts }
+  let lastGate = null // { result, ts }
+  for (const e of entries) {
+    const ts = typeof e.ts === "string" && !Number.isNaN(Date.parse(e.ts)) ? Date.parse(e.ts) : 0
+    if (e.type === "dispatch" && e.blocked !== true) lastDispatchTs = Math.max(lastDispatchTs, ts)
+    else if (e.type === "verdict" && e.source === "task-result") {
+      lastVerdict = { approved: typeof e.marker === "string" && e.marker.includes("APPROVE"), ts }
+    } else if (e.type === "ensemble") {
+      lastEnsemble = {
+        refusedApprove:
+          e.refusedApprove === true ? true : e.refusedApprove === false ? false : null,
+        ts,
+      }
+    } else if (e.type === "gate" && (e.result === "PASS" || e.result === "FAIL")) {
+      const flips = !(e.result === "PASS" && e.verified === false && e.mode !== "flag")
+      if (flips) lastGate = { result: e.result, ts }
+    }
+  }
+  if (
+    lastVerdict?.approved &&
+    lastVerdict.ts > lastDispatchTs &&
+    lastEnsemble?.refusedApprove !== true
+  ) {
+    return "plan approved — awaiting executor dispatch"
+  }
+  if (lastEnsemble !== null) {
+    if (lastEnsemble.refusedApprove === true) return "reviewer ensemble pending (refusal recorded)"
+    const creditedAfter = lastVerdict !== null && lastVerdict.ts > lastEnsemble.ts
+    if (!creditedAfter && lastEnsemble.refusedApprove !== false) {
+      return "reviewer ensemble pending"
+    }
+  }
+  if (lastGate?.result === "FAIL") return "test gate failing — awaiting executor marker retry"
+  if (lastGate?.result === "PASS") {
+    const afterGate =
+      lastDispatchTs > lastGate.ts ||
+      (lastVerdict !== null && lastVerdict.ts > lastGate.ts) ||
+      (lastEnsemble !== null && lastEnsemble.ts > lastGate.ts)
+    if (!afterGate) return "gate green — task complete or awaiting next prompt"
+  }
+  return "idle / no recent pipeline activity"
+}
+
+/**
+ * Renders a duration in seconds as compact relative age text ("just now",
+ * "45s ago", "2m ago", "3h ago", "5d ago").
+ * @param {number} seconds The age in seconds (negative clamps to zero).
+ * @returns {string} The relative age text.
+ */
+export function relativeAgeOf(seconds) {
+  const s = Math.max(0, Math.floor(seconds))
+  if (s < 10) return "just now"
+  if (s < 60) return `${s}s ago`
+  if (s < 3600) return `${Math.floor(s / 60)}m ago`
+  if (s < 86400) return `${Math.floor(s / 3600)}h ago`
+  return `${Math.floor(s / 86400)}d ago`
 }
