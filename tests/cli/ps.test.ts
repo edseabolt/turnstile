@@ -371,7 +371,6 @@ test("wait-state precedence: an approved plan outranks a pending ensemble", () =
         type: "ensemble",
         sessionID: "ses1",
         count: 1,
-        refusedApprove: true,
       },
       {
         ts: "2026-01-01T10:01:00Z",
@@ -384,6 +383,61 @@ test("wait-state precedence: an approved plan outranks a pending ensemble", () =
     ])
     const r = runPs(dir, ["ses1"])
     assert.match(r.stdout, /waiting on: plan approved — awaiting executor dispatch/)
+  } finally {
+    rmSync(dir, { recursive: true, force: true })
+  }
+})
+
+test("wait-state: an APPROVE verdict followed by a refusedApprove ensemble row is not plan approved", () => {
+  const dir = metricsDir()
+  try {
+    writeSessionJournal(dir, "ses1", [
+      {
+        ts: "2026-01-01T10:00:00Z",
+        type: "verdict",
+        sessionID: "ses1",
+        marker: "VERDICT: APPROVE crit=0",
+        source: "task-result",
+        agent: "reviewer",
+      },
+      {
+        ts: "2026-01-01T10:01:00Z",
+        type: "ensemble",
+        sessionID: "ses1",
+        count: 1,
+        refusedApprove: true,
+      },
+    ])
+    const r = runPs(dir, ["ses1"])
+    assert.doesNotMatch(r.stdout, /plan approved/)
+    // Falls through to the ensemble-pending arm, which reports the refusal.
+    assert.match(r.stdout, /waiting on: reviewer ensemble pending \(refusal recorded\)/)
+  } finally {
+    rmSync(dir, { recursive: true, force: true })
+  }
+})
+
+test("a legacy shared-file-only layout resolves the session from the shared journal", () => {
+  const dir = metricsDir()
+  try {
+    // No sessions/ dir: the journalPerSession:false legacy layout.
+    writeFileSync(
+      join(dir, "turnstile.jsonl"),
+      [
+        {
+          ts: "2026-01-01T10:00:00Z",
+          type: "dispatch",
+          sessionID: "legacy1",
+          agent: "planner",
+          description: "d",
+        },
+      ]
+        .map((l) => JSON.stringify(l))
+        .join("\n") + "\n",
+    )
+    const r = runPs(dir, [])
+    assert.match(r.stdout, /pipeline ps legacy1/)
+    assert.match(r.stdout, /planner\s+round 1\s+running/)
   } finally {
     rmSync(dir, { recursive: true, force: true })
   }

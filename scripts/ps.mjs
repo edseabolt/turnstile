@@ -20,6 +20,8 @@ import {
   dedupeSinks,
   finalGateState,
   inFlightChildren,
+  lastSharedSessionID,
+  newestSinkSessionID,
   parentWaitState,
   parseLine,
   readFileGenerations,
@@ -30,7 +32,6 @@ import {
   sessionSinkPaths,
   tsKey,
 } from "./journal-read.mjs"
-import * as fs from "node:fs"
 import * as path from "node:path"
 
 const USAGE = `Usage: opencode-turnstile ps [sessionID] [--json]
@@ -47,7 +48,10 @@ Options:
 /**
  * Parses the ps arguments. Recognizes one optional positional sessionID,
  * --json, and --help; anything else is unknown and fails with exit code 2
- * (log parity).
+ * (log parity). Not folded into a shared arg parser with log.mjs: log's loop
+ * is index-based for the value-taking `--tail <n>` flag while ps's is a flat
+ * for-of, so a shared abstraction would contort one of the two surfaces (the
+ * newest-sink pick they do share lives in journal-read.mjs).
  * @param {string[]} argv Arguments after the `ps` subcommand.
  * @returns {{ sessionID: string, json: boolean, help: boolean }} Parsed args.
  */
@@ -64,39 +68,20 @@ function parsePsArgs(argv) {
 }
 
 /**
- * Picks the newest per-session journal file by mtime (ties and stat failures
- * fall back to the lexicographically-last entry).
- * @param {string[]} paths Absolute paths of the current per-session files.
- * @returns {string} The chosen session ID, or "" when none.
- */
-function newestSessionID(paths) {
-  let best = ""
-  let bestKey = -1
-  for (const p of [...paths].sort()) {
-    let mtime = 0
-    try {
-      mtime = fs.statSync(p).mtimeMs
-    } catch {
-      // unreadable stat: mtime 0, lexicographic order still applies
-    }
-    if (mtime >= bestKey) {
-      bestKey = mtime
-      best = path.basename(p).replace(/\.jsonl$/, "")
-    }
-  }
-  return REPLAY_SESSION_RE.test(best) ? best : ""
-}
-
-/**
  * Resolves the session to render: an explicit positional wins (shape
- * validated); otherwise the newest per-session sink; otherwise "".
+ * validated); otherwise the newest per-session sink; otherwise the last
+ * distinct sessionID in the shared journal's tail (the shared-file fallback
+ * for `journalPerSession: false` legacy layouts, log parity); otherwise "".
  * @param {string} positional The positional sessionID argument ("" when absent).
  * @param {string} metricsDir The metrics directory.
+ * @param {number} tailLines The tail bound for the shared-file fallback scan.
  * @returns {string} The session ID, or "" when nothing is recorded.
  */
-function resolveSessionID(positional, metricsDir) {
+function resolveSessionID(positional, metricsDir, tailLines) {
   if (positional !== "") return requireSessionShape(positional)
-  return newestSessionID(sessionSinkPaths(metricsDir))
+  const newest = newestSinkSessionID(sessionSinkPaths(metricsDir))
+  if (newest !== "" && REPLAY_SESSION_RE.test(newest)) return newest
+  return lastSharedSessionID(path.join(metricsDir, "turnstile.jsonl"), tailLines)
 }
 
 /**
@@ -192,7 +177,7 @@ function main(argv) {
     const { metricsDir, tailLines } = resolveConfig(process.env, null)
     let sessionID
     try {
-      sessionID = resolveSessionID(args.sessionID, metricsDir)
+      sessionID = resolveSessionID(args.sessionID, metricsDir, tailLines)
     } catch (e) {
       const msg = e instanceof Error ? e.message : String(e)
       process.stderr.write(`${msg}\n`)

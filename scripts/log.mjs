@@ -25,16 +25,18 @@ import {
   dedupeSinks,
   finalGateState as finalGateOf,
   finalPlanApproval as creditedApprovalOf,
+  lastSharedSessionID,
+  newestSinkSessionID,
   parseLine,
   parseTailValue,
   readFileGenerations,
   REPLAY_SESSION_RE,
   requireSessionShape,
   resolveConfig,
+  sessionSinkPaths,
   truncateField,
   tsKey,
 } from "./journal-read.mjs"
-import * as fs from "node:fs"
 import * as path from "node:path"
 
 const USAGE = `Usage: opencode-turnstile log [sessionID] [--json] [--tail <n>]
@@ -73,31 +75,6 @@ function parseArgs(argv) {
 }
 
 /**
- * Picks the newest per-session journal file by mtime (ties and stat failures
- * fall back to the lexicographically-last entry).
- * @param {string[]} names The `*.jsonl` (non-generation) file names.
- * @param {string} sessionsDir The per-session journal directory.
- * @returns {string} The chosen session ID, or "" when none.
- */
-function newestSessionFile(names, sessionsDir) {
-  let best = ""
-  let bestKey = -1
-  for (const name of [...names].sort()) {
-    let mtime = 0
-    try {
-      mtime = fs.statSync(path.join(sessionsDir, name)).mtimeMs
-    } catch {
-      // unreadable stat: mtime 0, lexicographic order still applies
-    }
-    if (mtime >= bestKey) {
-      bestKey = mtime
-      best = name.replace(/\.jsonl$/, "")
-    }
-  }
-  return best
-}
-
-/**
  * Resolves the session to render: an explicit positional wins (shape
  * validated); otherwise the newest per-session sink; otherwise the last
  * distinct sessionID in the shared journal's tail (the shared-file fallback
@@ -109,40 +86,9 @@ function newestSessionFile(names, sessionsDir) {
  */
 function resolveSessionID(positional, metricsDir, tailLines) {
   if (positional !== "") return requireSessionShape(positional)
-  try {
-    const names = fs
-      .readdirSync(path.join(metricsDir, "sessions"))
-      .filter((name) => /\.jsonl$/.test(name))
-    const newest = newestSessionFile(names, path.join(metricsDir, "sessions"))
-    if (newest !== "" && REPLAY_SESSION_RE.test(newest)) return newest
-  } catch {
-    // No sessions dir (legacy layout) or unreadable: shared-file fallback.
-  }
+  const newest = newestSinkSessionID(sessionSinkPaths(metricsDir))
+  if (newest !== "" && REPLAY_SESSION_RE.test(newest)) return newest
   return lastSharedSessionID(path.join(metricsDir, "turnstile.jsonl"), tailLines)
-}
-
-/**
- * Finds the last distinct sessionID in the shared journal's tail (fail-open:
- * any read or parse problem yields "").
- * @param {string} journalPath Absolute path of the shared journal file.
- * @param {number} tailLines How many trailing lines to scan.
- * @returns {string} The last distinct session ID, or "".
- */
-function lastSharedSessionID(journalPath, tailLines) {
-  try {
-    const lines = fs.readFileSync(journalPath, "utf8").split("\n").filter(Boolean).slice(-tailLines)
-    for (let i = lines.length - 1; i >= 0; i--) {
-      try {
-        const sid = JSON.parse(lines[i]).sessionID
-        if (typeof sid === "string" && REPLAY_SESSION_RE.test(sid)) return sid
-      } catch {
-        // malformed line: keep scanning backwards
-      }
-    }
-  } catch {
-    // missing/unreadable shared journal: nothing recorded
-  }
-  return ""
 }
 
 /**

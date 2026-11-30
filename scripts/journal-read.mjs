@@ -452,25 +452,55 @@ export function finalPlanApproval(entries, reviewerAgent) {
 }
 
 /**
- * Collects the pipeline children of one parent from `child-edge` rows,
- * newest-last with last-wins per child session ID (a re-registered child's
- * latest edge carries its current agent).
- * @param {Record<string, unknown>[]} entries Parsed journal entries, oldest-first.
- * @param {string} sessionID The parent session ID.
- * @returns {{ child: string, agent: string }[]} The children with their
- *     agent role ("" when the edge row omitted it).
+ * Picks the newest per-session journal sink by mtime (ties and stat failures
+ * fall back to the lexicographically-last entry). Shared by the log and ps
+ * surfaces, which previously carried line-for-line copies of this fold.
+ * @param {string[]} paths Absolute paths of the current per-session files.
+ * @returns {string} The chosen session ID (basename without `.jsonl`), or ""
+ *     when the list is empty.
  */
-export function childrenOf(entries, sessionID) {
-  const byChild = new Map()
-  for (const e of entries) {
-    if (e.type !== "child-edge" || e.parent !== sessionID) continue
-    if (typeof e.sessionID !== "string" || !e.sessionID) continue
-    byChild.set(e.sessionID, {
-      child: e.sessionID,
-      agent: typeof e.agent === "string" ? e.agent : "",
-    })
+export function newestSinkSessionID(paths) {
+  let best = ""
+  let bestKey = -1
+  for (const p of [...paths].sort()) {
+    let mtime = 0
+    try {
+      mtime = fs.statSync(p).mtimeMs
+    } catch {
+      // unreadable stat: mtime 0, lexicographic order still applies
+    }
+    if (mtime >= bestKey) {
+      bestKey = mtime
+      best = path.basename(p).replace(/\.jsonl$/, "")
+    }
   }
-  return [...byChild.values()]
+  return best
+}
+
+/**
+ * Finds the last distinct sessionID in the shared journal's tail (fail-open:
+ * any read or parse problem yields ""). This is the shared-file fallback both
+ * log and ps use for `journalPerSession: false` legacy layouts with no
+ * per-session sinks.
+ * @param {string} journalPath Absolute path of the shared journal file.
+ * @param {number} tailLines How many trailing lines to scan.
+ * @returns {string} The last distinct session ID, or "".
+ */
+export function lastSharedSessionID(journalPath, tailLines) {
+  try {
+    const lines = fs.readFileSync(journalPath, "utf8").split("\n").filter(Boolean).slice(-tailLines)
+    for (let i = lines.length - 1; i >= 0; i--) {
+      try {
+        const sid = JSON.parse(lines[i]).sessionID
+        if (typeof sid === "string" && REPLAY_SESSION_RE.test(sid)) return sid
+      } catch {
+        // malformed line: keep scanning backwards
+      }
+    }
+  } catch {
+    // missing/unreadable shared journal: nothing recorded
+  }
+  return ""
 }
 
 /**
@@ -538,8 +568,10 @@ export function inFlightChildren(entries, sessionID, nowMs) {
 
 /**
  * Folds what the parent is blocked waiting on, precedence-ordered: an
- * approved plan awaiting the executor outranks a pending reviewer ensemble,
- * which outranks a failing test gate, then a green gate, then idle. Derived
+ * approved plan awaiting the executor (only when the current ensemble refusal
+ * stamp is not set, mirroring `finalPlanApproval`) outranks a pending reviewer
+ * ensemble, which outranks a failing test gate, then a green gate, then idle.
+ * Derived
  * only from the journal tail; fail-open (no rows → the idle string).
  * @param {Record<string, unknown>[]} entries Parsed journal entries for the
  *     session, oldest-first.
@@ -566,7 +598,11 @@ export function parentWaitState(entries) {
       if (flips) lastGate = { result: e.result, ts }
     }
   }
-  if (lastVerdict?.approved && lastVerdict.ts > lastDispatchTs) {
+  if (
+    lastVerdict?.approved &&
+    lastVerdict.ts > lastDispatchTs &&
+    lastEnsemble?.refusedApprove !== true
+  ) {
     return "plan approved — awaiting executor dispatch"
   }
   if (lastEnsemble !== null) {
