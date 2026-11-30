@@ -72,6 +72,10 @@
     {
       "src": "skills/turnstile-prov-views/SKILL.md",
       "dest": "~/.config/opencode/skills/turnstile-prov-views/SKILL.md"
+    },
+    {
+      "src": "skills/turnstile-review/SKILL.md",
+      "dest": "~/.config/opencode/skills/turnstile-review/SKILL.md"
     }
   ],
   "retired": [
