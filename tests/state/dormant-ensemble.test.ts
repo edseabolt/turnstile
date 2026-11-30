@@ -57,6 +57,26 @@ async function dormantReviewerDispatch(h: FakeHost, prompt: string): Promise<voi
   })
 }
 
+/**
+ * Seeds the journaled verification facts a counted reviewer APPROVE must
+ * correlate with: a `GATE: PASS` delivery (an unverified PASS under the
+ * default enforce mode) promoted by an exit-0 test-run evidence hit.
+ */
+async function seedGatePass(h: FakeHost, parent: string): Promise<void> {
+  await callTool(h, "execute.after", {
+    tool: "task",
+    sessionID: parent,
+    input: { agent: "test-runner" },
+    result: { output: "GATE: PASS tests=1 passed=1 failed=0\n" },
+  })
+  await callTool(h, "execute.after", {
+    tool: "bash",
+    sessionID: parent,
+    input: { command: "npm test" },
+    result: { output: "ok", metadata: { exit: 0 } },
+  })
+}
+
 /** Every journal entry of the given type from a boot's metrics dir. */
 function entriesOf(metricsDir: string, type: string): Array<Record<string, any>> {
   return journalEntries(metricsDir).filter((e) => e.type === type)
@@ -75,6 +95,7 @@ test("a dormant reviewer dispatch counts toward the ensemble", async () => {
     // No engaging prompt: both reviewer dispatches ride the dormant arm.
     await dormantReviewerDispatch(h, "first review")
     await dormantReviewerDispatch(h, "second review")
+    await seedGatePass(h, "p1")
     await callTool(h, "execute.after", {
       tool: "task",
       sessionID: "p1",
@@ -95,8 +116,11 @@ test("a dormant reviewer dispatch counts toward the ensemble", async () => {
       [
         [1, false],
         [2, false],
+        // The grounded credit journals a clearing (refusedApprove:false)
+        // entry so replay's last-wins refusal read cannot suppress it.
+        [2, true],
       ],
-      "plain count entries (no refusal stamp) are journaled per dispatch",
+      "plain count entries (no refusal stamp) are journaled per dispatch, plus the credit's clearing entry",
     )
   } finally {
     dispose()

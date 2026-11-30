@@ -20,11 +20,12 @@ import {
   formatNearMissDiagnostics,
   GATE_RE,
   markerRetryPrompt,
+  reviewerGroundingRetryPrompt,
   verdictResultOf,
   VERDICT_RE,
 } from "../markers/markers.ts"
 import { BlockError, createGates, type EvidenceSearch, type Gates } from "../gates/gates.ts"
-import { wouldBlockEntry } from "../gates/gates-common.ts"
+import { wouldBlockEntry, reviewerEnsembleEntry } from "../gates/gates-common.ts"
 import { createEvidenceTracker, type EvidenceTracker } from "../policy/evidence.ts"
 import { createLoopGuard, type LoopGuard } from "../policy/loop-guard.ts"
 import { createOverrideAdjacency, type OverrideAdjacency } from "./override-adjacency.ts"
@@ -35,6 +36,11 @@ import { classifyIntent, INTENT_KINDS, type IntentKind } from "../dispatch/inten
 import { engagementEntry, shouldEngage, type EngagementReason } from "../dispatch/engagement.ts"
 import { intentNudge, orchestratorPolicyFor } from "../policy/policy.ts"
 import { createLedger, type GateLedger } from "../state/ledger.ts"
+import {
+  correlateReviewCredit,
+  type ReviewCreditDecision,
+  type ReviewCreditFacts,
+} from "./review-credit.ts"
 import type { TokenUsageTotals } from "../dispatch/token-usage.ts"
 import { createContextSurface, type ContextSurfaceFlags } from "./context-surface.ts"
 import { createParentResolution } from "./parent-resolution.ts"
@@ -385,8 +391,9 @@ export interface TurnstileContext {
   applyPolicyResult(parent: string, event: ToolHookEvent, delivery: Delivery, agent: string): void
   /** Attributes a plan-reviewer result to the parent's plan-approval gate. */
   attributePlanVerdict(child: string, output: string): Promise<void>
-  /** Credits a reviewer APPROVE onto the parent bucket (ensemble-gated). */
-  creditReviewApproval(child: string, markerEvents: MarkerEvent[]): void
+  /** Credits a reviewer APPROVE onto the parent bucket (ensemble-gated,
+   *  grounded in journaled verification facts). */
+  creditReviewApproval(child: string, markerEvents: MarkerEvent[], output?: string): void
   /** Prologue for a task/subagent dispatch. */
   handleTaskDispatch(event: ToolHookEvent): Promise<void>
   /** Guard-and-journal section of a task dispatch. Returns the effective
@@ -660,7 +667,7 @@ interface CoreState {
   /** See {@link prependIntentNudgeRead}. */
   prependIntentNudgeRead(event: ToolHookEvent): void
   /** See {@link creditReviewApproval}. */
-  creditReviewApproval(child: string, markerEvents: MarkerEvent[]): void
+  creditReviewApproval(child: string, markerEvents: MarkerEvent[], output?: string): void
   /** See {@link attributeEdgeVerdict}. */
   attributeEdgeVerdict(sid: string, child: string, own: string): Promise<void>
   /** See {@link selectAttributedChild}. */
@@ -1270,7 +1277,41 @@ function prependIntentNudgeRead(st: CoreState, event: ToolHookEvent): void {
   }
 }
 
-function creditReviewApproval(st: CoreState, child: string, markerEvents: MarkerEvent[]): void {
+function reviewCreditHits(st: CoreState, parent: string): ReviewCreditFacts {
+  const s = st.ledger.state(parent)
+  const window = st.taskWindows.get(parent) ?? 0
+  return {
+    hasGatePass: s.hasGatePass,
+    evidenceHit: st.evidence.has(parent, window),
+    hasDispatchRecord: s.reviewerDispatches > 0,
+    touchedFileCount: st.evidence.touchedFiles(parent, window).length,
+    evidenceMode: st.config.gateEvidence,
+  }
+}
+
+function journalReviewCredit(
+  st: CoreState,
+  parent: string,
+  child: string,
+  decision: ReviewCreditDecision,
+): void {
+  const s = st.ledger.state(parent)
+  st.journaler.journal({
+    type: "review-credit",
+    sessionID: parent,
+    child,
+    decision: decision.grounded ? "credited" : "uncounted",
+    hits: decision.hits,
+    ...(s.taskFingerprint !== "" ? { fp: s.taskFingerprint } : {}),
+  })
+}
+
+function creditReviewApproval(
+  st: CoreState,
+  child: string,
+  markerEvents: MarkerEvent[],
+  output?: string,
+): void {
   if (
     !markerEvents.some(
       (e) => e.kind === "verdict" && verdictResultOf(e.marker, st.verdictRe) === "APPROVE",
@@ -1278,6 +1319,39 @@ function creditReviewApproval(st: CoreState, child: string, markerEvents: Marker
   )
     return
   const parent = st.ledger.parentOf(child)
+  let decision: ReviewCreditDecision
+  try {
+    decision = correlateReviewCredit(reviewCreditHits(st, parent))
+  } catch (e) {
+    // Fail-open: an unresolvable correlation keeps today's credit behavior.
+    st.journaler.journal({
+      type: "error",
+      sessionID: parent,
+      error: `review-credit correlation: ${e}`,
+    })
+    decision = {
+      grounded: true,
+      hits: { gatePass: false, evidence: false, dispatch: false, touchedFiles: 0 },
+    }
+  }
+  journalReviewCredit(st, parent, child, decision)
+  if (!decision.grounded) {
+    // Stamp the refusal on the last ensemble entry (the same replay
+    // suppression the ensemble-incomplete refusal uses): without it the
+    // journaled APPROVE verdict would re-credit hasReviewApprove on a
+    // restart, since replay credits a reviewer APPROVE unless the last
+    // ensemble entry is refusal-stamped.
+    st.journaler.journal(
+      reviewerEnsembleEntry(
+        parent,
+        st.config.agents.reviewer,
+        st.ledger.state(parent).reviewerDispatches,
+        true,
+      ),
+    )
+    void retryReviewerGrounding(st, child, output)
+    return
+  }
   if (!st.gates.reviewEnsembleComplete(parent, st.ledger)) return
   st.ledger.state(parent).hasReviewApprove = true
   // Credit the bucket-free trace too: the flag above dies on the landing
@@ -1285,6 +1359,57 @@ function creditReviewApproval(st: CoreState, child: string, markerEvents: Marker
   // what the landing gate reads to escalate the first push instead of
   // throwing the misleading `no-landing-approval` block.
   st.ledger.markCreditedApproval(parent)
+  // Clear any standing refusal stamp (an earlier ungrounded or
+  // ensemble-incomplete refusal): replay is last-wins, so a credited
+  // approval must not be suppressed on restart by an older refusal —
+  // the same clearing rule the human always-grant path applies.
+  st.journaler.journal(
+    reviewerEnsembleEntry(
+      parent,
+      st.config.agents.reviewer,
+      st.ledger.state(parent).reviewerDispatches,
+      false,
+    ),
+  )
+}
+
+async function retryReviewerGrounding(
+  st: CoreState,
+  child: string,
+  priorOutput?: string,
+): Promise<void> {
+  if (st.config.agentMarkerRetry === 0) return
+  const used = st.markerRetries.get(child) ?? 0
+  if (used >= st.config.agentMarkerRetry) {
+    st.noteRetrySkipped(child, st.config.agents.reviewer, used, "exhausted")
+    return
+  }
+  if (typeof st.hostSessionRef.current?.prompt !== "function") {
+    st.noteRetrySkipped(child, st.config.agents.reviewer, used, "skipped-no-api")
+    return
+  }
+  const text = reviewerGroundingRetryPrompt(
+    st.config.agents,
+    st.config.agents.reviewer,
+    st.gateRe,
+    st.verdictRe,
+    priorOutput ?? "",
+  )
+  st.journaler.journal({
+    type: "marker-retry",
+    sessionID: child,
+    agent: st.config.agents.reviewer,
+    attempt: used,
+    outcome: "prompted",
+    textHash: sha256Hex16(text),
+  })
+  st.markerRetries.set(child, used + 1)
+  evictTo(st.markerRetries, MAX_TRACKED_MARKER_RETRIES)
+  try {
+    await st.hostSessionRef.current.prompt({ sessionID: child, text })
+  } catch (e) {
+    st.journaler.journal({ type: "error", error: `marker-retry prompt failed: ${String(e)}` })
+  }
 }
 
 async function attributeEdgeVerdict(

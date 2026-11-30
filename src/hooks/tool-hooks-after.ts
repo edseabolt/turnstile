@@ -113,15 +113,18 @@ async function handleBareOutput(
  * @param child The delivery's child session ID.
  * @param effectiveAgent The edge/emitter-resolved delivery agent.
  * @param markerEvents The parsed marker events of the delivery.
+ * @param output The classified delivery text, for the grounding retry's
+ *     quoted tail.
  */
 function creditReviewerDelivery(
   ctx: TurnstileContext,
   child: string,
   effectiveAgent: string,
   markerEvents: MarkerEvent[],
+  output: string,
 ): void {
   if (effectiveAgent === ctx.config.agents.reviewer) {
-    ctx.creditReviewApproval(child, markerEvents)
+    ctx.creditReviewApproval(child, markerEvents, output)
   }
 }
 
@@ -316,7 +319,7 @@ async function afterTaskDelivery(ctx: TurnstileContext, event: ToolHookEvent): P
   const dedupScope = `task-result\u0000${ctx.nextTaskDeliverySeq()}`
   const markerEvents = ctx.parseMarkers(output, child, "task-result", dedupScope)
   captureQuestionOpen(ctx, child, agent, output, dedupScope)
-  creditReviewerDelivery(ctx, child, effectiveAgent, markerEvents)
+  creditReviewerDelivery(ctx, child, effectiveAgent, markerEvents, output)
   await attributePlanDelivery(ctx, child, effectiveAgent, output)
   await handleBareOutput(ctx, agent, child, output)
   // Orchestrator policy injection: see injectOrchestratorPolicy.

@@ -84,6 +84,26 @@ async function pushSynthetic(
   })
 }
 
+/**
+ * Seeds the journaled verification facts a counted reviewer APPROVE must
+ * correlate with: a `GATE: PASS` delivery (an unverified PASS under the
+ * default enforce mode) promoted by an exit-0 test-run evidence hit.
+ */
+async function seedGatePass(h: FakeHost, parent: string): Promise<void> {
+  await h.toolHooks["execute.after"]!({
+    tool: "task",
+    sessionID: parent,
+    input: { agent: "test-runner" },
+    result: { output: "GATE: PASS tests=1 passed=1 failed=0\n" },
+  })
+  await h.toolHooks["execute.after"]!({
+    tool: "bash",
+    sessionID: parent,
+    input: { command: "npm test" },
+    result: { output: "ok", metadata: { exit: 0 } },
+  })
+}
+
 /** The journal's entries of one type. */
 function entriesOf(metricsDir: string, type: string): Array<Record<string, any>> {
   return journalEntries(metricsDir).filter((e) => e.type === type)
@@ -114,7 +134,8 @@ test("synthetic plan-reviewer completion credits the plan gate", async () => {
 test("synthetic reviewer completion credits the reviewer approval", async () => {
   const { h, dispose, metricsDir, restoreCwd } = await boot()
   try {
-    // Two counted reviewer dispatches complete the ensemble.
+    // Two counted reviewer dispatches complete the ensemble; the gate pass
+    // grounds the approval (a counted APPROVE needs journaled verification).
     for (const prompt of ["first", "second"]) {
       await h.toolHooks["execute.before"]!({
         tool: "task",
@@ -122,6 +143,7 @@ test("synthetic reviewer completion credits the reviewer approval", async () => 
         input: { agent: "reviewer", prompt },
       })
     }
+    await seedGatePass(h, "p1")
     await seedChildEdge(h, "c1", "p1", "reviewer")
     await pushSynthetic(h, "p1", syntheticItem("c1", APPROVE, "reviewer"))
     const restored = createLedger(path.join(metricsDir, "turnstile.jsonl"), 64, 2000).state("p1")

@@ -607,6 +607,26 @@ test("injection: the once-flag holds across delivery shapes within one task", as
   }
 })
 
+/**
+ * Seeds the journaled verification facts a counted reviewer APPROVE must
+ * correlate with: a `GATE: PASS` delivery (an unverified PASS under the
+ * default enforce mode) promoted by an exit-0 test-run evidence hit.
+ */
+async function seedGatePass(h: FakeHost, parent: string): Promise<void> {
+  await callTool(h, "execute.after", {
+    tool: "task",
+    sessionID: parent,
+    input: { agent: "test-runner" },
+    result: { output: "GATE: PASS tests=1 passed=1 failed=0\n" },
+  })
+  await callTool(h, "execute.after", {
+    tool: "bash",
+    sessionID: parent,
+    input: { command: "npm test" },
+    result: { output: "ok", metadata: { exit: 0 } },
+  })
+}
+
 /** 13. A structured reviewer delivery whose content carries a VERDICT
  *  APPROVE credits the landing gate through the registered edge; the
  *  journaled verdict keys on the parent with raw = the real child, and a
@@ -615,6 +635,7 @@ test("injection: a structured reviewer verdict credits the landing gate through 
   const { h, dispose, metricsDir } = await boot({ reviewEnsemble: "advise" })
   try {
     await resolveEdgeViaCreated(h, "c1", "p1", metricsDir)
+    await seedGatePass(h, "p1")
     const ev = structured("c1", "VERDICT: APPROVE crit=0 high=0 med=0 low=0\nbody", "reviewer")
     await callTool(h, "execute.after", ev)
     const verdicts = journalEntries(metricsDir).filter((l) => l.type === "verdict")
@@ -1040,6 +1061,7 @@ test("injection: a structured marker parses from the canonical output string, no
   const { h, dispose, metricsDir } = await boot({ reviewEnsemble: "advise" })
   try {
     await resolveEdgeViaCreated(h, "cM", "p1", metricsDir)
+    await seedGatePass(h, "p1")
     const ev = structured("cM", "VERDICT: APPROVE crit=0 high=0 med=0 low=0\nbody", "reviewer")
     // Decouple the content block from the canonical text: the block carries
     // no marker, only the canonical output string does.
