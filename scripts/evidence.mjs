@@ -521,7 +521,7 @@ function foldTask(acc) {
   let verdictResult = null
   let verdictMarker = ""
   let verdictTs = ""
-  let gateResult = undefined
+  let gateResult = null
   let gateVerified = undefined
   let gateMode = undefined
   let gateMarker = ""
@@ -882,7 +882,10 @@ function checkShapes(doc) {
       v.push(`tests.result ${t.result}: not PASS/FAIL`)
     if (t.marker !== null && !MARKER_OK.test(t.marker))
       v.push("tests.marker: not a canonical marker")
-    if (!str(t.at) || !TS_RE.test(t.at)) v.push("tests.at: bad timestamp")
+    // `""` (a fold that saw no gate marker) is allowed, the same allowance
+    // `emittedAt` has: absent evidence degrades, it does not invalidate the
+    // document the emitter just wrote.
+    if (!str(t.at) || (t.at !== "" && !TS_RE.test(t.at))) v.push("tests.at: bad timestamp")
     if (t.verified !== null && t.verified !== undefined && !bool(t.verified))
       v.push("tests.verified must be a boolean")
     if (t.mode !== null && t.mode !== undefined && !GATE_MODE_OK.test(t.mode))

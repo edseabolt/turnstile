@@ -1,22 +1,22 @@
 {
   "schema": "turnstile-evidence/v1",
-  "generatedAt": "2026-11-30T00:35:14.301Z",
+  "generatedAt": "2026-11-30T17:27:03.364Z",
   "noJournal": false,
   "noTask": false,
-  "task": "t-87d8d868",
+  "task": "t-3c1c8870",
   "green": true,
-  "emittedAt": "2026-11-30T00:35:14.271Z",
+  "emittedAt": "2026-11-30T17:27:03.335Z",
   "plan": {
     "verdict": "APPROVE",
     "marker": "VERDICT: APPROVE crit=0 high=0 med=0 low=0",
-    "at": "2026-11-30T00:33:18.167Z",
+    "at": "2026-11-30T17:25:08.532Z",
     "source": "subagent-synthetic",
     "stale": false
   },
   "tests": {
     "result": "PASS",
-    "marker": "GATE: PASS tests=3 passed=3 failed=0",
-    "at": "2026-11-30T00:26:02.502Z",
+    "marker": "GATE: PASS tests=2247 passed=2247 failed=0",
+    "at": "2026-11-30T17:20:55.467Z",
     "verified": true,
     "mode": "enforce",
     "exitZeroRuns": 0
@@ -27,25 +27,20 @@
   },
   "waivers": 0,
   "blocks": 0,
-  "dispatches": 11,
+  "dispatches": 6,
   "nearMisses": 0,
   "journal": {
     "files": [
-      "ses_dd687e1fbffeaHMMDWfQCzP3c6.jsonl",
-      "ses_dd6874791ffeylTJUpz9WSvd4c.jsonl",
-      "ses_dd64d7755ffeCBXFybkq9Lz1ma.jsonl",
-      "ses_dd64af264ffe0HGi1p9Tz6GlOC.jsonl",
-      "ses_dd649f60bffeklCrduTfKVob4q.jsonl",
-      "ses_dd63a0dadffe16cUH8ZXnSsVeH.jsonl",
-      "ses_dd6372cb9ffeMVvDCg0QCPCOoC.jsonl",
-      "ses_dd63650a9ffe4CTrDnqPMyXQmv.jsonl",
-      "ses_dd62df7f7ffeXXSBktBizmPr6i.jsonl",
-      "ses_dd62808f4ffena9lxwwz4eLzbt.jsonl",
-      "ses_dd627882cffeq0u49X7iWrD3Pp.jsonl",
-      "ses_dd626f7bdffeyMQefPQxSR8Fl1.jsonl",
+      "ses_dd2a95c18ffeB4ygN3IBTlbTtV.jsonl",
+      "ses_dd2a8a476ffeEwGU7F17oUCdbS.jsonl",
+      "ses_dd28e73f7ffe7Nwr0uBwEazJVt.jsonl",
+      "ses_dd28cfb69ffe6DygeiSMz2I7JT.jsonl",
+      "ses_dd289e69fffeIj8NVdRpil2q0O.jsonl",
+      "ses_dd2867522ffeoPKrtE5jbUP8NF.jsonl",
+      "ses_dd2867521ffektyvj8boCum2pJ.jsonl",
       "turnstile.jsonl"
     ],
-    "lines": 499,
-    "head": "sha256:e8d3b023c000"
+    "lines": 243,
+    "head": "sha256:0719e0a99c94"
   }
 }
