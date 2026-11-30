@@ -116,10 +116,10 @@ reason to STOP and report.
 ## Approach selection
 
 A single recommended approach is the default; state it with one line of
-justification. Evaluate multiple approaches only when the change spans
-more than 5 files or more than 3 independently testable outcomes (the
-Decomposition trigger) — record the alternatives with their tradeoffs and
-why the recommended one wins.
+justification. Evaluate multiple approaches only when the plan crosses the
+Decomposition trigger (stated in the `## Decomposition` section of the plan
+format below): record the alternatives with their tradeoffs and why the
+recommended one wins.
 
 Change budget: if the plan requires modifying more than 8 files, or
 touching a subsystem unrelated to the request, STOP and state that the
@@ -141,7 +141,8 @@ Only the parts relevant to this change, with file paths.
 # Approaches Considered
 
 Approaches evaluated with tradeoffs, and the justification for the
-recommended approach. Omit only when there is exactly one viable approach.
+recommended approach. When a single approach is viable, say so in one line
+and keep the section.
 
 # Relevant Files
 
@@ -169,6 +170,12 @@ Number them `AC-1…AC-n`. Concrete and testable. Map each to the requirements.
 
 ## Decomposition
 
-Only when the change spans more than 5 files or more than 3 independently
-testable outcomes. List ordered `chunk-N` entries (each covering at most 5
-files) in the order they should be implemented. Otherwise omit this section.
+Always present. When the change spans more than 5 files or more than 3
+independently testable outcomes, list ordered `chunk-N` entries (each
+covering at most 5 files) in the order they should be implemented. When it
+does not, write exactly one line instead of chunks:
+
+`No decomposition: N files, M independently testable outcomes (below trigger).`
+
+Fill N and M from the plan's own `# Relevant Files` and `# Acceptance
+Criteria` counts. Do not omit this section under any circumstance.

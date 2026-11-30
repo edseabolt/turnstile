@@ -36,9 +36,15 @@ Work in two passes; the verdict usually falls out of pass one.
   file list.
 - Broken AC traceability — an AC with no chunk/step that implements it,
   or a step that implements no AC.
-- Missing decomposition sizing — `## Decomposition` absent when the plan
-  spans >5 files or >3 independently testable outcomes, or chunks larger
-  than 5 files.
+- Missing decomposition sizing — `## Decomposition` is always present in a
+  conforming plan. If the section is absent entirely, that is a HIGH
+  finding. If it is present, verify it against the plan's own counts: a
+  plan crossing the Decomposition trigger stated in the planner's plan
+  format (more than 5 files or more than 3 independently testable
+  outcomes, operationalized by the plan's AC count) must list `chunk-N`
+  entries with at most 5 files each; a plan below the trigger must carry
+  the `No decomposition: N files, M independently testable outcomes` line
+  with counts that match the plan. A mismatch is a HIGH finding.
 
 Verify only what the plan names — its files, symbols, ACs, and chunks —
 not the architecture generally. Grep-first; read only located evidence.
