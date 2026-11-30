@@ -624,6 +624,92 @@ export function parentWaitState(entries) {
 }
 
 /**
+ * Collects the child session IDs of one parent from `child-edge` rows. A
+ * child-keyed row carries the child session ID, so a session-tree read must
+ * walk the child's sink too. IDs failing the host session-ID shape are
+ * dropped (a hostile journal line mints no tree member).
+ * @param {Record<string, unknown>[]} entries Parsed journal entries.
+ * @param {string} sessionID The parent session ID.
+ * @returns {Set<string>} The valid child IDs whose parent is the session.
+ */
+export function childIDsOf(entries, sessionID) {
+  const children = new Set()
+  for (const e of entries) {
+    if (
+      e.type === "child-edge" &&
+      e.parent === sessionID &&
+      typeof e.sessionID === "string" &&
+      REPLAY_SESSION_RE.test(e.sessionID)
+    ) {
+      children.add(e.sessionID)
+    }
+  }
+  return children
+}
+
+/**
+ * Drops exact duplicate lines (a row can exist in both a sink and the shared
+ * file after a routing change). This is the set-based form used by the
+ * session-tree read; `dedupeSinks` is the same rule under its sink-oriented
+ * name.
+ * @param {string[]} lines Journal lines, any order.
+ * @returns {string[]} The deduplicated lines, first-occurrence order.
+ */
+export function dedupeLines(lines) {
+  return [...new Set(lines)]
+}
+
+/**
+ * Reads one session's journal tree: the session's per-session sink family,
+ * the sink families of the child sessions its shared-file `child-edge` rows
+ * name, and the shared file filtered to those sessions (parse-failed lines
+ * dropped, fail-open). Merged lines are exact-deduped, `ts`-ordered
+ * (missing/unparseable sorts oldest) — a quiet session's rows are not evicted
+ * by a hot shared tail because its sink family is walked in full (rotation
+ * already bounds it), while the shared file stays within the replay tail.
+ * This is the one canonical tree read: the evidence and review surfaces both
+ * scope their windows through it.
+ * @param {string} metricsDir The resolved metrics directory.
+ * @param {string} sessionID The requested parent session ID.
+ * @param {number} tailLines The replay tail bound in lines to keep.
+ * @returns {{ files: string[], lines: string[] }} The files read (oldest-first
+ *     basenames) and the tail-bounded lines, oldest-first.
+ */
+export function readSessionTreeLines(metricsDir, sessionID, tailLines) {
+  if (tailLines <= 0) return { files: [], lines: [] }
+  const sessionsDir = path.join(metricsDir, "sessions")
+  const sharedBlocks = readFileGenerations(path.join(metricsDir, "turnstile.jsonl"), tailLines)
+  const sharedLines = sharedBlocks.flatMap((b) => b.lines)
+  const children = childIDsOf(
+    sharedLines.map(parseLine).filter((e) => e !== null),
+    sessionID,
+  )
+  const keep = new Set([sessionID, ...children])
+  const sinkBlocks = [sessionID, ...children].flatMap((id) =>
+    // The sink family is walked in full: it is the session's own record and
+    // rotation bounds it, so a hot shared tail can never evict these rows.
+    readFileGenerations(path.join(sessionsDir, id + ".jsonl"), Number.POSITIVE_INFINITY),
+  )
+  const inTree = sharedLines.filter((l) => {
+    const e = parseLine(l)
+    return e !== null && typeof e.sessionID === "string" && keep.has(e.sessionID)
+  })
+  // The shared file's contribution honors the replay tail (the sink family
+  // does not — it is the session's own record, bounded by rotation).
+  const sharedTail = inTree.slice(-tailLines)
+  const lines = dedupeLines([...sinkBlocks.flatMap((b) => b.lines), ...sharedTail])
+  lines.sort((a, b) => {
+    const ka = tsKey(a)
+    const kb = tsKey(b)
+    return ka === kb ? 0 : ka < kb ? -1 : 1
+  })
+  return {
+    files: [...sinkBlocks, ...sharedBlocks].map((b) => b.name),
+    lines,
+  }
+}
+
+/**
  * Renders a duration in seconds as compact relative age text ("just now",
  * "45s ago", "2m ago", "3h ago", "5d ago").
  * @param {number} seconds The age in seconds (negative clamps to zero).
