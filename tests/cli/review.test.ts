@@ -5,7 +5,7 @@
  *  - the full bundle: plan verdict history, decomposition items with their
  *    matched per-item evidence, files touched (matched and unmatched), gate
  *    history with marker lines and verified/mode/overlap evidence, credited
- *    and uncredited reviewer verdicts, and recovery rows — plus the no-write
+ *    and uncredited reviewer verdicts, and recovery rows, plus the no-write
  *    assertion (the journal bytes are unchanged after the run);
  *  - degraded renders: `latest` with no session rows, no journal anywhere
  *    (both exit 0 with explicit "none" lines), and an explicit unknown
@@ -224,7 +224,7 @@ test("renders the full bundle with per-item evidence and writes nothing", () => 
     const before = readFileSync(join(dir, "sessions", "ses1.jsonl"), "utf8")
     const r = runReview(dir, ["ses1", "--plans-dir", plansDir])
     assert.equal(code(r), 0)
-    assert.match(r.stdout, /# turnstile review — ses1/)
+    assert.match(r.stdout, /# turnstile review: ses1/)
     assert.match(r.stdout, /## Plan/)
     assert.match(r.stdout, /plan APPROVE · plan feat\.md · key k1 · stamp known/)
     assert.match(r.stdout, /## Decomposition \(from feat\.md\)/)
@@ -233,7 +233,7 @@ test("renders the full bundle with per-item evidence and writes nothing", () => 
     assert.match(r.stdout, /write \/repo\/src\/a\.ts/)
     assert.match(r.stdout, /plan-impact advisory/)
     assert.match(r.stdout, /## Files touched/)
-    assert.match(r.stdout, /\/repo\/src\/other\.ts — write 10:00:12 · not matched to a plan item/)
+    assert.match(r.stdout, /\/repo\/src\/other\.ts: write 10:00:12 · not matched to a plan item/)
     assert.match(r.stdout, /GATE: FAIL tests=3 passed=2 failed=1/)
     assert.match(
       r.stdout,
@@ -265,7 +265,7 @@ test("degraded latest with no session rows renders none lines and exits 0", () =
     ])
     const r = runReview(dir, [])
     assert.equal(code(r), 0)
-    assert.match(r.stdout, /# turnstile review — ghost/)
+    assert.match(r.stdout, /# turnstile review: ghost/)
     assert.match(r.stdout, /## Plan\n- none/)
     assert.match(r.stdout, /## Gate history\n- none/)
     assert.match(r.stdout, /## Reviewer verdicts\n- none/)
@@ -280,7 +280,7 @@ test("no journal anywhere renders a degraded bundle and exits 0", () => {
   try {
     const r = runReview(dir, [])
     assert.equal(code(r), 0)
-    assert.match(r.stdout, /# turnstile review — /)
+    assert.match(r.stdout, /# turnstile review: /)
     assert.match(r.stdout, /## Plan\n- none/)
   } finally {
     rmSync(dir, { recursive: true, force: true })
@@ -501,7 +501,7 @@ test("latest resolves through child-edge rows to the parent session", () => {
     ])
     const r = runReview(dir, [])
     assert.equal(code(r), 0)
-    assert.match(r.stdout, /# turnstile review — ses1/)
+    assert.match(r.stdout, /# turnstile review: ses1/)
   } finally {
     rmSync(dir, { recursive: true, force: true })
   }
