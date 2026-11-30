@@ -739,6 +739,45 @@ test("evidence: a legacy artifact without nearMisses validates; a malformed one 
   }
 })
 
+test("evidence: a task window without a gate marker emits a document --validate accepts", () => {
+  // docstring: a plan-reviewer BLOCK with no test gate reached still folds to
+  // validator-clean shapes (result null, at ""), so the emitter's own
+  // --validate accepts the document it just wrote; a hand-edited non-empty
+  // non-timestamp tests.at is still rejected.
+  const dir = metricsDir()
+  try {
+    writeJournal(dir, "turnstile.jsonl", [
+      line(1, { type: "plan", sessionID: "sp-ng", result: "BLOCK", source: "task-result" }),
+      line(2, {
+        type: "verdict",
+        sessionID: "sp-ng",
+        marker: "VERDICT: BLOCK crit=1 high=0 med=0 low=0",
+        source: "task-result",
+      }),
+    ])
+    const obj = JSON.parse(
+      runEvidence(dir, ["--task", "sp-ng", "--format", "json"]).stdout,
+    ) as EvidenceDoc
+    assert.equal(obj.tests.result, null, "no gate folds to the null result")
+    assert.equal(obj.tests.at, "", "no gate folds to the empty ts")
+    const out = join(dir, "e.json")
+    assert.equal(code(runEvidence(dir, ["--task", "sp-ng", "--out", out])), 0)
+    assert.equal(
+      code(runEvidence(dir, ["--validate", out])),
+      0,
+      "the emitted doc passes its own --validate",
+    )
+    const bad = JSON.parse(readFileSync(out, "utf8")) as Record<string, unknown>
+    ;(bad.tests as Record<string, unknown>).at = "not-a-timestamp"
+    writeFileSync(out, JSON.stringify(bad))
+    const res = runEvidence(dir, ["--validate", out])
+    assert.equal(code(res), 1)
+    assert.match(res.stderr, /tests\.at: bad timestamp/)
+  } finally {
+    rmSync(dir, { recursive: true, force: true })
+  }
+})
+
 test("evidence: the markdown body carries the badge, markers, task, and head", () => {
   // docstring: the sticky-comment body starts on the marker comment, carries
   // the green badge, the two inline-backticked canonical markers, the one-way
