@@ -1,46 +1,51 @@
 {
   "schema": "turnstile-evidence/v1",
-  "generatedAt": "2026-11-29T21:03:49.158Z",
+  "generatedAt": "2026-11-30T00:35:14.301Z",
   "noJournal": false,
   "noTask": false,
-  "task": "t-49d36e0c",
+  "task": "t-87d8d868",
   "green": true,
-  "emittedAt": "2026-11-29T21:03:49.133Z",
+  "emittedAt": "2026-11-30T00:35:14.271Z",
   "plan": {
     "verdict": "APPROVE",
     "marker": "VERDICT: APPROVE crit=0 high=0 med=0 low=0",
-    "at": "2026-11-29T20:46:07.214Z",
+    "at": "2026-11-30T00:33:18.167Z",
     "source": "subagent-synthetic",
     "stale": false
   },
   "tests": {
     "result": "PASS",
-    "marker": "GATE: PASS tests=2210 passed=2210 failed=0",
-    "at": "2026-11-29T20:43:29.555Z",
+    "marker": "GATE: PASS tests=3 passed=3 failed=0",
+    "at": "2026-11-30T00:26:02.502Z",
     "verified": true,
     "mode": "enforce",
-    "exitZeroRuns": 2
+    "exitZeroRuns": 0
   },
   "review": {
     "approves": 2,
     "expected": 2
   },
   "waivers": 0,
-  "blocks": 4,
-  "dispatches": 12,
+  "blocks": 0,
+  "dispatches": 11,
   "nearMisses": 0,
   "journal": {
     "files": [
-      "ses_dd70073e5ffeycHID2eelcvjUI.jsonl",
-      "ses_dd6ffb230ffeZyshUKb4WmFdmK.jsonl",
-      "ses_dd6fc3b5dffeFdz8nSDBfwYCn0.jsonl",
-      "ses_dd6f9a0f1ffeRADNNynl8xFDvE.jsonl",
-      "ses_dd6f5ced8ffefMCd8caURtFRbE.jsonl",
-      "ses_dd6f36570ffeFcRUoIg7cly1Ik.jsonl",
-      "ses_dd6f36570ffdxo4VMZJ3jBmAZr.jsonl",
+      "ses_dd687e1fbffeaHMMDWfQCzP3c6.jsonl",
+      "ses_dd6874791ffeylTJUpz9WSvd4c.jsonl",
+      "ses_dd64d7755ffeCBXFybkq9Lz1ma.jsonl",
+      "ses_dd64af264ffe0HGi1p9Tz6GlOC.jsonl",
+      "ses_dd649f60bffeklCrduTfKVob4q.jsonl",
+      "ses_dd63a0dadffe16cUH8ZXnSsVeH.jsonl",
+      "ses_dd6372cb9ffeMVvDCg0QCPCOoC.jsonl",
+      "ses_dd63650a9ffe4CTrDnqPMyXQmv.jsonl",
+      "ses_dd62df7f7ffeXXSBktBizmPr6i.jsonl",
+      "ses_dd62808f4ffena9lxwwz4eLzbt.jsonl",
+      "ses_dd627882cffeq0u49X7iWrD3Pp.jsonl",
+      "ses_dd626f7bdffeyMQefPQxSR8Fl1.jsonl",
       "turnstile.jsonl"
     ],
-    "lines": 241,
-    "head": "sha256:2b98857def40"
+    "lines": 499,
+    "head": "sha256:e8d3b023c000"
   }
 }
