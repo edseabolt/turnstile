@@ -10,6 +10,7 @@
 //   opencode-turnstile uninstall  Remove installed artifacts (manifest artifacts)
 //   opencode-turnstile status     Report gate/plan state from the JSONL journal
 //   opencode-turnstile log        Render a session's turnstile timeline from the JSONL journal
+//   opencode-turnstile ps         Show the live pipeline view (in-flight children, wait state)
 //   opencode-turnstile prov       Render the decision-provenance ledger (prov:* rows) from the JSONL journal
 //   opencode-turnstile prov-views Derive views over the decision ledger (origin labels, noise rate, taste-drift)
 //   opencode-turnstile evidence   Emit a shareable evidence summary for one task
@@ -32,6 +33,7 @@ const installScript = join(repoRoot, "scripts/install.mjs")
 const statusScript = join(repoRoot, "scripts/status.mjs")
 const evidenceScript = join(repoRoot, "scripts/evidence.mjs")
 const logScript = join(repoRoot, "scripts/log.mjs")
+const psScript = join(repoRoot, "scripts/ps.mjs")
 const provScript = join(repoRoot, "scripts/prov.mjs")
 const provViewsScript = join(repoRoot, "scripts/prov-views.mjs")
 
@@ -55,6 +57,10 @@ Commands:
   log       Print a chronological timeline of one session's journaled events
             (read-only; log [sessionID] defaults to the most recent session;
              --json prints machine-readable output)
+  ps        Show the live pipeline view: which pipeline children are in
+             flight (agent, round, dispatch age) and what the parent is
+             waiting on (read-only; ps [sessionID] defaults to the most
+             recent session; --json prints machine-readable output)
   prov      Print the decision-provenance ledger: journaled human decision
             events (prov:* rows) for one session, or every session
             (read-only; prov [sessionID]; --json prints the raw rows;
@@ -151,6 +157,13 @@ async function main() {
       // as the status case).
       const logPassthrough = passthrough[0] === "--" ? passthrough.slice(1) : passthrough
       return process.exit(await spawnInstaller(logScript, logPassthrough))
+    }
+    case "ps": {
+      // Read-only live pipeline view over the JSONL journal (writes nothing):
+      // spawn scripts/ps.mjs with passthrough args (same leading-"--" strip
+      // as the status case).
+      const psPassthrough = passthrough[0] === "--" ? passthrough.slice(1) : passthrough
+      return process.exit(await spawnInstaller(psScript, psPassthrough))
     }
     case "prov": {
       // Read-only provenance-ledger surface over the JSONL journal (writes

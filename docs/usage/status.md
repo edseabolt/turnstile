@@ -74,6 +74,22 @@ only the replay-tail-bounded journal window (`replayTailLines`, default
 2000): a very long-lived host whose journal tail no longer contains its
 setup row omits the check rather than warning.
 
+### The live pipeline view
+
+`opencode-turnstile ps` answers "where is the pipeline right now?" from the
+journal alone: which pipeline children are in flight (agent role, round,
+dispatch age, running or done) and what the parent is waiting on, in
+precedence order (plan approved awaiting executor, reviewer ensemble
+pending, test gate failing, gate green, idle). It is read-only and never
+blocks; "in flight" is inferred from the journal tail, so a child killed
+mid-run shows `running` with a growing age.
+
+```
+opencode-turnstile ps
+opencode-turnstile ps <sessionID>
+opencode-turnstile ps --json
+```
+
 ### Sharing the evidence
 
 `opencode-turnstile evidence` is the sharing half of the same read-only view:

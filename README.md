@@ -245,6 +245,17 @@ ending with a summary line. Read-only.
     opencode-turnstile log <sessionID>     # a specific session
     opencode-turnstile log --json          # machine-readable output
 
+### `opencode-turnstile ps`
+
+Prints the live pipeline view for one session: which pipeline children are in
+flight (agent, round, dispatch age) and what the parent is waiting on.
+Read-only; "in flight" is inferred from the journal tail, so a child killed
+mid-run shows `running` with a growing age.
+
+    opencode-turnstile ps                 # most recent session
+    opencode-turnstile ps <sessionID>     # a specific session
+    opencode-turnstile ps --json          # machine-readable output
+
 ### `opencode-turnstile prov`
 
 Prints the decision-provenance ledger: `prov:stated` (every admitted parent
