@@ -40,7 +40,10 @@
 // `--format` defaults to `json`. `--out` writes the artifact (and, for a
 // `.json` path, the sibling `.md` the Action posts) instead of stdout, and
 // journals one unchained `event:"emit"` row for the task (stdout output
-// journals nothing). `--validate` re-checks a committed artifact and writes
+// journals nothing). The one exception: a scoped-latest emit that resolves to
+// `noTask` (the emitter's journal tree is empty) prints to stdout and writes
+// nothing, so a stale committed artifact is never overwritten by a degraded
+// document. `--validate` re-checks a committed artifact and writes
 // nothing. An absent
 // journal emits a `noJournal` document and exits 0; the default `latest`
 // selector with no session rows in the tail emits `noTask` and exits 0, while
@@ -69,7 +72,8 @@ Options:
                            own last task, otherwise the global tail's)
   --format json|markdown   Output format (default: json)
   --out <path>             Write to <path> (a .json path also writes the
-                           sibling .md) instead of stdout
+                           sibling .md) instead of stdout; a noTask emit
+                           prints to stdout instead of overwriting <path>
   --validate <path>        Re-check a committed artifact, write nothing
   --help                   Show this help`
 
@@ -1188,6 +1192,12 @@ async function main(argv) {
         head: null,
         expected: bar,
       })
+      // A noTask emit with --out would overwrite a previously good committed
+      // artifact with a red, task-null document (a continuation session has a
+      // fresh parent id and an empty tree). Print to stdout instead: the
+      // caller sees the honest noTask signal, and the artifact file is left
+      // byte-unchanged. The explicit `--task` path is untouched.
+      if (flags.out !== null) return emit({ ...flags, out: null }, doc, metricsDir, null)
       return emit(flags, doc, metricsDir, null)
     }
     // The emitter is normally the parent; keep the `child-edge` parent

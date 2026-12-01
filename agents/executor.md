@@ -93,10 +93,13 @@ checkout's journal activity cannot be emitted. After committing the
 evidence pair, before pushing, re-read the committed
 `.turnstile/evidence.json` and assert its `task` handle equals the task
 handle this session's emit reported (the `task` field of the emitted
-document). On a mismatch: re-emit the bundle once, `git add` and re-commit
-the pair, and re-check; a second mismatch means another writer is racing
-the same checkout — stop, report the two handles, and ask the user; never
-loop. On a non-fast-forward push rejection: rebase onto the updated base,
+document). A noTask emit (the document's `task` field is null) means this
+session has no journaled task: do not commit the evidence pair; stop and
+ask the user, or re-emit with an explicit `--task`. On a mismatch: re-emit
+the bundle once, `git add` and re-commit the pair, and re-check; a second
+mismatch means another writer is racing the same checkout — stop, report
+the two handles, and ask the user; never loop. On a non-fast-forward push
+rejection: rebase onto the updated base,
 re-emit the evidence per the refresh rule above, re-commit the refreshed
 pair, and push once more; one retry only, then stop and report. A push
 blocked by the landing gate (no reviewer verdict yet) is not a collision:

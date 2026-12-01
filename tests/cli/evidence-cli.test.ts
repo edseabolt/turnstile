@@ -295,6 +295,55 @@ test("evidence: an emitter with no journaled rows emits noTask", () => {
   }
 })
 
+test("evidence: a scoped-latest emit with --out writes the emitter's task artifact", () => {
+  // docstring: with the emitter's tree holding rows, `--out` writes the
+  // artifact (task = the emitter's handle) and journals the emit row into the
+  // task's own session tree, so the folded window stays scoped.
+  const dir = metricsDir()
+  try {
+    writeJournal(dir, join("sessions", "sp-out.jsonl"), greenTask("sp-out"))
+    const out = join(dir, "evidence.json")
+    const res = runEvidence(dir, ["--task", "latest", "--out", out], { session: "sp-out" })
+    assert.equal(code(res), 0, `stderr: ${res.stderr}`)
+    const written = JSON.parse(readFileSync(out, "utf8")) as EvidenceDoc
+    assert.equal(written.task, taskHandle("sp-out"), "the emitter's own task is written")
+    assert.equal(written.noTask, false)
+    // The emit row landed in the task's tree (its per-session sink).
+    const sink = readFileSync(join(dir, "sessions", "sp-out.jsonl"), "utf8")
+    const emitRow = sink
+      .split("\n")
+      .filter(Boolean)
+      .map((l) => JSON.parse(l) as Entry)
+      .find((e) => e.type === "evidence" && e.event === "emit")
+    assert.ok(emitRow, "the emit row is journaled")
+    assert.equal(emitRow.sessionID, "sp-out", "the emit row routes to the task's sink")
+  } finally {
+    rmSync(dir, { recursive: true, force: true })
+  }
+})
+
+test("evidence: a noTask emit with --out leaves an existing artifact byte-unchanged", () => {
+  // docstring: a scoped-latest emit whose emitter tree is empty prints the
+  // noTask document to stdout (exit 0) and never overwrites the artifact at
+  // --out, so a previously good committed pair survives a continuation
+  // session's refresh attempt.
+  const dir = metricsDir()
+  try {
+    writeJournal(dir, "turnstile.jsonl", [...greenTask("sp-b")])
+    const out = join(dir, "evidence.json")
+    const before = '{"schema":"previously committed"}\n'
+    writeFileSync(out, before)
+    const res = runEvidence(dir, ["--task", "latest", "--out", out], { session: "sp-quiet" })
+    assert.equal(code(res), 0, `stderr: ${res.stderr}`)
+    assert.equal(readFileSync(out, "utf8"), before, "the artifact file is byte-unchanged")
+    const obj = JSON.parse(res.stdout) as EvidenceDoc
+    assert.equal(obj.noTask, true, "stdout still carries the noTask signal")
+    assert.equal(obj.task, null)
+  } finally {
+    rmSync(dir, { recursive: true, force: true })
+  }
+})
+
 test("evidence: a child-keyed emitter resolves to its parent", () => {
   // docstring: parity with the global path — a child-edge row naming the
   // emitter as child resolves the task to the parent whose tree carries the
