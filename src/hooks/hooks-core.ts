@@ -1401,7 +1401,7 @@ function creditReviewApproval(
         true,
       ),
     )
-    void retryReviewerGrounding(st, child, output)
+    void retryReviewerGrounding(st, child, output, agent)
     return
   }
   if (!st.gates.reviewEnsembleComplete(parent, st.ledger)) return
@@ -1425,24 +1425,37 @@ function creditReviewApproval(
   )
 }
 
+/**
+ * Re-prompts an ungrounded reviewer APPROVE for a citation of the
+ * verification it rests on. The retry names the delivering reviewer's own
+ * agent (any configured reviewer-set member), so the marker example and the
+ * journal row attribute the retry to the child that actually delivered.
+ * @param st The shared core state.
+ * @param child The delivering child session ID.
+ * @param priorOutput The child's prior delivery text, for the quoted tail.
+ * @param agent The delivering reviewer's resolved agent name ("" falls back
+ *     to the scalar primary for an unattributed delivery).
+ */
 async function retryReviewerGrounding(
   st: CoreState,
   child: string,
   priorOutput?: string,
+  agent = "",
 ): Promise<void> {
+  const reviewer = agent !== "" ? agent : st.config.agents.reviewer
   if (st.config.agentMarkerRetry === 0) return
   const used = st.markerRetries.get(child) ?? 0
   if (used >= st.config.agentMarkerRetry) {
-    st.noteRetrySkipped(child, st.config.agents.reviewer, used, "exhausted")
+    st.noteRetrySkipped(child, reviewer, used, "exhausted")
     return
   }
   if (typeof st.hostSessionRef.current?.prompt !== "function") {
-    st.noteRetrySkipped(child, st.config.agents.reviewer, used, "skipped-no-api")
+    st.noteRetrySkipped(child, reviewer, used, "skipped-no-api")
     return
   }
   const text = reviewerGroundingRetryPrompt(
     st.config.agents,
-    st.config.agents.reviewer,
+    reviewer,
     st.gateRe,
     st.verdictRe,
     priorOutput ?? "",
@@ -1450,7 +1463,7 @@ async function retryReviewerGrounding(
   st.journaler.journal({
     type: "marker-retry",
     sessionID: child,
-    agent: st.config.agents.reviewer,
+    agent: reviewer,
     attempt: used,
     outcome: "prompted",
     textHash: sha256Hex16(text),

@@ -3040,7 +3040,7 @@ test("guardReviewerDispatch without a search context keeps the legacy gate-unver
   const { gates, ledger, metricsDir } = bootGates()
   ledger.state("p1").unverifiedPass = "GATE: PASS tests=1 passed=1 failed=0"
   assert.throws(
-    () => gates.guardReviewerDispatch("p1", ledger),
+    () => gates.guardReviewerDispatch("p1", ledger, "reviewer"),
     (e: Error) => e instanceof BlockError && e.message === GATE_UNVERIFIED_MESSAGE,
   )
   const blocked = journalEntries(metricsDir).find(
@@ -3057,7 +3057,7 @@ test("guardReviewerDispatch with a search context lists an unattributable child"
   ledger.state("p1").unverifiedPass = "GATE: PASS tests=1 passed=1 failed=0"
   assert.throws(
     () =>
-      gates.guardReviewerDispatch("p1", ledger, {
+      gates.guardReviewerDispatch("p1", ledger, "reviewer", {
         attributed: [],
         unresolved: [{ session: "c1", reason: "no parent edge" }],
         direct: false,
@@ -3085,7 +3085,7 @@ test("guardReviewerDispatch with a search context lists attributed children befo
   ledger.state("p1").unverifiedPass = "GATE: PASS tests=1 passed=1 failed=0"
   assert.throws(
     () =>
-      gates.guardReviewerDispatch("p1", ledger, {
+      gates.guardReviewerDispatch("p1", ledger, "reviewer", {
         attributed: ["cA"],
         unresolved: [{ session: "cB", reason: "edge: p2" }],
         direct: false,

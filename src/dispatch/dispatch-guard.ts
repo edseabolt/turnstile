@@ -24,6 +24,7 @@ import {
   maintenanceMarkerSensitive,
 } from "../gates/maintenance.ts"
 import { BlockError } from "../gates/gates.ts"
+import { isReviewerAgent } from "../config/reviewers.ts"
 import { sha256Hex16 } from "../journal/chain.ts"
 import { loopSuspendedBlockMessage } from "../gates/gate-messages.ts"
 import { waiverCovers } from "../gates/gates-common.ts"
@@ -281,9 +282,13 @@ function consumePlanGrantBody(st: DispatchGuardState, sessionID: string, agent: 
  * @param st The dispatch-guard state.
  * @param sessionID The dispatching session ID.
  */
-function reviewerDecisionRecheckBody(st: DispatchGuardState, sessionID: string): void {
+function reviewerDecisionRecheckBody(
+  st: DispatchGuardState,
+  sessionID: string,
+  agent: string,
+): void {
   st.promoteOnEvidence(sessionID)
-  st.gates.guardReviewerDispatch(sessionID, st.ledger, st.evidenceSearch(sessionID))
+  st.gates.guardReviewerDispatch(sessionID, st.ledger, agent, st.evidenceSearch(sessionID))
 }
 
 /**
@@ -647,12 +652,12 @@ function dormantDispatchArm(
     return false
   }
   allowDispatchBody(st, sessionID, agent, description, false, promptHash)
-  if (agent === st.config.agents.reviewer) {
+  if (isReviewerAgent(st.config.agents, agent)) {
     // Symmetry with the engaged path: the ensemble counter and its journal
     // entry live outside countDispatch, so the dormant arm must count the
     // reviewer leg explicitly or a mid-task engagement drop wedges the
     // landing gate (reviewerDispatches stays 0 at APPROVE time).
-    st.gates.countReviewerEnsemble(sessionID, st.ledger)
+    st.gates.countReviewerEnsemble(sessionID, st.ledger, agent)
   }
   return true
 }
@@ -871,11 +876,11 @@ async function guardedTaskDispatchBody(
   try {
     if (dormantDispatchArm(st, sessionID, agent, description, promptHash)) return prompt
     waived = dispatchBudgetBody(st, sessionID, agent)
-    if (agent === st.config.agents.reviewer) {
+    if (isReviewerAgent(st.config.agents, agent)) {
       // Review-kind loop suspension sits before the evidence recheck: a
       // wedged review loop is named before the recheck runs.
       loopSuspensionFailOpen(st, sessionID, "review")
-      reviewerDecisionRecheckBody(st, sessionID)
+      reviewerDecisionRecheckBody(st, sessionID, agent)
     }
     // The user-review pause sits after the reviewer recheck and before the
     // executor branch; unreachable while dormant (arming implies engagement).

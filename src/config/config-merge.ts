@@ -6,6 +6,7 @@
  */
 
 import { BARE_OUTPUT_UNSET, isValidScalar } from "./config-validate.ts"
+import { REVIEWER_SET_UNSET } from "./reviewers.ts"
 import type {
   TurnstileAgents,
   TurnstileConfig,
@@ -59,6 +60,7 @@ export function defaultAgents(): TurnstileAgents {
     debugger: "debugger",
     requirements: "requirements",
     bareOutput: BARE_OUTPUT_UNSET,
+    reviewerSet: REVIEWER_SET_UNSET,
   }
 }
 
@@ -244,6 +246,10 @@ export function mergeAgentsPatch(
       mergeBareOutput(config.agents, agentValue, warnings)
       continue
     }
+    if (agentKey === "reviewerSet") {
+      mergeReviewerSet(config.agents, agentValue, warnings)
+      continue
+    }
     if (!(agentKey in config.agents)) {
       warnings.push(`config: unknown agents key "${agentKey}" ignored`)
       continue
@@ -274,6 +280,34 @@ function mergeBareOutput(agents: TurnstileAgents, value: unknown, warnings: stri
       `config: agents.bareOutput must be an array of non-empty strings; keeping default`,
     )
   }
+}
+
+/**
+ * Validates and copies a `reviewerSet` patch value into the agents block.
+ * Invalid elements are dropped individually with one warning each so a
+ * single typo never discards the whole user list; the scalar primary is
+ * prepended later, at derivation (`resolveReviewers`), so the merge stays
+ * layer-local.
+ * @param agents The agents block to mutate.
+ * @param value The candidate `reviewerSet` value.
+ * @param warnings The warning list to append to.
+ */
+function mergeReviewerSet(agents: TurnstileAgents, value: unknown, warnings: string[]): void {
+  if (!Array.isArray(value)) {
+    warnings.push(
+      `config: agents.reviewerSet must be an array of non-empty strings; keeping default`,
+    )
+    return
+  }
+  const kept: string[] = []
+  value.forEach((element, i) => {
+    if (typeof element === "string" && element.trim().length > 0) kept.push(element)
+    else
+      warnings.push(`config: agents.reviewerSet[${i}] is not a non-empty string; dropping element`)
+  })
+  // Copy: a mutated injected options object must not retro-mutate the live
+  // config.
+  agents.reviewerSet = [...kept]
 }
 
 /**

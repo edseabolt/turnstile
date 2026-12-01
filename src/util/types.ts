@@ -994,6 +994,12 @@ export interface TurnstileAgents {
   requirements: string
   /** Agents contracted to emit GATE/VERDICT markers (bare-output check). */
   bareOutput: string[]
+  /**
+   * Reviewer agents eligible for ensemble dispatches: every membership test
+   * on reviewer-ensemble surfaces reads this set. The default (unset
+   * sentinel) derives to exactly the scalar `reviewer` name.
+   */
+  reviewerSet: string[]
 }
 
 /**

@@ -131,15 +131,15 @@ test("diversity off journals no ensemble-identity rows", () => {
 test("diversity agent captures one identity row per counted dispatch", () => {
   const { ctx, metricsDir } = coreWith({ reviewEnsembleDiversity: "agent" })
   deliver(ctx, 1, APPROVE, "reviewer", "cap-1")
-  deliver(ctx, 2, APPROVE, "reviewer2", "cap-2")
+  deliver(ctx, 2, APPROVE, "reviewer", "cap-2")
   const rows = identityRows(metricsDir)
   assert.deepEqual(
     rows.map((r) => r.agent),
-    ["reviewer", "reviewer2"],
+    ["reviewer", "reviewer"],
   )
   assert.deepEqual(ctx.ledger.state("p1").reviewerEnsembleIdentities, [
     { agent: "reviewer", model: "" },
-    { agent: "reviewer2", model: "" },
+    { agent: "reviewer", model: "" },
   ])
 })
 
@@ -190,19 +190,6 @@ test("an identity-capture throw journals the error and never blocks the delivery
 })
 
 // ── credit-time diversity check (dispatch-review-gate) ──
-
-/** Distinct agent identities credit the ensemble under `agent` diversity. */
-test("diversity agent: distinct reviewer agents credit the ensemble", () => {
-  const { ctx, metricsDir } = coreWith({ reviewEnsembleDiversity: "agent" })
-  deliver(ctx, 1, APPROVE, "reviewer", "da-1")
-  deliver(ctx, 2, APPROVE, "reviewer2", "da-2")
-  assert.equal(ctx.ledger.state("p1").hasReviewApprove, true)
-  assert.deepEqual(
-    ensembleBlocks(metricsDir).map((b) => b.count),
-    [1],
-    "only the count-1 delivery refused; the diverse ensemble credited",
-  )
-})
 
 /** A duplicate agent identity refuses the credit with a diversity-stamped block. */
 test("diversity agent: a duplicate reviewer agent refuses the credit", () => {
@@ -255,11 +242,16 @@ test("a diversity mode with a short identity list refuses the credit", () => {
   assert.equal(ensembleBlocks(metricsDir)[0]!.diversity, "agent")
 })
 
-/** A BLOCK delivery then a distinct APPROVE credit: capture is verdict-agnostic. */
-test("a BLOCK then a distinct APPROVE credit the ensemble", () => {
-  const { ctx, metricsDir } = coreWith({ reviewEnsembleDiversity: "agent" })
+/** A BLOCK delivery then an APPROVE credit: capture is verdict-agnostic
+ *  (advise mode credits the count-only ensemble, so the pair is reachable
+ *  with one production agent name). */
+test("a BLOCK then an APPROVE credit the ensemble", () => {
+  const { ctx, metricsDir } = coreWith({
+    reviewEnsembleDiversity: "agent",
+    reviewEnsemble: "advise",
+  })
   deliver(ctx, 1, BLOCK, "reviewer", "ba-1")
-  deliver(ctx, 2, APPROVE, "reviewer2", "ba-2")
+  deliver(ctx, 2, APPROVE, "reviewer", "ba-2")
   assert.equal(identityRows(metricsDir).length, 2, "both deliveries filled their slots")
   assert.equal(ctx.ledger.state("p1").hasReviewApprove, true)
 })
@@ -295,21 +287,31 @@ async function greenGate(h: FakeHost, sessionID: string): Promise<void> {
 }
 
 /** Delivers a reviewer task result keyed to the parent session. */
-async function deliverResult(h: FakeHost, parent: string, output: string): Promise<void> {
+async function deliverResult(
+  h: FakeHost,
+  parent: string,
+  output: string,
+  agent = "reviewer",
+): Promise<void> {
   await callTool(h, "execute.after", {
     tool: "task",
     sessionID: parent,
-    input: { agent: "reviewer", prompt: "review it" },
+    input: { agent, prompt: "review it" },
     result: { output },
   })
 }
 
 /** Dispatches one counted reviewer task for the parent. */
-async function dispatchReviewer(h: FakeHost, parent: string, prompt: string): Promise<void> {
+async function dispatchReviewer(
+  h: FakeHost,
+  parent: string,
+  prompt: string,
+  agent = "reviewer",
+): Promise<void> {
   await callTool(h, "execute.before", {
     tool: "task",
     sessionID: parent,
-    input: { agent: "reviewer", prompt },
+    input: { agent, prompt },
   })
 }
 
@@ -383,4 +385,147 @@ test("a synthetic inbox completion fills its identity slot and credits", async (
   } finally {
     dispose()
   }
+})
+
+/** The configured reviewer set drives the ensemble end-to-end: two distinct
+ *  set members dispatched and delivered through the real foreground path
+ *  produce two identity rows with distinct agent strings and credit the
+ *  landing gate under `agent` diversity. */
+test("agent diversity passes with two distinct reviewer-set members (foreground)", async () => {
+  const { h, dispose, metricsDir } = await boot({
+    reviewEnsembleDiversity: "agent",
+    agents: { reviewerSet: ["reviewer", "reviewer2"] },
+  })
+  try {
+    await greenGate(h, "p1")
+    await dispatchReviewer(h, "p1", "first", "reviewer")
+    await deliverResult(h, "p1", `${APPROVE}\n`, "reviewer")
+    await dispatchReviewer(h, "p1", "second", "reviewer2")
+    await deliverResult(h, "p1", `${APPROVE}\n`, "reviewer2")
+    const rows = identityRows(metricsDir)
+    assert.deepEqual(
+      rows.map((r) => r.agent),
+      ["reviewer", "reviewer2"],
+      "each set member recorded its own identity",
+    )
+    assert.equal(replayState(metricsDir, "p1").hasReviewApprove, true)
+  } finally {
+    dispose()
+  }
+})
+
+/** The synthetic inbox-completion path records a second set member's identity
+ *  the same way: a foreground primary delivery plus a background reviewer2
+ *  completion credit the ensemble under `agent` diversity. */
+test("agent diversity passes across the foreground and synthetic-inbox paths", async () => {
+  const { h, dispose, metricsDir } = await boot({
+    reviewEnsembleDiversity: "agent",
+    agents: { reviewerSet: ["reviewer", "reviewer2"] },
+  })
+  try {
+    await greenGate(h, "p1")
+    await dispatchReviewer(h, "p1", "first", "reviewer")
+    await deliverResult(h, "p1", `${APPROVE}\n`, "reviewer")
+    await dispatchReviewer(h, "p1", "second", "reviewer2")
+    await h.pushEvent({
+      type: "session.created",
+      data: { sessionID: "c1", parentID: "p1", agent: "reviewer2" },
+    })
+    await h.pushEvent({
+      type: "session.inbox.enqueued",
+      data: {
+        sessionID: "p1",
+        inboxID: "inb-2",
+        item: {
+          type: "synthetic",
+          payload: {
+            text: APPROVE,
+            metadata: { source: "subagent", childID: "c1", agent: "reviewer2" },
+          },
+        },
+      },
+    })
+    const rows = identityRows(metricsDir)
+    assert.deepEqual(
+      rows.map((r) => r.agent),
+      ["reviewer", "reviewer2"],
+      "both delivery paths recorded their set member",
+    )
+    assert.equal(replayState(metricsDir, "p1").hasReviewApprove, true)
+  } finally {
+    dispose()
+  }
+})
+
+/** The refuse side stays intact: two dispatches of the same set member carry
+ *  duplicate agent identities, so the second APPROVE is refused with a
+ *  diversity-stamped blocked entry and the landing gate stays red. */
+test("agent diversity refuses duplicate members (foreground)", async () => {
+  const { h, dispose, metricsDir } = await boot({
+    reviewEnsembleDiversity: "agent",
+    agents: { reviewerSet: ["reviewer", "reviewer2"] },
+  })
+  try {
+    await greenGate(h, "p1")
+    await dispatchReviewer(h, "p1", "first", "reviewer2")
+    await deliverResult(h, "p1", `${APPROVE}\n`, "reviewer2")
+    await dispatchReviewer(h, "p1", "second", "reviewer2")
+    await deliverResult(h, "p1", `${APPROVE}\n`, "reviewer2")
+    assert.equal(replayState(metricsDir, "p1").hasReviewApprove, false)
+    const blocked = ensembleBlocks(metricsDir).find((b) => b.count === 2)
+    assert.ok(blocked, "the count-2 delivery refused")
+    assert.equal(blocked!.diversity, "agent")
+  } finally {
+    dispose()
+  }
+})
+
+/** A dispatch to a second configured set member counts toward the ensemble:
+ *  the guard's counting test is set membership, not a single-name compare. */
+test("a dispatch to a second set member counts toward the ensemble", async () => {
+  const { h, dispose, metricsDir } = await boot({
+    agents: { reviewerSet: ["reviewer", "reviewer2"] },
+  })
+  try {
+    await greenGate(h, "p1")
+    await dispatchReviewer(h, "p1", "first", "reviewer2")
+    const ensemble = journalEntries(metricsDir).filter((e) => e.type === "ensemble")
+    assert.equal(ensemble.length, 1, "the reviewer2 dispatch counted")
+    assert.equal(ensemble[0]!.agent, "reviewer2", "the count entry names the dispatched agent")
+    assert.equal(ensemble[0]!.count, 1)
+  } finally {
+    dispose()
+  }
+})
+
+/** A dispatch to a non-reviewer-set agent never counts toward the ensemble. */
+test("a dispatch to a non-set agent does not count toward the ensemble", async () => {
+  const { h, dispose, metricsDir } = await boot({
+    agents: { reviewerSet: ["reviewer", "reviewer2"] },
+  })
+  try {
+    await dispatchReviewer(h, "p1", "do work", "test-runner")
+    assert.equal(
+      journalEntries(metricsDir).filter((e) => e.type === "ensemble").length,
+      0,
+      "the test-runner dispatch did not count",
+    )
+  } finally {
+    dispose()
+  }
+})
+
+/** An unattributed reviewer delivery (no resolvable agent) falls back to the
+ *  scalar primary in the grounding-retry attribution: the skip row names the
+ *  configured reviewer, not the empty string. */
+test("an unattributed delivery's grounding retry names the scalar primary", () => {
+  const { ctx, metricsDir } = coreWith({ reviewEnsembleDiversity: "agent" })
+  // Ungrounded: no gate pass, so the delivery takes the grounding-retry path.
+  ctx.ledger.state("p1").hasGatePass = false
+  deliver(ctx, 1, APPROVE, "", "unattr-1")
+  const skips = journalEntries(metricsDir).filter(
+    (e) => e.type === "marker-retry" && e.outcome === "skipped-no-api",
+  )
+  assert.equal(skips.length, 1, "the retry is skipped (no host prompt API in the unit harness)")
+  assert.equal(skips[0]!.agent, "reviewer", "the skip row names the scalar primary")
 })

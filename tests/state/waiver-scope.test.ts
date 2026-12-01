@@ -294,14 +294,14 @@ test("the waiver allowance is metered apart from the replayed round cap", () => 
   // The full allowance (maxReviewerRounds = 2) is admitted — not
   // allowance minus the replayed round.
   for (let i = 0; i < 2; i++) {
-    gates.guardReviewerDispatch("p1", ledger)
+    gates.guardReviewerDispatch("p1", ledger, "reviewer")
     const cur = ledger.state("p1")
     assert.equal(cur.reviewWaiverRounds, i + 1, "each waived dispatch spends one allowance slot")
     assert.equal(cur.reviewRounds, 1, "waived dispatches never advance the ordinary cap")
     assert.equal(cur.reviewerDispatches, 0, "waived dispatches never count the ensemble")
   }
   assert.throws(
-    () => gates.guardReviewerDispatch("p1", ledger),
+    () => gates.guardReviewerDispatch("p1", ledger, "reviewer"),
     (e: Error) => e instanceof BlockError && e.message === ROUND_LIMIT_MESSAGE + ALLOWANCE_CLAUSE,
   )
   // The refused dispatch journals no WAIVED entry: the count still reflects
@@ -437,7 +437,7 @@ test("the WAIVED journal entry carries scope only when the waiver is scoped", ()
   const s = ledger.state("p1")
   s.userWaiver = "USER WAIVER: I approve the reviewer"
   s.userWaiverScope = ["reviewer"]
-  gates.guardReviewerDispatch("p1", ledger)
+  gates.guardReviewerDispatch("p1", ledger, "reviewer")
   const scopedEntry = journalEntries(metricsDir).find(
     (l) => l.type === "gate" && l.result === "WAIVED" && l.sessionID === "p1",
   )
@@ -446,10 +446,45 @@ test("the WAIVED journal entry carries scope only when the waiver is scoped", ()
 
   const s2 = ledger.state("p2")
   s2.userWaiver = "USER WAIVER: just go"
-  gates.guardReviewerDispatch("p2", ledger)
+  gates.guardReviewerDispatch("p2", ledger, "reviewer")
   const unscopedEntry = journalEntries(metricsDir).find(
     (l) => l.type === "gate" && l.result === "WAIVED" && l.sessionID === "p2",
   )
   assert.ok(unscopedEntry, "the unscoped waiver journals a WAIVED entry")
   assert.equal(unscopedEntry?.scope, undefined, "the unscoped entry has no scope field")
+})
+
+/** Waiver scoping is per set: a waiver recorded against the scalar primary
+ *  covers a dispatch round of any configured reviewer-set member (the
+ *  coverage test is an intersection over the whole set, not one name). */
+test("a primary-scoped waiver covers a second reviewer-set member's dispatch", () => {
+  const metricsDir = tmpDir()
+  const ledger = createLedger(path.join(metricsDir, "turnstile.jsonl"), 64, 2000)
+  const journaler = createJournaler({
+    metricsDir,
+    trace: false,
+    maxBytes: 1e6,
+    maxGenerations: 1,
+    archiveGenerations: 0,
+    rotateEveryEntries: 512,
+  })
+  const config = defaultConfig()
+  config.agents.reviewerSet = ["reviewer", "reviewer2"]
+  const gates = createGates(config, journaler)
+  const s = ledger.state("p1")
+  s.userWaiver = "USER WAIVER: I approve the reviewer"
+  s.userWaiverScope = ["reviewer"]
+  // Must not throw: the primary-scoped waiver covers the reviewer2 round.
+  gates.guardReviewerDispatch("p1", ledger, "reviewer2")
+  assert.equal(
+    ledger.state("p1").reviewerDispatches,
+    0,
+    "a waived dispatch never counts the ensemble",
+  )
+  assert.ok(
+    journalEntries(metricsDir).some(
+      (l) => l.type === "gate" && l.result === "WAIVED" && l.sessionID === "p1",
+    ),
+    "the covered reviewer2 dispatch journals a WAIVED entry",
+  )
 })

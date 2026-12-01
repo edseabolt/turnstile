@@ -39,3 +39,10 @@ test("the grounding prompt strips marker lines from the quoted tail", () => {
   assert.equal(text.split("VERDICT: APPROVE crit=").length - 1, 1)
   assert.doesNotMatch(text, /GATE: PASS tests=9/)
 })
+
+test("a second reviewer-set member gets the VERDICT marker example", () => {
+  const agents = defaultConfig().agents
+  agents.reviewerSet = ["reviewer", "reviewer2"]
+  const text = reviewerGroundingRetryPrompt(agents, "reviewer2", GATE_RE, VERDICT_RE, "")
+  assert.match(text, /Your marker: `VERDICT: APPROVE crit=0 high=0 med=0 low=0`\./)
+})

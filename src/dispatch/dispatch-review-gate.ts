@@ -13,6 +13,7 @@ import type { Journaler } from "../journal/journal.ts"
 import { REVIEW_ENSEMBLE_SIZE } from "../state/state.ts"
 import type { GateLedger } from "../state/ledger.ts"
 import type { GateState, TurnstileConfig } from "../util/types.ts"
+import { effectiveReviewerSet } from "../config/reviewers.ts"
 import {
   BlockError,
   journalProvWaiver,
@@ -68,7 +69,9 @@ function journalReviewerWaiver(st: DispatchGateState, sessionID: string, s: Gate
     ...(s.userWaiverScope.length > 0 ? { scope: s.userWaiverScope.join(", ") } : {}),
   })
   journaler.traceEvent("user", "waiver", s.userWaiver, sessionID)
-  journalProvWaiver(st.journaler, st.config, sessionID, [st.config.agents.reviewer])
+  // Per-set scoping: the waiver covers the ensemble round, so the ledger row
+  // records every configured reviewer the round may dispatch, not one member.
+  journalProvWaiver(st.journaler, st.config, sessionID, effectiveReviewerSet(st.config.agents))
 }
 
 /**
@@ -317,21 +320,23 @@ function blockNoGatePass(st: DispatchGateState, sessionID: string, s: GateState)
 /**
  * Counts one unwaived reviewer dispatch toward the ensemble: advances
  * `reviewerDispatches` and journals the plain count entry (restart-sticky,
- * and — replay-side — clears a prior refusal stamp). Shared by the engaged
- * path (`applyReviewerMutation`) and the dormant arm's admit path.
+ * and — replay-side — clears a prior refusal stamp) carrying the actual
+ * dispatched agent, which may be any configured reviewer-set member. Shared
+ * by the engaged path (`applyReviewerMutation`) and the dormant arm's admit
+ * path.
  * @param st The shared dispatch-gate state.
  * @param sessionID The parent session ID.
  * @param s The caller's resolved gate state to mutate.
+ * @param agent The dispatched reviewer's resolved agent name.
  */
 export function countReviewerEnsemble(
   st: DispatchGateState,
   sessionID: string,
   s: GateState,
+  agent: string,
 ): void {
   s.reviewerDispatches++
-  st.journaler.journal(
-    reviewerEnsembleEntry(sessionID, st.config.agents.reviewer, s.reviewerDispatches),
-  )
+  st.journaler.journal(reviewerEnsembleEntry(sessionID, agent, s.reviewerDispatches))
 }
 
 /**
@@ -346,6 +351,7 @@ export function countReviewerEnsemble(
  * @param s The caller's resolved gate state to mutate.
  * @param covered Whether the live waiver covers the reviewer stage.
  * @param scoped Whether the covering waiver is scoped.
+ * @param agent The dispatched reviewer's resolved agent name.
  */
 function applyReviewerMutation(
   st: DispatchGateState,
@@ -353,12 +359,13 @@ function applyReviewerMutation(
   s: GateState,
   covered: boolean,
   scoped: boolean,
+  agent: string,
 ): void {
   if (!covered) {
     // Engaged-path-only: the round cap is not consumed while dormant (the
     // dormant arm counts the ensemble without advancing reviewRounds).
     s.reviewRounds++
-    countReviewerEnsemble(st, sessionID, s)
+    countReviewerEnsemble(st, sessionID, s, agent)
   } else if (scoped) {
     s.reviewWaiverRounds++
   } else {
@@ -390,6 +397,8 @@ function applyReviewerMutation(
  * @param st The shared dispatch-gate state.
  * @param sessionID The parent session ID.
  * @param ledger The gate ledger to read and mutate state from.
+ * @param agent The dispatched reviewer's resolved agent name (any configured
+ *     reviewer-set member).
  * @param search Optional attribution diagnostic for the refusal text and
  *     the `searched` journal field.
  * @throws Error with a `BLOCKED by turnstile:` prefix when the dispatch
@@ -399,10 +408,14 @@ function guardReviewerDispatch(
   st: DispatchGateState,
   sessionID: string,
   ledger: GateLedger,
+  agent: string,
   search?: EvidenceSearch,
 ): void {
   const s = ledger.state(sessionID)
-  const covered = waiverCovers(s, [st.config.agents.reviewer])
+  // Per-set coverage: the waiver is an intersection membership test over the
+  // effective reviewer set, so a waiver recorded against any set member (or
+  // unscoped) covers the round.
+  const covered = waiverCovers(s, effectiveReviewerSet(st.config.agents))
   const scoped = covered && s.userWaiverScope.length > 0
   enforceReviewerRoundCaps(st, sessionID, ledger, s, covered, scoped)
   // Journal the WAIVED transition only after the allowance checks admit
@@ -419,7 +432,7 @@ function guardReviewerDispatch(
   }
   // Check-then-increment: the Nth dispatch is allowed and the (N+1)th is
   // blocked, so exactly `maxReviewerRounds` dispatches succeed per task.
-  applyReviewerMutation(st, sessionID, s, covered, scoped)
+  applyReviewerMutation(st, sessionID, s, covered, scoped, agent)
 }
 
 /**
@@ -541,16 +554,21 @@ export function createReviewGate(
   config: TurnstileConfig,
   journaler: Journaler,
 ): {
-  guardReviewerDispatch(sessionID: string, ledger: GateLedger, search?: EvidenceSearch): void
+  guardReviewerDispatch(
+    sessionID: string,
+    ledger: GateLedger,
+    agent: string,
+    search?: EvidenceSearch,
+  ): void
   reviewEnsembleComplete(sessionID: string, ledger: GateLedger): boolean
-  countReviewerEnsemble(sessionID: string, ledger: GateLedger): void
+  countReviewerEnsemble(sessionID: string, ledger: GateLedger, agent: string): void
 } {
   const st: DispatchGateState = { config, journaler }
   return {
-    guardReviewerDispatch: (sessionID, ledger, search) =>
-      guardReviewerDispatch(st, sessionID, ledger, search),
+    guardReviewerDispatch: (sessionID, ledger, agent, search) =>
+      guardReviewerDispatch(st, sessionID, ledger, agent, search),
     reviewEnsembleComplete: (sessionID, ledger) => reviewEnsembleComplete(st, sessionID, ledger),
-    countReviewerEnsemble: (sessionID, ledger) =>
-      countReviewerEnsemble(st, sessionID, ledger.state(sessionID)),
+    countReviewerEnsemble: (sessionID, ledger, agent) =>
+      countReviewerEnsemble(st, sessionID, ledger.state(sessionID), agent),
   }
 }

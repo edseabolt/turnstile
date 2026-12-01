@@ -21,6 +21,7 @@ import {
   PLAN_ASK_MESSAGE_PREFIX,
 } from "./delivery.ts"
 import { decisionEntry, reviewerEnsembleEntry } from "../gates/gates-common.ts"
+import { isReviewerAgent } from "../config/reviewers.ts"
 import { readJournalEntries } from "../journal/journal.ts"
 import { verifyJournalChain } from "../journal/verify.ts"
 import { provDeniedEntry, type ProvDeniedKind } from "../journal/decision-ledger.ts"
@@ -643,7 +644,7 @@ async function creditSyntheticCompletion(
   if (effectiveAgent === ctx.config.agents.planReviewer) {
     await ctx.attributePlanVerdict(c.childID, c.text)
   }
-  if (effectiveAgent === ctx.config.agents.reviewer) {
+  if (isReviewerAgent(ctx.config.agents, effectiveAgent)) {
     ctx.creditReviewApproval(c.childID, markerEvents, undefined, effectiveAgent)
   }
 }

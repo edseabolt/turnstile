@@ -231,6 +231,11 @@
           "type": "array",
           "items": { "type": "string", "minLength": 1 },
           "description": "Agents contracted to emit GATE/VERDICT markers (unset by default; an absent, omitted, or empty value derives from the configured test-runner, reviewer, and plan-reviewer names — JSON cannot express the code's unset sentinel, so an empty list is read as unset)."
+        },
+        "reviewerSet": {
+          "type": "array",
+          "items": { "type": "string", "minLength": 1 },
+          "description": "Reviewer agents eligible for ensemble dispatches (unset by default; an absent, omitted, or empty value derives to exactly the configured reviewer name, which is always a member)."
         }
       }
     },

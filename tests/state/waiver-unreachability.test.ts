@@ -91,7 +91,7 @@ test("a live unscoped waiver keeps the capped reviewer round admitting", () => {
   s.reviewRounds = CONFIG.maxReviewerRounds
   s.userWaiver = "USER WAIVER: just go"
   s.userWaiverScope = []
-  gates.guardReviewerDispatch("p1", ledger) // must not throw
+  gates.guardReviewerDispatch("p1", ledger, "reviewer") // must not throw
   assert.equal(
     ledger.state("p1").userWaiverConsumed,
     true,
@@ -109,7 +109,7 @@ test("a live unscoped waiver keeps an unverified-PASS reviewer dispatch admittin
   s.hasGatePass = false
   s.userWaiver = "USER WAIVER: just go"
   s.userWaiverScope = []
-  gates.guardReviewerDispatch("p1", ledger) // must not throw
+  gates.guardReviewerDispatch("p1", ledger, "reviewer") // must not throw
 })
 
 /** A live unscoped waiver at the no-gate-pass block keeps the reviewer
@@ -122,7 +122,7 @@ test("a live unscoped waiver keeps a no-gate-pass reviewer dispatch admitting", 
   s.unverifiedPass = ""
   s.userWaiver = "USER WAIVER: just go"
   s.userWaiverScope = []
-  gates.guardReviewerDispatch("p1", ledger) // must not throw
+  gates.guardReviewerDispatch("p1", ledger, "reviewer") // must not throw
 })
 
 /** A live unscoped waiver keeps a capped planner leg and an exhausted

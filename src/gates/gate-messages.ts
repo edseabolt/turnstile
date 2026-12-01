@@ -125,6 +125,9 @@ export function loopSuspendedBlockMessage(
   edge: string | undefined,
   s: GateState,
 ): string {
+  // The loop guard is per-target, not per-member: the scalar primary is the
+  // canonical review-loop stage name even when the suspended dispatch was a
+  // different reviewer-set member.
   const stage = kind === "test" ? config.agents.executor : config.agents.reviewer
   const what = kind === "test" ? "GATE: FAIL cycles" : "VERDICT: BLOCK verdicts"
   const body =

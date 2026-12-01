@@ -26,9 +26,14 @@ export type { EvidenceSearch } from "./gate-messages.ts"
  * interface in `gates.ts`, which re-exposes these six unchanged.
  */
 interface DispatchGates {
-  guardReviewerDispatch(sessionID: string, ledger: GateLedger, search?: EvidenceSearch): void
+  guardReviewerDispatch(
+    sessionID: string,
+    ledger: GateLedger,
+    agent: string,
+    search?: EvidenceSearch,
+  ): void
   reviewEnsembleComplete(sessionID: string, ledger: GateLedger): boolean
-  countReviewerEnsemble(sessionID: string, ledger: GateLedger): void
+  countReviewerEnsemble(sessionID: string, ledger: GateLedger, agent: string): void
   guardDispatchBudget(sessionID: string, ledger: GateLedger, agent: string): boolean
   countDispatch(sessionID: string, ledger: GateLedger, agent: string, waived: boolean): void
   guardReadLimit(sessionID: string, ledger: GateLedger): void
