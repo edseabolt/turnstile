@@ -221,34 +221,45 @@ export function collectBashWriteTargets(simple: string): string[] {
   return targets
 }
 
-/** One separator-split simple command paired with the classifier's heredoc cap. */
+/** One separator-split simple command paired with the classifier's heredoc
+ *  cap and the body marker the CI/CD collector skips. */
 export interface BashWriteSimple {
   /** The simple command string (already separator-split). */
   simple: string
   /**
    * True when a heredoc operator is present at or before this simple: the
    * classifier caps such simples at `telemetry` (body lines are stdin data),
-   * so a target collector must skip them too.
+   * so a heredoc-bearing command never gates.
    */
   heredoc: boolean
+  /**
+   * True when the heredoc flag was already on BEFORE this simple: the simple
+   * is a heredoc body line (stdin data, never a write), so a target
+   * collector must skip it. The operator-carrying simple itself is not a
+   * body line — its redirect/`tee` targets are real file writes.
+   */
+  body: boolean
 }
 
 /**
  * Splits a command into its simple commands, each paired with the heredoc
- * cap the classifier applies: the flag flips on at the first simple carrying
- * a heredoc operator and stays on for every later simple (the splitter sees
- * the body lines as independent simples, but they are stdin data). One copy
- * of the cap rule, shared by {@link classifyBashWrite} and the CI/CD bash
- * arm's target collection.
+ * cap the classifier applies and the body marker the CI/CD collector skips:
+ * the flag flips on at the first simple carrying a heredoc operator and
+ * stays on for every later simple (the splitter sees the body lines as
+ * independent simples, but they are stdin data). A simple is a body line
+ * only when the flag was already on before it, so the operator-carrying
+ * simple keeps its own targets collectable. One copy of the cap rule, shared
+ * by {@link classifyBashWrite} and the CI/CD bash arm's target collection.
  * @param command The raw command string (non-empty; callers coerce first).
- * @returns The simples in order, each with its heredoc flag.
+ * @returns The simples in order, each with its heredoc and body flags.
  */
 export function splitBashWriteSimples(command: string): BashWriteSimple[] {
   const simples: BashWriteSimple[] = []
   let heredoc = false
   for (const simple of splitCommands(command)) {
+    const body = heredoc
     if (hasHeredocOperator(simple)) heredoc = true
-    simples.push({ simple, heredoc })
+    simples.push({ simple, heredoc, body })
   }
   return simples
 }

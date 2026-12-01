@@ -16,7 +16,11 @@ import { BlockError } from "../../src/gates/gates.ts"
 import { defaultConfig } from "../../src/config/config.ts"
 import { mergeToolPolicyPatch } from "../../src/config/config-merge.ts"
 import { createToolPolicy, type ToolPolicy } from "../../src/tool-policy/tool-policy.ts"
-import { classifyBashWrite, collectBashWriteTargets } from "../../src/tool-policy/bash-write.ts"
+import {
+  classifyBashWrite,
+  collectBashWriteTargets,
+  splitBashWriteSimples,
+} from "../../src/tool-policy/bash-write.ts"
 import type { Journaler } from "../../src/journal/journal.ts"
 import type { TurnstileConfig, TurnstileToolPolicy } from "../../src/util/types.ts"
 import { createHooksCore, type TurnstileContext } from "../../src/hooks/hooks-core.ts"
@@ -250,6 +254,22 @@ test("collectBashWriteTargets collects redirects and tee operands", () => {
   assert.deepEqual(collectBashWriteTargets("cat file.txt"), [])
 })
 
+/** The splitter marks only heredoc body lines as body simples: the
+ *  operator-carrying simple keeps `body: false` (its targets stay
+ *  collectable) while the cap flag is already on for it, and the body lines
+ *  after it are skipped by the CI/CD collector. */
+test("splitBashWriteSimples marks body lines, not the heredoc operator simple", () => {
+  const simples = splitBashWriteSimples("cat > .github/workflows/ci.yml <<EOF\nname: ci\nEOF")
+  assert.equal(simples.length, 3)
+  assert.equal(simples[0]!.heredoc, true)
+  assert.equal(simples[0]!.body, false)
+  assert.equal(simples[1]!.heredoc, true)
+  assert.equal(simples[1]!.body, true)
+  assert.equal(simples[2]!.body, true)
+  assert.deepEqual(collectBashWriteTargets(simples[0]!.simple), [".github/workflows/ci.yml"])
+  assert.deepEqual(collectBashWriteTargets(simples[1]!.simple), [])
+})
+
 /** `pathDeny` outranks `cicdAllow`: a path matching both is still blocked by
  *  the denylist guard (deny wins, journal reasons disjoint). */
 test("pathDeny still blocks a path cicdAllow exempts", () => {
@@ -366,9 +386,10 @@ test("dormant session still blocks a parent write to a protected path", () => {
 })
 
 /** Real bash commands through the hook (no hand-fed verdicts): a redirect
- *  into a protected path blocks, and the heredoc command whose body line
- *  redirects into one does not — the classifier caps it at telemetry and the
- *  bash arm skips the heredoc-capped simples. */
+ *  into a protected path blocks, a heredoc redirect into one blocks too (the
+ *  operator-carrying simple is a real file write), and the heredoc command
+ *  whose body line redirects into one does not — the classifier caps it at
+ *  telemetry and the bash arm skips only the body simples. */
 test("hook-level bash dispatch: redirect blocked, heredoc body allowed", () => {
   const { ctx, metricsDir } = coreWith({})
   assert.throws(
@@ -384,12 +405,25 @@ test("hook-level bash dispatch: redirect blocked, heredoc body allowed", () => {
     /BLOCKED by turnstile:.*cicdPaths/,
   )
   assert.ok(journalEntries(metricsDir).some((e) => e.reason === "cicd-guard"))
+  assert.throws(
+    () =>
+      ctx.handleBashDispatch(
+        {
+          tool: "bash",
+          sessionID: "p1",
+          input: { command: "cat > .github/workflows/ci.yml <<EOF\nname: ci\nEOF" },
+        } as any,
+        "bash",
+      ),
+    /BLOCKED by turnstile:.*cicdPaths/,
+  )
   const heredoc = "cat > gen.sh <<EOF\necho x > .github/workflows/ci.yml\nEOF"
   ctx.handleBashDispatch(
     { tool: "bash", sessionID: "p1", input: { command: heredoc } } as any,
     "bash",
   )
   const blocks = journalEntries(metricsDir).filter((e) => e.reason === "cicd-guard")
-  assert.equal(blocks.length, 1)
+  assert.equal(blocks.length, 2)
   assert.equal(blocks[0]!.list, "cicdPaths")
+  assert.equal(blocks[1]!.list, "cicdPaths")
 })

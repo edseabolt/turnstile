@@ -9,8 +9,10 @@
  * regardless of arming (like the denylists); the hook layer exempts
  * registered pipeline children before these guards run (their writes are the
  * approved plan's work). Heredoc body lines are never targets: the bash arm
- * skips the simples the classifier's heredoc cap covers (stdin data, never
- * writes). A match journals
+ * skips the simples marked as body lines (stdin data, never writes), while
+ * the heredoc operator-carrying simple itself keeps its redirect/`tee`
+ * targets collectable (a heredoc redirect into a protected path is a real
+ * file write). A match journals
  * `{type:"blocked", reason:"cicd-guard", rule:<index>, list:<source list>}`
  * and throws the deliberate `BlockError`; every internal failure fails open
  * via the shared `guardFailOpen` tail.
@@ -104,10 +106,12 @@ function guardCicdPath(
  * Guards write-shaped bash commands against the CI/CD protected class: a
  * no-op unless `cicdGuard` is set, the compiled class is non-empty, and the
  * caller's write-shape verdict is not `"none"` (reads never reach a target).
- * Per simple command ({@link splitBashWriteSimples}), simples under the
- * heredoc cap are skipped — their lines are stdin data, the same rule that
- * caps the classifier's verdict, so a heredoc body line's redirect is never
- * collected as a target. Each collected write target
+ * Per simple command ({@link splitBashWriteSimples}), heredoc body simples
+ * are skipped — their lines are stdin data, the same rule that caps the
+ * classifier's verdict, so a heredoc body line's redirect is never collected
+ * as a target; the operator-carrying simple itself is not a body line, so a
+ * heredoc redirect into a protected path (`cat > f <<EOF`) still blocks.
+ * Each collected write target
  * ({@link collectBashWriteTargets}) is checked against the allow list first,
  * then the class; on a match the block row journals and the deliberate
  * `BlockError` throws. Fail-open on an internal error.
@@ -130,8 +134,8 @@ function guardCicdBashWrite(
     if (verdict === "none") return
     const text = typeof command === "string" ? command : ""
     if (text === "") return
-    for (const { simple, heredoc } of splitBashWriteSimples(text)) {
-      if (heredoc) continue
+    for (const { simple, body } of splitBashWriteSimples(text)) {
+      if (body) continue
       for (const target of collectBashWriteTargets(simple)) {
         if (matchCicdAllow(state, target)) continue
         const rule = state.cicdDeny.find((r) => r.re.test(target))
