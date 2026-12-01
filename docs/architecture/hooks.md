@@ -111,7 +111,11 @@ per-surface modules named below; `setup.ts` wires them and owns the lifecycle.
     release condition. The line is advisory, read-only over the ledger
     (`peek`, no mint), fail-open, and lands after the parent guard and
     before the armed early-return, so suspended and dormant posture still
-    surface.
+    surface. The pending posture is in-memory only: it is not journaled and
+    replay does not restore it, so a transition fired just before a host
+    restart or plugin reload delivers no line. That costs one missed
+    advisory line; the next transition re-arms, and replay still restores
+    the underlying gate state.
 - **`compaction`** → appends a system block demanding verbatim preservation of
   open findings, AC status, and the last GATE/VERDICT markers, then the live
   gate-state snapshot (`formatGateSnapshot`) from the ledger, so the demand
