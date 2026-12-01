@@ -22,17 +22,21 @@
 // to the task's session tree: its per-session sink, the child sinks its
 // `child-edge` rows name, and the shared file filtered to those sessions —
 // another session's journal activity can neither enter the artifact nor
-// refresh its freshness signal. `latest` selection still scans the global
-// tail; a child-keyed last line (a `child-edge` row) resolves to the parent
-// session whose tree the window reads. An explicit `--task` reads only that
-// session's tree.
+// refresh its freshness signal. `latest` resolves within the emitting
+// session's own journal tree when the host provides `OPENCODE_SESSION_ID`
+// (a child-keyed emitter resolves to its parent); without it the global tail
+// is scanned, where a child-keyed last line (a `child-edge` row) resolves to
+// the parent session whose tree the window reads. An explicit `--task` reads
+// only that session's tree.
 //
 //   opencode-turnstile evidence [--task <session|latest>] [--format json|markdown]
 //                               [--out <path>] [--validate <path>] [--help]
 //
-// `--task` defaults to `latest` (the session owning the last journaled line,
-// resolved to its parent through `child-edge` rows when that line is
-// child-keyed);
+// `--task` defaults to `latest` (with the host-provided `OPENCODE_SESSION_ID`,
+// the emitting session's own last task, resolved to its parent through
+// `child-edge` rows when that session is child-keyed; without the variable,
+// the session owning the last journaled line in the global tail, resolved the
+// same way);
 // `--format` defaults to `json`. `--out` writes the artifact (and, for a
 // `.json` path, the sibling `.md` the Action posts) instead of stdout, and
 // journals one unchained `event:"emit"` row for the task (stdout output
@@ -60,7 +64,9 @@ canonical marker lines, and shas; session IDs, prompts, and command text never
 appear.
 
 Options:
-  --task <session|latest>  Task to summarize (default: latest)
+  --task <session|latest>  Task to summarize (default: latest; with
+                           OPENCODE_SESSION_ID set, the emitting session's
+                           own last task, otherwise the global tail's)
   --format json|markdown   Output format (default: json)
   --out <path>             Write to <path> (a .json path also writes the
                            sibling .md) instead of stdout
@@ -1133,6 +1139,12 @@ async function main(argv) {
 
   const { metricsDir, replayTailLines, reviewEnsemble } = resolveConfig(process.env)
   const bar = ensembleBar(reviewEnsemble)
+  // The emitter's session id, when the host provides a well-shaped one. An
+  // absent or ill-shaped value is null (fail-open: `latest` falls back to the
+  // global tail scan).
+  const emitterRaw = process.env.OPENCODE_SESSION_ID
+  const emitter =
+    typeof emitterRaw === "string" && REPLAY_SESSION_RE.test(emitterRaw) ? emitterRaw : null
 
   if (flags.validate !== null) {
     return runValidate(flags.validate)
@@ -1160,6 +1172,53 @@ async function main(argv) {
       scoped = readSessionTreeLines(metricsDir, taskArg, replayTailLines)
     }
     return emit(flags, buildDoc(taskWindow(scoped, taskArg, bar), taskArg), metricsDir, taskArg)
+  }
+
+  // With a well-shaped emitter id, `latest` is scoped to the emitting
+  // session's own tree: another session's rows are never picked up, and a
+  // session with no journaled rows emits `noTask` rather than a foreign task.
+  if (emitter !== null) {
+    const scoped = readSessionTreeLines(metricsDir, emitter, replayTailLines)
+    if (scoped.lines.length === 0) {
+      const doc = emptyDoc({
+        noJournal: false,
+        noTask: true,
+        files: scoped.files,
+        lines: scoped.lines.length,
+        head: null,
+        expected: bar,
+      })
+      return emit(flags, doc, metricsDir, null)
+    }
+    // The emitter is normally the parent; keep the `child-edge` parent
+    // resolution for parity with the global path (the fold rows are
+    // parent-keyed).
+    let taskSid = emitter
+    for (const line of scoped.lines) {
+      const e = parseLine(line)
+      if (e === null) continue
+      if (
+        e.type === "child-edge" &&
+        e.sessionID === emitter &&
+        typeof e.parent === "string" &&
+        REPLAY_SESSION_RE.test(e.parent)
+      ) {
+        taskSid = e.parent
+        break
+      }
+    }
+    let window = taskWindow(
+      readSessionTreeLines(metricsDir, taskSid, replayTailLines),
+      taskSid,
+      bar,
+    )
+    if (flags.out !== null) {
+      journalEmit(metricsDir, taskSid)
+      const reread = readSessionTreeLines(metricsDir, taskSid, replayTailLines)
+      if (reread.lines.length > 0) window = taskWindow(reread, taskSid, bar)
+    }
+    const doc = buildDoc(window, taskSid)
+    return emit(flags, doc, metricsDir, taskSid)
   }
 
   const { files, lines } = readJournal(

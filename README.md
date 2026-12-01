@@ -484,6 +484,10 @@ lines, and shas, never session IDs or prompts:
 
     npx opencode-turnstile evidence --task latest --out .turnstile/evidence.json
 
+When run from inside an OpenCode session, `latest` means this session's own
+last task; a concurrent session in another checkout can never end up in your
+artifact.
+
 Commit the JSON and Markdown pair and a GitHub Action upserts one sticky
 comment per PR; `evidence --validate` re-checks a committed artifact in CI.
 The comment states what it is: a correlated claim, not proof. Re-emit and

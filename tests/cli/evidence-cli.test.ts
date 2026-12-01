@@ -88,12 +88,18 @@ function metricsDir(): string {
  * the folded window.
  * @param dir The temp metrics directory.
  * @param args Arguments after the subcommand (e.g. `["--format", "json"]`).
+ * @param opts Optional spawn overrides; `session` sets `OPENCODE_SESSION_ID`
+ *     for the child (emitter-scoped `latest` resolution).
  * @returns The spawn result with stdout coerced to string.
  */
-function runEvidence(dir: string, args: string[] = []) {
+function runEvidence(dir: string, args: string[] = [], opts: { session?: string } = {}) {
   return spawnSync(process.execPath, [evidenceScript, ...args], {
     env: {
       ...process.env,
+      // Strip any inherited emitter id so existing latest-selection tests
+      // always exercise the global scan, never this suite's own session.
+      OPENCODE_SESSION_ID: "",
+      ...(opts.session !== undefined ? { OPENCODE_SESSION_ID: opts.session } : {}),
       TURNSTILE_METRICS_DIR: dir,
       TURNSTILE_CONFIG: join(dir, "absent-config.json"),
     },
@@ -245,6 +251,102 @@ test("evidence: --task latest picks the session owning the greatest-ts line, not
     const obj = JSON.parse(res.stdout) as EvidenceDoc
     assert.equal(obj.task, taskHandle("sp-latest"), "the greatest-ts line's session wins")
     assert.match(obj.task ?? "", /^t-[0-9a-f]{8}$/)
+  } finally {
+    rmSync(dir, { recursive: true, force: true })
+  }
+})
+
+test("evidence: latest is scoped to the emitting session's own task", () => {
+  // docstring: with the host-provided OPENCODE_SESSION_ID, `latest` resolves
+  // within the emitter's own tree, so a concurrent session's later journal
+  // row can never be emitted as this session's evidence.
+  const dir = metricsDir()
+  try {
+    writeJournal(dir, "turnstile.jsonl", [
+      ...greenTask("sp-a"),
+      line(99, {
+        type: "gate",
+        sessionID: "sp-b",
+        result: "PASS",
+        marker: "GATE: PASS tests=1 passed=1 failed=0",
+      }),
+    ])
+    const res = runEvidence(dir, ["--format", "json"], { session: "sp-a" })
+    assert.equal(code(res), 0)
+    const obj = JSON.parse(res.stdout) as EvidenceDoc
+    assert.equal(obj.task, taskHandle("sp-a"), "the emitter's own task wins, not sp-b's")
+  } finally {
+    rmSync(dir, { recursive: true, force: true })
+  }
+})
+
+test("evidence: an emitter with no journaled rows emits noTask", () => {
+  // docstring: a session with no journaled task emits the degraded noTask
+  // document (exit 0) rather than picking up another session's rows.
+  const dir = metricsDir()
+  try {
+    writeJournal(dir, "turnstile.jsonl", [...greenTask("sp-b")])
+    const res = runEvidence(dir, ["--format", "json"], { session: "sp-a" })
+    assert.equal(code(res), 0)
+    const obj = JSON.parse(res.stdout) as EvidenceDoc
+    assert.equal(obj.noTask, true)
+  } finally {
+    rmSync(dir, { recursive: true, force: true })
+  }
+})
+
+test("evidence: a child-keyed emitter resolves to its parent", () => {
+  // docstring: parity with the global path — a child-edge row naming the
+  // emitter as child resolves the task to the parent whose tree carries the
+  // parent-keyed fold rows.
+  const dir = metricsDir()
+  try {
+    writeJournal(dir, "turnstile.jsonl", [
+      ...greenTask("sp-parent"),
+      line(7, { type: "child-edge", sessionID: "sp-child", parent: "sp-parent" }),
+    ])
+    const res = runEvidence(dir, ["--format", "json"], { session: "sp-child" })
+    assert.equal(code(res), 0)
+    const obj = JSON.parse(res.stdout) as EvidenceDoc
+    assert.equal(obj.task, taskHandle("sp-parent"))
+  } finally {
+    rmSync(dir, { recursive: true, force: true })
+  }
+})
+
+test("evidence: an ill-shaped session id falls back to the global scan", () => {
+  // docstring: a value that fails the session-id shape check is treated as
+  // absent (fail-open), so `latest` scans the global tail as before.
+  const dir = metricsDir()
+  try {
+    writeJournal(dir, "turnstile.jsonl", [
+      ...greenTask("sp-a"),
+      line(99, {
+        type: "gate",
+        sessionID: "sp-b",
+        result: "PASS",
+        marker: "GATE: PASS tests=1 passed=1 failed=0",
+      }),
+    ])
+    const res = runEvidence(dir, ["--format", "json"], { session: "bad\nsession" })
+    assert.equal(code(res), 0)
+    const obj = JSON.parse(res.stdout) as EvidenceDoc
+    assert.equal(obj.task, taskHandle("sp-b"), "the global greatest-ts owner wins")
+  } finally {
+    rmSync(dir, { recursive: true, force: true })
+  }
+})
+
+test("evidence: an explicit --task wins over the emitter scope", () => {
+  // docstring: naming a task deliberately is untouched by the emitter scope —
+  // the explicit id's tree is read even when OPENCODE_SESSION_ID is set.
+  const dir = metricsDir()
+  try {
+    writeJournal(dir, "turnstile.jsonl", [...greenTask("sp-a"), ...greenTask("sp-b")])
+    const res = runEvidence(dir, ["--task", "sp-b", "--format", "json"], { session: "sp-a" })
+    assert.equal(code(res), 0)
+    const obj = JSON.parse(res.stdout) as EvidenceDoc
+    assert.equal(obj.task, taskHandle("sp-b"))
   } finally {
     rmSync(dir, { recursive: true, force: true })
   }
@@ -474,7 +576,12 @@ test("evidence: the reviewer bar is the ensemble size, not the dispatch cap", ()
       }),
     ])
     const res = spawnSync(process.execPath, [evidenceScript, "--format", "json"], {
-      env: { ...process.env, TURNSTILE_METRICS_DIR: dir, TURNSTILE_CONFIG: cfgPath },
+      env: {
+        ...process.env,
+        OPENCODE_SESSION_ID: "",
+        TURNSTILE_METRICS_DIR: dir,
+        TURNSTILE_CONFIG: cfgPath,
+      },
       encoding: "utf8",
     })
     assert.equal(code(res), 0)
@@ -509,7 +616,12 @@ test("evidence: advise mode sets the bar at one reviewer APPROVE", () => {
       }),
     ])
     const res = spawnSync(process.execPath, [evidenceScript, "--format", "json"], {
-      env: { ...process.env, TURNSTILE_METRICS_DIR: dir, TURNSTILE_CONFIG: cfgPath },
+      env: {
+        ...process.env,
+        OPENCODE_SESSION_ID: "",
+        TURNSTILE_METRICS_DIR: dir,
+        TURNSTILE_CONFIG: cfgPath,
+      },
       encoding: "utf8",
     })
     assert.equal(code(res), 0)
@@ -1024,7 +1136,12 @@ test("evidence: the replay-tail bound limits the folded window", () => {
       process.execPath,
       [evidenceScript, "--task", "sp-tail", "--format", "json"],
       {
-        env: { ...process.env, TURNSTILE_METRICS_DIR: dir, TURNSTILE_CONFIG: cfgPath },
+        env: {
+          ...process.env,
+          OPENCODE_SESSION_ID: "",
+          TURNSTILE_METRICS_DIR: dir,
+          TURNSTILE_CONFIG: cfgPath,
+        },
         encoding: "utf8",
       },
     )
@@ -1242,7 +1359,7 @@ test("evidence: the evidence subcommand is routed from the CLI router", () => {
       process.execPath,
       [join(repoRoot, "bin", "cli.mjs"), "evidence", "--format", "json"],
       {
-        env: { ...process.env, TURNSTILE_METRICS_DIR: dir },
+        env: { ...process.env, OPENCODE_SESSION_ID: "", TURNSTILE_METRICS_DIR: dir },
         encoding: "utf8",
       },
     )
@@ -1572,7 +1689,7 @@ test("evidence: an unchained emit row leaves a chained journal verifiable", () =
     // chained row plus the unchained emit row — the emit row did not fork
     // the hash chain.
     const v = spawnSync(process.execPath, [join(repoRoot, "scripts", "prov.mjs"), "--verify"], {
-      env: { ...process.env, TURNSTILE_METRICS_DIR: dir },
+      env: { ...process.env, OPENCODE_SESSION_ID: "", TURNSTILE_METRICS_DIR: dir },
       encoding: "utf8",
     })
     assert.equal(code(v), 0, v.stdout)
@@ -1627,7 +1744,12 @@ test("evidence: a quiet session's rows are not evicted by a hot shared tail", ()
       process.execPath,
       [evidenceScript, "--task", "sp-quiet", "--format", "json"],
       {
-        env: { ...process.env, TURNSTILE_METRICS_DIR: dir, TURNSTILE_CONFIG: cfgPath },
+        env: {
+          ...process.env,
+          OPENCODE_SESSION_ID: "",
+          TURNSTILE_METRICS_DIR: dir,
+          TURNSTILE_CONFIG: cfgPath,
+        },
         encoding: "utf8",
       },
     )
