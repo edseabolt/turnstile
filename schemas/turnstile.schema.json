@@ -252,6 +252,11 @@
       "enum": ["enforce", "advise"],
       "description": "Enforcement mode for the reviewer ensemble (default enforce)."
     },
+    "reviewEnsembleDiversity": {
+      "type": "string",
+      "enum": ["off", "agent", "model"],
+      "description": "Optional reviewer-ensemble diversity requirement (default off): agent/model require distinct reviewer agents / models across the counted ensemble dispatches; identities are observed at reviewer result delivery."
+    },
     "evidencePattern": {
       "type": "string",
       "description": "Case-insensitive regex source matched against bash/shell commands to count as test-execution evidence."

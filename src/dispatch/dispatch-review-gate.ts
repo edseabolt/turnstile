@@ -423,15 +423,42 @@ function guardReviewerDispatch(
 }
 
 /**
+ * Decides whether the replayed identity list satisfies the configured
+ * ensemble diversity requirement. The list must cover every counted
+ * dispatch (an unobserved identity cannot prove diversity — fail-closed)
+ * and carry at least `REVIEW_ENSEMBLE_SIZE` resolvable, pairwise-distinct
+ * values on the chosen axis.
+ * @param mode The configured diversity mode (`agent` or `model`).
+ * @param s The caller's resolved gate state (count and identity list).
+ * @returns True when the diversity requirement is unmet.
+ */
+function ensembleDiversityUnmet(mode: "agent" | "model", s: GateState): boolean {
+  if (s.reviewerEnsembleIdentities.length < s.reviewerDispatches) return true
+  const values = s.reviewerEnsembleIdentities.map((i) => (mode === "agent" ? i.agent : i.model))
+  const resolvable = values.filter((v) => v !== "")
+  return new Set(resolvable).size < REVIEW_ENSEMBLE_SIZE
+}
+
+/**
  * Journals the ensemble-incomplete refusal: the `blocked` entry (carrying
  * `count` and `need`), the `refusedApprove`-stamped `ensemble` entry (so
  * replay cannot re-credit the refused APPROVE across a restart), and a
- * diagnostic trace.
+ * diagnostic trace. Under an active `reviewEnsembleDiversity` mode the
+ * blocked entry names the mode; the trace names the failing clause
+ * (count vs diversity).
  * @param st The shared dispatch-gate state.
  * @param sessionID The parent session ID whose ensemble is incomplete.
  * @param s The caller's resolved gate state (the dispatch count).
+ * @param diversityUnmet Whether the diversity clause (not the count) is
+ *     the failing clause.
  */
-function journalEnsembleRefusal(st: DispatchGateState, sessionID: string, s: GateState): void {
+function journalEnsembleRefusal(
+  st: DispatchGateState,
+  sessionID: string,
+  s: GateState,
+  diversityUnmet = false,
+): void {
+  const mode = st.config.reviewEnsembleDiversity
   st.journaler.journal({
     type: "blocked",
     sessionID,
@@ -439,6 +466,7 @@ function journalEnsembleRefusal(st: DispatchGateState, sessionID: string, s: Gat
     reason: "ensemble-incomplete",
     count: s.reviewerDispatches,
     need: REVIEW_ENSEMBLE_SIZE,
+    ...(mode !== "off" ? { diversity: mode } : {}),
   })
   // Stamp the refusal on the last ensemble entry for the session: replay
   // skips restoring hasReviewApprove when that entry carries
@@ -451,7 +479,9 @@ function journalEnsembleRefusal(st: DispatchGateState, sessionID: string, s: Gat
   st.journaler.traceEvent(
     st.config.agents.reviewer,
     "ensemble",
-    `${s.reviewerDispatches} of ${REVIEW_ENSEMBLE_SIZE} dispatches; not credited`,
+    diversityUnmet
+      ? `${s.reviewerDispatches} of ${REVIEW_ENSEMBLE_SIZE} dispatches; not credited: ${mode} diversity unmet`
+      : `${s.reviewerDispatches} of ${REVIEW_ENSEMBLE_SIZE} dispatches; not credited`,
     sessionID,
   )
 }
@@ -460,7 +490,11 @@ function journalEnsembleRefusal(st: DispatchGateState, sessionID: string, s: Gat
  * Decides whether the landing gate may credit a reviewer `VERDICT: APPROVE`
  * for a task. Under `reviewEnsemble: enforce` the task needs at least two
  * unwaived reviewer dispatches counted this task (`reviewerDispatches >= 2`);
- * `advise` credits unconditionally. When the landing gate is already
+ * `advise` credits unconditionally. When `reviewEnsembleDiversity` is
+ * `agent` or `model` (enforce mode only), the counted dispatches must
+ * additionally carry distinct reviewer agents or model IDs observed at
+ * delivery; a list shorter than the dispatch count fails closed (an
+ * unobserved identity cannot prove diversity). When the landing gate is already
  * released (`hasReviewApprove`), a later APPROVE delivery is credited
  * without journaling — the release (e.g. a human grant) must not be
  * re-stamped as a refusal by a smaller-count delivery. With too few
@@ -486,8 +520,13 @@ function reviewEnsembleComplete(
   // the human's clearing entry and drop the release on restart. This branch
   // journals nothing and credits, so the credit decision is idempotent.
   if (s.hasReviewApprove) return true
-  if (st.config.reviewEnsemble === "advise" || s.reviewerDispatches >= REVIEW_ENSEMBLE_SIZE)
-    return true
+  if (st.config.reviewEnsemble === "advise" || s.reviewerDispatches >= REVIEW_ENSEMBLE_SIZE) {
+    const mode = st.config.reviewEnsembleDiversity
+    if (mode === "off" || st.config.reviewEnsemble === "advise" || !ensembleDiversityUnmet(mode, s))
+      return true
+    journalEnsembleRefusal(st, sessionID, s, true)
+    return false
+  }
   journalEnsembleRefusal(st, sessionID, s)
   return false
 }

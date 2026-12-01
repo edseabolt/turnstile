@@ -66,6 +66,7 @@ const LITERAL_KEYS: Partial<Record<keyof TurnstileConfig, readonly string[]>> = 
   tokenBudgetMode: ["off", "advise", "enforce"],
   escalation: ["ask", "block"],
   questionTimeoutAction: ["hold", "resume"],
+  reviewEnsembleDiversity: ["off", "agent", "model"],
 }
 
 /** Config keys whose literal check is non-final: a non-matching value falls

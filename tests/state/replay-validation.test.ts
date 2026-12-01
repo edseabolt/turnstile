@@ -257,6 +257,41 @@ test("replay clamps oversized ensemble counts and drops invalid ones", () => {
   }
 })
 
+/** An `ensemble-identity` row whose agent or model field is not a string is
+ *  dropped with its own reason; well-shaped rows around them restore. */
+test("replay drops an ensemble-identity row with a non-string identity field", () => {
+  const metricsDir = tmpDir()
+  const journalPath = writeJournal(metricsDir, [
+    JSON.stringify({ ts: "t", type: "ensemble-identity", sessionID: "p1", agent: 7 }),
+    JSON.stringify({ ts: "t", type: "ensemble-identity", sessionID: "p2", model: {} }),
+    JSON.stringify({
+      ts: "t",
+      type: "ensemble-identity",
+      sessionID: "p3",
+      agent: "reviewer",
+      model: "m1",
+    }),
+    ensembleLine("p3", 1),
+  ])
+  const ledger = createLedger(journalPath, 64, 2000)
+  assert.equal(ledger.peek("p1"), undefined, "a non-string agent never mints a bucket")
+  assert.equal(ledger.peek("p2"), undefined, "a non-string model never mints a bucket")
+  assert.deepEqual(
+    ledger.peek("p3")?.reviewerEnsembleIdentities,
+    [{ agent: "reviewer", model: "m1" }],
+    "a well-shaped identity row restores",
+  )
+  const drops = replayDrops(metricsDir)
+  assert.deepEqual(
+    drops.map((d) => d.reason),
+    ["ensemble-identity-invalid", "ensemble-identity-invalid"],
+  )
+  assert.deepEqual(
+    drops.map((d) => d.sessionID),
+    ["p1", "p2"],
+  )
+})
+
 /** A task-result verdict whose marker is not a string within the marker
  *  bound is dropped; a marker at the bound and a well-shaped one restore. */
 test("replay drops a task-result verdict whose marker fails its shape", () => {

@@ -100,6 +100,32 @@ export function reviewerEnsembleEntry(
 }
 
 /**
+ * Builds an `ensemble-identity` journal entry recording the observed
+ * identity of one counted reviewer dispatch at result-delivery time (the
+ * child's model is not resolvable at dispatch-admit time). Pure: returns
+ * the entry, journals nothing. Empty agent/model fields are omitted,
+ * mirroring `producerStamp`'s omit-empty rule.
+ * @param sessionID The parent session the ensemble belongs to.
+ * @param agent The delivering reviewer's resolved agent name ("" when
+ *     unresolvable).
+ * @param model The delivering child's observed model ID ("" when
+ *     unrecorded).
+ * @returns The `ensemble-identity` journal entry.
+ */
+export function ensembleIdentityEntry(
+  sessionID: string,
+  agent: string,
+  model: string,
+): Record<string, unknown> {
+  return {
+    type: "ensemble-identity",
+    sessionID,
+    ...(agent !== "" ? { agent } : {}),
+    ...(model !== "" ? { model } : {}),
+  }
+}
+
+/**
  * Builds a permission-decision journal entry recording a human gate reply.
  * Pure: returns the entry, journals nothing.
  *

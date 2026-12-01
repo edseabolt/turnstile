@@ -644,7 +644,7 @@ async function creditSyntheticCompletion(
     await ctx.attributePlanVerdict(c.childID, c.text)
   }
   if (effectiveAgent === ctx.config.agents.reviewer) {
-    ctx.creditReviewApproval(c.childID, markerEvents)
+    ctx.creditReviewApproval(c.childID, markerEvents, undefined, effectiveAgent)
   }
 }
 

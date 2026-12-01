@@ -147,6 +147,8 @@ function assignScalar(config: TurnstileConfig, key: keyof TurnstileConfig, value
   else if (key === "gateEvidence") config.gateEvidence = value as TurnstileConfig["gateEvidence"]
   else if (key === "reviewEnsemble")
     config.reviewEnsemble = value as TurnstileConfig["reviewEnsemble"]
+  else if (key === "reviewEnsembleDiversity")
+    config.reviewEnsembleDiversity = value as TurnstileConfig["reviewEnsembleDiversity"]
   else if (key === "evidencePattern") config.evidencePattern = value as string
   else if (key === "continuationCarry") config.continuationCarry = value as boolean
   else if (key === "suspendMarker") config.suspendMarker = value as string
@@ -174,6 +176,7 @@ function assignScalar(config: TurnstileConfig, key: keyof TurnstileConfig, value
 const SCALAR_WARNINGS: Record<string, string> = {
   gateEvidence: `config: gateEvidence must be "enforce", "flag", or "off"; keeping default`,
   reviewEnsemble: `config: reviewEnsemble must be "enforce" or "advise"; keeping default`,
+  reviewEnsembleDiversity: `config: reviewEnsembleDiversity must be "off", "agent", or "model"; keeping default`,
   sessionSummary: `config: sessionSummary must be "on", "quiet", or "off"; keeping default`,
   tokenUsage: `config: tokenUsage must be "off", "summary", or "per-message"; keeping default`,
   tokenBudgetMode: `config: tokenBudgetMode must be "off", "advise", or "enforce"; keeping default`,

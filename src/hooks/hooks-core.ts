@@ -25,7 +25,11 @@ import {
   VERDICT_RE,
 } from "../markers/markers.ts"
 import { BlockError, createGates, type EvidenceSearch, type Gates } from "../gates/gates.ts"
-import { wouldBlockEntry, reviewerEnsembleEntry } from "../gates/gates-common.ts"
+import {
+  wouldBlockEntry,
+  reviewerEnsembleEntry,
+  ensembleIdentityEntry,
+} from "../gates/gates-common.ts"
 import { createEvidenceTracker, type EvidenceTracker } from "../policy/evidence.ts"
 import { createLoopGuard, type LoopGuard } from "../policy/loop-guard.ts"
 import { createOverrideAdjacency, type OverrideAdjacency } from "./override-adjacency.ts"
@@ -393,7 +397,12 @@ export interface TurnstileContext {
   attributePlanVerdict(child: string, output: string): Promise<void>
   /** Credits a reviewer APPROVE onto the parent bucket (ensemble-gated,
    *  grounded in journaled verification facts). */
-  creditReviewApproval(child: string, markerEvents: MarkerEvent[], output?: string): void
+  creditReviewApproval(
+    child: string,
+    markerEvents: MarkerEvent[],
+    output?: string,
+    agent?: string,
+  ): void
   /** Prologue for a task/subagent dispatch. */
   handleTaskDispatch(event: ToolHookEvent): Promise<void>
   /** Guard-and-journal section of a task dispatch. Returns the effective
@@ -667,7 +676,12 @@ interface CoreState {
   /** See {@link prependIntentNudgeRead}. */
   prependIntentNudgeRead(event: ToolHookEvent): void
   /** See {@link creditReviewApproval}. */
-  creditReviewApproval(child: string, markerEvents: MarkerEvent[], output?: string): void
+  creditReviewApproval(
+    child: string,
+    markerEvents: MarkerEvent[],
+    output?: string,
+    agent?: string,
+  ): void
   /** See {@link attributeEdgeVerdict}. */
   attributeEdgeVerdict(sid: string, child: string, own: string): Promise<void>
   /** See {@link selectAttributedChild}. */
@@ -1306,19 +1320,57 @@ function journalReviewCredit(
   })
 }
 
+/**
+ * Captures the delivering reviewer's ensemble identity (agent name and the
+ * child's observed model ID) when `reviewEnsembleDiversity` is active: one
+ * slot per counted dispatch, filled by the next delivery after the count
+ * advanced (serial reviewer rounds attribute a delivery to the next
+ * un-identified counted dispatch). Capture is verdict-agnostic — a BLOCK
+ * delivery fills its slot exactly like an APPROVE — and waived dispatches
+ * never claim a slot (they never advanced the count). Fail-open: an
+ * internal error is journaled, never thrown.
+ * @param st The shared core state.
+ * @param parent The parent session ID owning the ensemble.
+ * @param child The delivering child session ID.
+ * @param agent The delivering reviewer's resolved agent name.
+ */
+function captureEnsembleIdentity(
+  st: CoreState,
+  parent: string,
+  child: string,
+  agent: string,
+): void {
+  if (st.config.reviewEnsembleDiversity === "off") return
+  try {
+    const s = st.ledger.state(parent)
+    if (s.reviewerDispatches <= s.reviewerEnsembleIdentities.length) return
+    const model = st.sessionIdentity.resolve(child)
+    s.reviewerEnsembleIdentities.push({ agent, model })
+    st.journaler.journal(ensembleIdentityEntry(parent, agent, model))
+  } catch (e) {
+    st.journaler.journal({
+      type: "error",
+      sessionID: parent,
+      error: `ensemble-identity capture: ${e}`,
+    })
+  }
+}
+
 function creditReviewApproval(
   st: CoreState,
   child: string,
   markerEvents: MarkerEvent[],
   output?: string,
+  agent = "",
 ): void {
+  const parent = st.ledger.parentOf(child)
+  captureEnsembleIdentity(st, parent, child, agent)
   if (
     !markerEvents.some(
       (e) => e.kind === "verdict" && verdictResultOf(e.marker, st.verdictRe) === "APPROVE",
     )
   )
     return
-  const parent = st.ledger.parentOf(child)
   let decision: ReviewCreditDecision
   try {
     decision = correlateReviewCredit(reviewCreditHits(st, parent))

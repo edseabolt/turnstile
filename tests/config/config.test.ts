@@ -745,6 +745,23 @@ test("mergeConfig accepts each valid gateEvidence literal", () => {
   }
 })
 
+/** the reviewer-ensemble diversity default is off and each valid literal is
+ *  accepted verbatim; an invalid value keeps the default and warns once. */
+test("mergeConfig validates reviewEnsembleDiversity literals", () => {
+  const base = defaultConfig({})
+  assert.equal(base.reviewEnsembleDiversity, "off")
+  for (const mode of ["off", "agent", "model"] as const) {
+    const { config, warnings } = mergeConfig(base, { reviewEnsembleDiversity: mode })
+    assert.equal(config.reviewEnsembleDiversity, mode)
+    assert.equal(warnings.length, 0)
+  }
+  const { config, warnings } = mergeConfig(base, { reviewEnsembleDiversity: "both" })
+  assert.equal(config.reviewEnsembleDiversity, "off")
+  assert.deepEqual(warnings, [
+    'config: reviewEnsembleDiversity must be "off", "agent", or "model"; keeping default',
+  ])
+})
+
 /** a non-compiling evidencePattern keeps the default and warns naming the key. */
 test("mergeConfig rejects a non-compiling evidencePattern and keeps the default", () => {
   const base = defaultConfig({})

@@ -2183,6 +2183,57 @@ test("grace prompt carries hasReviewApprove with its paired ensemble count, then
   assert.equal(ledger.state("p1").reviewerDispatches, 0, "the pair clears together")
 })
 
+/** A prompt reset with carry armed also carries the ensemble identities with
+ *  their paired count (copied per entry, so the carried list is independent),
+ *  and the next full reset clears both together. */
+test("grace prompt carries the ensemble identities with their paired count, then clears", () => {
+  const metricsDir = tmpDir()
+  fs.writeFileSync(
+    path.join(metricsDir, "turnstile.jsonl"),
+    [
+      JSON.stringify({
+        ts: "t",
+        type: "verdict",
+        sessionID: "p1",
+        raw: "c1",
+        agent: "reviewer",
+        marker: "VERDICT: APPROVE crit=0 high=0 med=0 low=0",
+        source: "task-result",
+      }),
+      JSON.stringify({ ts: "t", type: "ensemble", sessionID: "p1", agent: "reviewer", count: 2 }),
+      JSON.stringify({
+        ts: "t",
+        type: "ensemble-identity",
+        sessionID: "p1",
+        agent: "reviewer",
+        model: "m1",
+      }),
+      JSON.stringify({
+        ts: "t",
+        type: "ensemble-identity",
+        sessionID: "p1",
+        agent: "reviewer2",
+        model: "m2",
+      }),
+    ].join("\n") + "\n",
+  )
+  const ledger = createLedger(path.join(metricsDir, "turnstile.jsonl"), 64, 2000)
+  const restored = ledger.state("p1").reviewerEnsembleIdentities
+  assert.deepEqual(restored, [
+    { agent: "reviewer", model: "m1" },
+    { agent: "reviewer2", model: "m2" },
+  ])
+  // Grace prompt: the identities carry with the count, as independent copies.
+  ledger.resetState("p1")
+  const carried = ledger.state("p1").reviewerEnsembleIdentities
+  assert.deepEqual(carried, restored, "the identities carry with the count")
+  assert.notEqual(carried, restored, "the carried list is a copy, not the same array")
+  assert.notEqual(carried[0], restored[0], "each entry is copied, not shared")
+  // Second prompt: a full reset clears the identities with the count.
+  ledger.resetState("p1")
+  assert.deepEqual(ledger.state("p1").reviewerEnsembleIdentities, [])
+})
+
 /** A trailing `GATE: FAIL` does not clear a restored reviewer approval — the
  *  recency boundary for hasReviewApprove is the last verdict, not the last
  *  gate result. */

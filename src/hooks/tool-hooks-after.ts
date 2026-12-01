@@ -124,7 +124,7 @@ function creditReviewerDelivery(
   output: string,
 ): void {
   if (effectiveAgent === ctx.config.agents.reviewer) {
-    ctx.creditReviewApproval(child, markerEvents, output)
+    ctx.creditReviewApproval(child, markerEvents, output, effectiveAgent)
   }
 }
 

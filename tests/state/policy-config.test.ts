@@ -158,6 +158,31 @@ test("policy config: the worktree/commit line instructs the evidence refresh", (
   assert.ok(line!.includes(".turnstile/evidence.json"))
 })
 
+/** The Reviewer ensemble line states the distinct-identity requirement only
+ *  under an active diversity mode, naming the configured axis. */
+test("policy config: the ensemble line names the diversity requirement per mode", () => {
+  const defaultLine = expectedPolicy()
+    .split("\n")
+    .find((l) => l.startsWith("Reviewer ensemble:"))
+  assert.ok(
+    !defaultLine!.includes("reviewEnsembleDiversity"),
+    "the default build carries no diversity clause",
+  )
+  for (const [mode, axis] of [
+    ["agent", "distinct agents"],
+    ["model", "distinct models"],
+  ] as const) {
+    const line = expectedPolicy({ reviewEnsembleDiversity: mode })
+      .split("\n")
+      .find((l) => l.startsWith("Reviewer ensemble:"))
+    assert.ok(
+      line!.includes(`reviewEnsembleDiversity: "${mode}"`),
+      `the ${mode} clause names the configured mode`,
+    )
+    assert.ok(line!.includes(axis), `the ${mode} clause names the axis`)
+  }
+})
+
 /** The Marker parsing line names the `loop-suspended` journal row and the
  *  re-dispatch refusal: a suspended child is not re-dispatched without a
  *  changed dispatch prompt. */

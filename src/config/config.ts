@@ -297,6 +297,7 @@ function defaultMarkerSources(): Pick<
   | "verdictMarker"
   | "gateEvidence"
   | "reviewEnsemble"
+  | "reviewEnsembleDiversity"
   | "evidencePattern"
   | "testOverlapExempt"
   | "testOverlapTestFilePattern"
@@ -306,6 +307,7 @@ function defaultMarkerSources(): Pick<
     verdictMarker: VERDICT_RE.source,
     gateEvidence: "enforce",
     reviewEnsemble: "enforce",
+    reviewEnsembleDiversity: "off",
     evidencePattern: DEFAULT_EVIDENCE_PATTERN,
     // Test-overlap lists: the exemption globs default empty (the off switch)
     // and the test-file classification defaults to the cross-ecosystem
