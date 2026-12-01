@@ -170,12 +170,22 @@ Number them `AC-1…AC-n`. Concrete and testable. Map each to the requirements.
 
 ## Decomposition
 
-Always present. When the change spans more than 5 files or more than 3
-independently testable outcomes, list ordered `chunk-N` entries (each
-covering at most 5 files) in the order they should be implemented. When it
-does not, write exactly one line instead of chunks:
+Always present. Run this self-check before writing the section:
 
-`No decomposition: N files, M independently testable outcomes (below trigger).`
+1. Count the files in your `# Relevant Files` list. Call the count N.
+2. Count your acceptance criteria (`AC-1` through `AC-n`); each AC is
+   one independently testable outcome. Call the count M.
+3. If N is more than 5 or M is more than 3, the trigger is crossed:
+   list ordered `chunk-N` entries (each covering at most 5 files,
+   code paired with its tests, in the order they should be
+   implemented) and open the section with the computed counts, in the
+   form `Trigger crossed: 9 files, 6 independently testable outcomes.`
+4. Only when N is 5 or fewer and M is 3 or fewer, write exactly one
+   line instead of chunks:
+
+   `No decomposition: N files, M independently testable outcomes (below trigger).`
 
 Fill N and M from the plan's own `# Relevant Files` and `# Acceptance
-Criteria` counts. Do not omit this section under any circumstance.
+Criteria` lists; a "below trigger" claim whose counts contradict
+those lists is a defect the plan-reviewer will block on. Do not omit
+this section under any circumstance.

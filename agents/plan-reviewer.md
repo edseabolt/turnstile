@@ -38,7 +38,9 @@ Work in two passes; the verdict usually falls out of pass one.
   or a step that implements no AC.
 - Missing decomposition sizing — `## Decomposition` is always present in a
   conforming plan. If the section is absent entirely, that is a HIGH
-  finding. If it is present, verify it against the plan's own counts: a
+  finding. If it is present, verify it against the plan's own counts:
+  compute both counts yourself from the plan's `# Relevant Files` list
+  and its AC list; never trust the counts the plan states. A
   plan crossing the Decomposition trigger stated in the planner's plan
   format (more than 5 files or more than 3 independently testable
   outcomes, operationalized by the plan's AC count) must list `chunk-N`
