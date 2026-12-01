@@ -124,8 +124,8 @@ counter per kind (`src/policy/loop-guard.ts`, thresholds
 counts identical tool calls (same tool plus a hash of the arguments) per
 calling session in the `execute.after` arm; past the threshold the call's
 result is rewritten into a synthetic `[turnstile] loop suspended:` failure
-(journaled `loop-suspended`, kind `tool`) so the model experiences a failure
-and breaks the cycle. The `test` kind counts same-target `GATE: FAIL` cycles
+(journaled `loop-suspended` + `blocked`, reason `tool-loop-suspended`, kind
+`tool`) so the model experiences a failure and breaks the cycle. The `test` kind counts same-target `GATE: FAIL` cycles
 per task (snapshot semantics: the first FAIL's hashed target anchors the
 series, evidence growth between FAILs stays on it) and blocks executor
 dispatches past the threshold; the `review` kind counts same-marker

@@ -313,7 +313,7 @@ Shared caveats:
 
 ### Vendored skills
 
-The full install ships ten skills into `~/.config/opencode/skills/`:
+The full install ships eleven skills into `~/.config/opencode/skills/`:
 
 | Skill                  | What it does                                                                                                                                                                                       |
 | ---------------------- | -------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
@@ -323,6 +323,7 @@ The full install ships ten skills into `~/.config/opencode/skills/`:
 | `turnstile-evidence`   | Publish or inspect an evidence bundle (`evidence`, [status](status.md)).                                                                                                                           |
 | `turnstile-config`     | Show which config keys are overridden vs default, read-only.                                                                                                                                       |
 | `turnstile-status`     | Run `status` and present the result readably; forwards options the user names (e.g. `--json`).                                                                                                     |
+| `turnstile-stats`      | Run `stats` and present the rollups readably (near-miss rate, waiver frequency, block reasons, token/cost per task); forwards options the user names (e.g. `--json`).                              |
 | `turnstile-log`        | Tail the JSONL journal via `log` (default `--tail 50`); forwards options the user names.                                                                                                           |
 | `turnstile-prov`       | Report the decision ledger via `prov` (`prov:stated` prompts, `prov:denied` denials, `prov:waiver` waivers, plus the `gate`/`verdict` credit rows with their producer identity); forwards options. |
 | `turnstile-prov-views` | Show derived views over the decision ledger via `prov-views` (origin labels, chatter noise rate, taste-drift, per-model producer aggregation); forwards options.                                   |
@@ -356,6 +357,6 @@ copy-ready prompt: "Send this yourself (do not let the agent send it):
 (the kill switch), the skill says so and stops; it does not compose a
 prompt that would be refused. A renamed marker (`suspendMarker` in the [configuration](configuration.md)
 table) is picked up automatically because the value always comes from the
-CLI, never from the skill text. All ten skills forward
+CLI, never from the skill text. All eleven skills forward
 any options you name to the CLI verbatim and surface usage errors instead
 of retrying.

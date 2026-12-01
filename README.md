@@ -250,6 +250,15 @@ ending with a summary line. Read-only.
     opencode-turnstile log <sessionID>     # a specific session
     opencode-turnstile log --json          # machine-readable output
 
+### `opencode-turnstile stats`
+
+Aggregate rollups over the journal tail: near-miss rate by day, waiver
+frequency per gate and per worktree, the gate-fail reason breakdown, and
+token/cost per task. Read-only.
+
+    opencode-turnstile stats          # human-readable tables
+    opencode-turnstile stats --json   # machine-readable output
+
 ### `opencode-turnstile ps`
 
 Prints the live pipeline view for one session: which pipeline children are in

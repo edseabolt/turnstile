@@ -99,6 +99,26 @@ test("tool loop guard: the call past the threshold is suspended with the stamp a
     assert.equal(rows[0]!.threshold, 2)
     assert.equal(typeof rows[0]!.target, "string")
     assert.equal(rows[0]!.target.includes("npm"), false)
+    // Uniform block-reason journaling: the suspension also carries a
+    // `blocked` row with the machine-readable reason.
+    const blocked = journalEntries(metricsDir).filter((e) => e.type === "blocked")
+    assert.equal(blocked.length, 1)
+    assert.equal(blocked[0]!.reason, "tool-loop-suspended")
+    assert.equal(blocked[0]!.kind, "tool")
+    assert.equal(blocked[0]!.cycles, 3)
+    assert.equal(blocked[0]!.threshold, 2)
+  } finally {
+    dispose()
+  }
+})
+
+/** Below-threshold calls journal neither a `loop-suspended` nor a `blocked`
+ *  row (the blocked row rides the same suspension path, never the pass path). */
+test("tool loop guard: below-threshold calls journal no blocked row", async () => {
+  const { h, dispose, metricsDir } = await bootLoop()
+  try {
+    for (let i = 0; i < 2; i++) await fireBash(h, "p1", "npm test")
+    assert.equal(journalEntries(metricsDir).filter((e) => e.type === "blocked").length, 0)
   } finally {
     dispose()
   }

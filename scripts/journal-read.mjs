@@ -1,5 +1,6 @@
 // Shared read-only helpers for the journal-reading CLI surfaces
-// (scripts/log.mjs, scripts/ps.mjs, scripts/prov.mjs, scripts/prov-views.mjs).
+// (scripts/log.mjs, scripts/ps.mjs, scripts/prov.mjs, scripts/prov-views.mjs,
+// scripts/status.mjs, scripts/stats.mjs).
 //
 // These were standalone copies duplicated across the surfaces; they now live
 // here once (DRY). Every helper is fail-open: missing files, malformed lines,
@@ -365,6 +366,57 @@ export function readAllProvLines(metricsDir, tailLines) {
 }
 
 /**
+ * Reads the journal's retained generations as a single oldest-first line
+ * stream: a newest-first generation walk over `turnstile.jsonl`, then the
+ * same walk over every `sessions/` file family (every directory entry maps
+ * to its family root — `p1.jsonl.2` roots at `p1.jsonl` — and the set of
+ * roots is deduplicated, so each generation is visited exactly once by its
+ * own family's walk, including a fully rotated family whose current file is
+ * absent). Each family's walk is delegated to `readFileGenerations`, which
+ * continues into the family's gzip-archived generations (`archive/*.gz`)
+ * while the tail bound is unmet — so archived rows are visible to every
+ * consumer of this stream (the aggregate, the files list, and the token
+ * rollup). The merged lines are ordered by their `ts` field
+ * (missing/unparseable sorts oldest) and the global tail is kept, so the
+ * stream satisfies the `replayTailLines` tail bound the runtime replay uses
+ * and the status flags stay replay-parity. Silently tolerates missing
+ * generations and an unreadable sessions dir.
+ * @param {string} journalPath Absolute path of `turnstile.jsonl`.
+ * @param {string} sessionsDir Absolute path of the per-session journal dir.
+ * @param {number} tailLines The replay tail bound in lines to keep.
+ * @returns {{ files: string[], lines: string[] }} The files read (oldest-first
+ *     basenames) and their tail-bounded lines, oldest-first.
+ */
+export function readJournal(journalPath, sessionsDir, tailLines) {
+  if (tailLines <= 0) return { files: [], lines: [] }
+  const blocks = readFileGenerations(journalPath, tailLines)
+  let sessionFiles = []
+  try {
+    sessionFiles = [
+      ...new Set(
+        fs
+          .readdirSync(sessionsDir)
+          .filter((name) => /\.jsonl(\.\d+)?$/.test(name))
+          .map((name) => path.join(sessionsDir, name.replace(/(\.\d+)+$/, ""))),
+      ),
+    ]
+  } catch {
+    // No sessions dir (legacy layout) or unreadable: read the shared file only.
+  }
+  for (const file of sessionFiles) blocks.push(...readFileGenerations(file, tailLines))
+  const lines = blocks.flatMap((b) => b.lines)
+  lines.sort((a, b) => {
+    const ka = tsKey(a)
+    const kb = tsKey(b)
+    return ka === kb ? 0 : ka < kb ? -1 : 1
+  })
+  return {
+    files: blocks.map((b) => b.name),
+    lines: lines.slice(-tailLines),
+  }
+}
+
+/**
  * Renders a timestamp as HH:MM:SS (UTC-less, verbatim from the ISO string;
  * an unparseable ts renders as `--:--:--`).
  * @param {unknown} ts The raw `ts` field.
@@ -722,4 +774,255 @@ export function relativeAgeOf(seconds) {
   if (s < 3600) return `${Math.floor(s / 60)}m ago`
   if (s < 86400) return `${Math.floor(s / 3600)}h ago`
   return `${Math.floor(s / 86400)}d ago`
+}
+
+/**
+ * Truncates a session ID for a table cell (JSON keeps the full ID).
+ * @param {string} id The raw session ID.
+ * @returns {string} The display ID.
+ */
+export function fmtSession(id) {
+  return id.length > 12 ? `${id.slice(0, 9)}…` : id
+}
+
+/** Counts waiver applications recorded for the plan and reviewer gates. */
+export function countGateWaivers(entries) {
+  // The gate dimension of waiverBreakdown is this fold's single source; the
+  // null shape (no plan or reviewer waiver) is status's "no waivers" signal.
+  const { byGate } = waiverBreakdown(entries)
+  return byGate.plan || byGate.reviewer ? byGate : null
+}
+
+/** Counts distinct blocked events by their structured reason code. */
+export function countBlockedReasons(entries) {
+  const counts = new Map()
+  for (const entry of entries) {
+    if (entry?.type !== "blocked") continue
+    if (typeof entry.sessionID !== "string" || !REPLAY_SESSION_RE.test(entry.sessionID)) continue
+    const reason =
+      typeof entry.reason === "string" && /^[a-z][a-z0-9-]{0,63}$/.test(entry.reason)
+        ? entry.reason
+        : "unspecified"
+    counts.set(reason, (counts.get(reason) ?? 0) + 1)
+  }
+  return [...counts].sort(
+    ([left, leftCount], [right, rightCount]) => rightCount - leftCount || left.localeCompare(right),
+  )
+}
+
+/** Counts marker near misses by UTC day without carrying marker text into the report. */
+export function countMarkerNearMisses(entries) {
+  const byDay = new Map()
+  let total = 0
+  for (const entry of entries) {
+    if (entry?.type !== "marker" || entry.event !== "near-miss") continue
+    const time = typeof entry.ts === "string" ? Date.parse(entry.ts) : NaN
+    if (!Number.isFinite(time)) continue
+    const day = new Date(time).toISOString().split("T")[0]
+    byDay.set(day, (byDay.get(day) ?? 0) + 1)
+    total++
+  }
+  return { total, byDay: Object.fromEntries([...byDay].sort()) }
+}
+
+/**
+ * Upper bound on a worktree fingerprint string folded from a `gate`/`plan`
+ * row's `fp` field (mirrors the plan-name bound in src/state/ledger.ts): an
+ * over-length or non-string `fp` degrades to the `"(none)"` bucket.
+ */
+const MAX_WAIVER_FP_LEN = 128
+
+/**
+ * Folds waiver rows into per-gate and per-worktree breakdowns. The gate
+ * dimension is the fold {@link countGateWaivers} derives its counts from
+ * (plan/gate WAIVED rows
+ * with a shape-valid sessionID); the worktree dimension keys on the row's
+ * `fp` field (the task fingerprint = worktree/branch identity the ledger
+ * stamps on gate rows). Rows without a usable `fp` — including journals whose
+ * gate rows predate the field — group under `"(none)"`, the designed
+ * degradation.
+ * @param {Record<string, unknown>[]} entries Parsed journal entries, oldest-first.
+ * @returns {{ byGate: { plan: number, reviewer: number }, byWorktree: Record<string, number>, total: number }}
+ *     The waiver breakdown (byGate counts are always present; byWorktree is
+ *     empty when no waiver row carries a usable `fp`).
+ */
+export function waiverBreakdown(entries) {
+  const byGate = { plan: 0, reviewer: 0 }
+  const byWorktree = new Map()
+  let total = 0
+  for (const entry of entries) {
+    if (entry?.result !== "WAIVED") continue
+    if (typeof entry.sessionID !== "string" || !REPLAY_SESSION_RE.test(entry.sessionID)) continue
+    if (entry.type === "plan") byGate.plan++
+    else if (entry.type === "gate") byGate.reviewer++
+    else continue
+    total++
+    const fp =
+      typeof entry.fp === "string" && entry.fp.length >= 1 && entry.fp.length <= MAX_WAIVER_FP_LEN
+        ? entry.fp
+        : "(none)"
+    byWorktree.set(fp, (byWorktree.get(fp) ?? 0) + 1)
+  }
+  return { byGate, byWorktree: Object.fromEntries([...byWorktree].sort()), total }
+}
+
+/** The token-count fields a `token-usage` row carries (cost sits beside them). */
+export const TOKEN_FIELDS = ["input", "output", "reasoning", "cacheRead", "cacheWrite"]
+
+/**
+ * Coerces a raw token/cost field to a number: a missing, non-numeric, or
+ * non-finite value is 0 (a malformed row renders zeros, it is not dropped).
+ * @param {unknown} v The raw field value.
+ * @returns {number} The numeric value, or 0.
+ */
+export function numOr0(v) {
+  return typeof v === "number" && Number.isFinite(v) ? v : 0
+}
+
+/**
+ * Fresh zeroed token totals (the five token counts plus host-computed cost).
+ * @returns {Record<string, number>} The zeroed totals.
+ */
+export function zeroTokenTotals() {
+  return { input: 0, output: 0, reasoning: 0, cacheRead: 0, cacheWrite: 0, cost: 0 }
+}
+
+/**
+ * Adds one `token-usage` row's tokens and cost into a totals accumulator.
+ * @param {Record<string, number>} into The accumulator to add into.
+ * @param {Record<string, unknown>} e The parsed `token-usage` row.
+ * @returns {Record<string, number>} The accumulator.
+ */
+export function addTokenRow(into, e) {
+  const tokens = e.tokens && typeof e.tokens === "object" ? e.tokens : {}
+  for (const k of TOKEN_FIELDS) into[k] += numOr0(tokens[k])
+  into.cost += numOr0(e.cost)
+  return into
+}
+
+/**
+ * Filters raw journal lines to `token-usage` rows, deduped across sinks (a
+ * row parent-keyed into a session sink can also sit in the shared file; the
+ * full-line identity dedupe counts it once).
+ * @param {string[]} lines Raw journal lines from all walked sinks.
+ * @returns {Record<string, unknown>[]} The parsed token-usage rows.
+ */
+export function tokenRowsOf(lines) {
+  return telemetryEntriesOf(lines).filter((e) => e !== null && e.type === "token-usage")
+}
+
+/**
+ * Folds token-usage rows per source session: each session keeps its
+ * per-message sum and its session-rollup sum separately, so the caller can
+ * prefer the rollup (a per-message session also flushes a rollup at
+ * `session.idle` — counting both would double-count). The last seen
+ * `parentID` wins (it is constant per session).
+ * @param {Record<string, unknown>[]} rows Parsed token-usage rows.
+ * @returns {Map<string, { rollup: Record<string, number>, perMessage: Record<string, number>, hasRollup: boolean, parentID: string }>}
+ *     sessionID → per-source totals and parent.
+ */
+export function sessionTokensOf(rows) {
+  const acc = new Map()
+  for (const e of rows) {
+    const sid = typeof e.sessionID === "string" && e.sessionID ? e.sessionID : ""
+    if (sid === "") continue
+    let a = acc.get(sid)
+    if (!a) {
+      a = {
+        rollup: zeroTokenTotals(),
+        perMessage: zeroTokenTotals(),
+        hasRollup: false,
+        parentID: "",
+      }
+      acc.set(sid, a)
+    }
+    if (typeof e.parentID === "string" && e.parentID) a.parentID = e.parentID
+    if (e.event === "session-rollup") {
+      a.hasRollup = true
+      addTokenRow(a.rollup, e)
+    } else {
+      addTokenRow(a.perMessage, e)
+    }
+  }
+  return acc
+}
+
+/**
+ * Groups per-session token totals by task root: each session counts once,
+ * from its rollup when it flushed one, else from its per-message rows; a
+ * session without a `parentID` groups under its own sessionID. Also folds
+ * the grand total.
+ * @param {Map<string, { rollup: Record<string, number>, perMessage: Record<string, number>, hasRollup: boolean, parentID: string }>} sessionAcc
+ *     sessionID → per-source totals and parent (from sessionTokensOf).
+ * @returns {{ byParent: Map<string, Record<string, number>>, total: Record<string, number> }}
+ *     parentID → `{ sessions, ...totals }`, plus the grand total.
+ */
+export function groupByParent(sessionAcc) {
+  const byParent = new Map()
+  const total = zeroTokenTotals()
+  for (const [sid, a] of sessionAcc) {
+    const parent = a.parentID !== "" ? a.parentID : sid
+    let entry = byParent.get(parent)
+    if (!entry) {
+      entry = { sessions: 0, ...zeroTokenTotals() }
+      byParent.set(parent, entry)
+    }
+    const totals = a.hasRollup ? a.rollup : a.perMessage
+    entry.sessions++
+    for (const k of [...TOKEN_FIELDS, "cost"]) {
+      entry[k] += totals[k]
+      total[k] += totals[k]
+    }
+  }
+  return { byParent, total }
+}
+
+/**
+ * Collects the pipeline-stage agent per session from `child-edge` rows (last
+ * row wins, same as the `parentID` handling in `sessionTokensOf`). Sessions
+ * with no child-edge row attribute to `"parent"` at the fold site; stage
+ * attribution is best-effort (a child-edge row rotated out of the journal
+ * window degrades to `"parent"`).
+ * @param {unknown[]} lines Raw journal lines (all sinks, oldest-first).
+ * @returns {Map<string, string>} sessionID → agent name.
+ */
+export function agentBySessionOf(lines) {
+  const agents = new Map()
+  for (const e of telemetryEntriesOf(lines)) {
+    if (e === null || e.type !== "child-edge") continue
+    if (typeof e.sessionID === "string" && e.sessionID && typeof e.agent === "string" && e.agent) {
+      agents.set(e.sessionID, e.agent)
+    }
+  }
+  return agents
+}
+
+/**
+ * Builds the `tokenUsage` JSON block from raw token-usage rows.
+ * @param {Record<string, unknown>[]} rows Parsed token-usage rows.
+ * @param {Map<string, string>} agentBySession sessionID → stage agent (from
+ *     agentBySessionOf; sessions absent from the map group under "parent").
+ * @returns {{ byParent: Record<string, Record<string, number>>, byStage: Record<string, Record<string, number>>, total: Record<string, number> }}
+ *     The rollup block (byParent keyed by parentID, byStage keyed by agent).
+ */
+export function buildTokenUsage(rows, agentBySession = new Map()) {
+  const sessionAcc = sessionTokensOf(rows)
+  const { byParent, total } = groupByParent(sessionAcc)
+  const byStage = new Map()
+  for (const [sid, a] of sessionAcc) {
+    const stage = agentBySession.get(sid) ?? "parent"
+    let entry = byStage.get(stage)
+    if (!entry) {
+      entry = { sessions: 0, ...zeroTokenTotals() }
+      byStage.set(stage, entry)
+    }
+    const totals = a.hasRollup ? a.rollup : a.perMessage
+    entry.sessions++
+    for (const k of [...TOKEN_FIELDS, "cost"]) entry[k] += totals[k]
+  }
+  return {
+    byParent: Object.fromEntries(byParent),
+    byStage: Object.fromEntries(byStage),
+    total,
+  }
 }

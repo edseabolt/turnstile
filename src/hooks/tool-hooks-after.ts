@@ -543,6 +543,19 @@ function guardToolLoop(ctx: TurnstileContext, event: ToolHookEvent): void {
       cycles: count,
       threshold,
     })
+    // Uniform block-reason journaling: every enforcement block carries a
+    // `blocked` row with a machine-readable reason (the shape the status/stats
+    // reason folds accept), so the reason breakdown counts this suspension too.
+    ctx.journaler.journal({
+      type: "blocked",
+      sessionID: sid,
+      tool,
+      reason: "tool-loop-suspended",
+      kind: "tool",
+      target,
+      cycles: count,
+      threshold,
+    })
     if (!event.result) return
     event.result.output = toolLoopSuspendedMessage(tool, count, threshold)
     const meta = (event.result.metadata ??= {})

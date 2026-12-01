@@ -147,3 +147,21 @@ opencode-turnstile review --tail <n>      # bound the shared-file side
 
 An explicit session ID that names no session is an input error (exit 2); the
 default `latest` with no rows renders a degraded bundle and exits 0.
+
+### Aggregate rollups
+
+`opencode-turnstile stats` answers "what do the journals say over time?" by
+folding the same journal stream as `status` (shared file plus every
+per-session sink, ts-ordered, `replayTailLines`-bounded) into four rollups:
+the marker near-miss rate by UTC day (near misses ÷ distinct active journal
+days), waiver frequency per gate and per worktree fingerprint, the
+blocked-reason breakdown, and token/cost per task. It is read-only: it
+writes nothing and never touches the host.
+
+```
+opencode-turnstile stats            # human-readable tables
+opencode-turnstile stats --json     # machine-readable JSON
+opencode-turnstile stats --help     # usage
+```
+
+Unknown flags are an input error (exit 2).
