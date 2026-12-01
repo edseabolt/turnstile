@@ -22,7 +22,7 @@ export interface TaskInput {
   cmd?: unknown
   /**
    * Target path as delivered by the host's `write`/`edit` tools. The shape is
-   * unconfirmed on v2.0.27, hence `unknown`; `src/tool-policy.ts` reads it as a
+   * unconfirmed on v2.0.27, hence `unknown`; `src/tool-policy/tool-policy.ts` reads it as a
    * documented candidate (`filePath ?? path`) and fails open when absent.
    */
   filePath?: unknown
@@ -47,9 +47,9 @@ export interface TaskInput {
  * output }`) whose `output` string is the child's canonical result text,
  * the child session ID rides on `metadata.sessionID` (the structured
  * `output` object carries it too), and `content` is the model-visible text
- * — a string or an array of content blocks — that the host normalizes into
+ * (a string or an array of content blocks) that the host normalizes into
  * the transcript, stringifying `output` only when `content` is absent.
- * Fields are `unknown` because the host does not type them; `src/delivery.ts`
+ * Fields are `unknown` because the host does not type them; `src/hooks/delivery.ts`
  * classifies the shape once per delivery (`classifyDelivery`) and fails
  * open on an unrecognized one.
  */
@@ -84,7 +84,7 @@ export interface ToolHookEvent {
   /**
    * Dispatched subagent/agent name, observed on v2.0.27
    * execute.before/after payloads. The host contract does not type this
-   * field, hence `unknown`; `src/hooks-core.ts` reads it (against the configured
+   * field, hence `unknown`; `src/hooks/hooks-core.ts` reads it (against the configured
    * agent-name set) as a conservative exclusion fallback for orchestrator
    * policy injection: it applies only when the child→parent edge is
    * unresolvable, to avoid injecting into an unregistered child's own text;
@@ -101,7 +101,7 @@ export interface PromptHookProperties {
   sessionID?: unknown
   /**
    * Candidate key for the raw user prompt text on v2.0.27. The host does not
-   * type this field, hence `unknown`; `src/delivery.ts` reads it (via
+   * type this field, hence `unknown`; `src/hooks/delivery.ts` reads it (via
    * `promptTextOf`, against the
    * candidate `text ?? prompt`) to capture user-authored waiver/approval markers
    * at prompt admission. Fails open when absent.
@@ -110,7 +110,7 @@ export interface PromptHookProperties {
   /**
    * Alternate candidate key for the raw user prompt text. On opencode ≥ 2.0.29
    * the host may instead send its mutable prompt input object
-   * (`{text, files, agents, skills}`) here; `src/delivery.ts` reads the object's
+   * (`{text, files, agents, skills}`) here; `src/hooks/delivery.ts` reads the object's
    * `text` field as a THIRD candidate (via `promptTextOf`'s guarded cast), so a user
    * waiver/approval marker in `prompt.text` is captured too. Fails open when
    * absent.
@@ -147,7 +147,7 @@ export interface CompactionDraft {
    * Session identity on v2.x's compaction payload (host contract mirrors the
    * session-scoped prompt/generate payloads, which carry a lenient
    * `sessionID?: unknown`). Read through the `asSessionID` helper (defined in
-   * `src/delivery.ts`) from `src/hooks-session-bodies.ts` so the snapshot
+   * `src/hooks/delivery.ts`) from `src/hooks/hooks-session-bodies.ts` so the snapshot
    * hydrates the parent bucket; a missing or
    * hostile value degrades to instruction-only (fail-open).
    */
@@ -159,7 +159,7 @@ export interface SessionRecord {
   parentID?: unknown
   /**
    * Directory of the session's current checkout, as delivered by the host.
-   * The host does not type this field, hence `unknown`; `src/parent-resolution.ts`
+   * The host does not type this field, hence `unknown`; `src/hooks/parent-resolution.ts`
    * reads it (via `readRecordString` against the candidate keys `directory` /
    * `data.directory`) to resolve the
    * project directory per dispatch and fails open when absent.
@@ -167,9 +167,9 @@ export interface SessionRecord {
   directory?: unknown
   /**
    * Agent name of the session, as delivered by the host. The host does not
-   * type this field, hence `unknown`; `src/parent-resolution.ts` reads it (via
+   * type this field, hence `unknown`; `src/hooks/parent-resolution.ts` reads it (via
    * `readRecordString` against the candidate keys `agent` / `data.agent`, the
-   * shared `AGENT_KEYS` in `src/delivery.ts`) to decide
+   * shared `AGENT_KEYS` in `src/hooks/delivery.ts`) to decide
    * whether the session's `GATE:`/`VERDICT:` marker text is authoritative for
    * that kind. Fails open to unresolved: an unproven agent is denied (fail-closed
    * for text observation), and the `execute.after` delivery path seeds the agent
@@ -179,7 +179,7 @@ export interface SessionRecord {
   /**
    * Hosted directory of the session's current checkout, as delivered by the
    * host. The host does not type this field, hence `unknown`;
-   * `src/parent-resolution.ts` reads `location.directory` as a fourth candidate
+   * `src/hooks/parent-resolution.ts` reads `location.directory` as a fourth candidate
    * (via `readRecordString`) and fails open when absent.
    */
   location?: { directory?: unknown }
@@ -196,7 +196,7 @@ export interface EventProperties {
   type?: unknown
   /**
    * Agent name carried on a `session.created` event, when the host includes
-   * it. `unknown` (untyped by the host); `src/event-stream-handlers.ts` reads it
+   * it. `unknown` (untyped by the host); `src/hooks/event-stream-handlers.ts` reads it
    * against `typeof ... === "string"` to seed the emitter-authority cache. Fails open
    * to empty: a created event without the agent stays unseeded at streaming
    * time and rests on the `execute.after` delivery seed.
@@ -248,7 +248,7 @@ export interface EventProperties {
   /**
    * Full message snapshot carried by `message.updated` (assistant and user
    * turns, parent and child sessions). Untyped by the host contract this
-   * plugin relies on, hence `unknown`; `src/token-usage.ts` reads
+   * plugin relies on, hence `unknown`; `src/dispatch/token-usage.ts` reads
    * `role`, `id`, `sessionID`, `modelID`, `providerID`, `tokens`, `cost`,
    * `finish`, and `time.completed` against runtime guards and fails open
    * when absent.
@@ -290,9 +290,9 @@ export type ReviewEnsembleMode = "enforce" | "advise"
 /**
  * Denylist policy governing the tools that flow through `execute.before`:
  * bash/shell commands and write/edit target paths. Both denylists default
- * empty — the "unless the user explicitly asks" semantics for git/gh
+ * empty: the "unless the user explicitly asks" semantics for git/gh
  * operations belongs to the host permission system's `ask` rules, not a
- * hardcoded denylist — and a configured rule blocks the moment it is added
+ * hardcoded denylist, and a configured rule blocks the moment it is added
  * (an empty list is a harmless no-op; the session-wide escape hatch is the
  * suspend marker). `pathDeny` stays empty for ordinary editing (a decision is
  * made and, on block, journaled, with no default blocks). Regex sources are
@@ -336,7 +336,7 @@ export interface TurnstileToolPolicy {
 
 /**
  * Git-and-commit gate configuration backing the mechanical gates in
- * `src/tool-policy.ts`. There is no meta-mode: each boolean key is the
+ * `src/tool-policy/tool-policy.ts`. There is no meta-mode: each boolean key is the
  * per-feature switch (`commitMessages` lints commit subjects, `landingGate`
  * gates pushes/PR landing on a reviewer verdict), enforced unconditionally
  * while true; the session-wide escape hatch is the suspend marker.
@@ -345,7 +345,7 @@ export interface TurnstileToolPolicy {
  * `^`/trailing `$`): callers compile it with `new RegExp("^" + source + "$",
  * "s")`. It accepts one of the default types `{feat,fix,docs,style,refactor,
  * perf,test,build,ci,chore,revert}`, an optional `(scope)`, a required `!` or
- * `:` separator (only one is needed — no `BREAKING CHANGE` trailer), a subject
+ * `:` separator (only one is needed: no `BREAKING CHANGE` trailer), a subject
  * of up to 72 characters on the first line, and one optional following body
  * line.
  */
@@ -370,7 +370,7 @@ export interface TurnstileGitGates {
 
 /**
  * Observe-only decision-ledger configuration backing the `prov:*` journal
- * capture in `src/decision-ledger.ts`. There is no enforcement surface: the ledger
+ * capture in `src/journal/decision-ledger.ts`. There is no enforcement surface: the ledger
  * only records; `enabled: false` silences every `prov:*` journal write and
  * changes no other behavior.
  */
@@ -421,8 +421,8 @@ export type SecretWriteGuardMode = "off" | "advise" | "enforce"
 
 /**
  * Secret-detection configuration backing journal redaction and the
- * write-time guard in `src/tool-policy-guards.ts`. The built-in pattern list
- * (in `src/secret-patterns.ts`) is the single canonical source both surfaces
+ * write-time guard in `src/tool-policy/tool-policy-guards.ts`. The built-in pattern list
+ * (in `src/util/secret-patterns.ts`) is the single canonical source both surfaces
  * consume; `patterns` only ever extends it (append semantics: redaction at
  * capture time cannot be taken back, so a config typo can never disarm the
  * built-ins).
@@ -456,7 +456,7 @@ export type AnchorSelection =
 
 /**
  * Tamper-evidence configuration backing the journal hash chain in
- * `src/journal.ts` and the anchor-sink boundary in `src/anchor.ts`.
+ * `src/journal/journal.ts` and the anchor-sink boundary in `src/journal/anchor.ts`.
  */
 export interface TurnstileTamperEvidence {
   /**
@@ -544,7 +544,7 @@ export interface GateState {
    * Verbatim text of the task's last first-sight `GATE:` marker, de-tokenized
    * (leading `GATE:` lowercased) so an injected echo can never re-parse as an
    * authoritative marker; "" until observed. Task-scoped: fresh "" on every
-   * task-scope reset and never carried through mergeAfterReplay. Display only —
+   * task-scope reset and never carried through mergeAfterReplay. Display only:
    * rendered into the compaction snapshot, never consulted by enforcement.
    */
   lastGateMarker: string
@@ -559,7 +559,7 @@ export interface GateState {
   hasPlanVerdict: boolean
   /**
    * True once this task's reviewer `execute.after` delivery has carried a
-   * `VERDICT: APPROVE` for the parent — the landing gate's release signal.
+   * `VERDICT: APPROVE` for the parent (the landing gate's release signal).
    * Restart-sticky like `hasPlanVerdict`: restored by journal replay across a
    * restart and carried one prompt via `mergeAfterReplay`; fresh
    * `false` on an ordinary task-scope reset.
@@ -573,9 +573,9 @@ export interface GateState {
    * dispatch it unlocks; naming configured agent names in the waiver text
    * scopes it to those stages' gates (the plan gate is covered by either its
    * plan-reviewer or executor stage name), and a scoped waiver stays live
-   * until that stage's waiver allowance is spent — metered separately from
+   * until that stage's waiver allowance is spent, metered separately from
    * the ordinary dispatch caps. The waiver holds for the whole task scope: a
-   * same-scope prompt never drops it (only a task-scope change does — a
+   * same-scope prompt never drops it (only a task-scope change does: a
    * different-plan approval, a task retire, or a planless fingerprint
    * change). Task-scoped: cleared on a scope-changing reset, but carried
    * one prompt through `mergeAfterReplay` exactly like the restart-sticky
@@ -593,7 +593,7 @@ export interface GateState {
    * exactly like the restart-sticky gate flags, so a continuation-carry or
    * replay grace prompt keeps the waiver's scope the block messages will
    * read. A same-scope prompt (every prompt while a plan is bound and not
-   * retired) never clears it — the waiver holds for the whole task.
+   * retired) never clears it: the waiver holds for the whole task.
    */
   userWaiverScope: string[]
   /**
@@ -616,7 +616,7 @@ export interface GateState {
    * task-scoped, fresh `0` on an ordinary task-scope reset, never replay-
    * restored, but carried one prompt through `mergeAfterReplay` exactly like
    * the restart-sticky gate flags, so a continuation-carry or replay grace
-   * prompt keeps the spent allowance the block messages will read — the
+   * prompt keeps the spent allowance the block messages will read: the
    * waiver's own allowance travels with the waiver, while `reviewRounds`
    * (the metered dispatch count) does not.
    */
@@ -624,14 +624,14 @@ export interface GateState {
   /**
    * Provenance flag: true once a human (prompt marker or permission reply)
    * rather than the plan-reviewer subagent released the plan gate. Provenance
-   * only — `execute.before` never consults it; it is read by the status CLI and
+   * only: `execute.before` never consults it; it is read by the status CLI and
    * trace lines. Fresh `false` on each task-scope reset, but restart-restored values
    * survive the first post-restart prompt via `mergeAfterReplay`, exactly like
    * `hasPlanVerdict`.
    */
   humanApproval: boolean
   /**
-   * A single-dispatch grant — the matched host `requestID` for a once-granted
+   * A single-dispatch grant: the matched host `requestID` for a once-granted
    * human approval, keyed per ask-reason so a plan-gate `once` grant (releasing
    * exactly one executor dispatch) can never be consumed by a landing-gate
    * `once` grant (releasing exactly one push) and vice versa: `{ plan }` for the
@@ -735,7 +735,7 @@ export interface GateState {
    */
   totalDispatches: number
   /**
-   * Count of `git push`/PR-landing blocks this task under the landing gate —
+   * Count of `git push`/PR-landing blocks this task under the landing gate,
    * telemetry that arms the permission-ask escalation on a repeat attempt.
    * Task-scoped: fresh `0` on each task-scope reset and never carried through
    * `mergeAfterReplay`.
@@ -743,11 +743,11 @@ export interface GateState {
   landingBlocks: number
   /**
    * Task-scoped count of parent hands-on (write/edit) blocks this task under
-   * the hands-on gate — arms the permission-ask escalation on a repeat
+   * the hands-on gate, arms the permission-ask escalation on a repeat
    * attempt. Task-scoped: fresh `0` on each task-scope reset and never carried
    * through `mergeAfterReplay`. A restart mid-task drops it (never
-   * replay-restored), so the ladder re-blocks and re-arms — the
-   * fail-toward-strict direction.
+   * replay-restored), so the ladder re-blocks and re-arms (the
+   * fail-toward-strict direction).
    */
   handsOnBlocks: number
   /**
@@ -785,14 +785,14 @@ export interface GateState {
    * ask: the rest of this task's parent write/edit calls are allowed. Fresh
    * `false` on every task-scope reset; restart-restored by the sticky-decision
    * replay (a replayed `always` hands-on decision row re-stamps it) and
-   * carried through `mergeAfterReplay` like the other standing releases —
+   * carried through `mergeAfterReplay` like the other standing releases:
    * a restart mid-task keeps the release (task-scoped human releases).
    */
   handsOnRelease: boolean
   /**
    * Task-scoped standing human release provenance: true once this task's
    * waiver was journaled through the sticky decision-row family (capture)
-   * or restored by it (replay). Provenance/status only — the gates keep
+   * or restored by it (replay). Provenance/status only: the gates keep
    * reading the waiver family itself (`userWaiver`/`userWaiverScope`), so
    * each surface keeps exactly one release source of truth. Fresh `false`;
    * restart-sticky through `mergeAfterReplay`.
@@ -806,7 +806,7 @@ export interface GateState {
    * back down), so equality with `readWarn` could inject the warning again on
    * a later climb. Task-scoped: fresh `false` on every task-scope reset, never
    * carried through `mergeAfterReplay`, never replay-restored (`reads` itself
-   * restarts at 0, so a restarted session may warn once again — intended).
+   * restarts at 0, so a restarted session may warn once again; intended).
    */
   readWarned: boolean
   seen: Set<string>
@@ -833,7 +833,7 @@ export interface GateState {
    * plan-approved plan file for this parent (the `PLAN APPROVED:` capture or
    * a reviewer-verdict binding), "" while the parent works without a bound
    * plan (the worktree `taskFingerprint` fallback governs scope instead).
-   * Established ONLY by a plan-approval event — prompt mentions of plan files
+   * Established ONLY by a plan-approval event; prompt mentions of plan files
    * never establish or flip scope. Scope resets exactly on: an approval
    * binding a different plan (the capture resets before stamping), an
    * explicit retire (`taskComplete`), or a fingerprint change while this is
@@ -847,7 +847,7 @@ export interface GateState {
   /**
    * True once the active task retired: a `GATE: PASS` journaling flip (the
    * gate entry's `task-complete` companion row) or a user prompt carrying the
-   * configured `taskDoneMarker` literal (admission-only — child results and
+   * configured `taskDoneMarker` literal (admission-only: child results and
    * dispatch prompts never retire a task). The NEXT admitted task-scope resets
    * for a fresh task; within the retiring turn, pipeline legs keep their
    * counters. Never carried through `mergeAfterReplay`: a completed task
@@ -876,7 +876,7 @@ export interface GateState {
    * the first enabled prompt stamps it (see src/fingerprint.ts). When the
    * carry is on, a prompt re-admitted in the same worktree/branch re-arms
    * replayGrace to carry the restart-sticky gate flags across the reset
-   * instead of wiping them — but only if a gate flag was actually earned
+   * instead of wiping them, but only if a gate flag was actually earned
    * (`hasGatePass`), so a continuation arriving before any GATE: PASS still
    * resets fully. A pure replay-resume bucket arrives with replayGrace
    * pre-armed and taskFingerprint still "" (it is never carried through
@@ -889,11 +889,11 @@ export interface GateState {
   /**
    * Dormant-until-engaged pipeline switch: `false` (default) means the
    * reactive gates (hands-on, bash-write, landing, commit lint, dispatch
-   * guards, read limit) sleep — only the user-configured denylists and the
+   * guards, read limit) sleep: only the user-configured denylists and the
    * telemetry run. Set true by engagement capture (a `PLAN APPROVED:`
    * prompt, a plan-ref/dispatch classified prompt, or an actual planner
    * dispatch); cleared by task retire, the `TURNSTILE OFF:` abort, and a
-   * no-credit new prompt (the ordinary reset drops it — it is carried only
+   * no-credit new prompt (the ordinary reset drops it; it is carried only
    * through the restart-sticky carry in `mergeAfterReplay`, exactly like
    * `hasPlanVerdict`). Every transition journals a `type:"engagement"` row
    * that replay restores last-wins.
@@ -942,7 +942,7 @@ export interface MarkerEvent {
   /**
    * Test-overlap corroboration of a `PASS` gate event, present only when the
    * overlap computation ran (`requireTestOverlap` on, `gateEvidence` not
-   * `"off"`) and did not throw. See `src/overlap.ts` for the shape.
+   * `"off"`) and did not throw. See `src/policy/overlap.ts` for the shape.
    */
   overlap?: TestOverlapEvidence
   /** Marker matches observed in the same text but not journaled
@@ -1023,7 +1023,7 @@ export interface TurnstileAgents {
 }
 
 /**
- * Layered plugin configuration. Defaults in `src/config.ts`; user overrides
+ * Layered plugin configuration. Defaults in `src/config/config.ts`; user overrides
  * via `~/.config/opencode/turnstile.json`, then env vars, then injected
  * options (tests). Read once at setup; restart sessions to apply.
  */
@@ -1145,11 +1145,11 @@ export interface TurnstileConfig {
   /**
    * Session-end summary surface. `quiet` (default) prints one recap line at
    * `session.idle` for sessions that did something (verified test-claims,
-   * blocked dispatches, waivers — counts derived from the journal) and is
+   * blocked dispatches, waivers; counts derived from the journal) and is
    * silent for zero-activity sessions; `on` additionally prints an
    * all-gates-green line for zero-activity sessions; `off` disables the
-   * surface entirely. See `src/summary.ts` and the `session.idle` handler in
-   * `src/hooks-events.ts`.
+   * surface entirely. See `src/journal/summary.ts` and the `session.idle` handler in
+   * `src/hooks/hooks-events.ts`.
    */
   sessionSummary: "on" | "quiet" | "off"
   /**
@@ -1158,19 +1158,19 @@ export interface TurnstileConfig {
    * `token-usage` rollup row per session at `session.idle`; `per-message`
    * journals one row per completed assistant turn as it completes;
    * `off` disables the surface entirely (no rows, no accumulation). See
-   * `src/token-usage.ts` and the `message.updated` / `session.idle`
-   * handlers in `src/event-stream-handlers.ts`.
+   * `src/dispatch/token-usage.ts` and the `message.updated` / `session.idle`
+   * handlers in `src/hooks/event-stream-handlers.ts`.
    */
   tokenUsage: "off" | "summary" | "per-message"
   /**
    * Repeat-attempt escalation mode for the landing and hands-on gates.
    * Both modes are ask-first: an armed repeat
    * attempt arms the one-shot ask latch and forces the host permission ask
-   * (the block-throw fires only when the latch cannot be armed — a
-   * within-window duplicate arm — or the host never surfaces the ask). The
+   * (the block-throw fires only when the latch cannot be armed (a
+   * within-window duplicate arm) or the host never surfaces the ask). The
    * mode also governs the plan-gate task arm: under "ask" a red plan gate
    * forces the dispatch permission ask, while "block" (the default) keeps
-   * the arm inert — the dispatch guard blocks and release flows via
+   * the arm inert: the dispatch guard blocks and release flows via
    * `PLAN APPROVED:` plus the sticky waiver/ask paths.
    */
   escalation: "ask" | "block"
@@ -1251,7 +1251,7 @@ export interface TurnstileConfig {
    * When true, block the plan-reviewer dispatch after a planner dispatch
    * until the user accepts or rejects the written plan via their own prompt
    * (the configured `planReviewAcceptMarker` / `planReviewRejectMarker`
-   * literals). Default false — the fully-automated flow.
+   * literals). Default false: the fully-automated flow.
    */
   planUserReview: boolean
   /**
@@ -1259,7 +1259,7 @@ export interface TurnstileConfig {
    * requirements subagent before the planner; the orchestrator relays the
    * spec's Open Questions to the user and passes the finalized spec verbatim
    * into the planner dispatch. Soft and ungated: the leg is loop-capped via
-   * `maxRequirementsRounds` but emits no marker and no gate. Default false —
+   * `maxRequirementsRounds` but emits no marker and no gate. Default false:
    * the pipeline is byte-identical when off.
    */
   requirementsPhase: boolean
@@ -1279,7 +1279,7 @@ export interface TurnstileConfig {
   planReviewRejectMarker: string
   /**
    * Minutes before an unanswered pending question resolves per
-   * `questionTimeoutAction`; `0` (default) holds indefinitely — the timeout
+   * `questionTimeoutAction`; `0` (default) holds indefinitely: the timeout
    * never fires.
    */
   questionTimeoutMinutes: number
@@ -1305,7 +1305,7 @@ export interface TurnstileConfig {
    * Evidence-correlation mode for the reviewer gate: `enforce` (default)
    * requires a correlated exit-0 bash/shell test execution before a
    * `GATE: PASS` flips the gate; `flag` flips yet stamps `verified`; `off`
-   * keeps the pre-evidence behavior. See `src/evidence.ts`.
+   * keeps the pre-evidence behavior. See `src/policy/evidence.ts`.
    */
   gateEvidence: GateEvidenceMode
   /**
@@ -1342,7 +1342,7 @@ export interface TurnstileConfig {
    * and the files the task touched (write/edit calls by the parent and its
    * pipeline children). Zero overlap keeps the gate red under `enforce`
    * (the ordinary unverified-PASS/waiver ladder); requires `gateEvidence`
-   * to be `enforce` or `flag` (inert under `"off"`). See `src/overlap.ts`.
+   * to be `enforce` or `flag` (inert under `"off"`). See `src/policy/overlap.ts`.
    */
   requireTestOverlap: boolean
   /**
@@ -1354,7 +1354,7 @@ export interface TurnstileConfig {
   /**
    * Regex sources (compiled with `"i"`) deciding which paths count as test
    * files for the overlap join. The defaults are the cross-ecosystem
-   * convention list in `src/overlap.ts` (JS/TS, Python, Go, Rust,
+   * convention list in `src/policy/overlap.ts` (JS/TS, Python, Go, Rust,
    * Java/Kotlin, Ruby, C/C++); a configured list extends it. An invalid
    * source is dropped with a journaled error; an entirely invalid list
    * falls back to the defaults.
@@ -1365,22 +1365,22 @@ export interface TurnstileConfig {
    * Both `bashDeny` and `pathDeny` default empty (git/gh consent is the host
    * permission system's, and a configured rule blocks the moment it is added),
    * and `observeSessionMove` journals `session_move` dispatches without
-   * blocking. See `src/tool-policy.ts`.
+   * blocking. See `src/tool-policy/tool-policy.ts`.
    */
   toolPolicy: TurnstileToolPolicy
   /**
    * Git-and-commit gate configuration: `commitMessages` lints `git commit`
    * messages against the conventional-commits `commitFormat`, and
-   * `landingGate` gates push/PR-landing on a reviewer `VERDICT: APPROVE` —
+   * `landingGate` gates push/PR-landing on a reviewer `VERDICT: APPROVE`,
    * each enforced unconditionally while its boolean is true. See
-   * `src/tool-policy.ts`.
+   * `src/tool-policy/tool-policy.ts`.
    */
   gitGates: TurnstileGitGates
   /**
    * Observe-only decision-ledger configuration: `decisionLedger.enabled` (default
    * true) gates every `prov:*` journal write (human prompts, human permission
    * denials); `false` silences the ledger without changing any other
-   * behavior. See `src/decision-ledger.ts`.
+   * behavior. See `src/journal/decision-ledger.ts`.
    */
   decisionLedger: TurnstileDecisionLedger
   /**
@@ -1392,10 +1392,10 @@ export interface TurnstileConfig {
   loopGuard: TurnstileLoopGuard
   /**
    * Tamper-evidence configuration: the per-record journal hash chain
-   * (`enabled`, default false — legacy row shape), the anchor-sink
+   * (`enabled`, default false: legacy row shape), the anchor-sink
    * selection (`anchor`), the Merkle epoch size (`epochEntries`), and the
-   * optional session-end verify (`verifyOnSessionEnd`). See `src/journal.ts`
-   * and `src/anchor.ts`.
+   * optional session-end verify (`verifyOnSessionEnd`). See `src/journal/journal.ts`
+   * and `src/journal/anchor.ts`.
    */
   tamperEvidence: TurnstileTamperEvidence
   /**
@@ -1403,7 +1403,7 @@ export interface TurnstileConfig {
    * appended to the built-ins for both journal redaction and the write-time
    * guard), the write-guard mode (`writeGuard`, default `advise`), and the
    * advisory entropy heuristic (`entropy`, default false). See
-   * `src/secret-patterns.ts` and `src/tool-policy-guards.ts`.
+   * `src/util/secret-patterns.ts` and `src/tool-policy/tool-policy-guards.ts`.
    */
   secrets: TurnstileSecrets
 }
@@ -1450,7 +1450,7 @@ export type Host = {
   }
   /**
    * Host identity block (v2 Context.app). Optional; the version feeds the
-   * host-compat guard only — never enforcement.
+   * host-compat guard only, never enforcement.
    */
   app?: { name?: unknown; version?: unknown }
   /**

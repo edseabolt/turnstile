@@ -3,7 +3,7 @@
  * child→parent edge maps (with their journaling, re-seed, and child-release
  * concerns), the live-parent registry that protects `states` buckets from
  * LRU eviction, and the bucket-free credit-bearing reviewer APPROVE trace.
- * Extracted from `src/ledger.ts`'s `createLedger` factory; the shared LRU
+ * Extracted from `src/state/ledger.ts`'s `createLedger` factory; the shared LRU
  * primitives (`promote`, `cap`) live here too so every ledger concern
  * composes the same eviction discipline. Pure in-memory maps plus fail-open
  * journal appends (`appendLine` never throws).
@@ -160,8 +160,8 @@ interface RegistryState {
 }
 
 /**
- * Registers a session as a live parent: keep it MRU — promote +
- * re-set — so an active parent re-registers long before the registry's LRU
+ * Registers a session as a live parent: keep it MRU
+ * (promote + re-set) so an active parent re-registers long before the registry's LRU
  * churn can evict it. No-op on an empty id. Bounded by `maxTrackedParents`.
  * @param st The registry state.
  * @param sessionID The parent session ID.
@@ -190,7 +190,7 @@ function registryIsParent(st: RegistryState, sessionID: string): boolean {
  * Returns the most-recently-admitted live parent: the registry map is
  * MRU-ordered (markParent promotes the key to the end on every admission),
  * so the last key is the most-recently-admitted parent. "" when the registry
- * is empty. Pure read — no LRU promotion — so a fallback lookup never
+ * is empty. Pure read (no LRU promotion), so a fallback lookup never
  * disturbs the registry ordering.
  * @param st The registry state.
  * @returns The last admitted parent session ID, or "" when empty.
@@ -222,11 +222,11 @@ function registryParentOf(st: RegistryState, sessionID: string | undefined): str
 /**
  * Records a resolved child→parent edge. The edge is journaled as a
  * `child-edge` row (carrying the child's resolved emitter agent when one
- * is supplied) whenever it is new or changed — the data the setup re-seed
+ * is supplied) whenever it is new or changed: the data the setup re-seed
  * replays after a plugin reload wipes the in-memory map. An
  * unchanged re-set is silent (idempotent registrations stay journaled
  * once). An agent upgrade (a previously agent-less row gaining a resolved
- * agent, or an agent change) re-journals — the journaled agent feeds the
+ * agent, or an agent change) re-journals: the journaled agent feeds the
  * post-reload emitter re-seed, so it must never be frozen empty; an empty
  * agent never downgrades a journaled one. Both IDs and the optional agent
  * must already be validated by the caller; journaling is fail-open
@@ -246,7 +246,7 @@ function registrySetParent(
   // Journal only a new-or-changed edge: idempotent registrations
   // (session.created plus resolveParent both firing) stay journaled once.
   // An agent upgrade (a previously agent-less row gaining the resolved
-  // emitter agent) counts as changed — the journaled agent feeds the
+  // emitter agent) counts as changed: the journaled agent feeds the
   // post-reload emitter re-seed, so an empty agent must not be frozen in.
   // The journaled agent is tracked in a parallel map (same cap) because
   // childToParent stores the parent only; a downgrade is never a change.
@@ -295,7 +295,7 @@ function registryReseedEdges(
  * parent keeps its own child-verdict evidence and counters intact. A child
  * whose edge is registered but whose state bucket was never minted is
  * skipped (the edge can precede the child's first metered dispatch). Earned
- * credit on each child's bucket is preserved — only the counters that block
+ * credit on each child's bucket is preserved; only the counters that block
  * re-dispatch are cleared.
  * @param st The registry state.
  * @param sessionID The parent session ID whose new task triggers the release.

@@ -5,7 +5,7 @@
  * Every one of them evicts in first-set order: the entry inserted earliest
  * (the one `map.keys()` or the set iterator yields first) is removed until
  * the collection is within its cap. Note that re-setting an existing key
- * keeps its original position — `Map` and `Set` order by first insertion.
+ * keeps its original position (`Map` and `Set` order by first insertion.
  *
  * Fail-open contract: callers pass already-resolved caps; this module never
  * throws. A cap of zero or less empties the collection.

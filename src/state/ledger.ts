@@ -1,7 +1,7 @@
 /**
  * @fileoverview Ledger boundary: the LRU-capped session maps behind the gate
- * bookkeeping — child→parent edges, the child verdict store, and live-parent
- * eviction protection — plus journal replay so a completed task's `GATE: PASS`
+ * bookkeeping (child→parent edges, the child verdict store, and live-parent
+ * eviction protection) plus journal replay so a completed task's `GATE: PASS`
  * survives restarts, the observe-mode period state (per-session admission
  * phases plus the running would-block totals) survives the same way, the
  * session-level gate suspension map (prompt-marker suspend/resume, last-wins
@@ -49,7 +49,7 @@ type LedgerJournaler = Pick<Journaler, "journal">
 /**
  * The observe-mode admission phase of a session: `observe` (gate decisions
  * are computed and journaled but not enforced), `enforce` (normal
- * enforcement), or `off` (the configured period is 0 — observe mode
+ * enforcement), or `off` (the configured period is 0: observe mode
  * disabled).
  */
 export type ObservePhase = "observe" | "enforce" | "off"
@@ -76,9 +76,9 @@ export interface GateLedger {
   /**
    * Resets a session's gate state for a task-scope change (a plan-approval
    * binding a different plan, a task retire, or a planless worktree
-   * change — a same-scope prompt never reaches it). The first prompt after a
+   * change: a same-scope prompt never reaches it). The first prompt after a
    * restart carries the journal-replayed
-   * flags forward with a single-prompt grace (values, not provenance — a live
+   * flags forward with a single-prompt grace (values, not provenance: a live
    * GATE: FAIL after replay is carried as false). The grace-carry set is
    * representative, not exhaustive: the restart-sticky flags (`hasGatePass`,
    * `hasPlanVerdict`, `hasReviewApprove`, `humanApproval`, `handsOnRelease`,
@@ -86,7 +86,7 @@ export interface GateLedger {
    * (`userWaiver`, `userWaiverScope`, `userWaiverConsumed`,
    * `reviewWaiverRounds`), and the plan identity fields (`plansSignature`,
    * `approvedPlan`/`approvedPlanKey`, `activePlan`) carried while
-   * `hasPlanVerdict` holds. `mergeAfterReplay` in `src/state-carry.ts` is the
+   * `hasPlanVerdict` holds. `mergeAfterReplay` in `src/state/state-carry.ts` is the
    * authority for the exact carry set. Every other reset is a full
    * reset (fresh flags; `reviewRounds`/`plannerRounds`/
    * `planReviewerRounds`/`testRunnerRounds`/`requirementsRounds`/`totalDispatches`/`reads`/`seen`/
@@ -95,16 +95,16 @@ export interface GateLedger {
    *
    * The optional `merge` argument overrides the grace-arm decision: true
    * forces the merge (the grace carry even without an armed `replayGrace`
-   * is never used today — callers pass the armed flag), false forces a
+   * is never used today (callers pass the armed flag)), false forces a
    * clean rebuild (a reset-at-capture plan approval must not carry the old
    * scope's releases through an armed grace), and undefined keeps the
    * default (merge iff the bucket's `replayGrace` is armed).
    *
    * With continuation carry enabled, a continuation prompt (the same
-   * worktree/branch — `taskFingerprint` unchanged) re-arms `replayGrace` on
+   * worktree/branch, `taskFingerprint` unchanged) re-arms `replayGrace` on
    * the reset so the restart-sticky flags carry forward too: values, not
    * provenance, the same single-prompt grace the restart-resume path grants.
-   * The carry is CREDIT-SCOPED — an earned `hasGatePass` or
+   * The carry is CREDIT-SCOPED: an earned `hasGatePass` or
    * `hasReviewApprove` (each paired with `reviewerDispatches`) survives, so
    * a continuation before any `GATE: PASS` or reviewer `VERDICT: APPROVE`
    * starts a clean cycle. `taskFingerprint` is stamped by setup after the
@@ -119,7 +119,7 @@ export interface GateLedger {
    * The credit-bearing reviewer APPROVE trace (`markCreditedApproval` /
    * `hasCreditedApproval`) is a deliberate exception to this reset: it is
    * bucket-free provenance, not a bucket flag, so the task-scope reset that drops
-   * `hasReviewApprove` leaves it intact — the window the landing gate reads to
+   * `hasReviewApprove` leaves it intact (the window the landing gate reads to
    * escalate a credited session's first push. A refusal stamp suppresses the
    * mark at restore (replay) time, never at read time, so this reset performs
    * no refusal re-check.
@@ -139,11 +139,11 @@ export interface GateLedger {
   /**
    * Records a resolved child→parent edge. The edge is journaled as a
    * `child-edge` row (carrying the child's resolved emitter agent when one
-   * is supplied) whenever it is new or changed — the data the setup re-seed
+   * is supplied) whenever it is new or changed: the data the setup re-seed
    * replays after a plugin reload wipes the in-memory map (the re-seed path). An
    * unchanged re-set is silent (idempotent registrations stay journaled
    * once). An agent upgrade (a previously agent-less row gaining a resolved
-   * agent, or an agent change) re-journals — the journaled agent feeds the
+   * agent, or an agent change) re-journals: the journaled agent feeds the
    * post-reload emitter re-seed, so it must never be frozen empty; an empty
    * agent never downgrades a journaled one. Both IDs and the optional agent
    * must already be validated by the caller; journaling is fail-open
@@ -177,7 +177,7 @@ export interface GateLedger {
   markParent(sessionID: string): void
   /**
    * Whether a session is a currently-registered live parent (membership with
-   *  LRU promotion — the registry is LRU by use).
+   *  LRU promotion: the registry is LRU by use).
    * @param sessionID The session ID to test.
    * @returns True when the session is a registered live parent.
    */
@@ -186,7 +186,7 @@ export interface GateLedger {
    * Returns the most-recently-admitted live parent (the MRU of the registry,
    * which `markParent` promotes to the end on), or "" when none is registered.
    * Used as a fallback when a compaction payload carries no `sessionID`: the
-   * most-recently-active parent is otherwise unresolvable. Fail-open — the
+   * most-recently-active parent is otherwise unresolvable. Fail-open: the
    * registry is never mutated, so this reads without an LRU reorder.
    * @returns The last admitted parent session ID, or "" when the registry is empty.
    */
@@ -197,7 +197,7 @@ export interface GateLedger {
    * provenance source label. Recording is verdict-kind only (only `VERDICT:`
    * markers are ever stored; never `GATE:`) and is conditioned on the caller
    * having emitter authority for the verdict kind (the authority decision lives
-   * in the wiring layer — `src/setup.ts` — not here; the ledger itself stays
+   * in the wiring layer (`src/hooks/setup.ts`), not here; the ledger itself stays
    * agent-agnostic). The plan gate is the sole consumer, and because
    * attribution is keyed by child ID this cannot leak a verdict to a different
    * child or let a GATE-only child suppress a plan-reviewer bare-output violation.
@@ -224,26 +224,26 @@ export interface GateLedger {
   childVerdict(childID: string): ChildVerdict
   /**
    * Snapshot of children with a stored (non-empty) verdict, as
-   * `{ child, verdict }` copies. Pure read — never promotes and never caps, so
+   * `{ child, verdict }` copies. Pure read: never promotes and never caps, so
    * it is safe to call from the attribution layer without disturbing the LRU
    * order (the plausibility scan reads, never writes).
    * @returns A new array of `{ child, verdict }` pairs with non-empty verdicts.
    */
   evidencedChildren(): Array<{ child: string; verdict: ChildVerdict }>
   /**
-   * Whether — and why — a plan identity lacks a durable approval recorded for
+   * Whether (and why) a plan identity lacks a durable approval recorded for
    * this project. The store holds records keyed by project scope, plan name,
    * and content key under a key scheme: the current scheme hashes the plan's
    * spec region (`"spec"` tag); the legacy scheme (untagged, written before
    * per-record scheme tags existed)
    * hashed the whole file. A record is `live` when its key equals the plan's
    * spec-region key (the current scheme) or its whole-file key (the legacy
-   * scheme — a whole-file match proves the approved bytes are byte-identical,
+   * scheme: a whole-file match proves the approved bytes are byte-identical,
    * so honoring it widens nothing); the first such match transparently
    * re-keys the record to the current scheme (in-memory, sidecar append, and
    * one replay-inert `plan-rekey` journal row). A record matching neither key
    * is `stale-key`: the plan was edited after approval, or the record cannot
-   * prove the spec region unchanged — one cheap re-approval re-keys it. A
+   * prove the spec region unchanged; one cheap re-approval re-keys it. A
    * durable approval is a fact about a plan file's bytes (recorded when a
    * bound plan approval was captured) that lives outside the journal replay
    * window and the session bucket, so it survives replay-aging, a process
@@ -281,7 +281,7 @@ export interface GateLedger {
    */
   recordPlanApprovalDurable(name: string, key: string, projectDir: string): void
   /**
-   * Marks a parent session's reviewer APPROVE as credit-bearing — the fact
+   * Marks a parent session's reviewer APPROVE as credit-bearing: the fact
    * that a non-refused credit was earned for this session (a live mechanical
    * credit or a human `always` release) or restored from replay. The
    * `hasReviewApprove` flag lives on the session bucket, which a task-scope reset
@@ -307,7 +307,7 @@ export interface GateLedger {
    * increments once per unseen session ID, and the stamped phase is
    * `observe` while the total stays within the configured period, `enforce`
    * past it. `isNew` marks a first-time stamp: the caller journals exactly
-   * one `observe` entry per new session — every stamp, not just the
+   * one `observe` entry per new session (every stamp, not just the
    * completing one. The journaled session IDs ARE the admission dedup set at
    * replay: a stamp that never reaches the journal means a restart re-folds
    * a shorter set and re-increments the `observed` total for a session it
@@ -327,7 +327,7 @@ export interface GateLedger {
   /**
    * Records one suppressed enforcement decision: increments the running
    * would-block total and returns both running totals for the stamped
-   * `would-block` entry. The session is also recorded as admitted — its
+   * `would-block` entry. The session is also recorded as admitted: its
    * suppression presupposes an observe-phase stamp, and re-recording keeps
    * the dedup set whole when the stamp's line ages out of the replay tail.
    * @param sessionID The session whose decision was suppressed.
@@ -337,7 +337,7 @@ export interface GateLedger {
   /**
    * Returns the running observe-mode totals plus `pendingSummary`: true once
    * the `observed` total passes the configured period and no journaled
-   * end-of-period summary marker exists in the replayed tail — the surfaced
+   * end-of-period summary marker exists in the replayed tail: the surfaced
    * summary is journaled as a `kind:"summary"` marker, so it never re-fires
    * after a restart.
    * @returns The totals and the pending-summary probe.
@@ -355,7 +355,7 @@ export interface GateLedger {
   setSuspended(sessionID: string, on: boolean): void
   /**
    * Whether a parent session's gate enforcement is currently suspended (with
-   * LRU promotion — the map is LRU by use).
+   * LRU promotion: the map is LRU by use).
    * @param sessionID The parent session ID to test.
    * @returns True when the session is suspended.
    */
@@ -364,7 +364,7 @@ export interface GateLedger {
    * Clears a session's gate state for a fresh start with NO restart-sticky
    * carry: the delete→new→cap→release-children sequence of `resetState` with
    * the `replayGrace` merge disabled (the suspension/resume fresh-start
-   * contract — credit earned before the clear never rehydrates, even on the
+   * contract: credit earned before the clear never rehydrates, even on the
    * grace prompt).
    * @param sessionID The parent session ID to clear.
    * @returns The number of registered child buckets whose metering counters
@@ -400,7 +400,7 @@ const MAX_APPROVAL_RECORDS = 256
 const APPROVAL_LOCK_STALE_MS = 10_000
 /** Cap on the remembered evicted-record keys (the rewrite fold skips
  *  sidecar records this process deliberately evicted, so they never
- *  resurrect); beyond the cap the oldest memories are dropped — a record
+ *  resurrect); beyond the cap the oldest memories are dropped: a record
  *  evicted this long ago cannot be on disk anyway (it was rewritten out). */
 const MAX_EVICTED_KEYS = 512
 /** Upper bound on a replayed emitter agent name (a real agent name fits
@@ -471,7 +471,7 @@ interface ReplayMaps {
  * One ordered task-scope fold record for one session, maintained in journal
  * order by the replay walk from the three scope row families: a plan APPROVE
  * carrying a bound plan name establishes `activePlan` (a DIFFERENT name, or a
- * re-approval after a completion, restarts the scope — releases cleared,
+ * re-approval after a completion, restarts the scope (releases cleared,
  * retire cleared); a sticky decision row records the standing human release
  * within the current scope; a `task-complete` row clears the release and
  * marks the task retired. Only the FINAL record is restored, so a completion
@@ -556,8 +556,8 @@ interface ApprovalRecord {
 
 /**
  * Whether a plan identity is covered by a durable approval: `live` (a record
- * matches the spec key or the legacy whole-file key — content-verified),
- * `stale-key` (a record exists but matches neither key — the plan was edited
+ * matches the spec key or the legacy whole-file key, content-verified),
+ * `stale-key` (a record exists but matches neither key: the plan was edited
  * after approval, or the record cannot prove the spec region unchanged), or
  * `absent` (no usable record).
  */
@@ -608,7 +608,7 @@ function journalReplayError(journaler: LedgerJournaler | undefined, errorSink: s
  * Reads the retained journal lines of one file family (the current file plus
  * its rotated generations), oldest-first, up to `remaining` lines.
  * Walks generations newest-first (`file`, then `${file}.1`, `.2`, …, stopping
- * at the first missing generation — a missing current file is the
+ * at the first missing generation (a missing current file is the
  * post-rotation state, so the walk starts at `.1`) and stops as soon as the
  * collected lines alone satisfy the bound. An unreadable generation (a
  * directory in its place, a permission failure) folds nothing from its file:
@@ -676,7 +676,7 @@ function replayTsKey(line: string): string {
  * sinks, oldest-first by timestamp. Walks the shared file's generations,
  * then every `sessions/` file family's generations the same way (a guarded
  * directory read: any failure yields no session sinks; every entry maps to
- * its family root — `p1.jsonl.2` roots at `p1.jsonl` — and the set of roots
+ * its family root (`p1.jsonl.2` roots at `p1.jsonl`), and the set of roots
  * is deduplicated, so each generation is visited exactly once by its own
  * family's walk, including a fully rotated family whose current file is
  * absent), merges all collected lines, orders them by the `ts` field
@@ -730,7 +730,7 @@ function readReplayLines(
  *     `would-block`, `suspended`, `child-edge`, `permission`); `"malformed"` when
  *     the line does not parse to an object record (a JSON error, a
  *     non-object, or an array); and `null` for every other, replay-inert
- *     line (any other entry type) — inert lines stay inert without
+ *     line (any other entry type): inert lines stay inert without
  *     telemetry, exactly as before. `permission` rows are admitted for the
  *     sticky-decision fold only (see {@link foldStickyDecision}); ask rows,
  *     forced-ask consumes, and other `permission` audit flavors fold inert.
@@ -844,7 +844,7 @@ function applyPlanApprovalScope(maps: ReplayMaps, sessionID: string, plan: unkno
 /**
  * Folds a `plan` entry into the last-wins result map and the ordered scope
  * fold. Only `APPROVE`/`BLOCK` replay (a `WAIVED`/`STALE` or other sub-kind
- * stays inert). The identity fields (plan/planKey/plansSig) are stored raw —
+ * stays inert). The identity fields (plan/planKey/plansSig) are stored raw;
  * the restore loop sanitizes them; a bound APPROVE additionally drives the
  * scope fold (see {@link applyPlanApprovalScope}).
  * @param entry The parsed `plan` entry.
@@ -865,7 +865,7 @@ function foldPlan(entry: Record<string, unknown>, maps: ReplayMaps, sessionID: s
 
 /**
  * Sanitizes a replayed emitter agent name: a string within the length bound.
- * Anything else — a non-string or an over-length value — degrades to the
+ * Anything else (a non-string or an over-length value) degrades to the
  * empty agent, which matches no configured reviewer name (a degraded
  * attribution is inert, never a drop). The agent is only ever
  * equality-compared against the configured reviewer name, so the length
@@ -881,11 +881,11 @@ function sanitizeReplayAgent(agent: unknown): string {
 
 /**
  * Folds a `verdict` entry into the last-wins verdict and agent maps. Only
- * delivery-attributed sources are credited — `task-result` (the foreground
+ * delivery-attributed sources are credited: `task-result` (the foreground
  * execute.after delivery) and `subagent-synthetic` (the background
  * `session.inbox.enqueued` subagent completion, which credits the same way
- * at runtime) — so a verdict streamed in child text never restores the flag
- * (this is how the invariant holds across a restart too) — and a trailing
+ * at runtime), so a verdict streamed in child text never restores the flag
+ * (this is how the invariant holds across a restart too), and a trailing
  * `VERDICT: BLOCK` leaves the flag off (the recency
  * boundary is the last verdict, not task reset). The marker must be a string
  * within the marker bound; a shape violation is a drop, never a silent skip
@@ -1013,7 +1013,7 @@ function validateObserveCounts(
 /**
  * Folds an `observe` entry into the period state. An end-of-period summary
  * marker (`kind:"summary"`) folds inert: it is exempt from the phase check
- * and sets only the summary flag (the `pendingSummary` probe) — never the
+ * and sets only the summary flag (the `pendingSummary` probe), never the
  * per-session phase, the dedup set, or the totals. A plain admission stamp
  * requires an exact `observe`/`enforce` phase and records the session as
  * admitted. The totals are last-wins.
@@ -1070,7 +1070,7 @@ function foldWouldBlock(
 /**
  * Folds a `suspended` entry into the suspension map: an `action:"off"` sets
  * the session suspended, an `action:"on"` clears it (both last-wins, so the
- * later marker in a restart's replay tail decides). Two flavors fold inert —
+ * later marker in a restart's replay tail decides). Two flavors fold inert:
  * they record a refusal or a suppression, never a suspension change: a
  * `refused:true` entry (the `allowSuspend:false` refusal journal, which never
  * touched ledger state and must not resurrect a suspension after a restart)
@@ -1106,7 +1106,7 @@ const MAX_REPLAY_STAGES = 16
  * non-array shape, a non-string element, or an over-length element degrades
  * the whole scope to unscoped (the consumer's `waiverCovers` treats an
  * empty scope as covering every stage, so a degraded restore stays a live
- * release — fail-open in the release direction, which is what the human
+ * release (fail-open in the release direction, which is what the human
  * granted; the stage names are never an enforcement input beyond matching).
  * @param stages The raw `stages` field of a sticky waiver row.
  * @returns The sanitized stage names (empty when unscoped or degraded).
@@ -1127,12 +1127,12 @@ function sanitizeStickyStages(stages: unknown): string[] {
  * Folds a `permission` decision row into the session's ordered scope fold
  * (the sticky release within the current scope). Three flavors fold inert
  * without a drop: any row carrying `action` (an ask row) or `event` (a
- * forced-ask consume, a latch-steal, a suspicion, an unrecorded reply) —
- * audit rows, never decisions — and a legacy decision row without `scope`
+ * forced-ask consume, a latch-steal, a suspicion, an unrecorded reply):
+ * audit rows, never decisions. A legacy decision row without `scope`
  * (pre-sticky rows stay replay-inert, exactly as before this fold existed).
  * A row with `scope:"task"` and a valid decision/kind pair folds; anything
  * else (a non-allowlisted decision, a bad kind, a wrong scope) is a shape
- * drop — a hostile row must not silently decide a release.
+ * drop: a hostile row must not silently decide a release.
  * @param entry The parsed `permission` entry.
  * @param maps The replay maps to fill.
  * @param sessionID The validated session ID.
@@ -1184,7 +1184,7 @@ function foldTaskComplete(maps: ReplayMaps, sessionID: string): void {
 /**
  * Folds a `child-edge` entry into the re-seed edge map (last-wins per child).
  * The parent ID must pass the host session-ID shape (a hostile parent is a
- * drop, never folded); the emitter agent is optional — a non-string or
+ * drop, never folded); the emitter agent is optional: a non-string or
  * over-length value degrades to "" (the re-seed then skips the emitter
  * cache for that child) without dropping the edge.
  * @param entry The parsed `child-edge` entry.
@@ -1275,7 +1275,7 @@ function sanitizeQuestion(question: unknown): string {
 
 /**
  * Folds a `question` row: last-wins per session. An `open` row records the
- * pending text and the row `ts` (epoch ms — the timeout clock's anchor, so a
+ * pending text and the row `ts` (epoch ms, the timeout clock's anchor, so a
  * restart does not reset it); an `answer`/`cancel`/`timeout` row records the
  * cleared pair. A suppressed open (an audit-only observation from a
  * non-executor emitter) folds nothing. Unknown actions and hostile fields
@@ -1366,7 +1366,7 @@ function foldReplayLine(
  * capped at `MAX_REPLAY_TELEMETRY` per-line entries plus a single summary
  * entry naming the suppressed remainder when the cap is exceeded (bounded
  * writes: a hostile journal cannot force unbounded appends per boot). The
- * entries are replay-inert and status-inert by construction — neither the
+ * entries are replay-inert and status-inert by construction: neither the
  * boot replay nor the status chain reads a `kind:"replay"` line.
  * `appendLine` is fail-open by contract; this never throws.
  * @param journalPath Absolute path of the journal to append to.
@@ -1401,7 +1401,7 @@ function journalReplayDrops(journalPath: string, drops: ReplayDrop[]): void {
 
 /**
  * Returns the session's bucket (minting a fresh one when absent) and tags it
- * with replay grace — the one-prompt survival window for the first
+ * with replay grace: the one-prompt survival window for the first
  * post-restart prompt. Both restore loops touch the same bucket object when
  * a session has both a gate and a plan result, so the tag is set idempotently.
  * @param states The session→state map to populate.
@@ -1443,9 +1443,9 @@ function restoreGatePasses(
 /**
  * Restores the last plan `APPROVE` per session with its sanitized bound
  * identity (a field-less, over-length, or malformed-shape field degrades to
- * the unbound/unstamped value — legacy lines replay unchanged). A restored
+ * the unbound/unstamped value; legacy lines replay unchanged). A restored
  * bound verdict is validated against the current plans dir immediately on
- * the next enforcing dispatch — stricter than the unbound accept-once rule.
+ * the next enforcing dispatch, stricter than the unbound accept-once rule.
  * @param states The session→state map to populate.
  * @param lastPlanResult The replayed last-wins plan results.
  */
@@ -1469,10 +1469,10 @@ function restorePlanVerdicts(
  * ensemble entry stamped `refusedApprove:true` (the runtime refused to credit
  * that APPROVE because fewer than two dispatches were counted) is not
  * re-credited on restart; an explicit clear (`refusedApprove:false`) or an
- * absent field both let the verdict through — only an explicit refusal
- * suppresses it. A verdict not attributed to the configured reviewer agent —
+ * absent field both let the verdict through: only an explicit refusal
+ * suppresses it. A verdict not attributed to the configured reviewer agent,
  * a plan-reviewer verdict, a legacy unattributed row, or a hostile/degraded
- * agent — never credits the landing gate either: the live path credits only
+ * agent, never credits the landing gate either: the live path credits only
  * reviewer deliveries, so replay must not over-credit a verdict another
  * pipeline agent emitted.
  * @param states The session→state map to populate.
@@ -1504,7 +1504,7 @@ function restoreReviewApprovals(
 /**
  * A human always-grant releases the landing gate by stamping the last
  * ensemble entry `refusedApprove:false` (a clear). Restores the flag so a
- * human release survives restart — independent of any verdict, since a human
+ * human release survives restart, independent of any verdict, since a human
  * release outranks the mechanical ensemble. A still-refused session (last
  * entry `refusedApprove:true`) falls through and is not re-credited.
  * @param states The session→state map to populate.
@@ -1526,7 +1526,7 @@ function restoreHumanGrants(
 
 /**
  * Restores the ordered per-session scope fold into the replayed buckets: the
- * FINAL scope record decides — the active plan identity, the retire stamp,
+ * FINAL scope record decides: the active plan identity, the retire stamp,
  * and the sticky human release within the current scope (a `task-complete`
  * row cleared it, so a completed task restores no release). Each released
  * surface's flag is stamped to mirror its runtime grant path exactly: a
@@ -1623,7 +1623,7 @@ function restoreEngagement(
 /**
  * Restores the last-wins `plan-review` action per session: `pause` re-arms
  * the user-review pending flag; `accept` and `reject` restore it cleared (a
- * reject also journaled `task-complete`, whose scope fold retires the task —
+ * reject also journaled `task-complete`, whose scope fold retires the task:
  * mergeAfterReplay then returns a fresh bucket, so the retired task never
  * carries the flag).
  * @param states The session→state map to populate.
@@ -1692,7 +1692,7 @@ function restoreBuckets(
 
 /**
  * Sanitizes a replayed task fingerprint: a string within the length bound.
- * Anything else — a non-string, an empty value, or an over-length one —
+ * Anything else (a non-string, an empty value, or an over-length one)
  * degrades to the empty fingerprint (the restore then leaves the bucket
  * unstamped). The fingerprint is an internal worktree/branch identity that
  * is only ever equality-compared, so the length bound is the only defense
@@ -1707,8 +1707,8 @@ export function sanitizeFingerprint(fp: unknown): string {
 
 /**
  * Sanitizes a replayed bound plan file name: a path-free name within the
- * length bound. Anything else — a path separator, hostile bytes, an
- * over-length value, or a non-string — degrades to the unbound empty name.
+ * length bound. Anything else (a path separator, hostile bytes, an
+ * over-length value, or a non-string) degrades to the unbound empty name.
  * @param plan The raw `plan` field of a replayed plan entry.
  * @returns The bound name, or `""` when unbound.
  */
@@ -1744,7 +1744,7 @@ function sanitizePlansSig(sig: unknown): string {
 
 /**
  * Journals one `approval ledger:` error entry for a failed sidecar operation
- * (one per failed operation — bounded). The entries are replay-inert and
+ * (one per failed operation, bounded). The entries are replay-inert and
  * status-inert by construction: neither the boot replay nor the status chain
  * reads them for state. When a journaler is supplied the row appends through
  * it (chained under tamper evidence, rotation-ticked); otherwise the legacy
@@ -1787,7 +1787,7 @@ function projectScope(projectDir: string): string {
  * fails its shape check: the path-free plan-name alphabet, the sha256-hex
  * key, the 16-hex-char project scope). A `scheme` field of exactly `"spec"`
  * tags the record as spec-region-keyed; any other value (including unknown
- * strings) degrades to absent — the legacy whole-file scheme — so the
+ * strings) degrades to absent (the legacy whole-file scheme), so the
  * dual-key match still applies and nothing is dropped that could legitimately
  * match. The sidecar is untrusted input: a torn or hostile line sanitizes
  * away rather than throwing.
@@ -1833,7 +1833,7 @@ function evictTracked(map: Map<string, ApprovalRecord>, cap: number, evicted: Se
 /**
  * Parses raw sidecar lines into the record map (untrusted input: a torn or
  * hostile line sanitizes away). Last-wins per (project, name); insertion
- * order is the eviction order. No capping here — the callers cap according
+ * order is the eviction order. No capping here: the callers cap according
  * to their own eviction tracking.
  * @param raw The raw sidecar text.
  * @returns The parsed record map.
@@ -1912,7 +1912,7 @@ function loadApprovedPlans(
  * gate result per session decides the restored state, mirroring the runtime
  * latest-wins rule (a trailing `GATE: FAIL` keeps the gate red). Fail-open
  * by construction: each generation read is guarded per file (an unreadable
- * file journals a `replay` error entry and is excluded — see
+ * file journals a `replay` error entry and is excluded (see
  * `readReplayLines`), and the folds and the telemetry appends never throw.
  *
  * Replay treats the journal as untrusted input: a sessionID must match the
@@ -1933,7 +1933,7 @@ function loadApprovedPlans(
  *
  * A replayed `suspended` entry restores the session's gate suspension
  * last-wins: `action:"off"` re-suspends, `action:"on"` resumes (a restart
- * mid-suspension stays suspended — no silent re-enforcement); the
+ * mid-suspension stays suspended: no silent re-enforcement); the
  * `event:"would-block"` audit flavor folds inert, and a missing or unknown
  * action is a shape drop. The restored map is LRU-capped after replay like
  * the other session maps.
@@ -1942,7 +1942,7 @@ function loadApprovedPlans(
  * edge for the setup re-seed: the parent ID must pass the host session-ID
  * shape (a hostile parent is a session-id drop) and the optional emitter
  * agent degrades to "" when non-string or over-length. The restored edges
- * are applied later by the ledger's `reseedEdges` — never during replay —
+ * are applied later by the ledger's `reseedEdges` (never during replay),
  * so a reload re-applies them exactly once.
  * @param states The session→state map to populate.
  *
@@ -1953,9 +1953,9 @@ function loadApprovedPlans(
  * field-less legacy PASSes restore (fail-open). `unverifiedPass` is never
  * restored here and is task-scoped like `seen`/`reads`: as a consequence, a
  * runtime `gate-unverified` block (unverified PASS awaiting evidence) can
- * become a `no-gate-pass` block after a restart — same enforcement strength,
+ * become a `no-gate-pass` block after a restart (same enforcement strength,
  * different diagnostic message. Both restore loops
- * tag the bucket with `replayGrace` — the one-prompt survival window for the
+ * tag the bucket with `replayGrace`: the one-prompt survival window for the
  * first post-restart prompt; both loops touch the same bucket object when a
  * session has both a gate and a plan result, so the tag is set once. A plan
  * APPROVE entry may carry the bound identity fields `plan` (file name) and
@@ -1965,12 +1965,12 @@ function loadApprovedPlans(
  * may also carry `plansSig` (the plans-dir content signature stamped at
  * approval); when present and within the length bound it restores
  * `plansSignature`, so a restored
- * unbound verdict is validated against the current dir like a live one — a
+ * unbound verdict is validated against the current dir like a live one: a
  * plan edited while the process was down drops it (`signature-mismatch`
  * STALE) instead of riding the accept-once window. A field-less,
  * over-length, or malformed-shape entry restores the empty stamp, which the
  * grace prompt's
- * executor dispatch accepts once and re-stamps via reconcilePlanStamp —
+ * executor dispatch accepts once and re-stamps via reconcilePlanStamp:
  * edits _after_ restart still invalidate the restored approval. A
  * restored *bound* verdict is stricter than the unbound accept-once rule: it
  * is validated against the current files immediately on the next enforcing
@@ -1979,11 +1979,11 @@ function loadApprovedPlans(
  * The reviewer-approval restore is refusal-suppressed: when the last counted
  * reviewer-ensemble entry for a session stamped `refusedApprove:true` (the
  * runtime refused to credit that APPROVE because fewer than two dispatches
- * were counted), replay does not restore `hasReviewApprove` — a refused credit
+ * were counted), replay does not restore `hasReviewApprove` (a refused credit
  * must not re-credit itself across a restart. It is also agent-attributed: a
  * verdict row whose folded `agent` is not the configured reviewer name (a
  * plan-reviewer verdict, a legacy unattributed row, or a hostile/degraded
- * agent) never restores the flag — the live path credits only reviewer
+ * agent) never restores the flag: the live path credits only reviewer
  * deliveries. An explicit clear on that last
  * entry (`refusedApprove:false`, a human grant) instead restores the flag so a
  * human release survives restart; an absent field lets a verdict through. The
@@ -1994,7 +1994,7 @@ function loadApprovedPlans(
  * @param states The session→state map to populate.
  * @param journalPath Absolute path of the JSONL journal to replay. The scan
  *     walks the retained generations newest-first (`journalPath`, then
- *     `${journalPath}.1`, `.2`, …, stopping at the first missing generation —
+ *     `${journalPath}.1`, `.2`, …, stopping at the first missing generation:
  *     a missing current file is the post-rotation state, so the walk starts
  *     at `.1`), and stops as soon as the collected lines alone satisfy the
  *     tail bound: the walk stops within the newest generation that alone
@@ -2094,7 +2094,7 @@ function replayJournalTail(
  * The maps and per-instance state one ledger owns: the session buckets, the
  * child-verdict store, the observe-mode period, the suspension map, and the
  * durable approved-plan sidecar (path + loaded store). The edge maps and the
- * live-parent registry live in the registry (`src/ledger-registry.ts`); the
+ * live-parent registry live in the registry (`src/state/ledger-registry.ts`); the
  * credit trace map in its own creator.
  */
 interface LedgerMaps {
@@ -2186,8 +2186,7 @@ interface ObserveCapState {
  * that already carries a stamped phase returns it unchanged (no re-stamp).
  * A session restored as admitted from replay but lacking a phase stamp
  * (its stamp line aged out of the tail, a surviving `would-block` kept it
- * in the dedup set) restores its `observe` phase without re-incrementing —
- * the double-count guard.
+ * in the dedup set) restores its `observe` phase without re-incrementing (the double-count guard).
  * @param st The observe-cap state.
  * @param sessionID The parent session ID to look up or stamp.
  * @returns The phase, whether this call stamped it, and whether the period
@@ -2237,7 +2236,7 @@ function noteWouldBlockIn(
  * Returns the running observe-mode totals plus `pendingSummary`: true once
  * the `observed` total passes the configured period and no journaled
  * end-of-period summary marker exists in the replayed tail (see the
- * interface doc — the surfaced summary is journaled as a `kind:"summary"`
+ * interface doc: the surfaced summary is journaled as a `kind:"summary"`
  * marker, so it never re-fires after a restart). With a configured period of
  * 0 the total never passes the period, so the probe is always false.
  * @param st The observe-cap state.
@@ -2397,7 +2396,7 @@ function stateOf(st: BucketStoreState, sessionID: string): GateState {
  * restart-sticky merge arm carries the replayed flags through the first
  * post-restart prompt (the one-prompt grace); an explicit `merge`
  * argument overrides the armed-grace default (a reset-at-capture
- * approval forces false — no old-scope carry).
+ * approval forces false: no old-scope carry).
  * @param st The bucket-store state.
  * @param sessionID The parent session ID to reset.
  * @param merge Optional merge override (undefined keeps the armed default).
@@ -2594,7 +2593,7 @@ function writeSidecar(st: ApprovalStoreState, record: ApprovalRecord, rewrite: b
  * The sidecar is audit state, not enforcement: the write proceeds unlocked
  * and the degradation is made visible instead of blocking. When a journaler
  * is supplied the row appends through it (chained under tamper evidence,
- * rotation-ticked) — the `journal-lock:` payload prefix does not make it a
+ * rotation-ticked); the `journal-lock:` payload prefix does not make it a
  * sanctioned unchained row; it is written from the ledger, not from inside
  * the chained path. Otherwise the legacy unchained append is kept.
  * @param journaler The journaler when the ledger is journaler-backed;
@@ -2620,7 +2619,7 @@ function journalApprovalLockError(
  * the store's most-recent entry) or, when an eviction just happened, a full
  * compacted rewrite so the file holds exactly the bounded store. Both
  * shapes run inside a `<sidecar>.lock` critical section with an in-lock
- * re-read, so a concurrent host's records are folded in — never lost to a
+ * re-read, so a concurrent host's records are folded in, never lost to a
  * rewrite or clobbered by one. Creates the parent directory. Fail-open:
  * when the lock cannot be acquired within the retry bound the write
  * degrades to the unlocked sequence with a journaled `journal-lock:` row;
@@ -2661,8 +2660,8 @@ function persistApprovalStore(
  * superseded line; the next eviction rewrite compacts), and journals one
  * replay-inert `plan-rekey` row. A no-op when the record already carries
  * the current scheme's key. Fail-open: a persist failure rolls the
- * in-memory entry back to the legacy record — the content match was real,
- * so the verdict stays live — and the next scan retries; the persist error
+ * in-memory entry back to the legacy record (the content match was real,
+ * so the verdict stays live), and the next scan retries; the persist error
  * itself is journaled by `persistApprovalStore`.
  * @param st The approval-store state.
  * @param record The matched record (legacy whole-file or untagged).
@@ -2734,7 +2733,7 @@ function journalPlanRekey(
  * Probes the durable approval store for a plan: `absent` when the name
  * or key is unusable or no record covers the project-scoped name,
  * `stale-key` when a record exists but matches neither the spec-region
- * key nor the legacy whole-file key, `live` otherwise — and a live
+ * key nor the legacy whole-file key, `live` otherwise, and a live
  * legacy (or untagged) record is transparently re-keyed to the current
  * scheme (see `rekeyApprovalRecord`).
  * @param st The approval-store state.
@@ -2896,7 +2895,7 @@ function bootLedgerRegistry(
  * Composes the live ledger object from the concern stores: the registry's
  * edge surface, the bucket store, the verdict store, the durable approval
  * store, the credit trace, and the observe/suspension concerns. Pure
- * assembly — every method's behavior lives in its concern creator.
+ * assembly: every method's behavior lives in its concern creator.
  * @param maps The ledger's maps and sidecar state.
  * @param registry The parent-edge registry capability.
  * @param credit The credit-trace capability.
@@ -2967,7 +2966,7 @@ function ledgerEdgeViews(
  * is an ordinary full reset. Live parents register via `markParent` (per
  * prompt, guarded dispatch, task delivery, edge resolution, and
  * root-session event); a registered parent is never evicted from `states`
- * while it stays in the bounded registry — leaked child buckets only evict
+ * while it stays in the bounded registry: leaked child buckets only evict
  * each other. Protection never creates a bucket (minting is unchanged) and
  * boot replay stays strict (the registry is empty at replay, so the
  * `replayGrace` loss behavior is unchanged).
@@ -2982,7 +2981,7 @@ function ledgerEdgeViews(
  * @param sessionsDir The per-session journal sink directory.
  * @param journaler Optional journaler: when supplied, the ledger's telemetry
  *     rows (replay error, approval-ledger error, approval-lock error,
- *     plan-rekey) append through it — chained under tamper evidence and
+ *     plan-rekey) append through it, chained under tamper evidence and
  *     rotation-ticked like every other row. When omitted, the legacy
  *     unchained append shape is kept.
  * @returns The live gate ledger (see {@link GateLedger}).

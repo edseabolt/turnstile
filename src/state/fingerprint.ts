@@ -102,7 +102,7 @@ export function worktreeFingerprint(projectDir: string, exec: ExecFile = realExe
  * mismatch never carries. A retired bucket (`taskComplete`) carries only in
  * the interrupted-review case (`isInterruptedReview`): a green gate, no
  * credited approval, and at least one counted reviewer dispatch or waived
- * reviewer round — a genuinely new task (no reviewer activity) or a
+ * reviewer round: a genuinely new task (no reviewer activity) or a
  * completed review never carries out of a retire.
  * @param prior The prior prompt's gate state; `undefined` before any prompt.
  * @param fingerprint The worktree/branch identity the task was re-admitted

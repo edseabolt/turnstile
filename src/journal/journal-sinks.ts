@@ -2,7 +2,7 @@
  * @fileoverview Journal-persistence boundary: the append/rotate primitives
  * (`appendLine`, `rotateIfLarge`, `now`), the session-ID shape rule, the
  * per-file sink resolution, rotation locking, and trace-line formatting
- * behind `createJournaler` in `src/journal.ts`. Extracted so the journaler
+ * behind `createJournaler` in `src/journal/journal.ts`. Extracted so the journaler
  * factory stays a thin composition over one persistence boundary; every
  * write remains fail-open by contract.
  */
@@ -136,7 +136,7 @@ function archiveGeneration(gen: string, keep: number): void {
  * Repairs a torn tail before appending: a crash mid-append can leave the
  * file's last line without a trailing newline, and appending directly would
  * concatenate the next row onto it (an unparseable merged line that breaks
- * the chain fold forever). One `\n` separates the partial line — it stays
+ * the chain fold forever). One `\n` separates the partial line; it stays
  * as an inert row the fold and chain seeding already skip (malformed JSON
  * or a row without a `hash` field).
  * @param file The file to inspect and repair.
@@ -260,7 +260,7 @@ export interface JournalSinksOptions {
   maxGenerations: number
   /** Archived generations kept per family in the sibling `archive/`
    *  directory; 0 = off. Threaded from config (`journalArchiveGenerations`,
-   *  default 5) — no fallback here, so a missing thread is a type error. */
+   *  default 5); no fallback here, so a missing thread is a type error. */
   archiveGenerations: number
   /** Hot path is append-only; the size check and rotation run once per this
    *  many appends. Entries between the check and the rename are the bounded
@@ -317,9 +317,9 @@ function sinkFor(
  * `<file>.lock` directory that is an atomic mutex (mkdir fails with EEXIST
  * while another session holds it) so concurrent sessions never both rename
  * the shared file. The lock protocol is the shared `withFileLock` boundary:
- * a single attempt (`timeoutMs: 0` — a fresh contention is a silent skip,
- * not a retry), a stale lock — its mtime past the staleness bound, proving
- * its creator crashed — stolen once (journaled as a `rotation-lock-stale:`
+ * a single attempt (`timeoutMs: 0`: a fresh contention is a silent skip,
+ * not a retry), a stale lock (its mtime past the staleness bound, proving
+ * its creator crashed) stolen once (journaled as a `rotation-lock-stale:`
  * error entry via the steal seam, before the rotation rename so the row
  * lands in the rotated generation). Non-EEXIST mkdir errors and steal-path
  * throws degrade to `{held:false}` inside the boundary, which skips the

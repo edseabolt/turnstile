@@ -1,8 +1,8 @@
 /**
  * @fileoverview Session-summary boundary: pure counting and formatting over
  * parsed journal entries for the session-end summary surfaced at
- * `session.idle`. No host, no journaler, no state —
- * the caller reads the journal (`readJournalEntries` in `src/journal.ts`),
+ * `session.idle`. No host, no journaler, no state:
+ * the caller reads the journal (`readJournalEntries` in `src/journal/journal.ts`),
  * counts (`countSessionActivity`), and delivers; this module is shareable
  * with the observe-period summary surface, which can call
  * `formatSessionSummary` / `formatAllGreenLine` without touching hooks.
@@ -25,7 +25,7 @@ export interface SessionSummaryCounts {
 }
 
 /**
- * True when every count is zero — the quiet-silent condition: a
+ * True when every count is zero (the quiet-silent condition): a
  * zero-activity session prints nothing under the default `sessionSummary:
  * "quiet"` mode.
  * @param counts The derived counts.
@@ -44,12 +44,12 @@ export function isInactive(counts: SessionSummaryCounts): boolean {
  * Derives session activity counts from parsed journal entries, counting only
  * entries whose `sessionID` equals the given one (session IDs are unique, so
  * "this session's entries" is exact): gate `PASS` entries count verified
- * test-claims with the `event:"promoted"` entries excluded — the
+ * test-claims with the `event:"promoted"` entries excluded: the
  * promote-on-evidence path journals a second PASS for the same claim after
  * the marker first-sight entry, so counting them would double-count a
  * promoted session (a standalone promoted entry without its marker entry in
  * the window is reachable only when the journal rotated mid-session and is
- * still excluded by the same filter — the rotation undercount is documented
+ * still excluded by the same filter (the rotation undercount is documented
  * on the journal reader, not compensated here); dispatch entries stamped
  * `blocked:true` count premature dispatches blocked; gate `WAIVED` entries
  * count waivers; `loop-suspended` entries count loop suspensions. Pure;

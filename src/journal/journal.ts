@@ -62,10 +62,10 @@ export type JournalEntry = Record<string, unknown>
  * oldest-first. Fail-open: any read or parse problem yields the entries
  * parsed so far (an unreadable or missing file yields []); a malformed
  * non-object line is skipped and the rest of the file still parses.
- * Rotation generations are NOT walked — only the current file is read — so
+ * Rotation generations are NOT walked (only the current file is read), so
  * a count that straddles a rotation undercounts visibly in the summary
  * line, which is acceptable for a display-only surface (the reader feeds
- * the session-end summary; see `src/summary.ts`).
+ * the session-end summary; see `src/journal/summary.ts`).
  * @param journalPath Absolute path of the current JSONL journal file.
  * @returns The parsed entries, oldest-first.
  */
@@ -420,7 +420,7 @@ function appendChainedEntryLocked(
     // Another host process sharing the metrics dir may have appended since
     // our last write: re-validate the head against the file's tail so
     // interleaved writers continue one chain instead of forking it. Inside
-    // the append lock this re-read is unconditional — the disk tail is the
+    // the append lock this re-read is unconditional: the disk tail is the
     // only trusted chain head; the in-memory chain is a cache.
     chain = resyncFamilyHead(file, chain, maxGenerations)
   } else {
@@ -436,7 +436,7 @@ function appendChainedEntryLocked(
 /**
  * Creates the parent directory of a journal file before its append lock is
  * taken (the lock mkdir needs the parent to exist; `appendLine` would
- * create it later, inside the critical section — too late). Fail-open: a
+ * create it later, inside the critical section, too late). Fail-open: a
  * failure here surfaces again at the append and is swallowed there.
  * @param file The journal file whose parent must exist.
  */
@@ -465,7 +465,7 @@ function journalLockError(file: string, detail: string): void {
  * two concurrent hosts otherwise race through. Fail-open: when the lock
  * cannot be acquired within the retry bound, the append degrades to the
  * unlocked resync-then-append sequence (the pre-lock behavior) with a
- * journaled `journal-lock:` warning — no append is ever blocked or dropped.
+ * journaled `journal-lock:` warning; no append is ever blocked or dropped.
  * A stale lock stolen on the way in is journaled too.
  * @param sinks The sink capability.
  * @param chains The per-file chain states (created on first write).

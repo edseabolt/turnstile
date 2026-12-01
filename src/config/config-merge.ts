@@ -1,7 +1,7 @@
 /**
  * @fileoverview Config-merge boundary: per-section patch merging for
  * `mergeConfig` and the `agents`/`toolPolicy`/`gitGates` default sub-objects.
- * Split out of `src/config.ts` so the merge arms are one concern per helper;
+ * Split out of `src/config/config.ts` so the merge arms are one concern per helper;
  * every warning string is byte-identical to the historical arms.
  */
 
@@ -36,7 +36,7 @@ export const CANONICAL_REVIEWER_AGENT = "reviewer"
  * (compiled by callers with `new RegExp("^" + source + "$", "s")`). It accepts
  * a single type from the conventional set `{feat,fix,docs,style,refactor,perf,
  * test,build,ci,chore,revert}`, an optional `(scope)`, a required `!` or `:`
- * separator (only one is needed — no `BREAKING CHANGE` trailer), a subject of
+ * separator (only one is needed: no `BREAKING CHANGE` trailer), a subject of
  * up to 72 characters on the first line, and one optional following body line.
  * Note the source carries no leading `^`/trailing `$`: the caller wraps them.
  * Defined here (next to the default gitGates block that stores it) so the
@@ -93,7 +93,7 @@ export function defaultToolPolicy(): TurnstileToolPolicy {
     // permission system cannot express; a configured list replaces this
     // default wholesale (the merge semantics are unchanged). Empty by
     // default: runtime consent for an operation belongs to the host
-    // permission system's `ask` rules — a denylist cannot observe "the
+    // permission system's `ask` rules: a denylist cannot observe "the
     // user explicitly asked", so a hardcoded list would hard-block the
     // legitimate, user-requested case.
     bashDeny: [],
@@ -121,7 +121,7 @@ export function defaultToolPolicy(): TurnstileToolPolicy {
 
 /**
  * Builds the default `secrets` sub-object: no extra patterns (the built-ins
- * in `src/secret-patterns.ts` apply alone), the write-time guard in its
+ * in `src/util/secret-patterns.ts` apply alone), the write-time guard in its
  * advisory default, and the entropy heuristic off.
  * @returns The default secrets block.
  */

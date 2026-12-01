@@ -3,7 +3,7 @@
  * pattern list (the single source both journal redaction and the write-time
  * guard consume), the compiler that appends configured extra sources to it,
  * and the advisory high-entropy heuristic. No fs, no host access, no
- * throwing — a non-compiling extra source is dropped with a journaled error
+ * throwing: a non-compiling extra source is dropped with a journaled error
  * so a config typo weakens detection visibly, never silently. Built-ins are
  * never replaceable: redaction at capture time cannot be taken back, so the
  * configured list only ever extends the built-ins.
@@ -20,7 +20,7 @@ export interface SecretPatternSource {
 }
 
 /**
- * The ordered built-in secret-pattern sources — the canonical source of what
+ * The ordered built-in secret-pattern sources: the canonical source of what
  * the ledger capture layer masks and what the write-time guard flags. Order
  * matters: broader spans (headers, blocks) precede narrower token shapes so
  * overlapping matches converge onto the widest span. Frozen: consumers must

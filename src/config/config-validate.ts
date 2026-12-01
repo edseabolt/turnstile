@@ -1,6 +1,6 @@
 /**
  * @fileoverview Config-validation boundary: scalar patch-value validation and
- * the post-merge resolved-config invariants. Split out of `src/config.ts` so
+ * the post-merge resolved-config invariants. Split out of `src/config/config.ts` so
  * the merge boundary stays about layering, not about per-key type rules.
  * Pure decision logic; warning strings are byte-identical to the historical
  * ones produced inside `config.ts`.
@@ -21,7 +21,7 @@ import { DEFAULT_EPOCH_ENTRIES, type TurnstileConfig } from "../util/types.ts"
  * this exact reference for `agents.bareOutput`, and derivation fires only when
  * the resolved list is still this reference. `mergeConfig` always stores a
  * fresh array for an explicitly configured list, so a non-empty explicit list
- * — including a reordered copy of the default names — is distinguishable from
+ * (including a reordered copy of the default names) is distinguishable from
  * the unset default regardless of its contents. An explicit empty list is not:
  * JSON cannot express this reference, so the shipped example carries an empty
  * one, and derivation treats an empty list as unset to keep that copy from
@@ -92,7 +92,7 @@ function isValidBooleanKey(key: keyof TurnstileConfig, value: unknown): boolean 
 /**
  * Decides a string-family key: `metricsDir` must be a non-empty absolute
  * path, the marker/literal-path keys a non-empty string, and the marker
- * regex-source keys any string (an empty source is legal — it matches
+ * regex-source keys any string (an empty source is legal: it matches
  * nothing, which the breadth probe in `validateResolved` reports).
  * @param key Config key being set.
  * @param value Candidate value.
@@ -114,7 +114,7 @@ function stringKeyResult(key: keyof TurnstileConfig, value: unknown): boolean | 
 /**
  * Decides a literal-set key. `sessionSummary` and `escalation` are definitive
  * (a non-matching value is rejected); `gateEvidence` and `reviewEnsemble` are
- * non-final — a non-matching value falls through to the numeric default arm,
+ * non-final: a non-matching value falls through to the numeric default arm,
  * mirroring the historical if-chain (a numeric value for one of these keys
  * validated and assigned).
  * @param key Config key being set.
@@ -189,7 +189,7 @@ export function isValidScalar(key: keyof TurnstileConfig, value: unknown): boole
 
 /**
  * Warns when a user-configured marker regex differs from the shipped default
- * on the match-oracle probes — i.e. it accepts text the canonical syntax
+ * on the match-oracle probes, i.e. it accepts text the canonical syntax
  * rejects. This is a match-oracle, not a full subsumption proof: it is sound
  * (never warns for a source that matches no more than the default on the
  * probes) but incomplete (broadening that the probes do not exercise is not
@@ -350,7 +350,7 @@ function pathWarnings(config: TurnstileConfig): string[] {
 /**
  * Warns when the `enforce` ensemble is mechanically unsatisfiable: with
  * maxReviewerRounds < 2 the second required reviewer dispatch is capped away.
- * Warns (does not clamp — clamping upward would violate the user's cap
+ * Warns (does not clamp: clamping upward would violate the user's cap
  * intent); the human escalation path is the escape.
  * @param config The resolved config to check.
  * @returns The ensemble warning, or undefined when satisfiable.
@@ -364,7 +364,7 @@ function ensembleWarning(config: TurnstileConfig): string | undefined {
  * Warns when `tamperEvidence.epochEntries` is out of bounds and resets it to
  * the default: a non-positive or non-integer value would never (or
  * unpredictably) close an epoch, and a pathological value would balloon the
- * in-memory epoch hash list. The reset keeps the warning truthful — the
+ * in-memory epoch hash list. The reset keeps the warning truthful: the
  * value the journaler then runs with is the default, not the out-of-bounds
  * one.
  * @param config The resolved config to check (mutated on correction).

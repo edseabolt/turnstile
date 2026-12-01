@@ -26,20 +26,20 @@ export const QUESTION_RE = /^\s*[`>#*\s]*QUESTION: .+/gm
 
 /**
  * Canonical example matching the default GATE_RE. Display and breadth-probe
- * source only (see `src/config.ts`): not a new marker-validated source, so it
+ * source only (see `src/config/config.ts`): not a new marker-validated source, so it
  * is not checked by scripts/check-markers.mjs. Guarded by a test asserting it
  * still parses under GATE_RE, mirroring the policy-template probe precedent.
  */
 export const CANONICAL_GATE_MARKER = "GATE: PASS tests=3 passed=3 failed=0"
 /**
  * Canonical example matching the default VERDICT_RE. Display and breadth-probe
- * source only (see `src/config.ts`); guarded by a test asserting it still
+ * source only (see `src/config/config.ts`); guarded by a test asserting it still
  * parses under VERDICT_RE.
  */
 export const CANONICAL_VERDICT_MARKER = "VERDICT: APPROVE crit=0 high=0 med=0 low=0"
 /**
  * Canonical example matching the default QUESTION_RE. Display and
- * breadth-probe source only (see `src/config.ts`); guarded by a test
+ * breadth-probe source only (see `src/config/config.ts`); guarded by a test
  * asserting it still parses under QUESTION_RE.
  */
 export const CANONICAL_QUESTION_MARKER = "QUESTION: <text>"
@@ -121,9 +121,8 @@ export function verdictResultOf(marker: string, re: RegExp = VERDICT_RE): "APPRO
 
 /**
  * Parses the configured agent names named in a waiver's raw text into its
- * scope. The grammar is literal configured stage names only — a name is in
- * scope iff its configured string occurs (case-insensitively) in the text —
- * so a waiver is deterministically scoped and never guessed. `agentNames` is
+ * scope. The grammar is literal configured stage names only: a name is in
+ * scope iff its configured string occurs (case-insensitively) in the text, so a waiver is deterministically scoped and never guessed. `agentNames` is
  * the resolved `config.agents` value, so a renamed install scopes by its own
  * names.
  *
@@ -134,7 +133,7 @@ export function verdictResultOf(marker: string, re: RegExp = VERDICT_RE): "APPRO
  * its span before a shorter name (`reviewer`) could claim it; on a hit the
  * name's span is masked with spaces so a shorter name cannot re-match inside
  * it; results are deduped and returned in scan (longest-first) order.
- * `[]` when nothing matches — deterministically unscoped.
+ * `[]` when nothing matches (deterministically unscoped).
  *
  * Pure: no journal, filesystem, or state.
  * @param text The raw waiver text to scan (the marker-onward window).
@@ -213,8 +212,8 @@ export function deltaWindowFloorChars(gateSource: string, verdictSource: string)
 
 /**
  * Finds marker matches present in the pre-truncation buffer but no longer
- * fully inside the surviving window — a match whose start was tail-sliced
- * away — and never seen complete in the previous window. The previous-window
+ * fully inside the surviving window (a match whose start was tail-sliced
+ * away) and never seen complete in the previous window. The previous-window
  * filter keeps the diagnostic honest in streaming: a marker already fully
  * inside the window at an earlier fold was credited then, so a later fold
  * tail-slicing it out is not a truncation. Pure; each regex is defensively
@@ -264,7 +263,7 @@ function escapeNearMissWord(word: string): string {
  * caller journals the returned hits and renders the surface block. A near miss
  * is a token resembling an exact literal under a case variant, a separator
  * variant (space ⇄ underscore), or a colon variant (zero, one, or two colons)
- * — but never byte-identical to it. When the text contains a literal verbatim
+ * but never byte-identical to it. When the text contains a literal verbatim
  * the gate path already speaks for itself, so that literal's scan is skipped
  * entirely (a prompt that quotes a marker in prose while correctly using it is
  * not flagged twice). Word-boundary guards reject substring hits inside longer
@@ -311,7 +310,7 @@ export function findMarkerNearMisses(
  * `maxLines` (the journal holds the full list, so the tail always points at
  * it). Pure and side-effect free (throws nothing); both diagnostic surfaces
  * (`formatNearMissDiagnostics` here and `formatConfigWarnings` in
- * `src/config.ts`) are thin wrappers over this shared renderer, keeping only
+ * `src/config/config.ts`) are thin wrappers over this shared renderer, keeping only
  * their header and line format divergent.
  * @param header The first line of the block (caller-specific wording).
  * @param lines The entry lines to render (first-seen order).
@@ -327,10 +326,10 @@ export function formatDiagnosticBlock(header: string, lines: string[], maxLines:
 
 /**
  * Renders marker near-miss hits as a compact, model-facing block for the
- * prompt-admission surfacing in `src/setup.ts`. Pure and side-effect free
+ * prompt-admission surfacing in `src/hooks/setup.ts`. Pure and side-effect free
  * (throws nothing): a fixed header carries the count and the journal path,
  * one `- ` line per hit up to `maxLines`, and a tail naming the hidden
- * remainder past `maxLines` (the journal holds every hit) — all rendered by
+ * remainder past `maxLines` (the journal holds every hit), all rendered by
  * `formatDiagnosticBlock`. The exact configured literal is named on each line
  * so the model can retry with the byte-exact string; nothing here moves a gate.
  * @param hits The near-miss hits to render (first-seen order).
@@ -376,7 +375,7 @@ function markerExampleOf(agents: TurnstileConfig["agents"], agent: string): stri
 
 /** Bounded tail of the child's prior delivery, quoted in the retry prompt so
  *  the restatement is mechanical. Any GATE/VERDICT marker line is stripped
- *  first (the compiled config regexes — the single marker matcher): quoting a
+ *  first (the compiled config regexes, the single marker matcher): quoting a
  *  marker line is what made the prompt read as a pre-supplied marker with
  *  counts. Empty when the stripped tail trims to nothing. */
 function priorOutputTail(gateRe: RegExp, verdictRe: RegExp, priorOutput: string): string {
@@ -393,11 +392,11 @@ function priorOutputTail(gateRe: RegExp, verdictRe: RegExp, priorOutput: string)
 
 /** Retry prompt telling the child its output was received and parsed,
  *  so it restates only the marker plus its existing conclusion. The counts
- *  clause points at the child's own recorded results — never at the quoted
+ *  clause points at the child's own recorded results, never at the quoted
  *  tail, which no longer carries marker lines to copy counts from. Exported
  *  for the marker-stripping unit tests (the bare-output path can never
  *  deliver a marker-bearing tail, so the stripping arms are only reachable
- *  here — defense in depth against a future second call site). */
+ *  here: defense in depth against a future second call site). */
 export function markerRetryPrompt(
   agents: TurnstileConfig["agents"],
   agent: string,
