@@ -61,6 +61,24 @@ export function clearMeteringCounters(s: GateState): boolean {
 }
 
 /**
+ * Renders the waiver word shared by the gate snapshot and the posture line:
+ * exactly one of four states — live+unscoped (`ACTIVE`), live+scoped (the
+ * parsed scope, comma-joined), consumed (an unscoped waiver the reviewer gate
+ * spent), or none. `reviewWaiverRounds` is deliberately not rendered — the
+ * round-limit block message is the allowance authority, and the snapshot's
+ * `- rounds:` line stays byte-stable. One source so the two renderers cannot
+ * drift.
+ * @param s The gate state bucket holding the waiver flags.
+ * @returns The waiver word (`ACTIVE(scope…)`, `ACTIVE`, `none(consumed)`, or
+ *     `none`).
+ */
+function waiverWord(s: GateState): string {
+  if (s.userWaiver !== "")
+    return s.userWaiverScope.length > 0 ? `ACTIVE(${s.userWaiverScope.join(", ")})` : "ACTIVE"
+  return s.userWaiverConsumed ? "none(consumed)" : "none"
+}
+
+/**
  * Projects a live ledger bucket into the system-block turnstile appends at
  * compaction: the concrete gate state (last GATE/VERDICT markers, plan and
  * reviewer approval, round/dispatch counts, waiver/human flags, landing,
@@ -74,19 +92,7 @@ export function clearMeteringCounters(s: GateState): boolean {
  */
 export function formatGateSnapshot(s: GateState): string {
   const gateUnverified = s.unverifiedPass ? ` unverified=${s.unverifiedPass}` : ""
-  // Exactly one of four waiver states: live+unscoped, live+scoped (the parsed
-  // scope, comma-joined), consumed (an unscoped waiver the reviewer gate
-  // spent), or none. `reviewWaiverRounds` is deliberately not rendered here —
-  // the round-limit block message is the allowance authority, and the
-  // `- rounds:` line stays byte-stable.
-  const waiverStatus =
-    s.userWaiver !== ""
-      ? s.userWaiverScope.length > 0
-        ? `ACTIVE(${s.userWaiverScope.join(", ")})`
-        : "ACTIVE"
-      : s.userWaiverConsumed
-        ? "none(consumed)"
-        : "none"
+  const waiverStatus = waiverWord(s)
   return [
     "turnstile gate snapshot (live ledger; authoritative; do not re-derive):",
     `- gate: ${s.hasGatePass ? "GREEN" : "RED"} last=${s.lastGateMarker || "none"}${gateUnverified}`,
@@ -204,4 +210,37 @@ export function formatPipelineStatus(
         ? "escalate to the user"
         : "dispatch the next agent in this same turn"
   return `PIPELINE: ${justCompleted}=done plan=${plan} tests=${tests} reviewer=${s.reviewerDispatches}/${REVIEW_ENSEMBLE_SIZE} next=${next} — ${tail}`
+}
+
+/**
+ * The enforcement posture a posture line can report: `armed` (reactive
+ * enforcement live for the session), `dormant` (not yet engaged), or
+ * `suspended` (loop-guard suppression active). The caller resolves the mode;
+ * the formatter stays a pure read of its arguments.
+ */
+export type PostureMode = "armed" | "dormant" | "suspended"
+
+/**
+ * Renders the one-line live posture summary appended to a primary-turn
+ * context draft after a journaled gate-state transition: the enforcement
+ * mode plus each gate's state — held gates name their release condition,
+ * satisfied gates render bare — and the abbreviated waiver word (the same
+ * four-state word the compaction snapshot renders, via the shared helper).
+ * A pure read of `GateState` plus the caller-resolved mode; never journals,
+ * mints, or throws, so it is safe on the context hook. Every status word is
+ * a non-marker token (same rule as `formatPipelineStatus`), so an echoed
+ * copy never parses as a `GATE:`/`VERDICT:` marker.
+ * @param s The gate state bucket to render (from `ledger.peek`; a fresh
+ *     bucket when the session has none).
+ * @param mode The enforcement mode the caller resolved (suspension is
+ *     ledger state, not `GateState` state).
+ * @returns The one-line posture summary, prefixed `turnstile posture: `.
+ */
+export function formatPostureLine(s: GateState, mode: PostureMode): string {
+  const plan = s.hasPlanVerdict ? "APPROVED" : "PENDING(need plan-reviewer APPROVE)"
+  const tests = s.hasGatePass ? "GREEN" : "RED(need test-runner GATE PASS)"
+  const review = s.hasReviewApprove
+    ? "APPROVED"
+    : `PENDING ${s.reviewerDispatches}/${REVIEW_ENSEMBLE_SIZE}(need reviewer APPROVE)`
+  return `turnstile posture: ${mode} plan=${plan} tests=${tests} review=${review} waiver=${waiverWord(s)}`
 }

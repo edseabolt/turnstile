@@ -19,6 +19,7 @@ import {
 } from "./generate-injection.ts"
 import { formatConfigWarnings, formatObserveSummary } from "../config/config.ts"
 import { observeSummaryEntry } from "../gates/gates-common.ts"
+import { formatPostureLine, newState, type PostureMode } from "../state/state.ts"
 import { intentNudge } from "../policy/policy.ts"
 import { asSessionID } from "./delivery.ts"
 
@@ -57,6 +58,11 @@ export interface ContextSurfaceState {
   flags: ContextSurfaceFlags
   /** The pending intent nudges, consumed one-shot into the context draft. */
   intentNudgePending: Map<string, import("../dispatch/intent.ts").IntentKind>
+  /**
+   * The pending live-posture arms (see `src/hooks/posture.ts`), consumed
+   * one-shot into the context draft after a journaled gate-state transition.
+   */
+  posture: { pending: Set<string>; consume(parent: string): boolean }
   /** Journals a policy-injection outcome for a session. */
   journalPolicy(sessionID: string, injected: boolean, extra?: Record<string, unknown>): void
   /** Whether reactive enforcement is armed for the session's parent. */
@@ -232,6 +238,45 @@ function appendContextNudgeBody(
 }
 
 /**
+ * Consumes the parent's pending posture into a context draft's system array
+ * (one-shot, after the skip matrix and before the armed early-return, so
+ * suspended and dormant posture still land). The mode resolves read-only:
+ * `suspended` when the ledger reports an active loop-guard suspension (a
+ * throwing read degrades to not suspended), else `armed` when enforcement
+ * is engaged, else `dormant`. A missing bucket renders the fresh-bucket
+ * posture rather than minting (the dormant no-mint invariant holds).
+ * Fail-open: a throwing append journals `type:"error"` and never throws or
+ * retries.
+ * @param st The context-surface state.
+ * @param sid The draft's resolved parent session id.
+ * @param draft The usable context-hook draft.
+ */
+function appendContextPostureBody(
+  st: ContextSurfaceState,
+  sid: string,
+  draft: UsableRequestDraft,
+): void {
+  if (!st.posture.consume(sid)) return
+  try {
+    let suspended = false
+    try {
+      suspended = st.ledger.isSuspended(sid)
+    } catch {
+      suspended = false
+    }
+    const mode: PostureMode = suspended
+      ? "suspended"
+      : st.enforcementArmed(sid)
+        ? "armed"
+        : "dormant"
+    const s = st.ledger.peek(sid)
+    appendSystemText(draft.system, formatPostureLine(s ?? newState(), mode))
+  } catch (e) {
+    st.journaler.journal({ type: "error", sessionID: sid, error: `posture: ${e}` })
+  }
+}
+
+/**
  * Injects the policy head and any pending intent nudge into a primary-turn
  * context draft's `system` array — the pre-first-model-call channel, so the
  * model carries the governance prose before it can reason or act. The
@@ -254,7 +299,10 @@ function injectContextPolicyBody(st: ContextSurfaceState, draft: GenerateDraft):
   }
   // Dormant-until-engaged: a dormant session's context stays clean — the
   // intent nudge remains the only turnstile prose. The `policyInjected`
-  // latch semantics are unchanged for engaged sessions.
+  // latch semantics are unchanged for engaged sessions. The posture line
+  // lands before this early-return so suspended and dormant posture still
+  // surface after a transition.
+  appendContextPostureBody(st, sid, draft)
   if (!st.enforcementArmed(sid)) return
   const s = st.ledger.state(sid)
   if (!s.policyInjected) {
