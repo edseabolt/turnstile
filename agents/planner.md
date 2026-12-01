@@ -178,8 +178,8 @@ Always present. Run this self-check before writing the section:
 3. If N is more than 5 or M is more than 3, the trigger is crossed:
    list ordered `chunk-N` entries (each covering at most 5 files,
    code paired with its tests, in the order they should be
-   implemented) and open the section with the computed counts, for
-   example `Trigger crossed: 9 files, 6 independently testable outcomes.`
+   implemented) and open the section with the computed counts, in the
+   form `Trigger crossed: 9 files, 6 independently testable outcomes.`
 4. Only when N is 5 or fewer and M is 3 or fewer, write exactly one
    line instead of chunks:
 
