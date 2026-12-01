@@ -9,6 +9,7 @@
 //   opencode-turnstile check      Verify artifacts against the manifest
 //   opencode-turnstile uninstall  Remove installed artifacts (manifest artifacts)
 //   opencode-turnstile status     Report gate/plan state from the JSONL journal
+//   opencode-turnstile stats      Aggregate journal rollups (near-miss rate, waivers, block reasons, token/cost)
 //   opencode-turnstile log        Render a session's turnstile timeline from the JSONL journal
 //   opencode-turnstile ps         Show the live pipeline view (in-flight children, wait state)
 //   opencode-turnstile prov       Render the decision-provenance ledger (prov:* rows) from the JSONL journal
@@ -32,6 +33,7 @@ const here = dirname(fileURLToPath(import.meta.url))
 const repoRoot = resolve(here, "..")
 const installScript = join(repoRoot, "scripts/install.mjs")
 const statusScript = join(repoRoot, "scripts/status.mjs")
+const statsScript = join(repoRoot, "scripts/stats.mjs")
 const evidenceScript = join(repoRoot, "scripts/evidence.mjs")
 const logScript = join(repoRoot, "scripts/log.mjs")
 const psScript = join(repoRoot, "scripts/ps.mjs")
@@ -52,6 +54,10 @@ Commands:
             (status --json prints machine-readable JSON; read-only; --check-updates
              writes a 24h cache file)
             (status --check-updates checks npm for a newer turnstile; network, cached)
+  stats     Aggregate journal rollups: near-miss rate over time, waiver
+            frequency (per gate, per worktree), gate-fail reason breakdown,
+            and token/cost per task (read-only; --json prints
+            machine-readable output)
   evidence  Emit a shareable evidence summary for one task (read-only; writes
              nothing to the journal — --out writes the artifact files)
              (evidence --task <session|latest> --format json|markdown [--out <path>]
@@ -151,6 +157,13 @@ async function main() {
       // with passthrough args (mirrors the init case's leading-"--" stripping).
       const statusPassthrough = passthrough[0] === "--" ? passthrough.slice(1) : passthrough
       return process.exit(await spawnInstaller(statusScript, statusPassthrough))
+    }
+    case "stats": {
+      // Read-only stats surface over the JSONL journal (writes nothing):
+      // spawn scripts/stats.mjs with passthrough args (same leading-"--"
+      // strip as the status case).
+      const statsPassthrough = passthrough[0] === "--" ? passthrough.slice(1) : passthrough
+      return process.exit(await spawnInstaller(statsScript, statsPassthrough))
     }
     case "evidence": {
       // Read-only evidence surface: a shareable summary of one task's journaled
