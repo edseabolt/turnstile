@@ -102,6 +102,20 @@ per-surface modules named below; `setup.ts` wires them and owns the lifecycle.
     `type:"error"` row per boot and degrades to the `execute.after`
     fallback channel; a head append failure keeps the nudge pending;
     nothing ever throws.
+  - _Live posture line._ After a journaled gate-state transition (gate,
+    verdict, plan, plan-review, suspension, engagement, block,
+    task-complete), the journaler wrap in `posture.ts` arms a pending
+    posture for the parent; the context hook consumes it one-shot and
+    appends a one-line summary (`formatPostureLine`) naming the enforcement
+    mode (armed / dormant / suspended) plus each gate's state and its
+    release condition. The line is advisory, read-only over the ledger
+    (`peek`, no mint), fail-open, and lands after the parent guard and
+    before the armed early-return, so suspended and dormant posture still
+    surface. The pending posture is in-memory only: it is not journaled and
+    replay does not restore it, so a transition fired just before a host
+    restart or plugin reload delivers no line. That costs one missed
+    advisory line; the next transition re-arms, and replay still restores
+    the underlying gate state.
 - **`compaction`** → appends a system block demanding verbatim preservation of
   open findings, AC status, and the last GATE/VERDICT markers, then the live
   gate-state snapshot (`formatGateSnapshot`) from the ledger, so the demand

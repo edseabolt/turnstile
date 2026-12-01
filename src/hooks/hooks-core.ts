@@ -47,6 +47,7 @@ import {
 } from "./review-credit.ts"
 import type { TokenUsageTotals } from "../dispatch/token-usage.ts"
 import { createContextSurface, type ContextSurfaceFlags } from "./context-surface.ts"
+import { createPostureState, wrapJournalerForPosture, type PostureState } from "./posture.ts"
 import { createParentResolution } from "./parent-resolution.ts"
 import { createVerdictCapture } from "../dispatch/verdict-capture.ts"
 import { createSessionIdentity, type SessionIdentity } from "../dispatch/session-identity.ts"
@@ -496,6 +497,7 @@ interface CoreState {
   handsOnGateAsks: Map<string, { sessionID: string; recordedAt: number }>
   maxTrackedHandsOnGateAsks: number
   intentNudgePending: Map<string, IntentKind>
+  posture: PostureState
   planImpactAdvisories: Map<string, string>
   intentNudgedKinds: Set<string>
   maxTrackedIntentNudges: number
@@ -1842,6 +1844,21 @@ function buildCoreJournaler(st: CoreState): void {
   })
 }
 
+function buildCorePosture(st: CoreState): void {
+  // Live posture surfacing: wrap the journaler so every journaled
+  // gate-state transition arms a pending posture for the parent, consumed
+  // one-shot by the context surface. The wrap happens immediately after the
+  // journaler exists and before any concern captures it (gates, tool
+  // policy, evidence, and the wired concerns all take `st.journaler` at
+  // construction), so no journal path bypasses arming. The arm closure
+  // reads `st.ledger` lazily — it only fires once hooks run, after
+  // `createCoreState` finished building the ledger.
+  st.posture = createPostureState()
+  st.journaler = wrapJournalerForPosture(st.journaler, (sessionID) =>
+    st.posture.arm((raw) => st.ledger.parentOf(raw), sessionID),
+  )
+}
+
 function buildCoreRegexes(st: CoreState): void {
   // Surfaces unresolved config-validation warnings once per plugin load by
   // prepending a `[turnstile] config:` block to the first tool result with
@@ -2828,6 +2845,7 @@ function createCoreState(opts: TurnstileOptions): CoreState {
   const st = {} as CoreState
   buildCoreConfig(opts, st)
   buildCoreJournaler(st)
+  buildCorePosture(st)
   buildCoreRegexes(st)
   buildCoreServices(st)
   buildCoreFlags(st)

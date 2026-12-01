@@ -443,6 +443,19 @@ test("context-surface.ts exposes only createContextSurface at runtime", async ()
 })
 
 /**
+ * The posture module must expose exactly the transition-type set, the state
+ * factory, and the journaler wrap at runtime (the state interface is erased).
+ */
+test("posture.ts exposes the transition set, state factory, and journaler wrap", async () => {
+  const mod = await import("../../src/hooks/posture.ts")
+  assert.deepEqual(Object.keys(mod).sort(), [
+    "TRANSITION_ENTRY_TYPES",
+    "createPostureState",
+    "wrapJournalerForPosture",
+  ])
+})
+
+/**
  * The parent-resolution module must expose exactly the concern factory at
  * runtime (the state interface is erased).
  */

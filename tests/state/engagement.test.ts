@@ -574,8 +574,12 @@ test("a dormant session's context draft receives no policy head; an engaged one 
     await admit(h, "p1", "run the pipeline for the retry fix")
     const engagedDraft = { sessionID: "p1", system: [{ type: "text", text: "base" }] }
     await callSession(h, "context", engagedDraft)
-    assert.equal(engagedDraft.system!.length, 2)
-    assert.ok(engagedDraft.system![1]!.text!.includes("Orchestrator policy"))
+    // The transition-armed posture line lands before the head; the policy
+    // head is located by content, not index.
+    assert.equal(engagedDraft.system!.length, 3)
+    assert.ok(
+      engagedDraft.system!.some((b: { text?: string }) => b.text?.includes("Orchestrator policy")),
+    )
   } finally {
     dispose()
   }
@@ -606,7 +610,10 @@ test("the policy text matches the boot's resolved config for an engaged session"
     await admit(h, "p1", "run the pipeline for the retry fix")
     const draft = { sessionID: "p1", system: [{ type: "text", text: "base" }] }
     await callSession(h, "context", draft)
-    assert.equal(draft.system![1]!.text, expectedPolicy({ metricsDir }))
+    const head = draft.system!.find((b: { text?: string }) =>
+      b.text?.includes("Orchestrator policy"),
+    )
+    assert.equal(head?.text, expectedPolicy({ metricsDir }))
   } finally {
     dispose()
   }

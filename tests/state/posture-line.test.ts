@@ -1,0 +1,69 @@
+/**
+ * @fileoverview Posture-line formatter tests: `formatPostureLine` renders the
+ * one-line live posture summary — the caller-resolved mode word, each gate's
+ * state (held gates name their release condition, satisfied gates render
+ * bare), and the shared four-state waiver word. Cases: one line per mode
+ * (armed / dormant / suspended); the fresh bucket renders every gate held;
+ * a fully-credited bucket renders every gate bare; a scoped live waiver
+ * renders the `ACTIVE(scope)` word; the consumed waiver renders
+ * `none(consumed)`; and the line never parses as a gate or verdict marker.
+ */
+
+import { test } from "node:test"
+import assert from "node:assert/strict"
+
+import { formatPostureLine, newState } from "../../src/state/state.ts"
+import { GATE_RE, VERDICT_RE } from "../../src/markers/markers.ts"
+
+test("fresh bucket renders dormant with all gates held and their release conditions", () => {
+  const line = formatPostureLine(newState(), "dormant")
+  assert.match(line, /^turnstile posture: dormant /)
+  assert.match(line, /plan=PENDING\(need plan-reviewer APPROVE\)/)
+  assert.match(line, /tests=RED\(need test-runner GATE PASS\)/)
+  assert.match(line, /review=PENDING 0\/2\(need reviewer APPROVE\)/)
+  assert.match(line, /waiver=none/)
+})
+
+test("suspended mode names the suspension over the same held gates", () => {
+  const line = formatPostureLine(newState(), "suspended")
+  assert.match(line, /^turnstile posture: suspended /)
+  assert.match(line, /plan=PENDING/)
+})
+
+test("armed mode renders for an engaged session", () => {
+  assert.match(formatPostureLine(newState(), "armed"), /^turnstile posture: armed /)
+})
+
+test("a fully-credited bucket renders every gate bare", () => {
+  const s = newState()
+  s.hasPlanVerdict = true
+  s.hasGatePass = true
+  s.hasReviewApprove = true
+  s.reviewerDispatches = 2
+  const line = formatPostureLine(s, "armed")
+  assert.match(line, /plan=APPROVED/)
+  assert.match(line, /tests=GREEN/)
+  assert.match(line, /review=APPROVED/)
+  assert.ok(!line.includes("need"))
+})
+
+test("a live scoped waiver renders the ACTIVE(scope) word", () => {
+  const s = newState()
+  s.userWaiver = "waive for executor"
+  s.userWaiverScope = ["executor"]
+  assert.match(formatPostureLine(s, "armed"), /waiver=ACTIVE\(executor\)/)
+})
+
+test("a consumed unscoped waiver renders none(consumed)", () => {
+  const s = newState()
+  s.userWaiverConsumed = true
+  assert.match(formatPostureLine(s, "armed"), /waiver=none\(consumed\)/)
+})
+
+test("the posture line is a single line and never parses as a marker", () => {
+  const line = formatPostureLine(newState(), "armed")
+  assert.ok(!line.includes("\n"))
+  assert.ok(line.length <= 200)
+  assert.ok(!GATE_RE.test(line))
+  assert.ok(!VERDICT_RE.test(line))
+})
