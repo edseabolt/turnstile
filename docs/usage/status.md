@@ -13,12 +13,14 @@ opencode-turnstile status --check-updates
 It is read-only: it never writes to the journal or config. The one write it
 can make is `--check-updates`' cache file (`<metricsDir>/update-check.json`,
 24h TTL), an opt-in npm lookup for a newer turnstile; failures are never cached.
+
 Per session it
 replays the same gate/plan last-wins rules the runtime uses (a trailing
 `GATE: FAIL` keeps the gate red; a `verified:false` PASS never
 flips), plus last markers, waiver events, and dispatch/block/permission
 counts. Waiver events carry their channel; the reviewer gate's WAIVED entry
 also carries a scope in the journal, which status does not currently render.
+
 Blocked dispatches are journaled with a `reason` (`round-limit`, `loop-cap`,
 `dispatch-budget`, …) and every loop-cap exhaustion additionally writes a
 paired `escalation` entry, so a stuck pipeline leaves a visible trail in the
@@ -27,7 +29,9 @@ the JSON `blockedReasons` object summarize deduplicated blocked entries by
 reason in the journal window. Entries without a valid reason code appear
 under `unspecified`. Paired `escalation` entries are excluded from the
 breakdown. With no blocked entries in the window, the footer line and the
-JSON key are omitted. The journal reflects the last prompt-cycle;
+JSON key are omitted.
+
+The journal reflects the last prompt-cycle;
 in-memory state can be fresher (a session that has prompted since is newer
 than the journal records), so treat status as the durable state of the
 previous cycle rather than a live snapshot. The `--json` document also
@@ -99,7 +103,9 @@ replay-parity window with the same shape checks, then emits only derived
 counts, canonical marker lines, and shas; session IDs, prompts, dispatch
 descriptions, and bash command text are absent by construction, because the
 document is built key by key rather than filtered. A task is named by a
-one-way handle (`t-<8 hex>`), the journal by its head sha. The window is
+one-way handle (`t-<8 hex>`), the journal by its head sha.
+
+The window is
 scoped to the task's session tree, so on a machine running several agents,
 another session's journal activity can neither enter the artifact nor
 refresh its freshness signal. `--format markdown`
@@ -107,7 +113,9 @@ renders the sticky-comment body; `--out` writes `<name>.json` and the sibling
 `<name>.md`; `--validate` re-checks a committed artifact without writing. The
 orchestrator policy and the executor definition both instruct the refresh:
 before every push that adds commits to an open PR, re-emit and commit the
-pair so the badge stays current. The
+pair so the badge stays current.
+
+The
 `review` section reports against the ensemble bar the runtime credits at (two
 unwaived reviewer dispatches under the default `reviewEnsemble: "enforce"`, one
 under `"advise"`), not against `maxReviewerRounds`, which only caps dispatches.

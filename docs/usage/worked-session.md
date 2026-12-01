@@ -34,9 +34,9 @@ next=plan-reviewer — dispatch the next agent in this same turn
 **Prompt continues in the same turn: plan-reviewer.** The orchestrator
 dispatches the **plan-reviewer**. Two outcomes:
 
-- `VERDICT: APPROVE crit=…` — the approval flips `hasPlanVerdict`, journaled
+- `VERDICT: APPROVE crit=…`: the approval flips `hasPlanVerdict`, journaled
   as a `verdict` entry, and the executor gate goes green.
-- `VERDICT: BLOCK crit=…` — the orchestrator sends the plan back to the
+- `VERDICT: BLOCK crit=…`: the orchestrator sends the plan back to the
   planner for revision; the newest dispatched plan-reviewer round wins when
   the revised plan is re-reviewed. Nothing is dead-ended; you just watch it
   iterate (or stop it with a plain prompt).
@@ -122,7 +122,9 @@ refused (`"reason":"no-landing-approval"`) and a repeat attempt arms the
 one-shot ask latch and forces the interactive human permission ask in BOTH
 `escalation` modes (the block-throw is only the no-human fallback); the
 gate also releases on your explicit `PLAN APPROVED:` prompt marker or an
-earned reviewer verdict. Commit subjects are linted as conventional
+earned reviewer verdict.
+
+Commit subjects are linted as conventional
 commits (`gitGates.commitMessages: true`, the default): `git commit -m` must
 match `<type>(<scope>)?: <subject>`: type one of
 `feat|fix|docs|style|refactor|perf|test|build|ci|chore|revert`, an optional
@@ -131,7 +133,9 @@ match `<type>(<scope>)?: <subject>`: type one of
 one body line. An invalid subject blocks the commit, and the block message
 names exactly what was wrong; after `gitGates.commitRetryThreshold` (default 3)
 failed attempts within `gitGates.commitRetryWindowMs` (default 60000 ms) in the
-same session, the block also carries a full canonical example. Gates are always
+same session, the block also carries a full canonical example.
+
+Gates are always
 enforced; there is
 no audit-only mode. The opt-outs are per-feature: `gitGates.landingGate:
 false` disables the landing gate, `gitGates.commitMessages: false`
@@ -143,7 +147,9 @@ session (config is read once at setup).
 `replayGrace`). Earned state from issue #42 does not leak into the next
 task; the pipeline starts over. Exception: continuation carry (default on)
 carries earned flags across a prompt whose worktree/branch fingerprint is
-unchanged (gate-scoped, earned state only, never an unearned approval). An
+unchanged (gate-scoped, earned state only, never an unearned approval).
+
+An
 interrupted review is recovered the same way: after a plan-bound task's test
 gate went green, the next prompt re-admitted in the same worktree/branch
 carries the green gate, the dispatch count, and the plan approval, so an
@@ -181,6 +187,7 @@ the pause from your own prompt: `PLAN REVIEWED:` accepts the written plan
 (edit the plan file first if you wish; the edited file is what the reviewer
 reads), `PLAN REJECTED:` rejects it (the task scope is retired with no
 counted plan-reviewer dispatch; a new planner dispatch re-arms the pause).
+
 A pause armed by an earlier planner dispatch stays armed until you accept or
 reject, even if you switch to a plan you wrote yourself (`PLAN APPROVED:`);
 the pending accept/reject literal is still required before the next
@@ -203,7 +210,9 @@ or **non-blocking**. If any Open Question remains, the orchestrator presents
 them to you and stops; your written answers are folded into the spec (an
 "use your judgment" answer is recorded as an explicit delegation with its
 scope), and only then is the planner dispatched, with the finalized spec
-passed verbatim at the top of its dispatch prompt. If you need the spec as
+passed verbatim at the top of its dispatch prompt.
+
+If you need the spec as
 a file, name a path under `.opencode/requirements/` in the dispatch prompt;
 the requirements agent writes it there and still returns it verbatim.
 Trivial tasks (small

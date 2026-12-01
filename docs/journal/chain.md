@@ -39,11 +39,14 @@ reports the first broken link (`<family>:<line>: prevHash|seq|hash mismatch`
 or an epoch root/head mismatch). Epoch indices are monotonic per family
 across rotations: a seeding or resyncing journaler continues from the max
 committed index in the surviving generations, so a `source#epoch` ref
-identity is stable for the anchor cross-check. When rotation has pruned
+identity is stable for the anchor cross-check.
+
+When rotation has pruned
 generations (the oldest surviving file is a numbered generation other than
 `.1`), its first chained row folds as a **trust root**: its `prevHash`
 points into a pruned generation. The prevHash continuity check is waived
 for that row only (its own hash and a plausible `seq` are still verified).
+
 When `tamperEvidence.verifyOnSessionEnd` is `true` (default `false`), the
 session-idle handler runs it once per session and journals the
 `chain-verify` verdict, toasting on failure. That shrinks the detection
@@ -119,10 +122,12 @@ of the verification. Its scope is bounded by the anchoring trigger:
 anything written after the last task-completion/session-end anchor is
 unverifiable until the next one; if the anchor cadence changes,
 re-characterize row 7.
+
 Row 8 differs from a mid-file deletion (row 2): the surviving file is
 internally valid from a new genesis, so only the anchor comparison catches
 it. The harness also confirms a second task-completion anchor after the
 truncation re-anchors the fresh chain without masking row 8's failure.
+
 Row 9 isolates the epoch-root limb specifically: the tampered `chain-epoch`
 row is re-hashed honestly, so rows 1–5's per-record detection is bypassed by
 construction and the mismatch is attributable to the root/head check alone.
@@ -145,7 +150,9 @@ for, so absence detection keys on the committed root (with the monotonic
 epoch index as a bound), not on the ref's presence in the fold. An anchored
 ref is reported absent only when its root matches no retained epoch AND its
 index is at or above the family's lowest retained index, meaning a gap
-within, or truncation of, retained history. An anchored epoch whose commit
+within, or truncation of, retained history.
+
+An anchored epoch whose commit
 row has rotated out entirely is satisfied silently: after that row is
 pruned, absence is undetectable, the same trust domain as journal deletion.
 Steady-state `verify` exit 0 is the expected signal; a red verify means

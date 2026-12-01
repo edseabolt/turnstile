@@ -120,6 +120,7 @@ anchored ref root (`merkleOk`, `false` when an anchor disagrees with the
 journal), reports the weakest vouching trust domain per row via the existing
 anchor-sink verdicts, and localizes a mutated `prov:*` row (row + epoch)
 while leaving the global verdict and the tamper matrix untouched.
+
 Open-window rows, written after the last epoch close, are reported as
 not-yet-anchored (`epoch: null`, with a reason) and never flip the exit
 code. The same applies to rows whose epoch window spans a pruned rotation
