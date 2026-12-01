@@ -1,7 +1,7 @@
 /**
  * @fileoverview Shell-parsing boundary: the quote-aware command splitter and
  * word tokenizer shared by the write-shape classifier, the landing guard, and
- * the commit lint — one parser, so every consumer parses the same shape — plus
+ * the commit lint: one parser, so every consumer parses the same shape, plus
  * the redirect-target scanner the classifier uses. Pure string logic; no
  * journal, state, or enforcement decisions here.
  */
@@ -48,7 +48,7 @@ function splitQuotedChar(cur: string, ch: string, st: QuoteState): string {
 /**
  * Consumes one unquoted character for the separator splitter: a backslash
  * arms the escape flag, a quote opens a quoted span (the quote character is
- * kept — the splitter preserves the raw shape), a top-level separator closes
+ * kept: the splitter preserves the raw shape), a top-level separator closes
  * the current simple command.
  * @param cur The accumulated token so far.
  * @param ch The unquoted character.
@@ -249,7 +249,7 @@ function scanRedirectChar(
  * `&>`, `2>`, `1>` found OUTSIDE quotes, collecting each non-`/dev`,
  * non-fd-dup target (the characters after the operator up to unquoted
  * whitespace, quotes stripped). Heredoc/stdin operators `<<`/`<<<` are
- * deliberately not collected — they feed stdin, never a file, and a heredoc
+ * deliberately not collected: they feed stdin, never a file, and a heredoc
  * that writes a file always also carries `>`/`>>` on the same simple command.
  * @param simple One simple command string (already separator-split).
  * @returns The collected write-target strings (`[]` when none).

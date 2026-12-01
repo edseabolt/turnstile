@@ -1,10 +1,10 @@
 /**
  * @fileoverview Evidence-hits boundary: the hits-map operations behind
- * `createEvidenceTracker` in `src/evidence.ts` — record, correlate, snapshot,
+ * `createEvidenceTracker` in `src/policy/evidence.ts`: record, correlate, snapshot,
  * and clear over the raw session → bucket map, plus the test-overlap
  * capture surfaces (`touched`, `testFiles`, `touchedFiles`). Pure in-memory
  * bookkeeping; the pattern compile and journaling stay in the tracker
- * factory. Redaction contract: path tokens only — command text and stdout
+ * factory. Redaction contract: path tokens only; command text and stdout
  * are never stored.
  */
 
@@ -40,7 +40,7 @@ export interface EvidenceHits {
    * Records a plausible exit-0 test execution under `raw`, returning whether a
    * hit was recorded. Non-zero exits and non-matching commands are ignored;
    * the command text is never stored. On a hit, the command line and the
-   * stdout window are scanned for test-file tokens (scanned and discarded —
+   * stdout window are scanned for test-file tokens (scanned and discarded:
    * only the resulting tokens are retained).
    * @param raw The session ID that ran the command.
    * @param command The command string (matched, never retained).

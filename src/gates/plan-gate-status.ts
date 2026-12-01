@@ -22,7 +22,7 @@ import { createPlansScanCache, journalPlansUnreadable, type PlansScan } from "./
 
 /**
  * The red plan-gate status: the first blocker's preview, the blocker list,
- * and why the first blocker is pending — `never-approved` (no durable record
+ * and why the first blocker is pending: `never-approved` (no durable record
  * covers it) or `durable-key-stale` (a record exists but matches neither key
  * scheme; one re-approval re-keys it).
  */
@@ -50,7 +50,7 @@ export function planGateStages(config: TurnstileConfig): string[] {
 /**
  * Extracts the plan file names a dispatch prompt mentions: the basenames of
  * every `*.md` token, last five (keeps a hostile or pathological prompt
- * bounded). Pure text — no fs, no membership check; callers resolve the
+ * bounded). Pure text: no fs, no membership check; callers resolve the
  * candidates against the current scan.
  * @param prompt The dispatch prompt text.
  * @returns The mentioned plan basenames in prompt order, capped at five.
@@ -78,8 +78,8 @@ export function referencedPlans(prompt: string, scan: PlansScan): string[] {
 /**
  * The pending plan names of a scan: the plans whose durable approval
  * (project-scoped, content-verified under either key scheme) no longer
- * covers the file on disk. A plan whose durable record is `live` — the
- * spec-region key or the legacy whole-file key matches — is exempt from
+ * covers the file on disk. A plan whose durable record is `live` (the
+ * spec-region key or the legacy whole-file key matches) is exempt from
  * the plan gate; the rest are pending and drive its red state. Every scan
  * name carries a key in both maps (all are built from the same entries).
  * A live legacy record is transparently re-keyed to the current scheme as
@@ -114,7 +114,7 @@ function pendingPlans(
  * but matches neither key scheme (the plan was edited after approval, or
  * the record cannot prove the spec region unchanged), `never-approved`
  * otherwise (no usable record). Idempotent: a stale record re-probes
- * without writes — the re-key only fires on a live verdict.
+ * without writes: the re-key only fires on a live verdict.
  * @param scan The current plans-dir scan.
  * @param ledger The gate ledger carrying the durable approval store.
  * @param projectDir The current project directory (the scope key).
@@ -140,8 +140,8 @@ function pendingCauseOf(
 /**
  * The decomposition fallback target for a scan: the first sorted decomposed
  * plan that is still pending (a durably-approved decomposed plan no longer
- * forces chunk citations for unrelated work), or — when no ledger is
- * present — the first sorted decomposed plan (the legacy rule, applied
+ * forces chunk citations for unrelated work), or, when no ledger is
+ * present, the first sorted decomposed plan (the legacy rule, applied
  * byte-identically).
  * @param scan The current plans-dir scan.
  * @param projectDir The current project directory (the scope key).
@@ -164,15 +164,15 @@ export function decompFallback(
 /**
  * Reconciles a session's approval with the current scan. A bound approval
  * (verdict + bound plan name + that file's content key) is checked
- * per-plan by `reconcileBoundStamp`; every other shape — including a bound
- * name with an empty key — keeps the dir-signature rule verbatim: a
+ * per-plan by `reconcileBoundStamp`; every other shape, including a bound
+ * name with an empty key, keeps the dir-signature rule verbatim: a
  * non-empty stamp that differs from `scan.key` means the plan was
  * re-planned since approval, so the verdict is stale and re-review is
  * required; a green pass re-stamps the current key (idempotent, and how a
  * replay-restored "" becomes validated). A "" stamp is unknown: replayed
  * approvals now usually carry their journaled dir signature and validate
  * like live ones, so "" covers only field-less legacy lines and
- * genuinely unstampable approvals (absent/unreadable dir) — it is
+ * genuinely unstampable approvals (absent/unreadable dir), it is
  * accepted once, mirroring the old first-scan rule. The accept-once window also covers a
  * session that approved but never ran an enforcing dispatch: its stamp is
  * still empty until the first green dispatch stamps it.
@@ -202,7 +202,7 @@ function reconcilePlanStamp(
 /**
  * The bound half of `reconcilePlanStamp`: a bound approval is stale when the
  * bound plan has disappeared from the dir (`plan-missing`) or its content
- * key has changed (`plan-edited`) — changes to OTHER plans-dir files never
+ * key has changed (`plan-edited`): changes to OTHER plans-dir files never
  * invalidate it. A still-matching bound plan re-stamps its key and the dir
  * signature idempotently (how a replay-restored bound verdict validates on
  * the next enforcing dispatch). A stale drop keeps the identity fields
@@ -256,8 +256,8 @@ function planHead(bytes: Buffer): string {
 }
 
 /**
- * Builds the `{ file, head }` preview for one plan of a scan — the resolved
- * active name when given, else the first sorted plan (the legacy preview) —
+ * Builds the `{ file, head }` preview for one plan of a scan: the resolved
+ * active name when given, else the first sorted plan (the legacy preview):
  * reading that plan's bytes once (they were already read to compute the
  * scan key). Shared by both `planSummary` and the escalatable plan gate so
  * the ask names exactly the plan the resolved enforcement would act on.
@@ -361,7 +361,7 @@ function redStatus(
  * Relativizes a tool target against the project dir: hosts report absolute
  * `filePath` values while plan scope entries are repo-relative, so the
  * equality arm would never match without this. A target resolving outside
- * the project dir (or equal to it) yields the empty string — the caller
+ * the project dir (or equal to it) yields the empty string: the caller
  * classifies it `uninspectable`, which the hook layer maps to the
  * hands-on ladder.
  * @param projectDir The current project directory.
@@ -465,13 +465,13 @@ function planSummary(
  * project-scoped approval in the ledger's approval store (a legacy
  * whole-file record whose bytes are unchanged is live and transparently
  * re-keyed). The gate resolves
- * the dispatch's relevant plans — the prompt-referenced existing plans, else
- * the session-bound plan, else (nothing resolvable) every pending plan —
+ * the dispatch's relevant plans: the prompt-referenced existing plans, else
+ * the session-bound plan, else (nothing resolvable) every pending plan:
  * and is red only when that resolution still holds a pending plan: a
  * dispatch whose own plan holds a live (durable or session) approval is
  * green even while unrelated plans stay pending, but with nothing
  * resolvable every pending plan blocks, as before. The red preview and
- * `blockers` name the resolved set's pending plans only — the
+ * `blockers` name the resolved set's pending plans only: the
  * prompt-referenced pending plans in prompt order, else the session-bound
  * pending plan, else (nothing resolvable) every pending plan in sorted
  * scan order; the preview names `blockers[0]`, so a stale
@@ -501,7 +501,7 @@ function planGateStatus(
     const scan = st.cache.get(plansDir)
     if (scan.names.length === 0) return { red: false }
     // Reconcile this session's approval with the current scan (bound
-    // per-plan rule or the unbound dir-signature rule — same as
+    // per-plan rule or the unbound dir-signature rule: same as
     // enforcePlanApproval, so the handler and the dispatch agree). A stale
     // verdict is dropped loudly (STALE journaled) so the evaluate ask never
     // re-grants a stale approval. Reconciling before the pending set means
@@ -583,13 +583,13 @@ function planApprovalBinding(
  * scope. Returns `"none"` when no plan is bound, the plan is absent from
  * the dir, or the plans dir is unreadable (fail-open, journaling the fs
  * error like the other plan-gate consumers). In equality mode (write/edit
- * targets) the target is first relativized against `projectDir` — hosts
+ * targets) the target is first relativized against `projectDir`: hosts
  * report absolute paths while scope entries are repo-relative; a target
  * outside the project dir relativizes to "" and classifies
- * `uninspectable` — a verdict the hook layer maps to the hands-on ladder
+ * `uninspectable`: a verdict the hook layer maps to the hands-on ladder
  * rather than an allow. The scope is cached per plan keyed by the scan's per-file
  * sha256 key, so an unchanged plan is never re-read or re-tokenized.
- * Classifies with `classifyPlanImpact` — the plan-file-self rule names the
+ * Classifies with `classifyPlanImpact`: the plan-file-self rule names the
  * bound plan, so an edit to the plan file itself classifies `structural`.
  * @param st The shared plan-gate status state.
  * @param projectDir The current project directory.
@@ -617,7 +617,7 @@ function planImpactFor(
     const target = matchInText ? targetPath : relativizeTarget(projectDir, targetPath)
     if (target === "") return "uninspectable"
     // The self rule compares against the plans-dir-relative path (e.g.
-    // `.opencode/plans/foo.md`), not the bare name — a bare-name match
+    // `.opencode/plans/foo.md`), not the bare name: a bare-name match
     // would false-positive on any same-named file in the repo.
     const planRel = path.relative(path.resolve(projectDir), path.join(plansDir, activePlan))
     return classifyPlanImpact(target, scope, planRel, matchInText)

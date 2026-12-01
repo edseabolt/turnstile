@@ -3,7 +3,7 @@
  * approval against the current plans dir (binding the plan identity),
  * journaling the attributed `plan` entry, recording the durable approval,
  * and applying the reset-at-capture scope rule when the bound plan changes.
- * Extracted from `src/hooks-core.ts`; the shared per-setup state is threaded
+ * Extracted from `src/hooks/hooks-core.ts`; the shared per-setup state is threaded
  * as one typed state object. Never throws (fail-open callers guard the
  * capture paths).
  */
@@ -96,7 +96,7 @@ function planApprovalStampFieldsBody(s: GateState): {
  * plan identity (name + content key) durably under the project, outside the
  * session bucket and the journal replay window, so the approval survives
  * replay aging, a restart, and a task-scope reset. An unbound approval
- * records nothing — a human prompt approval binds no plan identity, and a
+ * records nothing: a human prompt approval binds no plan identity, and a
  * reviewer approval whose dispatch named no resolvable plan stays
  * session-scoped. The ledger sanitizes its arguments and fails open, so
  * this never throws.
@@ -116,17 +116,17 @@ function recordDurablePlanApprovalBody(
 /**
  * Applies a plan-approval's binding and the pinned scope-transition rule:
  * stamps the approval against the current plans dir FIRST (the binding name
- * falls out of the stamp), then — when the bound name differs from the
- * bucket's `activePlan` (including the first binding over the planless "")
- * — resets the task scope with a clean (non-merge) rebuild — counters,
- * waiver family, ask latches, evidence, dispatch targets — BEFORE the new
+ * falls out of the stamp), then, when the bound name differs from the
+ * bucket's `activePlan` (including the first binding over the planless ""):
+ * resets the task scope with a clean (non-merge) rebuild, counters,
+ * waiver family, ask latches, evidence, dispatch targets: BEFORE the new
  * scope is used, re-applying the saved stamp identity to the fresh bucket.
  * The clean rebuild matters: `resetState`'s merge arm would carry the old
  * scope's releases into the new one whenever the boot-replay grace is
  * still armed (a reviewer verdict arriving with no parent prompt admitted
  * since the restart). An unbound approval (`""`) is a no-op for scope: no
  * reset, no `activePlan` write (an unbound stamp must not wipe the live
- * identity — the planless fallback would silently revert to per-prompt
+ * identity: the planless fallback would silently revert to per-prompt
  * resets). Either way the approved bucket gets `hasPlanVerdict` (plus
  * `humanApproval` when the capture is human); a bound approval also sets
  * `activePlan` to the bound name.
@@ -151,7 +151,7 @@ function applyApprovalBindingBody(
   const bound = s.approvedPlan
   if (approvalResetsScope(priorActive, bound, s0.taskComplete)) {
     // Reset-at-capture: snapshot the just-stamped identity, rebuild the
-    // task scope CLEAN (no grace merge — see the doc), and re-apply it to
+    // task scope CLEAN (no grace merge: see the doc), and re-apply it to
     // the fresh bucket.
     const savedPlan = s.approvedPlan
     const savedKey = s.approvedPlanKey

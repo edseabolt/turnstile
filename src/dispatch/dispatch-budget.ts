@@ -1,9 +1,9 @@
 /**
  * @fileoverview Dispatch budget enforcement: the per-leg loop caps, the
  * per-task total-dispatch budget, and the whole-file read horizon. Extracted
- * from `src/gates-dispatch.ts`; the shared cap-block message composers live
- * in `src/gate-messages.ts`, the shared cap-exhaustion exit in
- * `src/dispatch-review-gate.ts`. Functions here either return normally or
+ * from `src/gates/gates-dispatch.ts`; the shared cap-block message composers live
+ * in `src/gates/gate-messages.ts`, the shared cap-exhaustion exit in
+ * `src/dispatch/dispatch-review-gate.ts`. Functions here either return normally or
  * throw a deliberate BLOCKED error; every other failure fails open upstream
  * (hooks guard and journal).
  */
@@ -31,7 +31,7 @@ type DispatchLeg = NonNullable<ReturnType<typeof resolveDispatchLeg>>
 
 /**
  * Resolves the dispatched agent's capped budget leg, if any: the leg of the
- * four capped legs (planner, plan-reviewer, test-runner, requirements) —
+ * four capped legs (planner, plan-reviewer, test-runner, requirements):
  * executor, debugger, reviewer, and unknown names all resolve to null and
  * only draw down the total budget. First match wins on agent-name collisions
  * (a pathological config; documented, not defended).
@@ -210,12 +210,12 @@ function blockTokenBudget(
  * when `tokenBudgetMode` is `"off"` or both caps are 0 (unlimited); a waiver
  * covering the dispatched stage exempted the whole guard upstream (the early
  * `waiverCovers` return), mirroring the loop-cap precedent. Check order:
- * token cap, then cost cap — the first exceeded reason wins. Under
+ * token cap, then cost cap: the first exceeded reason wins. Under
  * `enforce` an exceedance journals `blocked` + `escalation` and throws the
  * STOP-and-escalate `BlockError`; under `advise` it journals one advisory
- * `token-budget` row (`enforced:false`) per task per cap kind — a sticky
+ * `token-budget` row (`enforced:false`) per task per cap kind: a sticky
  * flag dedups a sustained exceedance to a single row until the task-scope
- * reset clears it — and the dispatch proceeds. Pure check otherwise: the
+ * reset clears it, and the dispatch proceeds. Pure check otherwise: the
  * counters advance only from turn-usage events, never here.
  * @param st The shared dispatch-gate state.
  * @param sessionID The parent session ID.
@@ -270,7 +270,7 @@ function guardTokenBudget(
 /**
  * Enforces the per-leg loop caps and the per-task total-dispatch budget.
  * A waiver covering the dispatched stage exempts its leg cap and the total
- * budget without counting (an unscoped waiver covers every stage — the
+ * budget without counting (an unscoped waiver covers every stage: the
  * legacy whole-task exemption). A leg cap exhausted throws a loop-cap block
  * naming the leg; the
  * total budget exhausted throws a dispatch-budget block. The per-task
@@ -279,10 +279,10 @@ function guardTokenBudget(
  * dispatcher is looping, so both journal an `escalation` entry and throw a
  * STOP-and-escalate `BlockError`. A waiver covering the dispatched stage
  * returns before either check, so when a block fires a live waiver is
- * necessarily out of scope or already consumed — each block appends
+ * necessarily out of scope or already consumed: each block appends
  * `waiverStateNote` so the message reports that state ("" otherwise).
  * Pure check: the counters advance in `countDispatch` (single-count point)
- * once every guard has admitted the dispatch — a blocked attempt draws down
+ * once every guard has admitted the dispatch: a blocked attempt draws down
  * nothing. The returned verdict is the waiver-exemption state snapshotted
  * at this check: the metering commit consumes it as given, because a later
  * guard in the same dispatch (the reviewer gate's consumption of a covered
@@ -315,12 +315,12 @@ function guardDispatchBudget(
   // One edge read feeds both cap sites' message tail swap and journal stamps.
   const edge = ledger.childToParent.get(sessionID)
   const leg = resolveDispatchLeg(st.config, agent)
-  // Per-leg loop cap: the dispatching leg has hit its cap — the leg is
+  // Per-leg loop cap: the dispatching leg has hit its cap: the leg is
   // re-dispatching in a loop.
   if (leg && s[leg.countKey] >= st.config[leg.capKey])
     blockLoopCap(st, sessionID, agent, leg, edge, s)
   // Global backstop: the task has dispatched more than maxTotalDispatches
-  // subagents across all legs — something is stuck. Leg agents block on
+  // subagents across all legs: something is stuck. Leg agents block on
   // their leg cap first, so this reason wins only when the leg cap is not
   // also exhausted (e.g. the reviewer has no leg, so when its round cap and
   // the budget are both exhausted the budget reason wins).
@@ -343,7 +343,7 @@ function guardDispatchBudget(
  * waiver) may clear the waiver between the budget check and this commit,
  * and a re-read would count a dispatch the guard exempted. A true verdict
  * exempts without counting, mirroring the guard's waiver short-circuit.
- * Must be paired with `guardDispatchBudget` at every admitted dispatch —
+ * Must be paired with `guardDispatchBudget` at every admitted dispatch:
  * the wiring layer invokes it only once every guard has admitted the
  * dispatch, with the verdict that guard returned.
  * @param st The shared dispatch-gate state.

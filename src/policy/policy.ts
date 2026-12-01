@@ -8,7 +8,7 @@
  * format is unchanged; the plugin parses markers from output text regardless
  * of which layer told the agent to emit them. Every GATE:/VERDICT: example
  * uses `<n>` placeholders so an echoed copy never parses into a real
- * gate/verdict — `parseMarkers` runs on any session text. The enforcement
+ * gate/verdict: `parseMarkers` runs on any session text. The enforcement
  * numbers (loop caps, dispatch budget), the prompt markers, and the journal
  * paths are interpolated from config so the injected prose always matches the
  * mechanical enforcement.
@@ -105,7 +105,7 @@ function escalationSection(): string {
 
 /**
  * Dispatch gate line: the reviewer gate's GATE: PASS requirement and cap,
- * the per-stage loop caps, and the total dispatch budget — all interpolated
+ * the per-stage loop caps, and the total dispatch budget: all interpolated
  * from config.
  * @param c The resolved config slice (caps and budget).
  * @returns The dispatch gate line.
@@ -250,7 +250,7 @@ function planUserReviewSection(c: PolicyConfig): string {
 }
 
 /**
- * Requirements-phase line: the pre-planner spec extraction choreography —
+ * Requirements-phase line: the pre-planner spec extraction choreography:
  * dispatch, Open Questions relay, verbatim spec hand-off, and the loop cap.
  * Appended only when `requirementsPhase` is on, so the default policy text
  * stays byte-identical. Deliberately written without backticks and quoting no

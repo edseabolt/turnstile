@@ -1,12 +1,12 @@
 /**
  * @fileoverview Tool-surface execute.after body: the once-per-scope surface
  * blocks (observe summary, config block, near-miss diagnostics) followed by
- * the per-tool delivery bodies — task/subagent delivery classification,
+ * the per-tool delivery bodies: task/subagent delivery classification,
  * emitter seeding, marker parsing, verdict capture + attribution, bare-output
  * violation, policy injection; read count correction + once-per-task warn;
  * bash trace + evidence correlation. Extracted from `src/hooks-tool.ts` (the
  * factory holds no state; everything delegates to the shared context).
- * `after` never gates — every failure journals fail-open.
+ * `after` never gates: every failure journals fail-open.
  */
 
 import { agentFromDeliveryEvent } from "../dispatch/child-registration.ts"
@@ -23,7 +23,7 @@ import type { MarkerEvent, ToolHookEvent, ToolResult } from "../util/types.ts"
 /**
  * The ordering invariant for the once-per-scope surface blocks: every block
  * is PREPENDED, and each call prepends above everything the earlier calls
- * already landed, so the call order is bottom-up in the final render — the
+ * already landed, so the call order is bottom-up in the final render: the
  * first surface called lands closest to the child output. On a task delivery
  * carrying every surface the output reads the policy head (prepended last,
  * by the per-tool body), then `[turnstile] marker:` (once-per-prompt
@@ -38,7 +38,7 @@ import type { MarkerEvent, ToolHookEvent, ToolResult } from "../util/types.ts"
 /**
  * Awaits the child→parent edge for the deliveries that need it before
  * marker parsing and attribution: plan-reviewer, test-runner, and
- * empty-agent deliveries only — a background dispatch whose edge
+ * empty-agent deliveries only: a background dispatch whose edge
  * resolves late (or only via session.get) still attributes. The
  * empty-agent arm is the v2 structured / background result that omits
  * input.agent: without the edge + emitter resolved first, the child's
@@ -61,9 +61,9 @@ async function awaitEdgeFor(ctx: TurnstileContext, agent: string, child: string)
 
 /**
  * Handles a bare-output delivery: a marker-less, non-empty delivery
- * from an agent in the bare-output list. The suppression — a streamed
+ * from an agent in the bare-output list. The suppression (a streamed
  * verdict in the child's own text hiding a summarized, marker-less
- * delivery — is scoped to the plan-reviewer only. reviewer/test-runner
+ * delivery) is scoped to the plan-reviewer only. reviewer/test-runner
  * keep their pre-suppression behavior: a marker-less delivery violates
  * even when the child's streamed text quoted a VERDICT. Before the
  * violation fires, one bounded compliance re-prompt is attempted; the
@@ -103,7 +103,7 @@ import { isReviewerAgent } from "../config/reviewers.ts"
  * Applies reviewer-APPROVE capture (landing gate) when the delivery's
  * effective agent is a configured reviewer-set member: a reviewer task-result
  * delivery
- * whose first-sight verdict is APPROVE sets hasReviewApprove — the
+ * whose first-sight verdict is APPROVE sets hasReviewApprove: the
  * landing gate's release signal. Mirrors the plan-reviewer verdict
  * lifecycle but for the landing gate. The effective agent is the
  * edge/emitter-resolved one: a v2 structured or background result may
@@ -135,7 +135,7 @@ function creditReviewerDelivery(
  * Applies plan-approval attribution when the delivery's effective
  * agent is the plan-reviewer: only a plan-reviewer result moves the
  * plan gate (on the resolved effectiveAgent, same reason as the
- * reviewer credit). See attributePlanVerdict — `raw` is always an
+ * reviewer credit). See attributePlanVerdict: `raw` is always an
  * actual child session ID, never the parent; an unattributable,
  * marker-less parent-keyed re-fire journals type:"error" and leaves
  * the gate untouched (never clobbers a live approval).
@@ -181,7 +181,7 @@ async function classifyAndSeed(
   // Delivery-agent resolution: the dispatch input and the structured
   // result's input echo name the CHILD and win first; the payload's
   // generic `event.agent` is the last fallback (it can carry the
-  // parent's name on structured/background deliveries — see
+  // parent's name on structured/background deliveries: see
   // agentFromDeliveryEvent).
   const agent = agentFromDeliveryEvent(event)
   // Delivery seed: the always-firing emitter-authority source. The
@@ -206,7 +206,7 @@ async function classifyAndSeed(
  * Marks the resolved parent live: covers both host delivery shapes
  * (parent-keyed and child-keyed). A genuinely unresolved child delivery
  * self-marks, protecting one extra bucket until the registry LRU ages it
- * out — bounded, documented.
+ * out: bounded, documented.
  * @param ctx The shared per-setup context.
  * @param child The delivery's child session ID.
  */
@@ -218,7 +218,7 @@ function markResolvedParent(ctx: TurnstileContext, child: string): void {
  * Delivery-time tamper check (best-effort, fail-open): when the host's
  * structured delivery echoes the dispatch input prompt
  * (`result.input.prompt`) and the dispatch guard recorded a hash for this
- * child, a mismatch journals one `dispatch-tamper` audit row — the signal
+ * child, a mismatch journals one `dispatch-tamper` audit row: the signal
  * that the prompt the child received differs from what was dispatched. A
  * missing echo or an unrecorded child journals nothing (no false
  * positives); the row is replay-inert and never touches gate state.
@@ -242,7 +242,7 @@ function checkDispatchTamper(ctx: TurnstileContext, event: ToolHookEvent, child:
 /**
  * Builds one `question` `open` journal row: the authoritative shape carries
  * the question text only; the suppressed shape adds `authority:"suppressed"`
- * (audit only — the replay fold skips it).
+ * (audit only: the replay fold skips it).
  * @param sessionID The parent session the row is keyed on.
  * @param question The extracted question text.
  * @param suppressed Whether the observation was denied authority.
@@ -267,7 +267,7 @@ function questionOpenRow(
  * parses the delivery text through the question arm (dedup keyed on the
  * delivery's scope, provenance keyed on the child session) and journals the
  * open row. Only the configured executor stage's deliveries carry question
- * authority — a question from any other emitter is journaled first-sight
+ * authority: a question from any other emitter is journaled first-sight
  * with `authority:"suppressed"` (audit only) and pauses nothing. An
  * authoritative open sets `questionPending`/`questionOpenedAt` on the
  * parent's bucket. Fail-open: an internal error journals `type:"error"` and
@@ -355,7 +355,7 @@ function afterRead(ctx: TurnstileContext, event: ToolHookEvent): void {
   const s = ctx.ledger.state(sessionID)
   // The warn prefix is once per task: the corrected `reads` counter
   // is not monotonic, so equality with readWarn could re-inject on
-  // a later climb — the task-scoped flag (fresh on every task-scope
+  // a later climb: the task-scoped flag (fresh on every task-scope
   // reset) suppresses the repeat. `>=` rather than `==`: a burst of
   // before-reads can carry the counter past the threshold before
   // any string-output after-read runs, so equality could skip the
@@ -408,7 +408,7 @@ function correlateBashEvidence(
   const obsSid = asSessionID(event?.sessionID)
   const exit = meta.exit ?? meta.exitCode ?? meta.code
   // Test-overlap capture: when the overlap rule is on, the command's stdout
-  // window is scanned for test-file tokens (scanned and discarded — only
+  // window is scanned for test-file tokens (scanned and discarded: only
   // the extracted tokens are retained, per the redaction contract). The
   // window is tail-capped so a pathological output cannot balloon the scan.
   const stdout = ctx.config.requireTestOverlap
@@ -465,7 +465,7 @@ function afterBash(ctx: TurnstileContext, event: ToolHookEvent): void {
  * the adjacency window. Child writes were recorded at dispatch (the
  * before-guard's exempt arm), so a child-keyed event is skipped here to
  * avoid a duplicate row; non-pipeline-subagent sessions (`"unknown"`) reach
- * this too — they are parent-keyed by `parentOf` and an adjacency hit is
+ * this too: they are parent-keyed by `parentOf` and an adjacency hit is
  * still a human-surface correction. Gated on `decisionLedger.enabled`;
  * fail-open: a capture failure journals `type:"error"` and never throws.
  * @param ctx The shared per-setup context.
@@ -513,7 +513,7 @@ function afterWriteEdit(ctx: TurnstileContext, event: ToolHookEvent): void {
  * experiences a failure and breaks the cycle. Task/subagent deliveries never
  * reach this body (their loops are the dispatch caps' and the gate/verdict
  * guards' domain). Fail-open: any internal error journals `type:"error"` and
- * returns — the real result stands and nothing throws out of execute.after.
+ * returns: the real result stands and nothing throws out of execute.after.
  * @param ctx The shared per-setup context.
  * @param event The host execute.after tool-hook payload (mutated in place on
  *     a suspension).
@@ -570,12 +570,12 @@ function guardToolLoop(ctx: TurnstileContext, event: ToolHookEvent): void {
 }
 
 /**
- * execute.after body: surfaces the once-per-scope blocks FIRST — the
+ * execute.after body: surfaces the once-per-scope blocks FIRST: the
  * end-of-period observe summary, the once-per-plugin-load config block, and
  * the once-per-prompt near-miss diagnostics (ordering invariant documented at
- * the module head) — then routes per tool: task/subagent to
+ * the module head), then routes per tool: task/subagent to
  * afterTaskDelivery, read to afterRead, bash/shell to afterBash. The
- * per-tool bodies inherit this guard: they never throw — every
+ * per-tool bodies inherit this guard: they never throw; every
  * failure journals `tool.execute.after:` and the call proceeds.
  * @param ctx The shared per-setup context (config, journaler, ledger,
  *     gates, tool policy, evidence tracker, and the dispatch/verdict
@@ -592,7 +592,7 @@ export async function toolHooksAfter(ctx: TurnstileContext, event: ToolHookEvent
       return
     }
     // Tool-kind loop guard: a default arm for every non-task tool the host
-    // fires (bash, read, write, edit, grep, glob, and anything else) — it
+    // fires (bash, read, write, edit, grep, glob, and anything else): it
     // counts identical calls and rewrites the result past the threshold.
     // Runs before the per-tool routing so every fired tool is counted.
     if (event?.tool !== undefined && event?.tool !== "") guardToolLoop(ctx, event)

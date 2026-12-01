@@ -2,7 +2,7 @@
  * @fileoverview Request-draft surface primitives for the generation hooks:
  * the shape guard deciding whether a draft's `system` array is appendable,
  * the in-place text-block append, and the bounded, content-free draft
- * descriptor the one-per-boot telemetry row carries. Fully pure — the hook
+ * descriptor the one-per-boot telemetry row carries. Fully pure: the hook
  * orchestration (latches, journals, ledger state) lives in src/hooks-core.ts.
  */
 
@@ -18,7 +18,7 @@ export type UsableRequestDraft = GenerateDraft & { system: SystemBlock[] }
  * Type predicate: the draft's `system` is an appendable text-block array.
  * The push target must be an array of non-null objects; element shapes stay
  * lenient (same contract as `CompactionDraft.system`). A falsy draft or a
- * missing/non-array `system` is unusable — the caller degrades to the
+ * missing/non-array `system` is unusable: the caller degrades to the
  * `execute.after` fallback channel.
  * @param draft The hook draft (or null/undefined on a hostile host).
  * @returns True when `draft.system` can be pushed to in place.
@@ -42,7 +42,7 @@ export function appendSystemText(system: SystemBlock[], text: string): void {
 }
 
 /**
- * Builds the bounded one-per-boot draft descriptor: kinds and counts only —
+ * Builds the bounded one-per-boot draft descriptor: kinds and counts only:
  * never any block or message text content (the journal carries no prompts).
  * @param surface Which generation hook fired ("context" or "generate").
  * @param draft The hook draft (or null/undefined on a hostile host).

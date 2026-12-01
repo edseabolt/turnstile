@@ -22,7 +22,7 @@ export function createPermissionHooks(ctx: TurnstileContext): {
   return {
     /**
      * Permission.evaluate body. The task arm: on a red plan gate for the
-     * parent the behavior splits by `escalation` — under `"ask"` it forces
+     * parent the behavior splits by `escalation`: under `"ask"` it forces
      * the host to ask the human (plan file + head, trace-gated), under
      * `"block"` (the default) it stays inert. The bash/shell arm: a live
      * one-shot landing latch forces an ask for the landing requirement and

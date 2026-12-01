@@ -52,7 +52,7 @@ export function waiverCovers(s: GateState, stages: readonly string[]): boolean {
  * unscoped waiver covers every stage ⇒ admits ⇒ no block; a live in-scope
  * waiver at the reviewer cap goes through `blockReviewRoundLimit`'s
  * allowance clause instead). A live-unscoped arm would be unreachable dead
- * code — never add one.
+ * code: never add one.
  * @param s The gate state to render the waiver state from.
  * @param stagePhrase The guarding stage phrase to name in the out-of-scope
  *     clause (the configured reviewer name at the reviewer gate, the
@@ -133,7 +133,7 @@ export function ensembleIdentityEntry(
  * `"always"` from a gate ask, or `"waiver"` from prompt capture) is journaled
  * with `scope:"task"` plus a `kind` naming the released surface, so the boot
  * replay's sticky-decision fold can restore the release after a restart.
- * Only sticky rows carry `scope`/`kind` — `once`/`reject` rows stay in the
+ * Only sticky rows carry `scope`/`kind`: `once`/`reject` rows stay in the
  * legacy shape and remain replay-inert. No new entry type: the decision row
  * is extended in place (single journal family for human releases).
  * @param sessionID The session that raised the gate ask.
@@ -188,7 +188,7 @@ export function observeEntry(
 /**
  * Builds the end-of-period `observe` summary marker journaled once the
  * observe-summary prose has surfaced: it carries no phase (replay folds it
- * inert — its only role is proving the summary surfaced, so it never
+ * inert: its only role is proving the summary surfaced, so it never
  * re-fires after a restart). Pure: returns the entry, journals nothing.
  * @param sessionID The session whose admission completed the period.
  * @param observed The total number of admitted sessions at surfacing.
@@ -210,7 +210,7 @@ export function observeSummaryEntry(
  * Every observe-mode entry kind carries both totals, so the last stamped line
  * restores the whole period state at replay. The cause is truncated to 200
  * characters, mirroring the trace-detail truncation in `src/journal.ts` (a
- * cause is a guard phrase, never a payload — the bound keeps a hostile one
+ * cause is a guard phrase, never a payload: the bound keeps a hostile one
  * bounded too). Pure: returns the entry, journals nothing.
  * @param sessionID The session whose block was suppressed.
  * @param cause The blocking gate's audit name (stamped gate phrase, the
@@ -234,7 +234,7 @@ export function wouldBlockEntry(
  * waiver quote text is deliberately not carried: it is already redacted
  * upstream (the trace-gated `s.userWaiver`), so the row carries only the
  * covered stages. Gated on `config.decisionLedger.enabled`; fail-open per
- * the capture convention — a builder or journal error journals an `error`
+ * the capture convention: a builder or journal error journals an `error`
  * row and never throws.
  * @param journaler The telemetry writer.
  * @param config The resolved plugin configuration (the decisionLedger gate).

@@ -1,11 +1,11 @@
 /**
  * @fileoverview Bash/write-guard concern: the `bash`/`shell` and
- * `write`/`edit` execute.before paths — the denylist guards, the
+ * `write`/`edit` execute.before paths: the denylist guards, the
  * conventional-commit lint, the landing and bash-write telemetry, the
  * scratch-target and pipeline-child exemptions, the plan-impact advisory,
  * the built-in CI/CD protected class, the hands-on ladder with its
  * once-grant, and the reviewer-gated landing
- * gate with its landing once-grant — plus the `session_move` telemetry.
+ * gate with its landing once-grant, plus the `session_move` telemetry.
  * Extracted from `src/hooks-core.ts`; the shared per-setup state is threaded
  * as one typed state object and the cross-concern helpers stay behind
  * function-typed fields. A guard block throws `BlockError` for the caller's
@@ -125,7 +125,7 @@ function observeBashTelemetry(
   const text = String(command ?? "")
   st.toolPolicy.observeLanding(sid, text)
   // Hands-on bash telemetry (all sessions, never blocks), then the
-  // write-shaped bash gate for parents and non-pipeline subagents — a
+  // write-shaped bash gate for parents and non-pipeline subagents: a
   // registered pipeline child's own file-writing bash is its work.
   const gw = classifyBashWrite(text)
   st.toolPolicy.observeBashWrite(sid, text, gw)
@@ -137,7 +137,7 @@ function observeBashTelemetry(
  * write-shaped bash gate behind the plan-impact advisory, the landing
  * once-grant short-circuit, and the reviewer-gated landing gate. Invariant:
  * this arm runs BEFORE `consumeLandingGrant` and the hands-on once-grant is
- * consumed inside `guardBashWrite` itself — so a landing grant can never
+ * consumed inside `guardBashWrite` itself, so a landing grant can never
  * release a bash write, and a hands-on block throws before the landing
  * grant is burned.
  * @param st The bash-write-guard state.
@@ -161,24 +161,24 @@ function guardBashGates(
   // child's own bash is exempt (agent-name precedence first, then the edge
   // + emitter fallback), and an unresolved status gates like a parent. The
   // exemption sits AFTER the telemetry (so a child still journals its
-  // `handsOn` row) and BEFORE the guards (so the bash-write guard — and with
-  // it the parent bucket's pending hands-on once-grant — and the landing
+  // `handsOn` row) and BEFORE the guards (so the bash-write guard, and with
+  // it the parent bucket's pending hands-on once-grant, and the landing
   // gate are never reached by a child dispatch).
   if (st.childStatus(sid, typeof event?.agent === "string" ? event.agent : "") === "child") return
   // CI/CD protected class before the armed check: the default-on class
   // enforces regardless of arming (like the denylists), and the child
   // exemption above already released pipeline children. `gw` is the verdict
-  // computed once by the telemetry half — the command is never re-parsed.
+  // computed once by the telemetry half: the command is never re-parsed.
   st.toolPolicy.guardCicdBashWrite(tool, text, gw, sid)
   const parent = st.ledger.parentOf(sid)
   if (!armed) return
   const s = st.ledger.state(parent)
   // Plan-impact advisory for gate-tier write shapes: with a plan bound, a
   // write-shaped bash command naming a scope path skips ONLY the bash-write
-  // block (strict mode falls through to it for structural overlap) — the
+  // block (strict mode falls through to it for structural overlap): the
   // landing gate below still runs, so a compound write+push command cannot
   // ride the advisory past it. Non-gate verdicts (`telemetry`/`none`) never
-  // classify — the ladder below is a no-op for them.
+  // classify: the ladder below is a no-op for them.
   if (gw !== "gate" || classifyParentPlanImpact(st, tool, text, true, parent, s) !== "allow") {
     st.toolPolicy.guardBashWrite(tool, text, gw, sid, bashWriteGateHandles(st, s, parent))
   }
@@ -212,7 +212,7 @@ function handleBashDispatchBody(
  * ledger is enabled and the target path is a non-empty string, records the
  * write into the in-memory adjacency tracker (shared with the tool
  * after-surface) and journals one bounded `{type:"tool", childWrite:true}`
- * telemetry row — the audit trail is the point, so recording is
+ * telemetry row: the audit trail is the point, so recording is
  * unconditional once the ledger gate passes. Fail-open: an internal error
  * journals `type:"error"` and never blocks the exempt dispatch.
  * @param st The bash-write-guard state.
@@ -319,8 +319,8 @@ function assertPlannerTargetInPlansDir(st: BashWriteGuardState, sid: string, tar
 /**
  * The exemption half of a write/edit dispatch: a registered pipeline child's
  * own write/edit is the executor's work and never gates (a non-empty event
- * agent name in the configured pipeline set is authoritative evidence — edge
- * or not; parents never carry a subagent agent name — and an unresolved
+ * agent name in the configured pipeline set is authoritative evidence, edge
+ * or not; parents never carry a subagent agent name, and an unresolved
  * status gates like a parent, fail-closed), and a scratch-target write is
  * zero-governance work: journal the audit row and allow, before any grant
  * economy runs (a scratch write never consumes a pending once-grant and
@@ -376,7 +376,7 @@ function handleWriteEditDispatchBody(
   // Write-time secret guard second, BEFORE the child/scratch exemptions so a
   // pipeline child's write is covered too (a child writing a real secret is
   // exactly the exfil case). Only the new content is scanned: `content` for
-  // a write, `newString` for an edit — `oldString` is text already on disk,
+  // a write, `newString` for an edit: `oldString` is text already on disk,
   // and scanning it would re-flag pre-existing text on every edit.
   st.toolPolicy.guardSecretWrite(
     tool,
@@ -393,8 +393,8 @@ function handleWriteEditDispatchBody(
   const parent = st.ledger.parentOf(sid) // == sid for a parent; self-keys if unregistered
   // Dormant-until-engaged: the denylist above and the scratch exemption ran
   // unconditionally; the hands-on ladder sleeps until the parent engages (a
-  // dormant session cannot hold a pending once-grant — grants are earned
-  // inside engaged scopes — so skipping the consume is safe).
+  // dormant session cannot hold a pending once-grant: grants are earned
+  // inside engaged scopes, so skipping the consume is safe).
   if (!st.enforcementArmed(parent)) return
   const s = st.ledger.state(parent)
   if (consumeHandsOnGrant(s)) return // once-grant: released for this one edit
@@ -457,11 +457,11 @@ function consumeHandsOnGrant(s: GateState): boolean {
  * scope (the plan-impact advisory, the replacement for the parent-hands-on
  * block while a plan is active). Runs only while the pipeline is engaged and
  * a plan is bound; with no plan the hands-on ladder runs unchanged. `"none"`
- * allows silently (no journal row, no advisory); `"uninspectable"` — a
- * target the classifier cannot place inside the project dir — falls through
+ * allows silently (no journal row, no advisory); `"uninspectable"`: a
+ * target the classifier cannot place inside the project dir: falls through
  * to the hands-on ladder without a journal row; `"advisory"`/`"structural"`
  * journal one `{type:"plan-impact"}` row and stash the advisory text for the
- * next parent-facing delivery — except structural overlap under
+ * next parent-facing delivery, except structural overlap under
  * `planImpactStrict`, which returns `"proceed-hands-on"` so the existing
  * hands-on ladder restores the block (the row is already journaled, so the
  * strict block stays auditable). Fail-open: a classification error journals
@@ -539,11 +539,11 @@ function journalPlanImpactAdvisory(
  * (mirrors landingGateHandles): only a shaped capability crosses the
  * boundary. `escalate` arms the pending-hands-on-ask latch (the evaluate
  * handler forces the human ask off it) and is called by guardHandsOn on a
- * repeat attempt (no release, >= 1 prior block) in both escalation modes —
+ * repeat attempt (no release, >= 1 prior block) in both escalation modes:
  * the ask-first ladder arms the one-shot ask latch; the mode only governs
  * non-latch side effects (under `"ask"` a red plan gate forces the dispatch
  * permission ask); it returns whether the ask row must be journaled (within-TTL
- * duplicate arms return false); fail-toward-strict — a host reject leaves
+ * duplicate arms return false); fail-toward-strict: a host reject leaves
  * the gate red, so the next attempt re-blocks.
  * @param st The bash-write-guard state.
  * @param s The parent's gate-state bucket.
@@ -569,7 +569,7 @@ function handsOnGateHandles(
 /**
  * The stateful bash-write-gate capability handed to
  * `toolPolicy.guardBashWrite`: the hands-on capability plus the once-grant
- * consume. The consume is NOT called at the arm site — `guardBashWrite`
+ * consume. The consume is NOT called at the arm site: `guardBashWrite`
  * runs it itself, after its flag and verdict checks, so a disabled gate or a
  * non-gate shape never burns a pending grant.
  * @param st The bash-write-guard state.
@@ -595,10 +595,10 @@ function bashWriteGateHandles(
  * only mutators; `escalate` arms the pending-landing-ask latch (the evaluate
  * handler forces the human ask off it) and is called by guardLanding on an
  * armed attempt (a repeat attempt, or a credited first attempt) in both
- * escalation modes — the ask-first ladder arms the one-shot ask latch; the
+ * escalation modes: the ask-first ladder arms the one-shot ask latch; the
  * mode only governs non-latch side effects (under `"ask"` a red plan gate
  * forces the dispatch permission ask); it returns whether the ask row must
- * be journaled (within-TTL duplicate arms return false); fail-toward-strict — a host
+ * be journaled (within-TTL duplicate arms return false); fail-toward-strict: a host
  * reject leaves approval absent, so the next attempt re-blocks.
  * `hasCreditedApproval` is a read of the ledger's bucket-free credit trace
  * (a journaled, non-refused reviewer APPROVE that a prompt reset dropped the
@@ -607,7 +607,7 @@ function bashWriteGateHandles(
  * `isEmptyDiff` runs the static empty-diff probe against the session's
  * project directory (lazily resolved at probe time) and is consulted by
  * guardLanding only under `gitGates.emptyDiffExempt`; a false result or a
- * probe failure falls through to the gate — fail-toward-strict.
+ * probe failure falls through to the gate: fail-toward-strict.
  * @param st The bash-write-guard state.
  * @param s The parent's gate-state bucket.
  * @param parent The parent session (the latch's key).

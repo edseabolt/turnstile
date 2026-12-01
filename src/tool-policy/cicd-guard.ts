@@ -1,7 +1,7 @@
 /**
  * @fileoverview The built-in CI/CD configuration protected class: a
  * default-on guard (`toolPolicy.cicdGuard`) blocking parent writes to CI/CD
- * configuration paths — write/edit targets directly (`guardCicdPath`) and
+ * configuration paths: write/edit targets directly (`guardCicdPath`) and
  * write-shaped bash redirect/`tee` targets via the shared write-shape
  * classification (`guardCicdBashWrite`). Precedence: `cicdAllow` (exemption)
  * is checked before the class; a configured `pathDeny` match still blocks in
@@ -46,7 +46,7 @@ function matchCicdAllow(state: ToolPolicyState, path: string): boolean {
  * @param sessionID The session ID, recorded in the journal entry.
  * @param target The matched write target (named in the error).
  * @param rule The matching protected-class rule (carries its source list).
- * @throws BlockError — the deliberate block (rethrown by the guard's
+ * @throws BlockError: the deliberate block (rethrown by the guard's
  *     fail-open wrapper, never swallowed).
  */
 function blockCicd(
@@ -75,7 +75,7 @@ function blockCicd(
 /**
  * Guards a write/edit target path against the CI/CD protected class: a no-op
  * when `cicdGuard` is off, the compiled class is empty, or the path is
- * absent/non-string (an absent path is normal for the class check — no
+ * absent/non-string (an absent path is normal for the class check: no
  * misconfiguration journal); the allow list is checked first; on a class
  * match the block row journals and the deliberate `BlockError` throws.
  * Fail-open on an internal error.
@@ -107,7 +107,7 @@ function guardCicdPath(
  * no-op unless `cicdGuard` is set, the compiled class is non-empty, and the
  * caller's write-shape verdict is not `"none"` (reads never reach a target).
  * Per simple command ({@link splitBashWriteSimples}), heredoc body simples
- * are skipped — their lines are stdin data, the same rule that caps the
+ * are skipped: their lines are stdin data, the same rule that caps the
  * classifier's verdict, so a heredoc body line's redirect is never collected
  * as a target; the operator-carrying simple itself is not a body line, so a
  * heredoc redirect into a protected path (`cat > f <<EOF`) still blocks.

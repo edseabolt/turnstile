@@ -6,7 +6,7 @@
  * parent session's plan-gate state (planGateStatus), never the dispatch
  * target; the landing and hands-on arms consult the one-shot latches their
  * guards armed rather than re-reading the command. Every arm is called from
- * the fail-open catch in `src/hooks-permission.ts` — the arms never throw.
+ * the fail-open catch in `src/hooks-permission.ts`: the arms never throw.
  */
 
 import { asSessionID, PLAN_ASK_MESSAGE_PREFIX } from "./delivery.ts"
@@ -55,9 +55,9 @@ function forcePlanAsk(
 
 /**
  * The task-dispatch plan-gate escalation arm: on a red plan gate for the
- * parent the behavior splits by `escalation` — under `"ask"` it forces the
+ * parent the behavior splits by `escalation`: under `"ask"` it forces the
  * host to ask the human (see forcePlanAsk); under `"block"` (the default)
- * it stays inert — the dispatch guard blocks with the stop-and-report
+ * it stays inert: the dispatch guard blocks with the stop-and-report
  * instruction and release flows via `PLAN APPROVED:` plus the sticky
  * waiver/ask paths.
  * @param ctx The shared per-setup context.
@@ -66,7 +66,7 @@ function forcePlanAsk(
  */
 function evaluateTaskArm(ctx: TurnstileContext, parent: string, pe: PermissionEvaluateEvent): void {
   // Gate suspension: both evaluate arms are inert while the parent is
-  // suspended — the dispatch guards already computed and journaled the
+  // suspended: the dispatch guards already computed and journaled the
   // red status upstream, so no ask and no latch here.
   if (ctx.ledger.isSuspended(parent)) return
   const status = ctx.gates.planGateStatus(ctx.currentProjectDir(parent), ctx.ledger, parent)
@@ -75,7 +75,7 @@ function evaluateTaskArm(ctx: TurnstileContext, parent: string, pe: PermissionEv
   // dispatch guard (`enforcePlanApproval`) blocks the dispatch with the
   // stop-and-report instruction and journals the `blocked` row, and the
   // release channels are `PLAN APPROVED:` (replay-restored) plus the
-  // sticky waiver/ask paths — no permission ask is forced here.
+  // sticky waiver/ask paths: no permission ask is forced here.
   if (ctx.config.escalation !== "ask") return
   // The plan body is prompt context; journal/quote it only when the
   // trace is enabled (SECURITY.md redaction contract), mirroring how
@@ -86,13 +86,13 @@ function evaluateTaskArm(ctx: TurnstileContext, parent: string, pe: PermissionEv
 
 /**
  * The shared one-shot latch consume for the landing and hands-on arms:
- * deletes the armed latch and its dedupe timestamp (the one-shot consume —
+ * deletes the armed latch and its dedupe timestamp (the one-shot consume:
  * the dedupe timestamp goes with the latch so the next genuinely new
  * escalation can journal a fresh ask row), forces the host ask naming the
  * requirement, and journals the consume row. Stamp the consume, not the
  * ask: the guard already journaled the `{action:"ask", reason:…}` entry
  * (the single PERM-ask record status.mjs counts), so this row deliberately
- * omits action and carries event:"forced" — the consume is diagnosed by
+ * omits action and carries event:"forced": the consume is diagnosed by
  * event, not by a duplicated ask. Replay-inert (the ledger never replays
  * permission rows) and status-inert (no action/decision).
  * @param ctx The shared per-setup context.
@@ -126,13 +126,13 @@ function consumeEscalationLatch(
 
 /**
  * The bash/shell landing-gate arm: a live one-shot landing latch (armed by
- * the guard on a repeat attempt in BOTH `escalation` modes — the ask-first
+ * the guard on a repeat attempt in BOTH `escalation` modes: the ask-first
  * ladder arms the latch and the block-throw is only the no-human fallback)
  * forces an ask for the landing requirement and consumes the
  * latch; a hasReviewApprove state or an unarmed latch returns inert.
  * Candidate detection lives in `isPushLanding` (used by the guard); the arm
  * consults the latch rather than re-reading the command from the
- * (host-shape-uncertain) permission event — the guard is the single source
+ * (host-shape-uncertain) permission event: the guard is the single source
  * of truth for landing-candidate detection. Approval releases the gate; a
  * live latch means the human must decide this landing (the first block
  * already threw). The arm is ONE-SHOT: it is consumed by the first evaluate
@@ -152,7 +152,7 @@ function evaluateLandingArm(
   // Gate suspension: inert, and the armed landing latch is deleted (the
   // one-shot consume, mirroring the forced ask) so a latch armed before
   // the suspension cannot fire a mislabeled landing ask after
-  // `TURNSTILE ON:` — the guard re-arms on a fresh repeat attempt, so
+  // `TURNSTILE ON:`: the guard re-arms on a fresh repeat attempt, so
   // no enforcement is lost. The dedupe map is consumed with it: a stale
   // timestamp must not suppress a legitimate ask row after the suspension.
   if (ctx.ledger.isSuspended(parent)) {
@@ -175,13 +175,13 @@ function evaluateLandingArm(
 
 /**
  * The write/edit hands-on-gate arm: mirrors the landing arm for the
- * hands-on gate — a live one-shot hands-on latch (armed by the guard on a
- * repeat parent attempt in BOTH `escalation` modes — the ask-first
+ * hands-on gate: a live one-shot hands-on latch (armed by the guard on a
+ * repeat parent attempt in BOTH `escalation` modes: the ask-first
  * ladder arms the latch and the block-throw is only the no-human fallback)
  * forces an ask naming the
  * hands-on requirement and consumes the latch; a live `always` release, an
  * executor-scoped waiver, a suspended parent, or an unarmed latch returns
- * inert (suspension also deletes the latch — the one-shot consume, so a
+ * inert (suspension also deletes the latch, the one-shot consume, so a
  * pre-suspension arm cannot fire a mislabeled ask after `TURNSTILE ON:`;
  * the guard re-arms on a fresh repeat attempt). A live `always` release or
  * an executor-scoped waiver inerts the arm WITHOUT consuming the latch (the
@@ -198,7 +198,7 @@ function evaluateHandsOnArm(
   // Gate suspension: inert, and the armed hands-on latch is deleted (the
   // one-shot consume, mirroring the forced ask) so a latch armed before
   // the suspension cannot fire a mislabeled hands-on ask after
-  // `TURNSTILE ON:` — the guard re-arms on a fresh repeat attempt, so
+  // `TURNSTILE ON:`: the guard re-arms on a fresh repeat attempt, so
   // no enforcement is lost. The dedupe map is consumed with it (same
   // rationale as the landing arm).
   if (ctx.ledger.isSuspended(parent)) {
@@ -224,7 +224,7 @@ function evaluateHandsOnArm(
  * Permission.evaluate body: coerces the session ID, dispatches to the arm
  * matching the action (task → plan-gate escalation, bash/shell → landing
  * gate, write/edit → hands-on gate), and returns without effect for any
- * other action. The caller wraps this in the fail-open catch — the arms
+ * other action. The caller wraps this in the fail-open catch: the arms
  * never throw.
  * @param ctx The shared per-setup context (config, journaler, ledger,
  *     gates, and the plan/landing ask latches).

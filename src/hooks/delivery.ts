@@ -24,7 +24,7 @@ export function asSessionID(value: unknown): string {
  * One classified `execute.after` task/subagent delivery. The shape decision
  * is made exactly once per delivery by `classifyDelivery`, and every
  * consumer (marker parsing, the bare-output check, policy injection) reads
- * the classified child ID and text from here — never re-deriving the shape.
+ * the classified child ID and text from here: never re-deriving the shape.
  */
 export type Delivery =
   | { kind: "string"; child: string; text: string } // v1 task: string output, child-keyed event
@@ -101,7 +101,7 @@ export function describeResultShape(result: ToolResult): string {
  * then the structured `output.sessionID`; the canonical text is the string
  * `output.output`. `content` is deliberately not part of the decision: a
  * real host delivers it as an array of content blocks (or a string), and
- * either form — or its absence — classifies as structured.
+ * either form, or its absence, classifies as structured.
  * @param result The tool result to read.
  * @returns The child and canonical text, or null when unresolvable.
  */
@@ -115,7 +115,7 @@ export function structuredPartsOf(result: ToolResult): { child: string; text: st
 }
 
 /**
- * Classifies an `execute.after` task/subagent delivery into its host shape —
+ * Classifies an `execute.after` task/subagent delivery into its host shape:
  * the single shape decision per delivery. The v1 `task` shape delivers a
  * string `result.output` with a child-keyed event (a string
  * `metadata.sessionID`, when present, names the real child); the v2
@@ -162,14 +162,14 @@ export function classifyDelivery(event: ToolHookEvent): Delivery {
  * text across every host shape. String shape: `result.output` is rewritten
  * in place. Structured shape: a string `result.content` is rewritten in
  * place; a block-array `content` gains one new text block carrying
- * `mutate("")` — the transformation applied to empty text, which is exactly
- * the inserted head for "prepend" and the appended tail for "append" —
+ * `mutate("")`: the transformation applied to empty text, which is exactly
+ * the inserted head for "prepend" and the appended tail for "append":
  * placed at the front for "prepend" and the end for "append" (the host
  * passes a content array through to the model unchanged); absent or other
  * `content` falls back to the structured output string (`output.output`,
  * which the host stringifies when `content` is absent). In that fallback
  * the `output` object keeps its shape and other keys, but its `output`
- * field is rewritten in place — the host stringifies `output`, so rewriting
+ * field is rewritten in place: the host stringifies `output`, so rewriting
  * the field is what makes the transformation visible to the model.
  *
  * Each shape re-reads the field's current value before mutating, so more
@@ -254,9 +254,9 @@ export function promptTextOf(properties: PromptHookProperties | undefined): stri
  * The child, agent, and text of a synthetic subagent-completion inbox item:
  * the background delivery arm of `session.inbox.enqueued` (opencode ≥ 2.0.29).
  * A synthetic item qualifies when its metadata names the subagent source and
- * a child session ID, and its payload text is a string; anything else — a
+ * a child session ID, and its payload text is a string; anything else (a
  * user/compaction/move item, a non-subagent synthetic, a missing child ID, or
- * a non-string text — is not a subagent completion and returns undefined.
+ * a non-string text) is not a subagent completion and returns undefined.
  * @param item The raw inbox item from the event properties.
  * @returns The child ID, the metadata agent ("" when absent), and the
  *     completion text, or undefined when the item is not a subagent
@@ -295,7 +295,7 @@ export const PLAN_ASK_MESSAGE_PREFIX = "turnstile: plan approval required"
  * stream consumer can recognize a landing ask (even when the host omits the
  * session id) and route its reply to the landing gate. It must remain a
  * literal prefix of `turnstile: ${LANDING_REQUIREMENT}` (the evaluate
- * handler's landing ask message) — keep the two in sync when the requirement
+ * handler's landing ask message): keep the two in sync when the requirement
  * string changes.
  */
 export const LANDING_ASK_MESSAGE_PREFIX = "turnstile: pushing requires a reviewer"
@@ -304,9 +304,9 @@ export const LANDING_ASK_MESSAGE_PREFIX = "turnstile: pushing requires a reviewe
  * Message prefix the evaluate handler stamps on every hands-on-gate ask, so
  * the stream consumer can recognize a hands-on ask (even when the host omits
  * the session id) and route its reply to the hands-on gate. It is the opening
- * of HANDSON_REQUIREMENT (the ask message is `turnstile: ${HANDSON_REQUIREMENT}`)
- * — keep the prefix a literal prefix of the requirement string when it
- * changes — and it is disjoint from the plan and landing prefixes, so an
+ * of HANDSON_REQUIREMENT (the ask message is `turnstile: ${HANDSON_REQUIREMENT}`):
+ * keep the prefix a literal prefix of the requirement string when it
+ * changes, and it is disjoint from the plan and landing prefixes, so an
  * approval of one never releases another.
  */
 export const HANDSON_ASK_MESSAGE_PREFIX =

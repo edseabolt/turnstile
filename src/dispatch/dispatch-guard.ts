@@ -1,10 +1,10 @@
 /**
  * @fileoverview Dispatch-guard concern: the `task`/`subagent` execute.before
- * path — the dispatch prologue (agent resolution, parent pinning, task-boundary
+ * path: the dispatch prologue (agent resolution, parent pinning, task-boundary
  * delta age-out, plan-reviewer round bookkeeping, empty-agent telemetry), the
  * guard-and-meter chain (budget, reviewer evidence re-check, executor
  * maintenance classification, plan-gate once-grant, plan/decomposition gates),
- * and the single admitted-dispatch exit. Extracted from `src/hooks-core.ts`;
+ * and the single admitted-dispatch exit. Extracted from `src/hooks/hooks-core.ts`;
  * the shared per-setup state is threaded as one typed state object and the
  * cross-concern helpers stay behind function-typed fields. A deliberate guard
  * block throws `BlockError` for the caller's fail-open catch.
@@ -77,7 +77,7 @@ export interface DispatchGuardState {
   /** Parents whose pending question has already drawn a deliberate block
    *  (keyed parent + openedAt): the next dispatch after a block is the
    *  user-relayed answer, so it proceeds instead of re-blocking. In-memory
-   *  only — after a restart the restored pause blocks once more before
+   *  only: after a restart the restored pause blocks once more before
    *  accepting the answer. */
   questionBlocks: Set<string>
   /** Whether reactive enforcement is armed for the session's parent. */
@@ -120,7 +120,7 @@ export function dispatchStampKey(sessionID: string, agent: string): string {
  * Records one parent's plan-reviewer round bookkeeping: the dispatch time for
  * the plausibility join and the prompt's plan mentions as the round's
  * approval-binding candidates. Last-wins; a prompt reset clears both (see the
- * prompt hook), so a verdict is only plausible — and only bindable — within
+ * prompt hook), so a verdict is only plausible, and only bindable, within
  * the parent's current task scope. Bounded by boundDispatches/boundTargets.
  * @param st The dispatch-guard state.
  * @param sessionID The dispatching parent session.
@@ -144,7 +144,7 @@ function recordPlanReviewDispatch(
  * Journals the empty-agent misconfiguration signal: an empty agent name is
  * the only reliable misconfiguration signal (the host input shape no longer
  * uses subagent_type/agent/subagent, so every gate condition misses).
- * Telemetry only — journaling cannot throw.
+ * Telemetry only: journaling cannot throw.
  * @param st The dispatch-guard state.
  * @param sessionID The dispatching session ID.
  * @param agent The resolved agent name ("" when unresolved).
@@ -164,7 +164,7 @@ function journalUnresolvedAgent(st: DispatchGuardState, sessionID: string, agent
  * dispatching session, pins the session against LRU eviction, ages out the
  * previous task's streamed delta windows, extracts the trace-gated
  * description, records plan-reviewer round bookkeeping, and journals the
- * empty-agent misconfiguration signal — then defers the guard-and-journal
+ * empty-agent misconfiguration signal, then defers the guard-and-journal
  * section to guardedTaskDispatch.
  * @param st The dispatch-guard state.
  * @param event The execute.before tool event (task/subagent shape).
@@ -187,7 +187,7 @@ async function handleTaskDispatchBody(st: DispatchGuardState, event: ToolHookEve
   st.deltaWindows.clear()
   const prompt = String(event.input?.prompt ?? "")
   // Prompt descriptions can carry sensitive context; record them only when
-  // the trace is enabled (redacted elsewhere — here it is the single copy
+  // the trace is enabled (redacted elsewhere: here it is the single copy
   // passed to the dispatch-recording helper).
   const description = st.config.trace ? String(event.input?.description ?? "").slice(0, 200) : ""
   recordPlanReviewDispatch(st, sessionID, agent, prompt)
@@ -206,7 +206,7 @@ async function handleTaskDispatchBody(st: DispatchGuardState, event: ToolHookEve
  * attempts draw down nothing), then journal the dispatch at guard exit. Both
  * halves stay paired here so the metering can never run without its journal
  * entry nor the other way around. The waiver verdict is threaded in from the
- * budget guard's admission-time snapshot — the commit never re-reads the
+ * budget guard's admission-time snapshot: the commit never re-reads the
  * waiver, because a later guard (the reviewer gate) may have consumed it in
  * between.
  * @param st The dispatch-guard state.
@@ -252,7 +252,7 @@ function dispatchBudgetBody(st: DispatchGuardState, sessionID: string, agent: st
  * it was given for. Scoped to the executor dispatch class: the grant exists
  * solely to release the plan-gate block, so any other agent leaves it
  * pending and still runs its own guards. execute.before consults only
- * hasPlanVerdict / pendingOnceGrant — never humanApproval, which is
+ * hasPlanVerdict / pendingOnceGrant: never humanApproval, which is
  * provenance only.
  * @param st The dispatch-guard state.
  * @param sessionID The dispatching session ID.
@@ -313,7 +313,7 @@ async function enforceExecutorGatesBody(
  * The configured plans dir as a repo-relative path for one project dir: a
  * relative `plansDir` is used as-is; an absolute one is relativized against
  * the project dir (a dir outside the project yields a `..`-based path that
- * the eligibility rule treats as matching nothing — fail closed). Single
+ * the eligibility rule treats as matching nothing: fail closed). Single
  * source for the maintenance eligibility call sites.
  * @param st The dispatch-guard state.
  * @param projectDir The session's project directory.
@@ -329,7 +329,7 @@ function maintenancePlansDirRel(st: DispatchGuardState, projectDir: string): str
  * Runs the repo's `scripts/check-markers.mjs` guard: the marker-drift CI
  * check, executed against the project's current tree. A missing script, a
  * non-zero exit, or a run exceeding the 10s spawn timeout fails the guard
- * (fail closed — a timed-out spawn reports `status === null`) — a
+ * (fail closed: a timed-out spawn reports `status === null`), a
  * marker-validated surface then cannot qualify for a maintenance dispatch.
  * @param projectDir The project directory to run the guard in.
  * @returns True when the guard exists and passes.
@@ -348,9 +348,9 @@ function markerGuardPasses(projectDir: string): boolean {
 /**
  * Lists the working-tree's changed files: tracked modifications/staging
  * (`git diff --name-only HEAD`) plus untracked non-ignored files (`git
- * ls-files --others --exclude-standard` — gitignored plan files stay out,
+ * ls-files --others --exclude-standard`: gitignored plan files stay out,
  * so a progress-only plan edit never disqualifies). Any probe failure (git
- * absent, unborn HEAD, non-zero exit) returns null — the caller treats that
+ * absent, unborn HEAD, non-zero exit) returns null: the caller treats that
  * as ineligible (fail closed).
  * @param projectDir The repository directory to probe.
  * @returns The repo-relative changed paths, or null on probe failure.
@@ -375,8 +375,8 @@ function gitWorkingTreeFiles(projectDir: string): string[] | null {
  * live bound approval (verdict + bound plan + key), the prompt must declare
  * maintenance scope for that plan, and the bound approval must still cover
  * the plan's CURRENT spec region (same spec-slice key shape as capture and
- * reconcile — one extractor; a spec edit reconcile has not yet observed, or
- * an unresolvable binding, is stale — fail closed).
+ * reconcile: one extractor; a spec edit reconcile has not yet observed, or
+ * an unresolvable binding, is stale; fail closed).
  * @param st The dispatch-guard state.
  * @param sessionID The dispatching session ID.
  * @param prompt The dispatch prompt text.
@@ -452,7 +452,7 @@ function meterMaintenanceCap(
  * consumed), `"capped"` (the `capped:true` attempt row was journaled; the
  * caller escalates like any blocked dispatch), or `"ordinary"` (the
  * ordinary gates apply). Any internal error fails open to `"ordinary"` with
- * a journaled error entry — classification must never block a dispatch by
+ * a journaled error entry: classification must never block a dispatch by
  * itself; the ordinary gates still run.
  * @param st The dispatch-guard state.
  * @param sessionID The dispatching session ID.
@@ -556,7 +556,7 @@ function guardLoopSuspension(
 
 /**
  * Runs the loop-suspension guard wrapped fail-open: an internal error
- * journals and falls through (dispatch allowed) — only the deliberate
+ * journals and falls through (dispatch allowed): only the deliberate
  * block rethrows for the outer fail-open catch.
  * @param st The dispatch-guard state.
  * @param sessionID The dispatching session ID.
@@ -626,7 +626,7 @@ async function guardExecutorDispatch(
 
 /**
  * The dormant-until-engaged arm of a task dispatch: a dormant session's
- * dispatch is allowed without touching the plan gates — except an actual
+ * dispatch is allowed without touching the plan gates, except an actual
  * planner dispatch, which engages the pipeline first (R2's dispatch trigger).
  * @param st The dispatch-guard state.
  * @param sessionID The dispatching session ID.
@@ -683,7 +683,7 @@ function armPlanReviewBody(st: DispatchGuardState, sessionID: string): void {
  * The user-review pause arm for a plan-reviewer dispatch: while the pending
  * flag holds (and `planUserReview` is on), the dispatch is blocked with a
  * deliberate `BLOCKED by turnstile:` error naming the plans dir and both
- * literals — fail-toward-strict, consistent with the plan-approval gate it
+ * literals: fail-toward-strict, consistent with the plan-approval gate it
  * precedes. Returns without throwing when the feature is off or nothing is
  * pending; otherwise journals the blocked row and throws (never returns
  * normally while pending).
@@ -801,7 +801,7 @@ function questionAnswerBody(
  * pending. The first dispatch after the question opened is blocked with a
  * deliberate `BLOCKED by turnstile:` error naming the question (the
  * orchestrator relays it to the user); the next dispatch after that block is
- * the user-relayed answer — both fields clear, an `answer` row journals, and
+ * the user-relayed answer: both fields clear, an `answer` row journals, and
  * the dispatch proceeds with the prompt verbatim. A pending question aged
  * past `questionTimeoutMinutes` resolves per `questionTimeoutAction`:
  * `resume` clears the pause, journals `timeout`, and proceeds with a warning
@@ -844,7 +844,7 @@ function questionPendingBlockBody(
 
 /**
  * Guard-and-meter-and-journal section of a task dispatch: the budget guard,
- * the reviewer evidence guard, and the executor branch — then the counters
+ * the reviewer evidence guard, and the executor branch, then the counters
  * advance and the dispatch entry is recorded at the admitted exit (a blocked
  * attempt draws down nothing; stamped `blocked:true` only on a deliberate
  * BlockError, which is re-thrown for the outer fail-open catch). The
@@ -962,7 +962,7 @@ function restampMutatedPrompt(
 
 /**
  * Runs the question pause wrapped fail-open: an internal error journals and
- * falls through (dispatch allowed, prompt verbatim) — only the deliberate
+ * falls through (dispatch allowed, prompt verbatim): only the deliberate
  * block rethrows for the outer fail-open catch.
  * @param st The dispatch-guard state.
  * @param sessionID The dispatching session ID.
@@ -987,7 +987,7 @@ function questionPauseFailOpen(
 
 /**
  * Runs the plan-reviewer user-review pause wrapped fail-open: an internal
- * error journals and falls through (dispatch allowed) — only the deliberate
+ * error journals and falls through (dispatch allowed): only the deliberate
  * block rethrows for the outer fail-open catch.
  * @param st The dispatch-guard state.
  * @param sessionID The dispatching session ID.

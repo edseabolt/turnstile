@@ -1,11 +1,11 @@
 /**
  * @fileoverview Tool-call policy boundary: stateless matching for the tools
- * that flow through `execute.before` — bash/shell commands (`guardBash`,
- * `guardCommitMessage`, `observeLanding`, `guardLanding` — whose opt-in
+ * that flow through `execute.before`: bash/shell commands (`guardBash`,
+ * `guardCommitMessage`, `observeLanding`, `guardLanding`, whose opt-in
  * empty-diff exemption rides the capability's total probe) and write/edit
- * target paths (`guardPath`) — plus non-blocking `session_move` telemetry
+ * target paths (`guardPath`), plus non-blocking `session_move` telemetry
  * (`observeSessionMove`). The guards, telemetry observers, and the pure text
- * helpers live in `src/tool-policy-guards.ts`; the built-in CI/CD protected
+ * helpers live in `src/tool-policy/tool-policy-guards.ts`; the built-in CI/CD protected
  * class lives in `src/tool-policy/cicd-guard.ts`; this module compiles the
  * shared state once at creation and composes the guard creators, so every
  * later guard is a cached `RegExp.test` on the hot path. A match throws the
@@ -13,7 +13,8 @@
  * internal failure fails open (journaled, never thrown).
  *
  * The pure helpers and gate texts are re-exported here so `empty-diff.ts`,
- * `setup.ts`, and the tests keep importing from this boundary.
+ * the hook layer (`src/hooks/hooks-core.ts`, `src/hooks/bash-write-guard.ts`),
+ * and the tests keep importing from this boundary.
  */
 
 import type { Journaler } from "../journal/journal.ts"
@@ -52,7 +53,7 @@ export type {
   LandingGateCapability,
 } from "./tool-policy-guards.ts"
 
-// The shell-aware tokenizer lives in `src/bash-write.ts` (the write-shape
+// The shell-aware tokenizer lives in `src/tool-policy/bash-write.ts` (the write-shape
 // classifier owns it so the dependency stays acyclic); it is re-exported here
 // so `empty-diff.ts` and the tests keep importing from this boundary.
 export { splitCommands, tokenizeWords } from "./bash-write.ts"
@@ -67,8 +68,9 @@ export interface ToolPolicy {
    * a `bashDeny` rule; journals `{type:"error"}` and allows on an empty/absent
    * command.
    *
-   * The `command` argument is the host payload value coerced by `setup.ts` via
-   * `event.input?.command ?? event.input?.cmd` — those two keys are the
+   * The `command` argument is the host payload value coerced by the write-shape
+   * guard (`src/hooks/bash-write-guard.ts`) via
+   * `event.input?.command ?? event.input?.cmd`: those two keys are the
    * documented candidates; if the host reshapes the payload the empty-command
    * path journals the misconfiguration so the change is observable rather than
    * silently allowed.
@@ -83,8 +85,9 @@ export interface ToolPolicy {
    * matches a `pathDeny` rule; journals `{type:"error"}` and allows on an
    * empty/absent path.
    *
-   * The `filePath` argument is the host payload value coerced by `setup.ts` via
-   * `event.input?.filePath ?? event.input?.path` — those two keys are the
+   * The `filePath` argument is the host payload value coerced by the write-shape
+   * guard (`src/hooks/bash-write-guard.ts`) via
+   * `event.input?.filePath ?? event.input?.path`: those two keys are the
    * documented candidates; if the host reshapes the payload the empty-path path
    * journals the misconfiguration so the change is observable.
    * @param tool The tool name, recorded in the journal (`"write"` or `"edit"`).
@@ -98,8 +101,8 @@ export interface ToolPolicy {
    * when `toolPolicy.observeSessionMove` is true. The directory is recorded only
    * when the trace is enabled (the same redaction gating `bash` commands).
    * Serves two channels: the `session_move` tool hook, and the project-directory
-   * resolver when it replaces a session's cached directory with a different one
-   * — a move the tool hook did not witness. The resolver passes `origin` so the
+   * resolver when it replaces a session's cached directory with a different one:
+   * a move the tool hook did not witness. The resolver passes `origin` so the
    * journal entry carries `reason` and an enforced project switch is never
    * silent.
    * @param sessionID The session ID, recorded in the journal entry.
@@ -128,7 +131,7 @@ export interface ToolPolicy {
   guardCommitMessage(tool: "bash" | "shell", command: unknown, sessionID: string): void
   /**
    * Journals `{type:"tool", tool:"bash", landing:true}` telemetry for
-   * `git push` / `gh pr create|ready|merge` candidates — always, and
+   * `git push` / `gh pr create|ready|merge` candidates: always, and
    * non-blocking. Never touches the landing gate itself: a landing deny comes
    * from `guardLanding`, and a `gh pr` deny from a configured `bashDeny` rule
    * fires in `guardBash` before this runs (with the empty default that deny is
@@ -142,8 +145,8 @@ export interface ToolPolicy {
   /**
    * Gates a `git push` on a reviewer `VERDICT: APPROVE` under `gitGates.landingGate`.
    * Candidate detection is {@link isPushLanding} (the single source of truth
-   * also used by `setup.ts` to arm the evaluate-handler ask). `gate` is the
-   * stateful capability from `setup.ts`. With approval: allow, no journal noise.
+   * also used by the hook layer to arm the evaluate-handler ask). `gate` is the
+   * stateful capability from the hook layer. With approval: allow, no journal noise.
    * Without approval, first block this task: journal
    * `{type:"blocked", reason:"no-landing-approval"}`, call `gate.recordBlock()`,
    * and throw (`BlockError`). A repeat attempt (`priorBlocks() >= 1`) without
@@ -152,7 +155,7 @@ export interface ToolPolicy {
    * `gate.escalate()` (arming the pending-landing-ask latch; a within-window
    * duplicate arm journals no second ask row), and `execute.before` then
    * passes so the setup-side evaluate handler forces the human ask naming the
-   * missing reviewer verdict — in BOTH `escalation` modes. The deliberate
+   * missing reviewer verdict: in BOTH `escalation` modes. The deliberate
    * block-throw is the fallback for a first attempt or a latch that cannot
    * arm (within-TTL duplicate). Fail-toward-strict:
    * a host `reject` leaves approval absent, so the next attempt re-blocks.
@@ -161,11 +164,11 @@ export interface ToolPolicy {
    * statically empty against upstream is journaled `exempt:"empty-diff"` and
    * allowed; every ambiguous shape (detached HEAD, unresolvable remote/upstream,
    * explicit shas/ranges, `--mirror`/`--tags`, any non-empty refspec) falls
-   * through to the ladder — fail-toward-strict.
+   * through to the ladder: fail-toward-strict.
    * @param tool The tool name, recorded in the journal.
    * @param command The raw command value from the host payload (`unknown`).
    * @param sessionID The session ID, recorded in journal entries.
-   * @param gate The landing-gate capability supplied by `setup.ts`.
+   * @param gate The landing-gate capability supplied by the hook layer.
    * @throws Error with a `BLOCKED by turnstile:` prefix when the gate blocks.
    */
   guardLanding(
@@ -176,7 +179,7 @@ export interface ToolPolicy {
   ): void
   /**
    * Gates a parent-session `write`/`edit` (always on). `gate` is the
-   * stateful capability from the hook layer (parent sessions only — the
+   * stateful capability from the hook layer (parent sessions only: the
    * caller skips registered pipeline children, whose edits are the executor's
    * own work). A live release (human `always`) or an executor-scoped
    * `USER WAIVER:` allows silently. Otherwise the first attempt this task
@@ -187,7 +190,7 @@ export interface ToolPolicy {
    * `gate.escalate()` (arming the pending-hands-on-ask latch; a within-window
    * duplicate arm journals no second ask row); `execute.before` then passes
    * so the evaluate handler forces the human ask naming the hands-on
-   * requirement — in BOTH `escalation` modes, the deliberate block-throw
+   * requirement: in BOTH `escalation` modes, the deliberate block-throw
    * being the fallback for a first attempt or a latch that cannot arm
    * (within-TTL duplicate). Reply-granted release paths (`handsOnRelease`,
    * the hands-on once-grant) release replies to asks the plugin raised, in
@@ -210,7 +213,7 @@ export interface ToolPolicy {
   ): void
   /**
    * Journals `{type:"tool", tool:"bash", handsOn:true}` telemetry for
-   * write-shaped bash commands — in every mode, for every session (children
+   * write-shaped bash commands: in every mode, for every session (children
    * included, like landing telemetry), and never blocking. The write-shape
    * verdict is classified once by the caller (via
    * {@link classifyBashWrite}) and threaded here, so the command is never
@@ -222,7 +225,7 @@ export interface ToolPolicy {
   observeBashWrite(sessionID: string, command: unknown, verdict: BashWriteVerdict): void
   /**
    * Journals `{type:"tool", tool:"write"|"edit", scratch:true, path}` telemetry
-   * for a scratch-target parent write/edit — the audit trail for the
+   * for a scratch-target parent write/edit: the audit trail for the
    * temp-dir exemption (every exempt write is journaled with its target
    * path, so the exemption can only ever exempt, never gate, and stays
    * observable). The path is recorded unconditionally (bounded), unlike the
@@ -239,7 +242,7 @@ export interface ToolPolicy {
    * `toolPolicy.bashWriteGate` is set and `verdict` is `"gate"`. A live
    * release or an executor-scoped waiver allows silently; then a pending
    * `.handsOn` once-grant is consumed and allows; otherwise the shared
-   * hands-on ladder tail runs (block / repeat-attempt escalation — see
+   * hands-on ladder tail runs (block / repeat-attempt escalation: see
    * {@link ToolPolicy.guardHandsOn}). Ordering: the grant is consumed here,
    * after the flag and verdict checks, so with the gate disabled or a
    * non-gate shape a pending grant is never burned. Fail-open on an
@@ -270,7 +273,7 @@ export interface ToolPolicy {
    * `{type:"blocked", reason:"secret-write", pattern:<index>}` and throws
    * (`BlockError`). With `secrets.entropy` on, a no-match write carrying a
    * high-entropy literal journals `{type:"tool", secretWrite:true,
-   * entropy:true}` and stashes the nudge — never a block, even under
+   * entropy:true}` and stashes the nudge: never a block, even under
    * `enforce`. Fail-open on an internal error.
    * @param tool The tool name, recorded in the journal.
    * @param content The raw content value from the host payload (`unknown`).
@@ -289,7 +292,7 @@ export interface ToolPolicy {
    * Guards a write/edit target path against the built-in CI/CD configuration
    * protected class (`toolPolicy.cicdGuard`, default on): a no-op when the
    * class is off or the compiled class is empty, or for an absent/non-string
-   * path (no misconfiguration journal — an absent path is normal for the
+   * path (no misconfiguration journal: an absent path is normal for the
    * class check). A `cicdAllow` match allows unconditionally (checked
    * first); a `cicdPaths`/`cicdExtraPaths` match journals
    * `{type:"blocked", reason:"cicd-guard", rule:<index>}` and throws
@@ -358,7 +361,7 @@ export function createToolPolicy(
   // fallback compiles from the config silently (direct callers, tests).
   const secrets = secretPatterns ?? compileSecretPatterns(null, config.secrets.patterns)
   // Blind-retry escalation state for the commit lint: per-session burst
-  // counters (presentation-tier ergonomics, not gate state — deliberately
+  // counters (presentation-tier ergonomics, not gate state: deliberately
   // closure-local and not journaled/replayed; a restart resetting the count
   // only degrades the escalation hint, never enforcement).
   const state: ToolPolicyState = {

@@ -5,7 +5,7 @@
  * (`carryOrReset`, `resetTaskScope`, `keepTaskScope`, `dropTaskScope`), and
  * the prompt-channel captures (waiver, human approval, task-done retire,
  * suspend/resume, near-miss scan, unresolvable-text telemetry, observe-mode
- * admission stamp). Extracted from `src/hooks-core.ts`; the shared per-setup
+ * admission stamp). Extracted from `src/hooks/hooks-core.ts`; the shared per-setup
  * state is threaded as one typed state object and the cross-concern helpers
  * stay behind function-typed fields. Every capture is fail-open: a coercion
  * that throws is journaled and swallowed, never thrown at the host.
@@ -104,7 +104,7 @@ export interface PromptAdmissionState {
   /** Marks the parent's active task retired (a flipping PASS boundary). */
   markTaskComplete(sessionID: string, s: GateState): void
   /**
-   * Retires the parent's task unconditionally — the planless-tolerant retire
+   * Retires the parent's task unconditionally: the planless-tolerant retire
    * used when no plan is bound; see {@link markTaskComplete} for the
    * plan-bound form.
    */
@@ -131,7 +131,7 @@ export interface PromptAdmissionState {
 /**
  * Drops the ask-latch family for a session: the pending plan-ask, landing
  * and hands-on arms, and their dedupe timestamps. A task-scope reset drops
- * them because each escalation belongs to the task scope that raised it —
+ * them because each escalation belongs to the task scope that raised it:
  * the next task starts from a pure first block, and a stale dedupe
  * timestamp must not suppress a legitimate ask row for up to the latch TTL
  * after the scope change.
@@ -164,7 +164,7 @@ function dropAskLatches(st: PromptAdmissionState, sessionID: string): void {
  * evidence correlation, the task-window stamp, the ask-latch family, the
  * pending near-miss diagnostics, the undelivered intent nudge, and the
  * undelivered plan-impact advisory. Runs only on a scope change (an
- * admission reset or a reset-at-capture approval) — a same-scope prompt
+ * admission reset or a reset-at-capture approval): a same-scope prompt
  * never reaches it.
  * @param st The prompt-admission state.
  * @param sessionID The parent session whose task-scoped state is dropped.
@@ -214,7 +214,7 @@ function dropTaskScopeBody(st: PromptAdmissionState, sessionID: string): void {
  * @param merge Whether the rebuild may merge the restart-sticky flags
  *     through the bucket's armed `replayGrace`. Omitted (the admission arms)
  *     keeps the armed-grace default; false (a reset-at-capture approval)
- *     forces a clean rebuild — the old scope's releases must not ride the
+ *     forces a clean rebuild: the old scope's releases must not ride the
  *     grace into the new one.
  */
 function resetTaskScopeBody(st: PromptAdmissionState, sessionID: string, merge?: boolean): void {
@@ -224,16 +224,16 @@ function resetTaskScopeBody(st: PromptAdmissionState, sessionID: string, merge?:
 }
 
 /**
- * Admits a same-scope prompt: no reset, no task-scope drop — every gate
+ * Admits a same-scope prompt: no reset, no task-scope drop; every gate
  * flag, waiver, counter, and latch survives (side chatter and follow-ups
  * never reset anything while a plan is bound and the task is not retired).
  * Two per-prompt duties survive the keep despite the task-long-lived scope
- * (pinned choice — option (i) of the evidence-window decision): the evidence
+ * (pinned choice: option (i) of the evidence-window decision): the evidence
  * join stays PER-PROMPT, so every admission re-stamps the task window and a
  * `GATE: PASS` claim can only be promoted by exit-0 hits at-or-after the
  * prompt that admitted it (fail-closed anti-fabrication); and a failed
- * claim's residue — the pending unverified text, its streaming-scope dedupe
- * key, and the display marker — is dropped, so a corrected re-claim
+ * claim's residue (the pending unverified text, its streaming-scope dedupe
+ * key, and the display marker) is dropped, so a corrected re-claim
  * re-registers instead of wedging the task red (the claim itself is never
  * honored: the gate stays red until a flipping PASS). Consumes the
  * one-prompt `replayGrace` (the first post-restart prompt has now carried
@@ -326,7 +326,7 @@ function resetWithoutCarry(
  * same worktree/branch is re-admitted. Journals a `continuation` entry when
  * the carry fired and a `child-reset` entry when any registered child's
  * metering counters were freed. A same-scope prompt (plan-bound, not
- * retired, carry on) skips both the reset and the task-scope drop entirely —
+ * retired, carry on) skips both the reset and the task-scope drop entirely:
  * the parent is still marked pinned first either way.
  * @param st The prompt-admission state.
  * @param sessionID The parent session whose state is (maybe) reset.
@@ -343,7 +343,7 @@ function carryOrResetBody(st: PromptAdmissionState, sessionID: string): void {
   }
   // Dormant-until-engaged: a scope-changing reset that drops an engaged
   // bucket without continuation credit sleeps the pipeline again. On a
-  // carry, mergeAfterReplay preserves `engaged` — no row.
+  // carry, mergeAfterReplay preserves `engaged`: no row.
   const droppedEngagement = prior?.engaged === true
   const fingerprint = worktreeFingerprint(st.currentProjectDir(sessionID))
   if (st.config.continuationCarry) {
@@ -359,12 +359,12 @@ function carryOrResetBody(st: PromptAdmissionState, sessionID: string): void {
  * dispatch it unlocks; naming configured agent names in the waiver text
  * scopes it to those stages' gates (the plan gate is covered by either its
  * plan-reviewer or executor stage name), and a scoped waiver stays live
- * until that stage's waiver allowance is spent — metered separately from the
+ * until that stage's waiver allowance is spent: metered separately from the
  * ordinary dispatch caps. The waiver holds for the whole task scope: only a
  * task-scope change (a different-plan approval, a task retire, a planless
  * fingerprint change) clears it. Read + capture in one guarded block; a
  * coercion that throws (a malformed prompt value) is journaled under the
- * historical "waiver capture" key and swallowed — fail-open.
+ * historical "waiver capture" key and swallowed: fail-open.
  * @param st The prompt-admission state.
  * @param sessionID The parent session the waiver is captured for.
  * @param properties The prompt payload to scan for the waiver marker.
@@ -400,10 +400,10 @@ function captureWaiverBody(
 
 /**
  * Human approval: an approval marker in the user prompt releases the plan
- * gate — the same release signal the plan-reviewer verdict sets. Read +
+ * gate: the same release signal the plan-reviewer verdict sets. Read +
  * capture in one guarded block: bind the approval against the plan
  * candidates the prompt itself names (the `promptPlanNames` `*.md` parse,
- * resolved against the current plans dir — a unique existing mention binds
+ * resolved against the current plans dir: a unique existing mention binds
  * it, so the human channel can establish `activePlan` exactly like a
  * reviewer verdict) and apply the reset-at-capture scope rule when the
  * binding differs from the bucket's `activePlan`; a prompt naming nothing
@@ -412,7 +412,7 @@ function captureWaiverBody(
  * and an offline plan edit invalidates it) and journals an APPROVE entry
  * that replays identically to a verdict. Runs BEFORE the waiver capture in
  * the same admission, so a waiver sharing the prompt lands in the (possibly
- * reset) new scope. A coercion that throws is journaled and swallowed —
+ * reset) new scope. A coercion that throws is journaled and swallowed:
  * fail-open.
  * @param st The prompt-admission state.
  * @param sessionID The parent session the approval is captured for.
@@ -455,7 +455,7 @@ function captureApprovalBody(
 /**
  * Captures pipeline engagement from an admitted prompt: a prompt carrying
  * the approval marker, classified as a plan reference, or classified as a
- * dispatch request arms the parent's `engaged` flag (once — an
+ * dispatch request arms the parent's `engaged` flag (once: an
  * already-engaged bucket journals nothing). Runs after `captureApproval` in
  * the admission sequence. Fail-open: any throw journals an `error` row and
  * never propagates from the prompt path.
@@ -492,7 +492,7 @@ function captureEngagementBody(
  * own prompt retires the session's active task for the NEXT admitted prompt
  * (admission-only: child results and dispatch prompts never retire a task).
  * Read + capture in one guarded block; a coercion that throws is journaled
- * under the "task-done capture" key and swallowed — fail-open.
+ * under the "task-done capture" key and swallowed: fail-open.
  * @param st The prompt-admission state.
  * @param sessionID The parent session the retire marker is scanned for.
  * @param properties The prompt payload to scan for the retire marker.
@@ -516,7 +516,7 @@ function captureTaskDoneBody(
  * the configured accept/reject literals and resolves the pending pause.
  * Inert unless `planUserReview` is on. When both literals appear, the
  * last-occurring one wins (same last-wins rule as the suspend capture). An
- * accept or reject acts only while `planReviewPending` holds — a prompt can
+ * accept or reject acts only while `planReviewPending` holds: a prompt can
  * never silently forge credit when nothing is pending. Accept clears the
  * pending flag and journals the accept row; reject clears the flag, journals
  * the reject row, and retires the task scope directly (the retire is real
@@ -552,7 +552,7 @@ function capturePlanReviewBody(
     }
     s.planReviewPending = false
     st.journaler.journal({ type: "plan-review", sessionID, action: "reject" })
-    // The reject retires the current scope via the planless-tolerant retire —
+    // The reject retires the current scope via the planless-tolerant retire:
     // the pause is planless by construction (the plan-reviewer has not run, so
     // no plan is bound yet), so the plan-bound `markTaskComplete` guard cannot
     // fire here. The shared helper keeps both retire paths in lockstep.
@@ -566,7 +566,7 @@ function capturePlanReviewBody(
 /**
  * User question-cancel capture (prompt channel): scans the user's own prompt
  * for the configured `questionCancelMarker` literal and cancels a pending
- * question without answering it. Acts only while `questionPending` holds —
+ * question without answering it. Acts only while `questionPending` holds:
  * a prompt can never cancel anything when no question is open. Placed
  * adjacent to `capturePlanReviewBody` for symmetry; a co-present suspend
  * literal's fresh-start clear is authoritative regardless of order.
@@ -599,7 +599,7 @@ function captureQuestionCancelBody(
  * refused entry (`refused:true`) and parks the marker-style near-miss
  * diagnostic for surfacing (the same diagnostic shape and channel as the
  * near-miss scanner) so the user learns the literal is disabled. Never
- * touches ledger state — a refused capture cannot wipe earned credit.
+ * touches ledger state: a refused capture cannot wipe earned credit.
  * @param st The prompt-admission state.
  * @param sessionID The parent session the marker was typed in.
  * @param action The refused action (`"off"` for the suspend marker, `"on"`
@@ -617,7 +617,7 @@ function refuseSuspend(
   const pending = st.nearMissPending.get(sessionID) ?? []
   pending.push({
     label: "suspend",
-    // The seen token minus its trailing colon — the same colon-stripped
+    // The seen token minus its trailing colon: the same colon-stripped
     // shape the near-miss scanner reports (the marker itself is
     // config-controlled, so a custom literal surfaces its own core).
     found: marker.replace(/:$/, ""),
@@ -630,7 +630,7 @@ function refuseSuspend(
 /**
  * Applies an allowed OFF: journals the suspension, marks the parent a live
  * parent, and clears the bucket state fresh (the clear is authoritative over
- * the waiver/approval captures above — same admission). For journal honesty,
+ * the waiver/approval captures above: same admission). For journal honesty,
  * a waiver or approval literal sharing the prompt is reported as a skip
  * notice: its capture was wiped by the clear, so the captured row must not
  * read as earned credit.
@@ -654,7 +654,7 @@ function applySuspendOff(st: PromptAdmissionState, sessionID: string, text: stri
   }
   st.ledger.markParent(sessionID)
   // Fresh start: the clear is authoritative over the captures above (same
-  // admission — `carryOrReset` already released the registered children, so
+  // admission: `carryOrReset` already released the registered children, so
   // this clear only wipes the bucket credit).
   st.ledger.clearState(sessionID)
   st.ledger.setSuspended(sessionID, true)
@@ -670,8 +670,8 @@ function applySuspendOff(st: PromptAdmissionState, sessionID: string, text: stri
  * (last-wins). An OFF suspends enforcement for the session (decisions keep
  * computing and journaling, but deliberate blocks are suppressed) and clears
  * the gate state fresh; an ON resumes enforcement and clears the state fresh
- * too — no credit earned while suspended rehydrates. A marker is refused
- * when `allowSuspend` is false — BOTH the OFF and the ON marker: the refusal
+ * too: no credit earned while suspended rehydrates. A marker is refused
+ * when `allowSuspend` is false: BOTH the OFF and the ON marker; the refusal
  * is journaled and a marker-style diagnostic is parked for surfacing, and no
  * state changes. Both markers are plain prompt literals, never
  * agent-relayed: only admitted user prompts reach this scanner.
@@ -684,7 +684,7 @@ function applySuspendOff(st: PromptAdmissionState, sessionID: string, text: stri
  * skip notice when the prompt also carried the waiver or approval literal.
  *
  * Fail-open: a coercion that throws is journaled under the distinct
- * `suspend capture:` key and swallowed — never thrown at the host.
+ * `suspend capture:` key and swallowed: never thrown at the host.
  * @param st The prompt-admission state.
  * @param sessionID The parent session the markers are captured for.
  * @param properties The prompt payload to scan.
@@ -712,7 +712,7 @@ function captureSuspendBody(
       st.ledger.setSuspended(sessionID, false)
       // Fresh start: admission's `carryOrReset` already released the
       // registered children (and journaled any child-reset), so this clear
-      // only wipes the bucket credit — no counter can free here.
+      // only wipes the bucket credit: no counter can free here.
       st.ledger.clearState(sessionID)
       return
     }
@@ -725,8 +725,8 @@ function captureSuspendBody(
 
 /**
  * Near-miss marker scan (diagnostic-only): a prompt that mistypes the
- * waiver/approval literal (case, separator, or colon variant) admits nothing
- * — the strict `indexOf` capture is untouched — but is journaled as a
+ * waiver/approval literal (case, separator, or colon variant) admits nothing:
+ * the strict `indexOf` capture is untouched, but is journaled as a
  * `marker`/`near-miss` entry and parked for surfacing so the model learns
  * the exact expected string instead of guessing. Only the matched token and
  * the configured literal are journaled, never the prompt text (redaction
@@ -774,11 +774,11 @@ function scanNearMissesBody(
 /**
  * Misconfiguration telemetry: if none of the three candidate text keys
  * (`text` / `prompt` / `prompt.text`) holds a non-empty string, the prompt
- * text is unresolvable (an empty `text` does not count — it cannot carry a
+ * text is unresolvable (an empty `text` does not count: it cannot carry a
  * marker). Report the first such prompt once (the counter hits 1 exactly
  * once) so a host-shape change stays observable without journaling on every
  * prompt. An unreadable payload (a hostile getter) counts as unresolvable
- * and is swallowed — fail-open.
+ * and is swallowed: fail-open.
  * @param st The prompt-admission state.
  * @param sessionID The session the unresolvable-text telemetry is journaled
  *     for.
@@ -813,11 +813,11 @@ function surfaceKeylessPromptBody(
  * entry the first time the process sees it: the phase plus the running
  * period totals (every observe-mode entry carries both, so the last stamped
  * line restores the whole period at replay). Repeat admissions of an
- * already-stamped session journal nothing new. The completing stamp — the
- * session admitted past the period boundary, whose phase is `enforce` —
+ * already-stamped session journal nothing new. The completing stamp: the
+ * session admitted past the period boundary, whose phase is `enforce`:
  * additionally arms the once-per-load observe summary block for the first
  * string-output delivery after it (see `surfaceObserveSummary`).
- * Fail-toward-enforce: any ledger throw is journaled and swallowed — a
+ * Fail-toward-enforce: any ledger throw is journaled and swallowed; a
  * broken observer must not disturb prompt admission, and the unstamped
  * session re-stamps (or fails the same way) on its next enforcement read,
  * where it fails toward enforce.
@@ -841,11 +841,11 @@ function stampObserveAdmissionBody(st: PromptAdmissionState, sessionID: string):
  * The dedupe + dead-channel preamble of prompt admission: dedupes by the
  * shared host message id (the normal host sequence is hook-then-inbox on the
  * same id, so the other transport already admitted this prompt; an empty id
- * has no shared correlation key, so it never dedupes — a documented
+ * has no shared correlation key, so it never dedupes: a documented
  * double-arrival edge, idempotent: any APPROVE replay restores the gate) and
  * surfaces the dead-channel telemetry once (reaching admission while the
  * prompt hook never fired means the surface does not dispatch the prompt
- * hook — capture is served by the inbox stream).
+ * hook: capture is served by the inbox stream).
  * @param st The prompt-admission state.
  * @param sessionID The session the prompt is admitted for.
  * @param admissionID The shared host message id, or "" to skip dedupe.
@@ -878,7 +878,7 @@ function admitPromptDedupe(
 /**
  * Answers whether an admitted prompt belongs to a pipeline-child dispatch
  * session. A prompt payload carries no agent name, so the child→parent
- * edge — the read shape the child-registration boundary exposes — is the
+ * edge (the read shape the child-registration boundary exposes) is the
  * only registration evidence available at admission; a session holding an
  * edge is a dispatch child and its prompt is excluded from the ledger.
  * @param st The prompt-admission state.
@@ -892,7 +892,7 @@ function isPipelineChildPrompt(st: PromptAdmissionState, sessionID: string): boo
 /**
  * Captures one admitted parent prompt into the decision ledger:
  * the prompt text is redacted and capped by the entry builder and journaled
- * as `prov:stated` — no relevance filtering (capture is dumb, derivation is
+ * as `prov:stated`: no relevance filtering (capture is dumb, derivation is
  * smart). Pipeline-child dispatch prompts are skipped entirely. Fail-open:
  * a redaction or builder error journals an `error` row and never throws.
  * @param st The prompt-admission state.
@@ -927,8 +927,8 @@ function captureLedgerBody(
  * the unresolvable-text telemetry. This is the single admission body,
  * reached either through the session prompt hook or the correlated inbox
  * stream; the caller dedupes by the shared host message id so one prompt is
- * admitted exactly once regardless of which signal arrives first. Reads only
- * — a transform hook mutates the host event in place host-side, so turnstile
+ * admitted exactly once regardless of which signal arrives first. Reads only:
+ * a transform hook mutates the host event in place host-side, so turnstile
  * must not mutate it.
  *
  * Fail-open: every read is guarded; a coercion that throws is journaled and
@@ -948,7 +948,7 @@ function admitPromptBody(
 ): void {
   if (admitPromptDedupe(st, sessionID, admissionID)) return
   // Task-scope decision first: a same-scope prompt (plan-bound, not retired,
-  // continuation carry on) keeps every flag, waiver, counter, and latch —
+  // continuation carry on) keeps every flag, waiver, counter, and latch:
   // the "chat resets everything" fix. A scope-changing prompt resets
   // (carrying restart-sticky flags when the carry is armed) and drops the
   // task-scoped dispatch state with it (`resetTaskScope`).

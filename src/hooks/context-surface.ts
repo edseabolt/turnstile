@@ -1,6 +1,6 @@
 /**
  * @fileoverview Context-surface concern: the once-per-load model-facing
- * injections — config warnings, the end-of-period observe summary, the
+ * injections: config warnings, the end-of-period observe summary, the
  * generation-draft telemetry, and the primary-turn context policy head with
  * its pending intent nudge. Extracted from `src/hooks-core.ts`; the shared
  * per-setup state is threaded as one typed state object (the mutable
@@ -72,7 +72,7 @@ export interface ContextSurfaceState {
 /**
  * Surfaces unresolved config-validation warnings once per plugin load by
  * prepending a `[turnstile] config:` block to the first tool result with
- * string output — from any session, primary or child — the model-facing
+ * string output: from any session, primary or child, the model-facing
  * channel proven by the policy injection and the read-budget prefix.
  * Fail-open: a throwing mutation journals
  * `{type:"config", surfaced:false}` and never blocks the tool; the journal
@@ -108,12 +108,12 @@ function surfaceConfigWarningsBody(st: ContextSurfaceState, event: ToolHookEvent
 /**
  * Surfaces the end-of-period observe summary once per plugin load by
  * prepending a `[turnstile] observe:` block to the first tool result with
- * string output — the same model-facing channel as the config-warning and
+ * string output: the same model-facing channel as the config-warning and
  * read-budget blocks. Armed by the period-completing admission stamp and by
  * boot replay of a completed period lacking its journaled summary marker
  * (never armed by a default, off period). Fail-open: a throwing mutation
  * journals `type:"error"` and never blocks the tool, and the block stays
- * pending for a later delivery — the `kind:"summary"` marker is journaled
+ * pending for a later delivery: the `kind:"summary"` marker is journaled
  * only after a successful prepend, so a restart re-surfaces exactly once.
  * @param st The context-surface state.
  * @param event The host execute.after tool-hook payload (mutated in place).
@@ -163,7 +163,7 @@ function observeRequestDraftBody(
 
 /**
  * Shape guard arm of the context injection: an unusable draft shape
- * journals one error row per boot (with the shape descriptor) — the
+ * journals one error row per boot (with the shape descriptor): the
  * `execute.after` delivery channel stays armed as the fallback.
  * @param st The context-surface state.
  * @param draft The host context-hook draft.
@@ -278,7 +278,7 @@ function appendContextPostureBody(
 
 /**
  * Injects the policy head and any pending intent nudge into a primary-turn
- * context draft's `system` array — the pre-first-model-call channel, so the
+ * context draft's `system` array: the pre-first-model-call channel, so the
  * model carries the governance prose before it can reason or act. The
  * shared `policyInjected` latch dedupes against the `execute.after`
  * prepend (whichever channel fires first wins), and the nudge is consumed
@@ -297,7 +297,7 @@ function injectContextPolicyBody(st: ContextSurfaceState, draft: GenerateDraft):
     st.journalPolicy(sid, false, { skipped: true, reason: skip })
     return
   }
-  // Dormant-until-engaged: a dormant session's context stays clean — the
+  // Dormant-until-engaged: a dormant session's context stays clean: the
   // intent nudge remains the only turnstile prose. The `policyInjected`
   // latch semantics are unchanged for engaged sessions. The posture line
   // lands before this early-return so suspended and dormant posture still

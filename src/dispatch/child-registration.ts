@@ -1,7 +1,7 @@
 /**
  * @fileoverview Pipeline-child registration boundary: decides whether a
  * tool dispatch or tool event belongs to a pipeline child, using agent-name
- * precedence first and the in-memory child→parent edge second. Stateless —
+ * precedence first and the in-memory child→parent edge second. Stateless:
  * every input crosses the boundary as a parameter, so the module has no
  * dependency on the ledger implementation beyond the edge map's read shape
  * (one-way dependencies, no cycles).
@@ -42,12 +42,12 @@ export function isPipelineChildDispatch(
 
 /**
  * Resolves a session's registration status at a tool boundary, in
- * precedence order: (1) a non-empty event agent name wins outright — a
+ * precedence order: (1) a non-empty event agent name wins outright: a
  * configured pipeline name is `"child"`, any other non-empty name is
  * `"parent"`; (2) with no event name, a session carrying a child→parent
- * edge falls back to the caller's emitter-authority resolver — a
+ * edge falls back to the caller's emitter-authority resolver: a
  * configured fallback name is `"child"`, an unconfigured one `"parent"`;
- * (3) anything else is `"unknown"` (fail closed — consumers gate it like a
+ * (3) anything else is `"unknown"` (fail closed: consumers gate it like a
  * parent). The edge check itself never grants `"child"`: an edge with no
  * resolvable agent name stays unknown, exactly the fail-closed posture the
  * exemption contract requires.
@@ -93,7 +93,7 @@ export function agentFromDispatchEvent(event: ToolHookEvent): string {
  * execute.after payload). Order matters: the dispatch input and the
  * structured result's input echo name the CHILD, while the payload's
  * generic `event.agent` field can carry the PARENT's agent name on
- * structured/background deliveries — so the name-bearing inputs are
+ * structured/background deliveries, so the name-bearing inputs are
  * tried first and the `event.agent` fallback only wins when no input
  * shape names one. Using agentFromDispatchEvent's order here would
  * misattribute gate-moving credit to the parent.

@@ -1,9 +1,9 @@
 /**
  * @fileoverview Maintenance-dispatch classification rules: the pure
  * predicates that decide whether a bookkeeping-only executor dispatch
- * (plan-progress upkeep, doc prose) rides the lighter maintenance path —
+ * (plan-progress upkeep, doc prose) rides the lighter maintenance path:
  * skipping the plan-approval and decomposition gates (no plan-reviewer
- * re-approval cycle) — or is gated as ordinary implementation work.
+ * re-approval cycle), or is gated as ordinary implementation work.
  * Eligibility is structural, not trust-based: the prompt declares maintenance
  * scope for the active plan AND the working-tree diff touches only non-src
  * surfaces. No marker syntax is introduced; the declaration is the literal
@@ -29,7 +29,7 @@ const MAINTENANCE_FORBIDDEN_FILES = [
  * True when a repo file touched by a maintenance diff is one whose prose
  * examples are marker-validated by `scripts/check-markers.mjs` (README.md,
  * docs/usage.md, agents/*.md). Such a file qualifies only when the marker
- * guard passes; a guarded `src/` file never reaches this check — it is
+ * guard passes; a guarded `src/` file never reaches this check: it is
  * already disqualified by the forbidden-dir rule.
  * @param file The repo-relative path from the working-tree diff.
  * @returns True when the marker guard is required for eligibility.
@@ -58,7 +58,7 @@ export function maintenanceDeclared(prompt: string, plan: string, candidates: st
  * True when a diff file sits on the configured plans dir: the active plan
  * file surface. The dir is matched as a path component (anchored), never as
  * a substring, so a nested lookalike (`agents/.opencode/plans/x.md`) does
- * not qualify through this rule — it falls through to the marker-guard-
+ * not qualify through this rule: it falls through to the marker-guard-
  * required `agents/` rule. A dir outside the project (`..`-relative) or an
  * empty dir matches nothing (fail closed).
  * @param p The normalized repo-relative diff path.
@@ -80,10 +80,10 @@ function maintenancePlanSurface(p: string, plansDirRel: string): boolean {
  * Eligibility of one working-tree file for a maintenance dispatch. Allowed
  * surfaces: the active plan file (a `.md` under the configured plans dir),
  * docs (`docs/*.md`), `README.md`, `CONTRIBUTING.md`, and `agents/*.md`
- * prose — the marker-validated ones (README.md, docs/usage.md, agents/*.md)
- * only when the marker guard passes. Anything else — the src/tests/bin/
+ * prose: the marker-validated ones (README.md, docs/usage.md, agents/*.md)
+ * only when the marker guard passes. Anything else (the src/tests/bin/
  * scripts trees, the exact config/schema/example files, or any unrecognized
- * path — disqualifies (fail closed).
+ * path: disqualifies (fail closed).
  * @param file The repo-relative path from the working-tree diff.
  * @param markerGuard True when `scripts/check-markers.mjs` passed.
  * @param plansDirRel The configured plans dir as a repo-relative path

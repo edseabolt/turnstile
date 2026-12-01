@@ -73,7 +73,7 @@ export function createPostureState(): PostureState {
  * Wraps a journaler so every journaled gate-state transition arms a pending
  * posture for the entry's session. The original `journal` runs first (the
  * transition is always recorded, even when arming fails); the arm is
- * fail-open — a throw is swallowed and journaled via the ORIGINAL journaler
+ * fail-open: a throw is swallowed and journaled via the ORIGINAL journaler
  * as `{type:"error", error:"posture arm: …"}` (error entries are not
  * transition types, so no recursion). All other journaler members delegate
  * unchanged.

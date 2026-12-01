@@ -3,9 +3,9 @@
  * out of assistant text, journaling first-sight observations (gate, verdict,
  * and authority-suppressed), recording streamed verdicts into the child
  * store, and the last-match helper the attribution paths share. Extracted
- * from `src/hooks-core.ts`; the shared per-setup state is threaded as one
+ * from `src/hooks/hooks-core.ts`; the shared per-setup state is threaded as one
  * typed state object. The marker regexes are compiled by the factory and
- * passed in — this module never re-parses marker syntax.
+ * passed in: this module never re-parses marker syntax.
  */
 
 import type { Journaler } from "../journal/journal.ts"
@@ -76,7 +76,7 @@ interface EvidenceStampFields {
  * the flip switch nor the stamp is passed, keeping events byte-identical to
  * legacy output. The correlation is windowed at the parent's task-window
  * stamp (the same bound the promotion join uses), so a keep-scope admission
- * cannot verify a claim with exit-0 hits that predate the prompt — the
+ * cannot verify a claim with exit-0 hits that predate the prompt: the
  * per-prompt anti-fabrication bound survives the task-long-lived scope. A
  * parent that never admitted a prompt keeps the unbounded join (stamp 0).
  * @param config The resolved plugin configuration (the evidence mode).
@@ -196,7 +196,7 @@ function recordStreamedVerdictBody(
 /**
  * Journals a marker observation denied by the authority gate: keyed on the
  * EMITTER (not the parent) as a replay-inert type:"suppressed" audit
- * entry. Nothing is applied — the event is never returned to the caller,
+ * entry. Nothing is applied: the event is never returned to the caller,
  * so hasReviewApprove and own-match attribution cannot fire on it. Keyed
  * on the emitter (not the parent) because nothing replays against a denied
  * observation; this runs for every non-empty sessionID, including
@@ -230,7 +230,7 @@ function journalSuppressedObservationBody(
  * Records one loop-guard cycle for a gate/verdict observation, fail-open:
  * the target is recomputed from the live evidence window (test kind) or the
  * BLOCK marker text (review kind), and any internal error journals
- * `type:"error"` and returns — the marker event's own journaling is never
+ * `type:"error"` and returns: the marker event's own journaling is never
  * disturbed. A disabled loopGuard returns before touching evidence.
  * @param st The verdict-capture state.
  * @param sid The parent session the cycle is keyed on.
@@ -335,8 +335,8 @@ function journalGateEventBody(
 /**
  * Journals a first-sight `VERDICT:` observation: keyed by parent session
  * with the raw child ID kept for forensics, the emitting agent (the
- * authority-checked emitter — the same resolution `markerKindAllowed` used
- * to authorize this event one synchronous step earlier — so replay
+ * authority-checked emitter: the same resolution `markerKindAllowed` used
+ * to authorize this event one synchronous step earlier, so replay
  * attributes the verdict and credits only reviewer-attributed ones),
  * the producer-identity stamp (the execution host, plus the child's observed
  * model when one was recorded; omitted entirely when no host is known),

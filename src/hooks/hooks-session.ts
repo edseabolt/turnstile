@@ -1,6 +1,6 @@
 /**
  * @fileoverview Session-surface hook factory: binds the four session-hook
- * bodies (prompt, generate, context, compaction — see
+ * bodies (prompt, generate, context, compaction: see
  * `src/hooks-session-bodies.ts`) to the shared per-setup context and wraps
  * each in the fail-open try/catch contract (internal errors are journaled,
  * never thrown). Registration, tracking, and per-surface guards stay in

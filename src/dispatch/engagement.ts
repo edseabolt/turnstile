@@ -3,7 +3,7 @@
  * enforcement: the pure predicate deciding whether a classified prompt
  * intent engages the pipeline, and the pure builder for the
  * `type:"engagement"` journal entry. Depends only on the intent classifier
- * and shared types — no fs, no host access, no throwing.
+ * and shared types: no fs, no host access, no throwing.
  */
 
 import type { IntentKind } from "./intent.ts"

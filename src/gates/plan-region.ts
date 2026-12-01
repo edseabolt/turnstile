@@ -1,7 +1,7 @@
 /**
  * Plan spec-region extraction: the shared slice of a plan file that approval
  * keying hashes. The `# Progress` section is pipeline-maintained by design
- * (DONE bullets, chunk status), so it is excluded from the hashed bytes — a
+ * (DONE bullets, chunk status), so it is excluded from the hashed bytes: a
  * progress-only edit keeps a bound plan approval live, while any edit to the
  * spec region (`# Objective` onward) invalidates it. One function, consumed
  * by the plan-gate's per-file hashing so capture, reconcile, and the durable
@@ -16,14 +16,14 @@ export const PROGRESS_HEADER = "# Progress"
  * top-level heading after the leading `# Progress` section to EOF. The
  * `# Progress` section is the leading block starting at line 1 and ending
  * just before the next `# `-heading (the `# Objective` section and onward).
- * Fail-closed fallbacks — each returns the whole file unchanged so an
+ * Fail-closed fallbacks: each returns the whole file unchanged so an
  * unrecognized structure never silently shrinks the hashed region:
  * - the file does not start with the exact `# Progress` header at line 1
  *   (missing, misspelled, or a line differing beyond trailing whitespace on
- *   the header itself — leading whitespace fails closed);
+ *   the header itself: leading whitespace fails closed);
  * - the file starts with `# Progress` but carries no following top-level
  *   heading (a progress-only file has no spec region to key on).
- * A plan without a `# Progress` section therefore keys on its whole bytes —
+ * A plan without a `# Progress` section therefore keys on its whole bytes:
  * today's whole-file behavior for spec-only plans.
  * @param bytes The plan file bytes.
  * @returns The spec-region bytes to hash, or the input bytes when unchanged.
