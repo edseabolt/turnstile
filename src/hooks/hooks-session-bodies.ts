@@ -16,6 +16,7 @@
 import { asSessionID } from "./delivery.ts"
 import type { TurnstileContext } from "./hooks-core.ts"
 import { formatGateSnapshot } from "../state/state.ts"
+import { isReviewerAgent } from "../config/reviewers.ts"
 import type { CompactionDraft, GenerateDraft, PromptHookProperties } from "../util/types.ts"
 
 /**
@@ -34,7 +35,7 @@ import type { CompactionDraft, GenerateDraft, PromptHookProperties } from "../ut
 function applyClamps(ctx: TurnstileContext, draft: GenerateDraft): void {
   if (!draft) return
   const agent = typeof draft.agent === "string" ? draft.agent : ""
-  if (agent === ctx.config.agents.reviewer || agent === ctx.config.agents.planReviewer) {
+  if (isReviewerAgent(ctx.config.agents, agent) || agent === ctx.config.agents.planReviewer) {
     if (!draft.options) draft.options = {}
     draft.options.temperature = 0
   } else if (

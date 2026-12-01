@@ -133,6 +133,7 @@ function freshCounters(): Pick<
   GateState,
   | "reviewRounds"
   | "reviewerDispatches"
+  | "reviewerEnsembleIdentities"
   | "plannerRounds"
   | "planReviewerRounds"
   | "testRunnerRounds"
@@ -152,6 +153,11 @@ function freshCounters(): Pick<
     // (restored by journal replay, carried one prompt via mergeAfterReplay),
     // fresh 0 on an ordinary task-scope reset.
     reviewerDispatches: 0,
+    // Task-scoped ensemble identities, one per counted dispatch, captured at
+    // reviewer result delivery; paired with reviewerDispatches (same
+    // restart-sticky / carry lifecycle), fresh [] on an ordinary task-scope
+    // reset. Read only under reviewEnsembleDiversity.
+    reviewerEnsembleIdentities: [],
     // Per-leg loop caps: fresh 0 on every task-scope reset, task-scoped,
     // never carried through mergeAfterReplay. A dispatcher that exhausts its leg
     // cap is reported as looping; totalDispatches is the global backstop.
@@ -271,6 +277,10 @@ function carryStickyFlags(s: GateState, prior: GateState): void {
   // dispatches and the credited review must agree across a restart, so the grace
   // prompt carries the carried-together count too.
   s.reviewerDispatches = prior.reviewerDispatches
+  // The ensemble identities travel with the count they are paired with: the
+  // diversity check reads both, so a carried count without its identities
+  // would fail the ensemble closed on a legitimate, diverse ensemble.
+  s.reviewerEnsembleIdentities = prior.reviewerEnsembleIdentities.map((i) => ({ ...i }))
   // The user-review pause is restart-sticky like the reviewer-dispatch count:
   // armed at planner admit, it survives the grace prompt until the user
   // resolves it. A completed task (reject retire) never carries it —
@@ -326,7 +336,8 @@ function carryWaiverFamily(s: GateState, prior: GateState): void {
  * `GATE: FAIL` after replay is never resurrected. The carry set is the
  * restart-sticky bundle: `hasGatePass`, `hasPlanVerdict`, `humanApproval`,
  * `hasReviewApprove`, `handsOnRelease`, `stickyRelease`,
- * `reviewerDispatches`, and the fields paired with
+ * `reviewerDispatches`, `reviewerEnsembleIdentities` (paired with the
+ * count), and the fields paired with
  * `hasPlanVerdict` — the `plansSignature` stamp and the bound plan identity
  * (`approvedPlan`/`approvedPlanKey`) — carried only while `hasPlanVerdict`
  * itself survives. The waiver family (`userWaiver`, `userWaiverScope`,

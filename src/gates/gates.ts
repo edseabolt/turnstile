@@ -45,7 +45,12 @@ export interface Gates {
    * @throws Error with a `BLOCKED by turnstile:` prefix when the dispatch
    *     must not proceed.
    */
-  guardReviewerDispatch(sessionID: string, ledger: GateLedger, search?: EvidenceSearch): void
+  guardReviewerDispatch(
+    sessionID: string,
+    ledger: GateLedger,
+    agent: string,
+    search?: EvidenceSearch,
+  ): void
   /**
    * Decides whether the landing gate may credit a reviewer `VERDICT: APPROVE`
    * for a task. Under `reviewEnsemble: enforce` the task needs at least two
@@ -76,7 +81,7 @@ export interface Gates {
    * @param sessionID The parent session ID whose ensemble is counted.
    * @param ledger The gate ledger to read and mutate state from.
    */
-  countReviewerEnsemble(sessionID: string, ledger: GateLedger): void
+  countReviewerEnsemble(sessionID: string, ledger: GateLedger, agent: string): void
   /**
    * Enforces the per-leg loop caps and the per-task total-dispatch budget for
    * a pending `task` dispatch of any leg (planner, plan-reviewer, test-runner,

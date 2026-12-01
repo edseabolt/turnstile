@@ -666,6 +666,17 @@ export interface GateState {
    */
   reviewerDispatches: number
   /**
+   * Task-scoped reviewer-ensemble identities, one entry per counted
+   * dispatch, captured at reviewer result delivery (the child's model is
+   * not resolvable at dispatch-admit time). Paired with
+   * `reviewerDispatches`: same lifecycle (restart-sticky via journal
+   * replay, carried one prompt via `mergeAfterReplay`, fresh `[]` on an
+   * ordinary task-scope reset). Under `reviewEnsembleDiversity` the
+   * ensemble credit checks these for distinct agents or models; the
+   * default `off` never reads or writes the list.
+   */
+  reviewerEnsembleIdentities: { agent: string; model: string }[]
+  /**
    * Task-scoped planner dispatch count. Exceeded ⇒ the planner leg is spinning;
    * see `maxPlannerRounds`. Waived dispatches are exempt (the waiver
    * short-circuits before counting, mirroring the reviewer-cap precedent).
@@ -983,6 +994,12 @@ export interface TurnstileAgents {
   requirements: string
   /** Agents contracted to emit GATE/VERDICT markers (bare-output check). */
   bareOutput: string[]
+  /**
+   * Reviewer agents eligible for ensemble dispatches: every membership test
+   * on reviewer-ensemble surfaces reads this set. The default (unset
+   * sentinel) derives to exactly the scalar `reviewer` name.
+   */
+  reviewerSet: string[]
 }
 
 /**
@@ -1281,6 +1298,16 @@ export interface TurnstileConfig {
    * (`config.validateResolved`).
    */
   reviewEnsemble: ReviewEnsembleMode
+  /**
+   * Optional reviewer-ensemble diversity requirement (default `off`).
+   * `off` preserves count-only ensemble credit. `agent` additionally
+   * requires the counted reviewer dispatches to carry distinct reviewer
+   * agent names; `model` requires distinct model IDs. Identities are
+   * observed at reviewer result delivery (the child's model is not
+   * resolvable at dispatch-admit time); a delivery whose identity was
+   * never observed fails the ensemble closed (fail-closed).
+   */
+  reviewEnsembleDiversity: "off" | "agent" | "model"
   /**
    * Case-insensitive regex source a successful (exit-0) bash/shell command
    * must match to count as test execution. Overridable for non-JS/other

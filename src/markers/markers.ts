@@ -360,6 +360,8 @@ export function agentFromTaskInput(input: TaskInput | undefined | null): string 
   return String(input?.subagent_type ?? input?.agent ?? input?.subagent ?? "")
 }
 
+import { isReviewerAgent } from "../config/reviewers.ts"
+
 /** Chars of the child's prior delivery quoted in the retry prompt. */
 const TAIL_CHARS = 600
 
@@ -367,7 +369,7 @@ const TAIL_CHARS = 600
  *  VERDICT for the reviewers; unknown agents get both examples. */
 function markerExampleOf(agents: TurnstileConfig["agents"], agent: string): string {
   if (agent === agents.testRunner) return `\`${CANONICAL_GATE_MARKER}\``
-  if (agent === agents.reviewer || agent === agents.planReviewer)
+  if (isReviewerAgent(agents, agent) || agent === agents.planReviewer)
     return `\`${CANONICAL_VERDICT_MARKER}\``
   return `\`${CANONICAL_GATE_MARKER}\` (test-runner) or \`${CANONICAL_VERDICT_MARKER}\` (reviewer)`
 }

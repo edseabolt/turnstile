@@ -97,9 +97,12 @@ async function handleBareOutput(
   })
 }
 
+import { isReviewerAgent } from "../config/reviewers.ts"
+
 /**
  * Applies reviewer-APPROVE capture (landing gate) when the delivery's
- * effective agent is the reviewer: a reviewer task-result delivery
+ * effective agent is a configured reviewer-set member: a reviewer task-result
+ * delivery
  * whose first-sight verdict is APPROVE sets hasReviewApprove — the
  * landing gate's release signal. Mirrors the plan-reviewer verdict
  * lifecycle but for the landing gate. The effective agent is the
@@ -123,8 +126,8 @@ function creditReviewerDelivery(
   markerEvents: MarkerEvent[],
   output: string,
 ): void {
-  if (effectiveAgent === ctx.config.agents.reviewer) {
-    ctx.creditReviewApproval(child, markerEvents, output)
+  if (isReviewerAgent(ctx.config.agents, effectiveAgent)) {
+    ctx.creditReviewApproval(child, markerEvents, output, effectiveAgent)
   }
 }
 

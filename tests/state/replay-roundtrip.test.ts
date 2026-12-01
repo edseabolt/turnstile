@@ -119,6 +119,23 @@ function provStatedLine(sessionID: string): string {
 }
 
 /**
+ * An `ensemble-identity` row for a session.
+ * @param sessionID The session ID to journal.
+ * @param agent The reviewer agent name (optional).
+ * @param model The observed model ID (optional).
+ * @returns The raw JSONL line.
+ */
+function identityLine(sessionID: string, agent?: string, model?: string): string {
+  return JSON.stringify({
+    ts: "t",
+    type: "ensemble-identity",
+    sessionID,
+    ...(agent === undefined ? {} : { agent }),
+    ...(model === undefined ? {} : { model }),
+  })
+}
+
+/**
  * Asserts the full restored bucket for the mixed-history session.
  * @param ledger The freshly-replayed ledger.
  * @param sessionID The session whose bucket to assert.
@@ -226,4 +243,37 @@ test("rotate-then-restore replays identically from the renamed generation", () =
   const second = createLedger(journalPath, 64, 2000)
   assert.deepEqual(second.peek("p1"), before, "the second boot restores the bucket identically")
   assertMixedBucket(second, "p1")
+})
+
+test("replay restores ensemble identities clamped to the size and the count", () => {
+  const metricsDir = tmpDir()
+  // Three identity rows fold clamped to the ensemble size (newest kept);
+  // the restore then clamps to the restored count (1), keeping the newest.
+  writeLines(metricsDir, JOURNAL, [
+    ensembleLine("p1", 1),
+    identityLine("p1", "reviewer", "m1"),
+    identityLine("p1", "reviewer2", "m2"),
+    identityLine("p1", "reviewer3", "m3"),
+  ])
+  const ledger = createLedger(path.join(metricsDir, JOURNAL), 64, 2000)
+  const s = ledger.peek("p1")
+  assert.deepEqual(
+    s?.reviewerEnsembleIdentities,
+    [{ agent: "reviewer3", model: "m3" }],
+    "the list restores newest-first-clamped to the count",
+  )
+})
+
+test("replay restores identity rows with absent fields as empty strings", () => {
+  const metricsDir = tmpDir()
+  writeLines(metricsDir, JOURNAL, [
+    ensembleLine("p1", 2),
+    identityLine("p1"),
+    identityLine("p1", "reviewer"),
+  ])
+  const ledger = createLedger(path.join(metricsDir, JOURNAL), 64, 2000)
+  assert.deepEqual(ledger.peek("p1")?.reviewerEnsembleIdentities, [
+    { agent: "", model: "" },
+    { agent: "reviewer", model: "" },
+  ])
 })

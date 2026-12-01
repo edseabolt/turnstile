@@ -17,7 +17,11 @@ artifact to `sessions/<parentID>/evidence.json` beside the session's sink
 
 On restart, `replayGatePasses` (`src/state/ledger.ts`) walks the generations
 newest-first. It merges by `ts` and folds last-wins per session. It
-restores gate flags, verdicts, ensemble counts, the observe period, and
+restores gate flags, verdicts, ensemble counts, the ensemble identity
+lists (the `ensemble-identity` rows written at reviewer result delivery
+under an active `reviewEnsembleDiversity` mode, folded newest-clamped to
+the ensemble size and then to the restored count; the default `off` never
+writes or reads them), the observe period, and
 the suspension map. The `prov:stated` / `prov:denied` / `prov:waiver` /
 `prov:override` decision-ledger rows ride the same journal. Every read
 error is fail-open: the journaler records it and never throws.

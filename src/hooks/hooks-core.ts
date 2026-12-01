@@ -25,7 +25,11 @@ import {
   VERDICT_RE,
 } from "../markers/markers.ts"
 import { BlockError, createGates, type EvidenceSearch, type Gates } from "../gates/gates.ts"
-import { wouldBlockEntry, reviewerEnsembleEntry } from "../gates/gates-common.ts"
+import {
+  wouldBlockEntry,
+  reviewerEnsembleEntry,
+  ensembleIdentityEntry,
+} from "../gates/gates-common.ts"
 import { createEvidenceTracker, type EvidenceTracker } from "../policy/evidence.ts"
 import { createLoopGuard, type LoopGuard } from "../policy/loop-guard.ts"
 import { createOverrideAdjacency, type OverrideAdjacency } from "./override-adjacency.ts"
@@ -393,7 +397,12 @@ export interface TurnstileContext {
   attributePlanVerdict(child: string, output: string): Promise<void>
   /** Credits a reviewer APPROVE onto the parent bucket (ensemble-gated,
    *  grounded in journaled verification facts). */
-  creditReviewApproval(child: string, markerEvents: MarkerEvent[], output?: string): void
+  creditReviewApproval(
+    child: string,
+    markerEvents: MarkerEvent[],
+    output?: string,
+    agent?: string,
+  ): void
   /** Prologue for a task/subagent dispatch. */
   handleTaskDispatch(event: ToolHookEvent): Promise<void>
   /** Guard-and-journal section of a task dispatch. Returns the effective
@@ -667,7 +676,12 @@ interface CoreState {
   /** See {@link prependIntentNudgeRead}. */
   prependIntentNudgeRead(event: ToolHookEvent): void
   /** See {@link creditReviewApproval}. */
-  creditReviewApproval(child: string, markerEvents: MarkerEvent[], output?: string): void
+  creditReviewApproval(
+    child: string,
+    markerEvents: MarkerEvent[],
+    output?: string,
+    agent?: string,
+  ): void
   /** See {@link attributeEdgeVerdict}. */
   attributeEdgeVerdict(sid: string, child: string, own: string): Promise<void>
   /** See {@link selectAttributedChild}. */
@@ -1306,19 +1320,57 @@ function journalReviewCredit(
   })
 }
 
+/**
+ * Captures the delivering reviewer's ensemble identity (agent name and the
+ * child's observed model ID) when `reviewEnsembleDiversity` is active: one
+ * slot per counted dispatch, filled by the next delivery after the count
+ * advanced (serial reviewer rounds attribute a delivery to the next
+ * un-identified counted dispatch). Capture is verdict-agnostic — a BLOCK
+ * delivery fills its slot exactly like an APPROVE — and waived dispatches
+ * never claim a slot (they never advanced the count). Fail-open: an
+ * internal error is journaled, never thrown.
+ * @param st The shared core state.
+ * @param parent The parent session ID owning the ensemble.
+ * @param child The delivering child session ID.
+ * @param agent The delivering reviewer's resolved agent name.
+ */
+function captureEnsembleIdentity(
+  st: CoreState,
+  parent: string,
+  child: string,
+  agent: string,
+): void {
+  if (st.config.reviewEnsembleDiversity === "off") return
+  try {
+    const s = st.ledger.state(parent)
+    if (s.reviewerDispatches <= s.reviewerEnsembleIdentities.length) return
+    const model = st.sessionIdentity.resolve(child)
+    s.reviewerEnsembleIdentities.push({ agent, model })
+    st.journaler.journal(ensembleIdentityEntry(parent, agent, model))
+  } catch (e) {
+    st.journaler.journal({
+      type: "error",
+      sessionID: parent,
+      error: `ensemble-identity capture: ${e}`,
+    })
+  }
+}
+
 function creditReviewApproval(
   st: CoreState,
   child: string,
   markerEvents: MarkerEvent[],
   output?: string,
+  agent = "",
 ): void {
+  const parent = st.ledger.parentOf(child)
+  captureEnsembleIdentity(st, parent, child, agent)
   if (
     !markerEvents.some(
       (e) => e.kind === "verdict" && verdictResultOf(e.marker, st.verdictRe) === "APPROVE",
     )
   )
     return
-  const parent = st.ledger.parentOf(child)
   let decision: ReviewCreditDecision
   try {
     decision = correlateReviewCredit(reviewCreditHits(st, parent))
@@ -1349,7 +1401,7 @@ function creditReviewApproval(
         true,
       ),
     )
-    void retryReviewerGrounding(st, child, output)
+    void retryReviewerGrounding(st, child, output, agent)
     return
   }
   if (!st.gates.reviewEnsembleComplete(parent, st.ledger)) return
@@ -1373,24 +1425,37 @@ function creditReviewApproval(
   )
 }
 
+/**
+ * Re-prompts an ungrounded reviewer APPROVE for a citation of the
+ * verification it rests on. The retry names the delivering reviewer's own
+ * agent (any configured reviewer-set member), so the marker example and the
+ * journal row attribute the retry to the child that actually delivered.
+ * @param st The shared core state.
+ * @param child The delivering child session ID.
+ * @param priorOutput The child's prior delivery text, for the quoted tail.
+ * @param agent The delivering reviewer's resolved agent name ("" falls back
+ *     to the scalar primary for an unattributed delivery).
+ */
 async function retryReviewerGrounding(
   st: CoreState,
   child: string,
   priorOutput?: string,
+  agent = "",
 ): Promise<void> {
+  const reviewer = agent !== "" ? agent : st.config.agents.reviewer
   if (st.config.agentMarkerRetry === 0) return
   const used = st.markerRetries.get(child) ?? 0
   if (used >= st.config.agentMarkerRetry) {
-    st.noteRetrySkipped(child, st.config.agents.reviewer, used, "exhausted")
+    st.noteRetrySkipped(child, reviewer, used, "exhausted")
     return
   }
   if (typeof st.hostSessionRef.current?.prompt !== "function") {
-    st.noteRetrySkipped(child, st.config.agents.reviewer, used, "skipped-no-api")
+    st.noteRetrySkipped(child, reviewer, used, "skipped-no-api")
     return
   }
   const text = reviewerGroundingRetryPrompt(
     st.config.agents,
-    st.config.agents.reviewer,
+    reviewer,
     st.gateRe,
     st.verdictRe,
     priorOutput ?? "",
@@ -1398,7 +1463,7 @@ async function retryReviewerGrounding(
   st.journaler.journal({
     type: "marker-retry",
     sessionID: child,
-    agent: st.config.agents.reviewer,
+    agent: reviewer,
     attempt: used,
     outcome: "prompted",
     textHash: sha256Hex16(text),

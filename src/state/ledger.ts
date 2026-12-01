@@ -422,7 +422,7 @@ const MAX_REPLAY_OBSERVE_COUNT = 1_000_000
  * (hostile bytes are never echoed back into the journal).
  */
 interface ReplayDrop {
-  reason: "malformed" | "session-id" | "entry-shape" | "count-invalid"
+  reason: "malformed" | "session-id" | "entry-shape" | "count-invalid" | "ensemble-identity-invalid"
   sessionID?: string
 }
 
@@ -449,6 +449,10 @@ interface ReplayMaps {
    *  carried no usable `agent`). */
   lastVerdictAgent: Map<string, string>
   lastEnsemble: Map<string, number>
+  /** Last-wins ensemble identities per session (`ensemble-identity` rows,
+   *  appended in journal order, clamped to the ensemble size keeping the
+   *  newest). */
+  lastEnsembleIdentities: Map<string, { agent: string; model: string }[]>
   lastRefusedApprove: Map<string, boolean>
   /** Last-wins engagement value per session (the `engagement` entry kind). */
   lastEngagement: Map<string, boolean>
@@ -571,6 +575,7 @@ function newReplayMaps(): ReplayMaps {
     lastReviewVerdict: new Map(),
     lastVerdictAgent: new Map(),
     lastEnsemble: new Map(),
+    lastEnsembleIdentities: new Map(),
     lastRefusedApprove: new Map(),
     lastEngagement: new Map(),
     lastPlanReview: new Map(),
@@ -744,6 +749,7 @@ function parseReplayLine(line: string): Record<string, unknown> | "malformed" | 
     entry.type !== "plan" &&
     entry.type !== "verdict" &&
     entry.type !== "ensemble" &&
+    entry.type !== "ensemble-identity" &&
     entry.type !== "observe" &&
     entry.type !== "would-block" &&
     entry.type !== "suspended" &&
@@ -937,6 +943,39 @@ function foldEnsemble(
   if (entry.refusedApprove === true) lastRefusedApprove.set(sessionID, true)
   else if (entry.refusedApprove === false) lastRefusedApprove.set(sessionID, false)
   else lastRefusedApprove.delete(sessionID)
+  return null
+}
+
+/**
+ * Folds an `ensemble-identity` entry into the per-session identity list.
+ * The `agent` and `model` fields must be strings when present (a row
+ * carrying a non-string identity field is dropped); the row appends
+ * `{agent, model}` (absent fields as `""`) to the session's list, clamped
+ * to the ensemble size keeping the newest entries (enforcement only reads
+ * the newest `REVIEW_ENSEMBLE_SIZE` identities).
+ * @param entry The parsed `ensemble-identity` entry.
+ * @param maps The last-wins maps to fill.
+ * @param sessionID The validated session ID.
+ * @returns An identity drop for a non-string field, or `null` when folded.
+ */
+function foldEnsembleIdentity(
+  entry: Record<string, unknown>,
+  maps: ReplayMaps,
+  sessionID: string,
+): ReplayDrop | null {
+  if (entry.agent !== undefined && typeof entry.agent !== "string")
+    return { reason: "ensemble-identity-invalid", sessionID }
+  if (entry.model !== undefined && typeof entry.model !== "string")
+    return { reason: "ensemble-identity-invalid", sessionID }
+  const list = maps.lastEnsembleIdentities.get(sessionID) ?? []
+  list.push({
+    agent: typeof entry.agent === "string" ? entry.agent : "",
+    model: typeof entry.model === "string" ? entry.model : "",
+  })
+  maps.lastEnsembleIdentities.set(
+    sessionID,
+    list.slice(Math.max(0, list.length - REVIEW_ENSEMBLE_SIZE)),
+  )
   return null
 }
 
@@ -1294,6 +1333,7 @@ const REPLAY_FOLDS: Record<string, ReplayFoldArm> = {
   "plan-review": (entry, maps, sessionID) => foldPlanReview(entry, maps, sessionID),
   question: (entry, maps, sessionID) => foldQuestion(entry, maps, sessionID),
   "plan-impact": () => null,
+  "ensemble-identity": (entry, maps, sessionID) => foldEnsembleIdentity(entry, maps, sessionID),
 }
 
 /**
@@ -1539,14 +1579,25 @@ function restoreScopeFolds(
  * with no grace and no one-prompt carry.
  * @param states The session→state map to populate.
  * @param lastEnsemble The replayed last-wins ensemble counts.
+ * @param lastEnsembleIdentities The replayed per-session ensemble identity
+ *     lists (clamped to the restored count, newest kept).
  */
 function restoreEnsembleCounts(
   states: Map<string, GateState>,
   lastEnsemble: Map<string, number>,
+  lastEnsembleIdentities: Map<string, { agent: string; model: string }[]>,
 ): void {
   for (const [sessionID, count] of lastEnsemble) {
     const s = states.get(sessionID) ?? newState()
     s.reviewerDispatches = count
+    // Clamp the replayed identity list to the restored count, keeping the
+    // newest entries: the diversity check pairs the list with the count, so
+    // a longer list (e.g. identities from a prior task scope) must not
+    // satisfy a shorter restored count.
+    const identities = lastEnsembleIdentities.get(sessionID)
+    if (identities) {
+      s.reviewerEnsembleIdentities = identities.slice(Math.max(0, identities.length - count))
+    }
     states.set(sessionID, s)
   }
 }
@@ -1633,7 +1684,7 @@ function restoreBuckets(
   )
   restoreHumanGrants(states, maps.lastRefusedApprove, creditedApprovals)
   restoreScopeFolds(states, maps, creditedApprovals)
-  restoreEnsembleCounts(states, maps.lastEnsemble)
+  restoreEnsembleCounts(states, maps.lastEnsemble, maps.lastEnsembleIdentities)
   restoreEngagement(states, maps.lastEngagement)
   restorePlanReview(states, maps.lastPlanReview)
   restoreQuestions(states, maps.lastQuestion)

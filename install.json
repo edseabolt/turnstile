@@ -30,6 +30,10 @@
       "dest": "~/.config/opencode/agents/reviewer.md"
     },
     {
+      "src": "agents/reviewer2.md",
+      "dest": "~/.config/opencode/agents/reviewer2.md"
+    },
+    {
       "src": "agents/debugger.md",
       "dest": "~/.config/opencode/agents/debugger.md"
     },

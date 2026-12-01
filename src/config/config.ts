@@ -25,6 +25,7 @@ import {
   mergeConfigKey,
 } from "./config-merge.ts"
 import { BARE_OUTPUT_UNSET, validateResolved } from "./config-validate.ts"
+import { resolveReviewers } from "./reviewers.ts"
 import { DEFAULT_EPOCH_ENTRIES, type TurnstileConfig } from "../util/types.ts"
 import { DEFAULT_TEST_FILE_PATTERNS } from "../policy/overlap.ts"
 
@@ -58,6 +59,12 @@ export const DEFAULT_EVIDENCE_PATTERN =
 export { DEFAULT_EPOCH_ENTRIES } from "../util/types.ts"
 
 export { BARE_OUTPUT_UNSET } from "./config-validate.ts"
+export {
+  REVIEWER_SET_UNSET,
+  effectiveReviewerSet,
+  isReviewerAgent,
+  resolveReviewers,
+} from "./reviewers.ts"
 export { CANONICAL_REVIEWER_AGENT, DEFAULT_COMMIT_FORMAT } from "./config-merge.ts"
 export { validateResolved } from "./config-validate.ts"
 
@@ -297,6 +304,7 @@ function defaultMarkerSources(): Pick<
   | "verdictMarker"
   | "gateEvidence"
   | "reviewEnsemble"
+  | "reviewEnsembleDiversity"
   | "evidencePattern"
   | "testOverlapExempt"
   | "testOverlapTestFilePattern"
@@ -306,6 +314,7 @@ function defaultMarkerSources(): Pick<
     verdictMarker: VERDICT_RE.source,
     gateEvidence: "enforce",
     reviewEnsemble: "enforce",
+    reviewEnsembleDiversity: "off",
     evidencePattern: DEFAULT_EVIDENCE_PATTERN,
     // Test-overlap lists: the exemption globs default empty (the off switch)
     // and the test-file classification defaults to the cross-ecosystem
@@ -692,6 +701,7 @@ export function loadConfig(
   }
   warnings.push(...validateResolved(resolved))
   deriveBareOutput(resolved.agents)
+  resolveReviewers(resolved.agents)
   for (const warning of warnings) {
     if (!warning.startsWith("config file") && !warning.startsWith("project config file"))
       journalConfigError(warning, env)

@@ -22,6 +22,9 @@ const {
   configDigest,
   defaultConfig,
   BARE_OUTPUT_UNSET,
+  REVIEWER_SET_UNSET,
+  effectiveReviewerSet,
+  resolveReviewers,
   CONFIG_PATH,
   ENV_KEYS,
   PROJECT_CONFIG_RELPATH,
@@ -78,8 +81,10 @@ test("defaultConfig reproduces the historical constants", () => {
     debugger: "debugger",
     requirements: "requirements",
     bareOutput: [],
+    reviewerSet: [],
   })
   assert.equal(cfg.agents.bareOutput, BARE_OUTPUT_UNSET)
+  assert.equal(cfg.agents.reviewerSet, REVIEWER_SET_UNSET)
   assert.equal(cfg.agents.planner, "planner")
   assert.equal(cfg.maxRequirementsRounds, 2)
   assert.equal(cfg.requirementsPhase, false)
@@ -584,12 +589,17 @@ test("loadConfig leaves the default bareOutput and digest unchanged", () => {
   fs.writeFileSync(file, "{}")
   const { config } = loadConfig({ [ENV_KEYS.config]: file })
   assert.deepEqual(config.agents.bareOutput, ["test-runner", "reviewer", "plan-reviewer"])
+  assert.deepEqual(config.agents.reviewerSet, ["reviewer"])
   assert.equal(config.readWarn, 8)
   assert.equal(config.readBlock, 15)
   const raw = defaultConfig({})
   const fullyDerivedDefault = {
     ...raw,
-    agents: { ...raw.agents, bareOutput: ["test-runner", "reviewer", "plan-reviewer"] },
+    agents: {
+      ...raw.agents,
+      bareOutput: ["test-runner", "reviewer", "plan-reviewer"],
+      reviewerSet: ["reviewer"],
+    },
   }
   assert.equal(configDigest(config), configDigest(fullyDerivedDefault))
 })
@@ -743,6 +753,23 @@ test("mergeConfig accepts each valid gateEvidence literal", () => {
     assert.equal(config.gateEvidence, mode)
     assert.equal(warnings.length, 0)
   }
+})
+
+/** the reviewer-ensemble diversity default is off and each valid literal is
+ *  accepted verbatim; an invalid value keeps the default and warns once. */
+test("mergeConfig validates reviewEnsembleDiversity literals", () => {
+  const base = defaultConfig({})
+  assert.equal(base.reviewEnsembleDiversity, "off")
+  for (const mode of ["off", "agent", "model"] as const) {
+    const { config, warnings } = mergeConfig(base, { reviewEnsembleDiversity: mode })
+    assert.equal(config.reviewEnsembleDiversity, mode)
+    assert.equal(warnings.length, 0)
+  }
+  const { config, warnings } = mergeConfig(base, { reviewEnsembleDiversity: "both" })
+  assert.equal(config.reviewEnsembleDiversity, "off")
+  assert.deepEqual(warnings, [
+    'config: reviewEnsembleDiversity must be "off", "agent", or "model"; keeping default',
+  ])
 })
 
 /** a non-compiling evidencePattern keeps the default and warns naming the key. */
@@ -1950,4 +1977,82 @@ test("configDigest flips on test-overlap overrides", () => {
   const base = defaultConfig({})
   assert.notEqual(configDigest(base), configDigest({ ...base, requireTestOverlap: true }))
   assert.notEqual(configDigest(base), configDigest({ ...base, testOverlapExempt: ["docs/**"] }))
+})
+
+/** (o) the default reviewerSet derives to exactly the scalar reviewer name. */
+test("loadConfig derives the default reviewerSet from the scalar reviewer", () => {
+  const file = path.join(xdgTmp, "reviewer-set-default.json")
+  fs.writeFileSync(file, "{}")
+  const { config, warnings } = loadConfig({ [ENV_KEYS.config]: file })
+  assert.deepEqual(config.agents.reviewerSet, ["reviewer"])
+  assert.equal(warnings.filter((w) => w.includes("reviewerSet")).length, 0)
+})
+
+/** (o) a renamed scalar reviewer derives a one-element set from the new name. */
+test("loadConfig derives the reviewerSet from a renamed scalar reviewer", () => {
+  const file = path.join(xdgTmp, "reviewer-set-renamed.json")
+  fs.writeFileSync(file, JSON.stringify({ agents: { reviewer: "qc-rev" } }))
+  const { config } = loadConfig({ [ENV_KEYS.config]: file })
+  assert.deepEqual(config.agents.reviewerSet, ["qc-rev"])
+})
+
+/** (o) an explicit reviewerSet is kept verbatim (deduplicated), with the
+ *  scalar primary prepended when absent. */
+test("loadConfig keeps an explicit reviewerSet verbatim and prepends the primary", () => {
+  const file = path.join(xdgTmp, "reviewer-set-explicit.json")
+  fs.writeFileSync(
+    file,
+    JSON.stringify({ agents: { reviewerSet: ["reviewer2", "reviewer", "reviewer2"] } }),
+  )
+  const { config } = loadConfig({ [ENV_KEYS.config]: file })
+  assert.deepEqual(config.agents.reviewerSet, ["reviewer2", "reviewer"])
+  const file2 = path.join(xdgTmp, "reviewer-set-explicit2.json")
+  fs.writeFileSync(file2, JSON.stringify({ agents: { reviewerSet: ["reviewer2"] } }))
+  const { config: config2 } = loadConfig({ [ENV_KEYS.config]: file2 })
+  assert.deepEqual(config2.agents.reviewerSet, ["reviewer", "reviewer2"])
+})
+
+/** (o) invalid reviewerSet elements are dropped individually with one warning
+ *  each; the valid remainder and the scalar primary survive. */
+test("loadConfig drops invalid reviewerSet elements with warnings", () => {
+  const file = path.join(xdgTmp, "reviewer-set-invalid.json")
+  fs.writeFileSync(file, JSON.stringify({ agents: { reviewerSet: ["reviewer2", "", 7, "  "] } }))
+  const { config, warnings } = loadConfig({ [ENV_KEYS.config]: file })
+  assert.deepEqual(config.agents.reviewerSet, ["reviewer", "reviewer2"])
+  const dropped = warnings.filter((w) => w.includes("reviewerSet["))
+  assert.equal(dropped.length, 3, "one warning per dropped element")
+})
+
+/** (g) a non-array reviewerSet warns and keeps the derived default. */
+test("loadConfig rejects a non-array reviewerSet with a warning", () => {
+  const file = path.join(xdgTmp, "reviewer-set-nonarray.json")
+  fs.writeFileSync(file, JSON.stringify({ agents: { reviewerSet: "reviewer2" } }))
+  const { config, warnings } = loadConfig({ [ENV_KEYS.config]: file })
+  assert.deepEqual(config.agents.reviewerSet, ["reviewer"])
+  assert.ok(
+    warnings.some((w) => w.includes("agents.reviewerSet must be an array")),
+    "the non-array value warns",
+  )
+})
+
+/** (o) an explicit empty reviewerSet (the shipped example's shape) re-derives
+ *  from the scalar primary. */
+test("loadConfig re-derives an explicit empty reviewerSet", () => {
+  const file = path.join(xdgTmp, "reviewer-set-empty.json")
+  fs.writeFileSync(file, JSON.stringify({ agents: { reviewer: "qc-rev", reviewerSet: [] } }))
+  const { config } = loadConfig({ [ENV_KEYS.config]: file })
+  assert.deepEqual(config.agents.reviewerSet, ["qc-rev"])
+})
+
+/** (o) a whitespace-only scalar reviewer with an unset set derives the empty
+ *  set (the set can carry no name the config does not define). */
+test("effectiveReviewerSet derives empty when the scalar primary is blank", () => {
+  const agents = {
+    ...defaultConfig({}).agents,
+    reviewer: "   ",
+    reviewerSet: REVIEWER_SET_UNSET,
+  }
+  assert.deepEqual(effectiveReviewerSet(agents), [])
+  resolveReviewers(agents)
+  assert.deepEqual(agents.reviewerSet, [])
 })
