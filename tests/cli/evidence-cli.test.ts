@@ -344,6 +344,50 @@ test("evidence: a noTask emit with --out leaves an existing artifact byte-unchan
   }
 })
 
+test("evidence: a global-tail noTask emit with --out leaves an existing artifact byte-unchanged", () => {
+  // docstring: without an emitter id, a journal whose lines carry no valid
+  // session id degrades to noTask; with --out the degraded document prints to
+  // stdout (exit 0) and the artifact at --out is never overwritten.
+  const dir = metricsDir()
+  try {
+    writeJournal(dir, "turnstile.jsonl", [
+      line(1, { type: "gate", sessionID: "not a session id", result: "PASS" }),
+    ])
+    const out = join(dir, "evidence.json")
+    const before = '{"schema":"previously committed"}\n'
+    writeFileSync(out, before)
+    const res = runEvidence(dir, ["--task", "latest", "--out", out])
+    assert.equal(code(res), 0, `stderr: ${res.stderr}`)
+    assert.equal(readFileSync(out, "utf8"), before, "the artifact file is byte-unchanged")
+    const obj = JSON.parse(res.stdout) as EvidenceDoc
+    assert.equal(obj.noTask, true, "stdout still carries the noTask signal")
+    assert.equal(obj.task, null)
+  } finally {
+    rmSync(dir, { recursive: true, force: true })
+  }
+})
+
+test("evidence: a noJournal emit with --out leaves an existing artifact byte-unchanged", () => {
+  // docstring: an absent journal degrades to noJournal; with --out the
+  // degraded document prints to stdout (exit 0) and neither the artifact nor
+  // a sibling mirror is written.
+  const dir = metricsDir()
+  try {
+    const out = join(dir, "evidence.json")
+    const before = '{"schema":"previously committed"}\n'
+    writeFileSync(out, before)
+    const res = runEvidence(dir, ["--task", "latest", "--out", out])
+    assert.equal(code(res), 0, `stderr: ${res.stderr}`)
+    assert.equal(readFileSync(out, "utf8"), before, "the artifact file is byte-unchanged")
+    const obj = JSON.parse(res.stdout) as EvidenceDoc
+    assert.equal(obj.noJournal, true, "stdout still carries the noJournal signal")
+    assert.equal(obj.task, null)
+    assert.equal(existsSync(join(dir, "evidence.md")), false, "no sibling mirror is written")
+  } finally {
+    rmSync(dir, { recursive: true, force: true })
+  }
+})
+
 test("evidence: a child-keyed emitter resolves to its parent", () => {
   // docstring: parity with the global path — a child-edge row naming the
   // emitter as child resolves the task to the parent whose tree carries the

@@ -40,10 +40,10 @@
 // `--format` defaults to `json`. `--out` writes the artifact (and, for a
 // `.json` path, the sibling `.md` the Action posts) instead of stdout, and
 // journals one unchained `event:"emit"` row for the task (stdout output
-// journals nothing). The one exception: a scoped-latest emit that resolves to
-// `noTask` (the emitter's journal tree is empty) prints to stdout and writes
-// nothing, so a stale committed artifact is never overwritten by a degraded
-// document. `--validate` re-checks a committed artifact and writes
+// journals nothing). The one exception: a degraded emit (a scoped-latest
+// `noTask`, or a global-tail `noJournal`/`noTask`) prints to stdout and
+// writes nothing, so a stale committed artifact is never overwritten by a
+// degraded document. `--validate` re-checks a committed artifact and writes
 // nothing. An absent
 // journal emits a `noJournal` document and exits 0; the default `latest`
 // selector with no session rows in the tail emits `noTask` and exits 0, while
@@ -1192,13 +1192,11 @@ async function main(argv) {
         head: null,
         expected: bar,
       })
-      // A noTask emit with --out would overwrite a previously good committed
-      // artifact with a red, task-null document (a continuation session has a
-      // fresh parent id and an empty tree). Print to stdout instead: the
+      // A degraded emit with --out would overwrite a previously good committed
+      // artifact with a red, task-null document. Print to stdout instead: the
       // caller sees the honest noTask signal, and the artifact file is left
       // byte-unchanged. The explicit `--task` path is untouched.
-      if (flags.out !== null) return emit({ ...flags, out: null }, doc, metricsDir, null)
-      return emit(flags, doc, metricsDir, null)
+      return emitDegraded(flags, doc, metricsDir)
     }
     // The emitter is normally the parent; keep the `child-edge` parent
     // resolution for parity with the global path (the fold rows are
@@ -1246,7 +1244,7 @@ async function main(argv) {
       head: null,
       expected: bar,
     })
-    return emit(flags, doc, metricsDir, null)
+    return emitDegraded(flags, doc, metricsDir)
   }
 
   const bySession = new Map()
@@ -1279,7 +1277,7 @@ async function main(argv) {
           : "sha256:" + crypto.createHash("sha256").update(head).digest("hex").slice(0, 12),
       expected: bar,
     })
-    return emit(flags, doc, metricsDir, null)
+    return emitDegraded(flags, doc, metricsDir)
   }
 
   const sid = last.sid
@@ -1300,6 +1298,21 @@ async function main(argv) {
   }
   const doc = buildDoc(window, taskSid)
   return emit(flags, doc, metricsDir, taskSid)
+}
+
+/**
+ * Emits a degraded document (noTask or noJournal) without touching `--out`:
+ * a degraded emit with `--out` would overwrite a previously good committed
+ * artifact with a red, task-null document. Prints to stdout instead, so the
+ * caller sees the honest degraded signal and the artifact stays byte-unchanged.
+ * @param {{ out: string | null, format: string }} flags The parsed flags.
+ * @param {Record<string, unknown>} doc The degraded document.
+ * @param {string} metricsDir The resolved metrics directory.
+ * @returns {Promise<number>} The process exit code.
+ */
+async function emitDegraded(flags, doc, metricsDir) {
+  if (flags.out !== null) return emit({ ...flags, out: null }, doc, metricsDir, null)
+  return emit(flags, doc, metricsDir, null)
 }
 
 /**
