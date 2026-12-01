@@ -156,6 +156,20 @@ function ddWritesNoFile(words: string[]): boolean {
 }
 
 /**
+ * True when a tokenized `tee` operand is a real file operand: not a flag, not
+ * a redirect operator token, not a `/dev` target, and not an fd-dup form.
+ * One copy shared by the classifier's tee arm and
+ * {@link collectBashWriteTargets}.
+ * @param word A tokenized word of the simple command.
+ * @returns True when the word names a file `tee` writes.
+ */
+function isTeeFileOperand(word: string): boolean {
+  return (
+    !word.startsWith("-") && !isRedirectToken(word) && !isDevOrFdTarget(word) && !isFdFormWord(word)
+  )
+}
+
+/**
  * Classifies ONE simple command. The head decides: an unconditional writer
  * (`cp`/`mv`/`dd`/`truncate`/`touch`) gates outright (`dd` only when an
  * `of=` operand names a non-`/dev` file); `sed` gates on an in-place flag;
@@ -177,16 +191,77 @@ function classifySimple(simple: string): BashWriteVerdict {
     return words.slice(1).some(isSedInPlaceFlag) ? "gate" : "none"
   }
   if (head === "tee") {
-    const operand = words
-      .slice(1)
-      .some(
-        (w) => !w.startsWith("-") && !isRedirectToken(w) && !isDevOrFdTarget(w) && !isFdFormWord(w),
-      )
+    const operand = words.slice(1).some(isTeeFileOperand)
     return operand ? "gate" : "none"
   }
   const redirects = scanRedirects(simple)
   if (redirects.length === 0) return "none"
   return REDIRECT_WRITER_HEADS.has(head) ? "gate" : "telemetry"
+}
+
+/**
+ * Collects the write targets ONE simple command names: the non-`/dev`
+ * redirect targets (via {@link scanRedirects}) plus, for a `tee` head, its
+ * file operands (the same predicate the classifier's tee arm uses, extracted
+ * so there is one copy). `cp`/`mv`/`sed -i`/`touch` destinations are
+ * deliberately not extracted (ambiguous shapes); those commands still hit
+ * the hands-on ladder for parents via `guardBashWrite`, and the write/edit
+ * arm covers direct edits.
+ * @param simple One simple command string (already separator-split).
+ * @returns The collected write-target strings (`[]` when none).
+ */
+export function collectBashWriteTargets(simple: string): string[] {
+  const targets = scanRedirects(simple)
+  const words = stripPrefixWords(tokenizeWords(simple))
+  if (words[0] === "tee") {
+    for (const word of words.slice(1)) {
+      if (isTeeFileOperand(word)) targets.push(word)
+    }
+  }
+  return targets
+}
+
+/** One separator-split simple command paired with the classifier's heredoc
+ *  cap and the body marker the CI/CD collector skips. */
+export interface BashWriteSimple {
+  /** The simple command string (already separator-split). */
+  simple: string
+  /**
+   * True when a heredoc operator is present at or before this simple: the
+   * classifier caps such simples at `telemetry` (body lines are stdin data),
+   * so a heredoc-bearing command never gates.
+   */
+  heredoc: boolean
+  /**
+   * True when the heredoc flag was already on BEFORE this simple: the simple
+   * is a heredoc body line (stdin data, never a write), so a target
+   * collector must skip it. The operator-carrying simple itself is not a
+   * body line — its redirect/`tee` targets are real file writes.
+   */
+  body: boolean
+}
+
+/**
+ * Splits a command into its simple commands, each paired with the heredoc
+ * cap the classifier applies and the body marker the CI/CD collector skips:
+ * the flag flips on at the first simple carrying a heredoc operator and
+ * stays on for every later simple (the splitter sees the body lines as
+ * independent simples, but they are stdin data). A simple is a body line
+ * only when the flag was already on before it, so the operator-carrying
+ * simple keeps its own targets collectable. One copy of the cap rule, shared
+ * by {@link classifyBashWrite} and the CI/CD bash arm's target collection.
+ * @param command The raw command string (non-empty; callers coerce first).
+ * @returns The simples in order, each with its heredoc and body flags.
+ */
+export function splitBashWriteSimples(command: string): BashWriteSimple[] {
+  const simples: BashWriteSimple[] = []
+  let heredoc = false
+  for (const simple of splitCommands(command)) {
+    const body = heredoc
+    if (hasHeredocOperator(simple)) heredoc = true
+    simples.push({ simple, heredoc, body })
+  }
+  return simples
 }
 
 /**
@@ -204,9 +279,7 @@ function classifySimple(simple: string): BashWriteVerdict {
 export function classifyBashWrite(command: unknown): BashWriteVerdict {
   if (typeof command !== "string" || command.trim() === "") return "none"
   let telemetry = false
-  let heredoc = false
-  for (const simple of splitCommands(command)) {
-    if (hasHeredocOperator(simple)) heredoc = true
+  for (const { simple, heredoc } of splitBashWriteSimples(command)) {
     const v = classifySimple(simple)
     if (v === "gate") {
       if (!heredoc) return "gate"

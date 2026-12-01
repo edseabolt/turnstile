@@ -226,6 +226,7 @@ test("config-merge.ts exposes the default sub-object builders and merge dispatch
   const mod = await import("../../src/config/config-merge.ts")
   assert.deepEqual(Object.keys(mod).sort(), [
     "CANONICAL_REVIEWER_AGENT",
+    "DEFAULT_CICD_PATH_SOURCES",
     "DEFAULT_COMMIT_FORMAT",
     "defaultAgents",
     "defaultGitGates",
@@ -383,6 +384,7 @@ test("tool-policy-guards.ts exposes the guard creators and helpers", async () =>
     "createTelemetry",
     "describeCommitMismatch",
     "gitInvocation",
+    "guardFailOpen",
     "isPushLanding",
   ])
 })
