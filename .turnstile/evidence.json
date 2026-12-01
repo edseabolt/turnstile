@@ -1,22 +1,22 @@
 {
   "schema": "turnstile-evidence/v1",
-  "generatedAt": "2026-11-30T22:34:10.479Z",
+  "generatedAt": "2026-12-01T13:27:03.608Z",
   "noJournal": false,
   "noTask": false,
-  "task": "t-d2c5ed8c",
+  "task": "t-194613b5",
   "green": true,
-  "emittedAt": "2026-11-30T22:34:10.452Z",
+  "emittedAt": "2026-12-01T13:27:03.577Z",
   "plan": {
     "verdict": "APPROVE",
-    "marker": "VERDICT: APPROVE crit=0 high=0 med=0 low=0",
-    "at": "2026-11-30T22:21:32.738Z",
+    "marker": "VERDICT: APPROVE crit=0 high=0 med=0 low=2",
+    "at": "2026-12-01T03:43:19.589Z",
     "source": "subagent-synthetic",
     "stale": false
   },
   "tests": {
     "result": "PASS",
-    "marker": "GATE: PASS tests=2274 passed=2274 failed=0",
-    "at": "2026-11-30T22:08:24.715Z",
+    "marker": "GATE: PASS tests=2309 passed=2309 failed=0",
+    "at": "2026-12-01T03:30:49.099Z",
     "verified": true,
     "mode": "enforce",
     "exitZeroRuns": 0
@@ -26,23 +26,34 @@
     "expected": 2
   },
   "waivers": 0,
-  "blocks": 1,
-  "dispatches": 9,
+  "blocks": 2,
+  "dispatches": 19,
   "nearMisses": 0,
   "journal": {
     "files": [
-      "ses_dd1aac835ffeoCyMCL1gxEDF0q.jsonl",
-      "ses_dd1aa53f8ffek0jh0pY6CiYhIn.jsonl",
-      "ses_dd1a204c7ffeTkk5Vrib8t1E6r.jsonl",
-      "ses_dd19de866ffe4gfh1fNdaJTQ4x.jsonl",
-      "ses_dd19cd577ffewtfwD6ra29HTZc.jsonl",
-      "ses_dd1815ef7ffeoymwRjCYcxRX3a.jsonl",
-      "ses_dd17f2dd0ffe8jjSJvic5RvIoa.jsonl",
-      "ses_dd179d2efffe9R6sOVZY0hB5Jg.jsonl",
-      "ses_dd17985d1ffe0E0jwEvZhT7HNA.jsonl",
+      "ses_dd1632ec1ffeVRc9mfpB3uv2ED.jsonl",
+      "ses_dd162f713ffeBxnOZiTWYh1Pay.jsonl",
+      "ses_dd14e111affeilRXxOEtkVAOrw.jsonl",
+      "ses_dd14afdacffet2sBvBh1URWQKm.jsonl",
+      "ses_dd1426800ffe8I15Mw4C5VQ0RP.jsonl",
+      "ses_dd1411f98ffe6cFWqLjBqXgNli.jsonl",
+      "ses_dd11aa2a9ffeoOJstow99KgrCR.jsonl",
+      "ses_dd104c587ffe29MDRYGuCv1Y5U.jsonl",
+      "ses_dd10253bcffesLsEohd7AIz7IN.jsonl",
+      "ses_dd10253bdffeHbYe9lF5fQZCME.jsonl",
+      "ses_dd0f2e753ffeUl33L1UYv1jq4w.jsonl",
+      "ses_dd0f01ad4ffeslHCR235776t6X.jsonl",
+      "ses_dd0cc27b1ffejd6HODihXyxgXL.jsonl",
+      "ses_dd0c90e57ffeoraCSXPH9SoWfs.jsonl",
+      "ses_dd08d393dffetpCVpXwotuayUv.jsonl",
+      "ses_dd08b96d1ffem8EOVinZeoXWyO.jsonl",
+      "ses_dd05eb3c2ffeV5dFj6PEkUaIfE.jsonl",
+      "ses_dd05cbf62ffetZ7JjhJP5gsnFw.jsonl",
+      "ses_dd05576beffe0A6pjb3ULbg5WK.jsonl",
+      "ses_dd05576bdffexks1H30M3ZCTXJ.jsonl",
       "turnstile.jsonl"
     ],
-    "lines": 628,
-    "head": "sha256:9e4d5d274296"
+    "lines": 1818,
+    "head": "sha256:f3964b74cf91"
   }
 }
