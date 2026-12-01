@@ -156,6 +156,20 @@ function ddWritesNoFile(words: string[]): boolean {
 }
 
 /**
+ * True when a tokenized `tee` operand is a real file operand: not a flag, not
+ * a redirect operator token, not a `/dev` target, and not an fd-dup form.
+ * One copy shared by the classifier's tee arm and
+ * {@link collectBashWriteTargets}.
+ * @param word A tokenized word of the simple command.
+ * @returns True when the word names a file `tee` writes.
+ */
+function isTeeFileOperand(word: string): boolean {
+  return (
+    !word.startsWith("-") && !isRedirectToken(word) && !isDevOrFdTarget(word) && !isFdFormWord(word)
+  )
+}
+
+/**
  * Classifies ONE simple command. The head decides: an unconditional writer
  * (`cp`/`mv`/`dd`/`truncate`/`touch`) gates outright (`dd` only when an
  * `of=` operand names a non-`/dev` file); `sed` gates on an in-place flag;
@@ -177,16 +191,34 @@ function classifySimple(simple: string): BashWriteVerdict {
     return words.slice(1).some(isSedInPlaceFlag) ? "gate" : "none"
   }
   if (head === "tee") {
-    const operand = words
-      .slice(1)
-      .some(
-        (w) => !w.startsWith("-") && !isRedirectToken(w) && !isDevOrFdTarget(w) && !isFdFormWord(w),
-      )
+    const operand = words.slice(1).some(isTeeFileOperand)
     return operand ? "gate" : "none"
   }
   const redirects = scanRedirects(simple)
   if (redirects.length === 0) return "none"
   return REDIRECT_WRITER_HEADS.has(head) ? "gate" : "telemetry"
+}
+
+/**
+ * Collects the write targets ONE simple command names: the non-`/dev`
+ * redirect targets (via {@link scanRedirects}) plus, for a `tee` head, its
+ * file operands (the same predicate the classifier's tee arm uses, extracted
+ * so there is one copy). `cp`/`mv`/`sed -i`/`touch` destinations are
+ * deliberately not extracted (ambiguous shapes); those commands still hit
+ * the hands-on ladder for parents via `guardBashWrite`, and the write/edit
+ * arm covers direct edits.
+ * @param simple One simple command string (already separator-split).
+ * @returns The collected write-target strings (`[]` when none).
+ */
+export function collectBashWriteTargets(simple: string): string[] {
+  const targets = scanRedirects(simple)
+  const words = stripPrefixWords(tokenizeWords(simple))
+  if (words[0] === "tee") {
+    for (const word of words.slice(1)) {
+      if (isTeeFileOperand(word)) targets.push(word)
+    }
+  }
+  return targets
 }
 
 /**

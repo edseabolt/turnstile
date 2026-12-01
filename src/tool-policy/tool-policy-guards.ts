@@ -172,6 +172,13 @@ export interface ToolPolicyState {
   bashDeny: CompiledRule[]
   /** The compiled `pathDeny` rules (each paired with its source index). */
   pathDeny: CompiledRule[]
+  /** The compiled `cicdAllow` exemption rules (each paired with its source index). */
+  cicdAllow: CompiledRule[]
+  /**
+   * The compiled CI/CD protected class (`cicdPaths` ⊕ `cicdExtraPaths`, each
+   * list's rules paired with their per-list source index).
+   */
+  cicdDeny: CompiledRule[]
   /** The compiled commit-format matcher (anchored, dotall). */
   commitFormat: RegExp
   /**
@@ -298,7 +305,7 @@ export function describeCommitMismatch(message: string): string {
  */
 export function compileDenylist(
   journaler: Journaler,
-  name: "bashDeny" | "pathDeny",
+  name: "bashDeny" | "pathDeny" | "cicdPaths" | "cicdExtraPaths" | "cicdAllow",
   sources: string[],
 ): CompiledRule[] {
   const rules: CompiledRule[] = []
@@ -431,10 +438,12 @@ function requireCommandText(
 /**
  * The guards' shared fail-open catch tail: rethrows the deliberate
  * `BlockError` (never swallowed), journals every other internal failure.
+ * Exported for the sibling guard boundaries (`cicd-guard.ts`) so the
+ * fail-open contract has one implementation.
  * @param state The shared tool-policy state.
  * @param e The caught error.
  */
-function guardFailOpen(state: ToolPolicyState, e: unknown): void {
+export function guardFailOpen(state: ToolPolicyState, e: unknown): void {
   if (e instanceof BlockError) throw e
   state.journaler.journal({ type: "error", error: `tool policy guard: ${e}` })
 }

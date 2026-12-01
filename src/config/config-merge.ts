@@ -65,6 +65,25 @@ export function defaultAgents(): TurnstileAgents {
 }
 
 /**
+ * The built-in CI/CD configuration protected class: case-insensitive regex
+ * sources matched against write targets (write/edit paths and write-shaped
+ * bash redirect/`tee` targets). Defined here (next to `defaultToolPolicy`,
+ * like `DEFAULT_COMMIT_FORMAT`) so config owns the defaults and tool-policy
+ * imports them. A configured `toolPolicy.cicdPaths` replaces this list
+ * wholesale; `cicdExtraPaths` appends to the effective class.
+ */
+export const DEFAULT_CICD_PATH_SOURCES = [
+  "\\.github/workflows/",
+  "\\.github/CODEOWNERS$",
+  "\\.gitlab-ci\\.yml$",
+  "\\.circleci/",
+  "\\.drone\\.yml$",
+  "Jenkinsfile$",
+  "azure-pipelines\\.yml$",
+  "\\.travis\\.yml$",
+]
+
+/**
  * Builds the default `toolPolicy` sub-object.
  * @returns The default tool-policy block.
  */
@@ -88,6 +107,15 @@ export function defaultToolPolicy(): TurnstileToolPolicy {
     // writer-head set is the zero-false-positive surface. The session-wide
     // escape hatch is the TURNSTILE OFF: suspend marker.
     bashWriteGate: true,
+    // The CI/CD protected class is default-on: CI configuration is exactly
+    // the surface a pipeline must not let a parent silently rewrite. The
+    // class enforces regardless of arming (like the denylists); pipeline
+    // children are exempt (their writes are the approved plan's work), and
+    // `cicdAllow` carves out named paths (e.g. turnstile's own `.github`).
+    cicdGuard: true,
+    cicdPaths: [...DEFAULT_CICD_PATH_SOURCES],
+    cicdExtraPaths: [],
+    cicdAllow: [],
   }
 }
 
@@ -343,7 +371,8 @@ function mergeDenyElement(
 }
 
 /**
- * Merges a `bashDeny`/`pathDeny` patch value. Only the value itself being
+ * Merges a denylist patch value (`bashDeny`, `pathDeny`, or one of the CI/CD
+ * class lists `cicdPaths`/`cicdExtraPaths`/`cicdAllow`). Only the value itself being
  * non-array falls back to the default (fail-safe); otherwise every element is
  * validated individually and the validated list replaces the default
  * wholesale.
@@ -354,7 +383,7 @@ function mergeDenyElement(
  */
 function mergeDenyList(
   merged: TurnstileToolPolicy,
-  tpKey: "bashDeny" | "pathDeny",
+  tpKey: "bashDeny" | "pathDeny" | "cicdPaths" | "cicdExtraPaths" | "cicdAllow",
   tpValue: unknown,
   warnings: string[],
 ): void {
@@ -389,13 +418,19 @@ function mergeToolPolicyKey(
     warnings.push(
       'config: unknown key "toolPolicy.mode" removed — the bash/path denylist is now always enforced; use TURNSTILE OFF: to suspend',
     )
-  } else if (tpKey === "observeSessionMove" || tpKey === "bashWriteGate") {
+  } else if (tpKey === "observeSessionMove" || tpKey === "bashWriteGate" || tpKey === "cicdGuard") {
     if (typeof tpValue === "boolean") {
       merged[tpKey] = tpValue
     } else {
       warnings.push(`config: toolPolicy.${tpKey} must be a boolean; keeping default`)
     }
-  } else if (tpKey === "bashDeny" || tpKey === "pathDeny") {
+  } else if (
+    tpKey === "bashDeny" ||
+    tpKey === "pathDeny" ||
+    tpKey === "cicdPaths" ||
+    tpKey === "cicdExtraPaths" ||
+    tpKey === "cicdAllow"
+  ) {
     mergeDenyList(merged, tpKey, tpValue, warnings)
   } else {
     warnings.push(`config: unknown toolPolicy key "${tpKey}" ignored`)

@@ -302,6 +302,25 @@
         "bashWriteGate": {
           "type": "boolean",
           "description": "Gate confident file-writing bash commands (redirects from writer commands, tee, sed -i/--in-place, cp/mv/dd/truncate/touch) through the parent hands-on ladder (default true); write-shaped commands always journal handsOn telemetry."
+        },
+        "cicdGuard": {
+          "type": "boolean",
+          "description": "Master switch for the built-in CI/CD configuration protected class (default true): parent write/edit targets and write-shaped bash redirect/tee targets matching the class are blocked regardless of arming; pipeline children are exempt."
+        },
+        "cicdPaths": {
+          "type": "array",
+          "items": { "type": "string", "minLength": 1 },
+          "description": "The built-in CI/CD protected class as case-insensitive regex sources matched against write targets; a configured list replaces the default (.github/workflows/, .github/CODEOWNERS, .gitlab-ci.yml, .circleci/, .drone.yml, Jenkinsfile, azure-pipelines.yml, .travis.yml) wholesale."
+        },
+        "cicdExtraPaths": {
+          "type": "array",
+          "items": { "type": "string", "minLength": 1 },
+          "description": "Appended to the effective protected class (opt-in deployment manifests such as k8s/, terraform/, Dockerfile)."
+        },
+        "cicdAllow": {
+          "type": "array",
+          "items": { "type": "string", "minLength": 1 },
+          "description": "Exemption patterns checked before the protected class; a match allows unconditionally. A pathDeny match still blocks (deny wins)."
         }
       }
     },

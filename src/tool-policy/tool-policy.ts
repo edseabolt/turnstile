@@ -5,7 +5,8 @@
  * empty-diff exemption rides the capability's total probe) and write/edit
  * target paths (`guardPath`) — plus non-blocking `session_move` telemetry
  * (`observeSessionMove`). The guards, telemetry observers, and the pure text
- * helpers live in `src/tool-policy-guards.ts`; this module compiles the
+ * helpers live in `src/tool-policy-guards.ts`; the built-in CI/CD protected
+ * class lives in `src/tool-policy/cicd-guard.ts`; this module compiles the
  * shared state once at creation and composes the guard creators, so every
  * later guard is a cached `RegExp.test` on the hot path. A match throws the
  * same `BlockError` the gate layer throws (the hook rethrows it), and every
@@ -35,6 +36,7 @@ import {
   createTelemetry,
   type ToolPolicyState,
 } from "./tool-policy-guards.ts"
+import { createCicdGuards } from "./cicd-guard.ts"
 import { compileSecretPatterns } from "../util/secret-patterns.ts"
 
 export {
@@ -283,6 +285,46 @@ export interface ToolPolicy {
     sessionID: string,
     stash: (text: string) => void,
   ): void
+  /**
+   * Guards a write/edit target path against the built-in CI/CD configuration
+   * protected class (`toolPolicy.cicdGuard`, default on): a no-op when the
+   * class is off or the compiled class is empty, or for an absent/non-string
+   * path (no misconfiguration journal — an absent path is normal for the
+   * class check). A `cicdAllow` match allows unconditionally (checked
+   * first); a `cicdPaths`/`cicdExtraPaths` match journals
+   * `{type:"blocked", reason:"cicd-guard", rule:<index>}` and throws
+   * (`BlockError`). Enforces regardless of arming; the hook layer exempts
+   * registered pipeline children before this runs. A configured `pathDeny`
+   * match still blocks in `guardPath` (deny wins). Fail-open on an internal
+   * error.
+   * @param tool The tool name, recorded in the journal (`"write"` or `"edit"`).
+   * @param filePath The raw target-path value from the host payload (`unknown`).
+   * @param sessionID The session ID, recorded in journal entries.
+   * @throws Error with a `BLOCKED by turnstile:` prefix when the class matches.
+   */
+  guardCicdPath(tool: "write" | "edit", filePath: unknown, sessionID: string): void
+  /**
+   * Guards write-shaped bash commands against the CI/CD protected class: a
+   * no-op unless `cicdGuard` is set and `verdict` is not `"none"` (reads
+   * never reach a target). Per simple command, each collected write target
+   * (redirect targets plus `tee` file operands, via
+   * {@link collectBashWriteTargets}) is checked against `cicdAllow` first,
+   * then the class; on a match the block row journals and the deliberate
+   * `BlockError` throws, naming the target. The verdict is classified once
+   * by the caller and threaded here, so the command is never re-parsed for
+   * classification. Fail-open on an internal error.
+   * @param tool The tool name, recorded in the journal (`"bash"` or `"shell"`).
+   * @param command The raw command value from the host payload (`unknown`).
+   * @param verdict The caller's write-shape verdict for the command.
+   * @param sessionID The session ID, recorded in journal entries.
+   * @throws Error with a `BLOCKED by turnstile:` prefix when a target matches.
+   */
+  guardCicdBashWrite(
+    tool: "bash" | "shell",
+    command: unknown,
+    verdict: BashWriteVerdict,
+    sessionID: string,
+  ): void
 }
 
 /**
@@ -302,6 +344,14 @@ export function createToolPolicy(
 ): ToolPolicy {
   const bashDeny = compileDenylist(journaler, "bashDeny", config.toolPolicy.bashDeny)
   const pathDeny = compileDenylist(journaler, "pathDeny", config.toolPolicy.pathDeny)
+  // The CI/CD protected class: `cicdPaths` ⊕ `cicdExtraPaths` compiled once
+  // (per-list indices, so a dropped-element journal names the config key the
+  // element came from); `cicdAllow` compiles separately as the exemption list.
+  const cicdDeny = [
+    ...compileDenylist(journaler, "cicdPaths", config.toolPolicy.cicdPaths),
+    ...compileDenylist(journaler, "cicdExtraPaths", config.toolPolicy.cicdExtraPaths),
+  ]
+  const cicdAllow = compileDenylist(journaler, "cicdAllow", config.toolPolicy.cicdAllow)
   const commitFormat = compileCommitFormat(config, journaler)
   // The compiled secret patterns: the composition site (hooks-core) compiles
   // the resolved list once with the real journaler and threads it in; the
@@ -316,6 +366,8 @@ export function createToolPolicy(
     journaler,
     bashDeny,
     pathDeny,
+    cicdDeny,
+    cicdAllow,
     commitFormat,
     secretPatterns: secrets,
     commitRetries: new Map(),
@@ -328,5 +380,6 @@ export function createToolPolicy(
     ...createHandsOnGuard(state),
     ...createBashWriteGuards(state),
     ...createSecretWriteGuard(state),
+    ...createCicdGuards(state),
   }
 }

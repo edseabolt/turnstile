@@ -312,6 +312,26 @@ export interface TurnstileToolPolicy {
    * always journal `handsOn` telemetry.
    */
   bashWriteGate: boolean
+  /**
+   * Master switch for the built-in CI/CD configuration protected class
+   * (`cicdPaths` ⊕ `cicdExtraPaths`): parent write/edit targets and
+   * write-shaped bash redirect/`tee` targets matching the class are blocked
+   * regardless of arming; pipeline children are exempt.
+   */
+  cicdGuard: boolean
+  /**
+   * The built-in CI/CD protected class as case-insensitive regex sources
+   * matched against write targets; a configured list replaces the default
+   * wholesale (see `DEFAULT_CICD_PATH_SOURCES`).
+   */
+  cicdPaths: string[]
+  /** Appended to the effective protected class (opt-in deployment manifests). */
+  cicdExtraPaths: string[]
+  /**
+   * Exemption patterns checked before the protected class; a match allows
+   * unconditionally. A `pathDeny` match still blocks (deny wins).
+   */
+  cicdAllow: string[]
 }
 
 /**

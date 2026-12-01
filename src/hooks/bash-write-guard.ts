@@ -3,7 +3,8 @@
  * `write`/`edit` execute.before paths — the denylist guards, the
  * conventional-commit lint, the landing and bash-write telemetry, the
  * scratch-target and pipeline-child exemptions, the plan-impact advisory,
- * the hands-on ladder with its once-grant, and the reviewer-gated landing
+ * the built-in CI/CD protected class, the hands-on ladder with its
+ * once-grant, and the reviewer-gated landing
  * gate with its landing once-grant — plus the `session_move` telemetry.
  * Extracted from `src/hooks-core.ts`; the shared per-setup state is threaded
  * as one typed state object and the cross-concern helpers stay behind
@@ -164,6 +165,11 @@ function guardBashGates(
   // it the parent bucket's pending hands-on once-grant — and the landing
   // gate are never reached by a child dispatch).
   if (st.childStatus(sid, typeof event?.agent === "string" ? event.agent : "") === "child") return
+  // CI/CD protected class before the armed check: the default-on class
+  // enforces regardless of arming (like the denylists), and the child
+  // exemption above already released pipeline children. `gw` is the verdict
+  // computed once by the telemetry half — the command is never re-parsed.
+  st.toolPolicy.guardCicdBashWrite(tool, text, gw, sid)
   const parent = st.ledger.parentOf(sid)
   if (!armed) return
   const s = st.ledger.state(parent)
@@ -379,6 +385,11 @@ function handleWriteEditDispatchBody(
     secretWriteStash(st, sid),
   )
   if (writeEditExempt(st, event, tool, sid, filePath)) return
+  // CI/CD protected class after the child/scratch exemptions (a pipeline
+  // child's planned edits and scratch writes are never blocked) and before
+  // the armed check: the default-on class enforces regardless of arming,
+  // like the denylists.
+  st.toolPolicy.guardCicdPath(tool, filePath, sid)
   const parent = st.ledger.parentOf(sid) // == sid for a parent; self-keys if unregistered
   // Dormant-until-engaged: the denylist above and the scratch exemption ran
   // unconditionally; the hands-on ladder sleeps until the parent engages (a

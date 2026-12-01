@@ -81,7 +81,20 @@
     "bashDeny": [],
     "pathDeny": [],
     "observeSessionMove": true,
-    "bashWriteGate": true
+    "bashWriteGate": true,
+    "cicdGuard": true,
+    "cicdPaths": [
+      "\\.github/workflows/",
+      "\\.github/CODEOWNERS$",
+      "\\.gitlab-ci\\.yml$",
+      "\\.circleci/",
+      "\\.drone\\.yml$",
+      "Jenkinsfile$",
+      "azure-pipelines\\.yml$",
+      "\\.travis\\.yml$"
+    ],
+    "cicdExtraPaths": [],
+    "cicdAllow": []
   },
   "gitGates": {
     "commitMessages": true,
