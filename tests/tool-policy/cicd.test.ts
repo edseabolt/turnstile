@@ -16,7 +16,7 @@ import { BlockError } from "../../src/gates/gates.ts"
 import { defaultConfig } from "../../src/config/config.ts"
 import { mergeToolPolicyPatch } from "../../src/config/config-merge.ts"
 import { createToolPolicy, type ToolPolicy } from "../../src/tool-policy/tool-policy.ts"
-import { collectBashWriteTargets } from "../../src/tool-policy/bash-write.ts"
+import { classifyBashWrite, collectBashWriteTargets } from "../../src/tool-policy/bash-write.ts"
 import type { Journaler } from "../../src/journal/journal.ts"
 import type { TurnstileConfig, TurnstileToolPolicy } from "../../src/util/types.ts"
 import { createHooksCore, type TurnstileContext } from "../../src/hooks/hooks-core.ts"
@@ -216,6 +216,32 @@ test("cicd bash arm catches tee file operands and honors cicdAllow", () => {
   allow(() => exempt.policy.guardCicdBashWrite("bash", "echo x | tee .gitlab-ci.yml", "gate", "s1"))
 })
 
+/** A heredoc body line's redirect is never a target: the full command runs
+ *  through the real classifier (verdict `telemetry`) and the bash arm skips
+ *  the heredoc-capped simples, so the body line's protected path never
+ *  blocks. */
+test("heredoc body lines never trip the cicd bash arm", () => {
+  const { policy, entries } = makePolicy()
+  const cmd = "cat > gen.sh <<EOF\necho x > .github/workflows/ci.yml\nEOF"
+  assert.equal(classifyBashWrite(cmd), "telemetry")
+  allow(() => policy.guardCicdBashWrite("bash", cmd, classifyBashWrite(cmd), "s1"))
+  assert.equal(cicdBlock(entries), null)
+})
+
+/** The block row and error name the source list the matching rule came from
+ *  (`cicdPaths` vs `cicdExtraPaths`), so `rule:<index>` is unambiguous. */
+test("the cicd block names its source list in the journal row and error", () => {
+  const { policy, entries } = makePolicy({ cicdExtraPaths: ["Dockerfile$"] })
+  assert.throws(
+    () => policy.guardCicdPath("write", "Dockerfile", "s1"),
+    /BLOCKED by turnstile:.*toolPolicy\.cicdExtraPaths/,
+  )
+  const blocked = cicdBlock(entries)
+  assert.ok(blocked)
+  assert.equal(blocked.list, "cicdExtraPaths")
+  assert.equal(blocked.rule, 0)
+})
+
 /** `collectBashWriteTargets` collects redirect targets and tee file operands,
  *  and nothing for a non-tee head without redirects. */
 test("collectBashWriteTargets collects redirects and tee operands", () => {
@@ -337,4 +363,33 @@ test("dormant session still blocks a parent write to a protected path", () => {
     (e: unknown) => e instanceof BlockError,
   )
   assert.ok(journalEntries(metricsDir).some((e) => e.reason === "cicd-guard"))
+})
+
+/** Real bash commands through the hook (no hand-fed verdicts): a redirect
+ *  into a protected path blocks, and the heredoc command whose body line
+ *  redirects into one does not — the classifier caps it at telemetry and the
+ *  bash arm skips the heredoc-capped simples. */
+test("hook-level bash dispatch: redirect blocked, heredoc body allowed", () => {
+  const { ctx, metricsDir } = coreWith({})
+  assert.throws(
+    () =>
+      ctx.handleBashDispatch(
+        {
+          tool: "bash",
+          sessionID: "p1",
+          input: { command: "echo x > .github/workflows/ci.yml" },
+        } as any,
+        "bash",
+      ),
+    /BLOCKED by turnstile:.*cicdPaths/,
+  )
+  assert.ok(journalEntries(metricsDir).some((e) => e.reason === "cicd-guard"))
+  const heredoc = "cat > gen.sh <<EOF\necho x > .github/workflows/ci.yml\nEOF"
+  ctx.handleBashDispatch(
+    { tool: "bash", sessionID: "p1", input: { command: heredoc } } as any,
+    "bash",
+  )
+  const blocks = journalEntries(metricsDir).filter((e) => e.reason === "cicd-guard")
+  assert.equal(blocks.length, 1)
+  assert.equal(blocks[0]!.list, "cicdPaths")
 })

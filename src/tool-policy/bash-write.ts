@@ -221,6 +221,38 @@ export function collectBashWriteTargets(simple: string): string[] {
   return targets
 }
 
+/** One separator-split simple command paired with the classifier's heredoc cap. */
+export interface BashWriteSimple {
+  /** The simple command string (already separator-split). */
+  simple: string
+  /**
+   * True when a heredoc operator is present at or before this simple: the
+   * classifier caps such simples at `telemetry` (body lines are stdin data),
+   * so a target collector must skip them too.
+   */
+  heredoc: boolean
+}
+
+/**
+ * Splits a command into its simple commands, each paired with the heredoc
+ * cap the classifier applies: the flag flips on at the first simple carrying
+ * a heredoc operator and stays on for every later simple (the splitter sees
+ * the body lines as independent simples, but they are stdin data). One copy
+ * of the cap rule, shared by {@link classifyBashWrite} and the CI/CD bash
+ * arm's target collection.
+ * @param command The raw command string (non-empty; callers coerce first).
+ * @returns The simples in order, each with its heredoc flag.
+ */
+export function splitBashWriteSimples(command: string): BashWriteSimple[] {
+  const simples: BashWriteSimple[] = []
+  let heredoc = false
+  for (const simple of splitCommands(command)) {
+    if (hasHeredocOperator(simple)) heredoc = true
+    simples.push({ simple, heredoc })
+  }
+  return simples
+}
+
 /**
  * Classifies a bash/shell command's write shape: `"gate"` for confident
  * file writes (see the file overview), `"telemetry"` for a non-`/dev`
@@ -236,9 +268,7 @@ export function collectBashWriteTargets(simple: string): string[] {
 export function classifyBashWrite(command: unknown): BashWriteVerdict {
   if (typeof command !== "string" || command.trim() === "") return "none"
   let telemetry = false
-  let heredoc = false
-  for (const simple of splitCommands(command)) {
-    if (hasHeredocOperator(simple)) heredoc = true
+  for (const { simple, heredoc } of splitBashWriteSimples(command)) {
     const v = classifySimple(simple)
     if (v === "gate") {
       if (!heredoc) return "gate"

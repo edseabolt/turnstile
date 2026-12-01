@@ -83,6 +83,12 @@ export interface CompiledRule {
   re: RegExp
   index: number
   source: string
+  /**
+   * The config key the rule was compiled from (`"bashDeny"`, `"cicdPaths"`,
+   * …), so a journal row or block error can name the source list truthfully
+   * when several lists feed one guard (the CI/CD class is two lists).
+   */
+  list: string
 }
 
 /**
@@ -311,7 +317,7 @@ export function compileDenylist(
   const rules: CompiledRule[] = []
   sources.forEach((source, index) => {
     try {
-      rules.push({ re: new RegExp(source, "i"), index, source })
+      rules.push({ re: new RegExp(source, "i"), index, source, list: name })
     } catch {
       journaler.journal({
         type: "error",

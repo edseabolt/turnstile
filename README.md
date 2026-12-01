@@ -182,7 +182,8 @@ false` opts out (telemetry continues).
 - **CI/CD configuration protected class.** `toolPolicy.cicdGuard` (default
   `true`) protects CI/CD configuration paths (`.github/workflows/**`,
   `.gitlab-ci.yml`, `Jenkinsfile`, …) from parent write/edit and write-shaped
-  bash commands; pipeline subagents (the executor) are exempt.
+  bash commands; registered child sessions are exempt (any edge-registered
+  subagent, mirroring the hands-on exemption — not just the executor).
   `toolPolicy.cicdPaths` replaces the built-in pattern list (regex sources,
   case-insensitive); `toolPolicy.cicdExtraPaths` appends opt-in deployment
   manifests; `toolPolicy.cicdAllow` exempts matching paths — anchor a pattern
@@ -447,7 +448,7 @@ The knobs most people touch:
 | `tokenUsage`                 | `summary`               | token-usage journaling: `summary` journals one rollup row per session at session.idle; `per-message` journals one row per completed assistant turn; `off` disables                                                                                               |
 | `toolPolicy.bashDeny`        | `[]`                    | regex denylist for `bash`/`shell` (e.g. worktree/branch/merge ops)                                                                                                                                                                                               |
 | `toolPolicy.bashWriteGate`   | `true`                  | gate confident file-writing bash commands through the hands-on ladder                                                                                                                                                                                            |
-| `toolPolicy.cicdGuard`       | `true`                  | protect CI/CD configuration paths (`.github/workflows/**`, `.gitlab-ci.yml`, `Jenkinsfile`, …) from parent writes; pipeline children exempt; `false` disables                                                                                                    |
+| `toolPolicy.cicdGuard`       | `true`                  | protect CI/CD configuration paths (`.github/workflows/**`, `.gitlab-ci.yml`, `Jenkinsfile`, …) from parent writes; registered child sessions exempt (any edge-registered subagent); `false` disables                                                             |
 | `toolPolicy.cicdPaths`       | the built-in CI/CD list | the protected class as case-insensitive regex sources; a configured list replaces the default wholesale                                                                                                                                                          |
 | `toolPolicy.cicdExtraPaths`  | `[]`                    | appended to the protected class (opt-in deployment manifests: `k8s/`, `terraform/`, `Dockerfile`, …)                                                                                                                                                             |
 | `toolPolicy.cicdAllow`       | `[]`                    | exemption patterns checked before the class; anchor on the repo's directory name (e.g. `"git/turnstile/\\.github/"`) to scope a global-config exemption to one repository; a `pathDeny` match still blocks                                                       |

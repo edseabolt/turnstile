@@ -8,14 +8,20 @@
  * its own guard (deny wins, journal reasons disjoint). The class enforces
  * regardless of arming (like the denylists); the hook layer exempts
  * registered pipeline children before these guards run (their writes are the
- * approved plan's work). A match journals
- * `{type:"blocked", reason:"cicd-guard", rule:<index>}` and throws the
- * deliberate `BlockError`; every internal failure fails open via the shared
- * `guardFailOpen` tail.
+ * approved plan's work). Heredoc body lines are never targets: the bash arm
+ * skips the simples the classifier's heredoc cap covers (stdin data, never
+ * writes). A match journals
+ * `{type:"blocked", reason:"cicd-guard", rule:<index>, list:<source list>}`
+ * and throws the deliberate `BlockError`; every internal failure fails open
+ * via the shared `guardFailOpen` tail.
  */
 
 import { BlockError } from "../gates/gates.ts"
-import { collectBashWriteTargets, splitCommands, type BashWriteVerdict } from "./bash-write.ts"
+import {
+  collectBashWriteTargets,
+  splitBashWriteSimples,
+  type BashWriteVerdict,
+} from "./bash-write.ts"
 import { guardFailOpen, type CompiledRule, type ToolPolicyState } from "./tool-policy-guards.ts"
 
 /**
@@ -31,12 +37,13 @@ function matchCicdAllow(state: ToolPolicyState, path: string): boolean {
 
 /**
  * Journals the CI/CD block row and throws the deliberate `BlockError` naming
- * the matched target and the `cicdAllow` release.
+ * the matched target, the source list the matching rule came from, and the
+ * `cicdAllow` release.
  * @param state The shared tool-policy state.
  * @param tool The tool name, recorded in the journal entry.
  * @param sessionID The session ID, recorded in the journal entry.
  * @param target The matched write target (named in the error).
- * @param rule The matching protected-class rule.
+ * @param rule The matching protected-class rule (carries its source list).
  * @throws BlockError — the deliberate block (rethrown by the guard's
  *     fail-open wrapper, never swallowed).
  */
@@ -53,11 +60,12 @@ function blockCicd(
     tool,
     reason: "cicd-guard",
     rule: rule.index,
+    list: rule.list,
   })
   state.journaler.traceEvent("tool-policy", "blocked", `${tool} cicd-guard`, sessionID)
   throw new BlockError(
     `BLOCKED by turnstile: ${tool} blocked: '${target}' matches the protected CI/CD ` +
-      `configuration class (toolPolicy.cicdPaths); add a matching toolPolicy.cicdAllow ` +
+      `configuration class (toolPolicy.${rule.list}); add a matching toolPolicy.cicdAllow ` +
       `pattern to exempt it`,
   )
 }
@@ -96,10 +104,13 @@ function guardCicdPath(
  * Guards write-shaped bash commands against the CI/CD protected class: a
  * no-op unless `cicdGuard` is set, the compiled class is non-empty, and the
  * caller's write-shape verdict is not `"none"` (reads never reach a target).
- * Per simple command, each collected write target ({@link collectBashWriteTargets})
- * is checked against the allow list first, then the class; on a match the
- * block row journals and the deliberate `BlockError` throws. Fail-open on an
- * internal error.
+ * Per simple command ({@link splitBashWriteSimples}), simples under the
+ * heredoc cap are skipped — their lines are stdin data, the same rule that
+ * caps the classifier's verdict, so a heredoc body line's redirect is never
+ * collected as a target. Each collected write target
+ * ({@link collectBashWriteTargets}) is checked against the allow list first,
+ * then the class; on a match the block row journals and the deliberate
+ * `BlockError` throws. Fail-open on an internal error.
  * @param state The shared tool-policy state.
  * @param tool The tool name, recorded in the journal (`"bash"` or `"shell"`).
  * @param command The raw command value from the host payload (`unknown`).
@@ -119,7 +130,8 @@ function guardCicdBashWrite(
     if (verdict === "none") return
     const text = typeof command === "string" ? command : ""
     if (text === "") return
-    for (const simple of splitCommands(text)) {
+    for (const { simple, heredoc } of splitBashWriteSimples(text)) {
+      if (heredoc) continue
       for (const target of collectBashWriteTargets(simple)) {
         if (matchCicdAllow(state, target)) continue
         const rule = state.cicdDeny.find((r) => r.re.test(target))
