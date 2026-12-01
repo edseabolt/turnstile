@@ -18,6 +18,12 @@ import * as path from "node:path"
 const xdgTmp = fs.mkdtempSync(path.join(os.tmpdir(), "turnstile-xdg-"))
 process.env.XDG_DATA_HOME = xdgTmp
 
+/** An absolute project-config path that never exists: injected into envs of
+ *  tests that assert defaults or a digest, so a developer's local untracked
+ *  .opencode/turnstile.json can never leak into the assertion (the absolute
+ *  override is honored directly and its ENOENT is silent). */
+const noProjectLayer = path.join(xdgTmp, "no-project-layer.json")
+
 const {
   configDigest,
   defaultConfig,
@@ -587,7 +593,10 @@ test("loadConfig clamps readWarn down to readBlock-1 with exactly one warning", 
 test("loadConfig leaves the default bareOutput and digest unchanged", () => {
   const file = path.join(xdgTmp, "default-stable.json")
   fs.writeFileSync(file, "{}")
-  const { config } = loadConfig({ [ENV_KEYS.config]: file })
+  const { config } = loadConfig({
+    [ENV_KEYS.config]: file,
+    [ENV_KEYS.projectConfig]: noProjectLayer,
+  })
   assert.deepEqual(config.agents.bareOutput, ["test-runner", "reviewer", "plan-reviewer"])
   assert.deepEqual(config.agents.reviewerSet, ["reviewer"])
   assert.equal(config.readWarn, 8)
@@ -1507,7 +1516,10 @@ test("mergeConfig copies an absolute plansDir value through assignScalar", () =>
  *  defaults are kept intact. */
 test("loadConfig ignores an absent config file silently", () => {
   const missing = path.join(xdgTmp, "absent.json")
-  const { config, warnings } = loadConfig({ [ENV_KEYS.config]: missing })
+  const { config, warnings } = loadConfig({
+    [ENV_KEYS.config]: missing,
+    [ENV_KEYS.projectConfig]: noProjectLayer,
+  })
   assert.equal(warnings.length, 0)
   assert.equal(config.maxReviewerRounds, 2)
 })
@@ -1515,7 +1527,10 @@ test("loadConfig ignores an absent config file silently", () => {
 /** A config path that is a directory (EISDIR) is reported and ignored: the
  *  warning names the path and the defaults are kept. */
 test("loadConfig warns a directory config path is ignored", () => {
-  const { config, warnings } = loadConfig({ [ENV_KEYS.config]: xdgTmp })
+  const { config, warnings } = loadConfig({
+    [ENV_KEYS.config]: xdgTmp,
+    [ENV_KEYS.projectConfig]: noProjectLayer,
+  })
   assert.ok(warnings.some((w) => w.includes("is a directory; ignored")))
   assert.equal(config.maxReviewerRounds, 2)
 })
@@ -1983,7 +1998,10 @@ test("configDigest flips on test-overlap overrides", () => {
 test("loadConfig derives the default reviewerSet from the scalar reviewer", () => {
   const file = path.join(xdgTmp, "reviewer-set-default.json")
   fs.writeFileSync(file, "{}")
-  const { config, warnings } = loadConfig({ [ENV_KEYS.config]: file })
+  const { config, warnings } = loadConfig({
+    [ENV_KEYS.config]: file,
+    [ENV_KEYS.projectConfig]: noProjectLayer,
+  })
   assert.deepEqual(config.agents.reviewerSet, ["reviewer"])
   assert.equal(warnings.filter((w) => w.includes("reviewerSet")).length, 0)
 })
@@ -2027,7 +2045,10 @@ test("loadConfig drops invalid reviewerSet elements with warnings", () => {
 test("loadConfig rejects a non-array reviewerSet with a warning", () => {
   const file = path.join(xdgTmp, "reviewer-set-nonarray.json")
   fs.writeFileSync(file, JSON.stringify({ agents: { reviewerSet: "reviewer2" } }))
-  const { config, warnings } = loadConfig({ [ENV_KEYS.config]: file })
+  const { config, warnings } = loadConfig({
+    [ENV_KEYS.config]: file,
+    [ENV_KEYS.projectConfig]: noProjectLayer,
+  })
   assert.deepEqual(config.agents.reviewerSet, ["reviewer"])
   assert.ok(
     warnings.some((w) => w.includes("agents.reviewerSet must be an array")),

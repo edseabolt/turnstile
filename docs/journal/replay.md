@@ -106,10 +106,15 @@ task's session tree (its per-session sink, the child sinks its
 `child-edge` rows name, and the shared file filtered to those sessions),
 so another session's journal activity can neither enter the artifact nor
 refresh its freshness signal, and a quiet session's rows cannot be evicted
-by a hot shared tail. `latest` selection still scans the global tail; a
-child-keyed last line (a `child-edge` row) resolves to the parent session
-whose tree the window reads, because the fold rows (gate/verdict/plan) are
-parent-keyed. An
+by a hot shared tail. `latest` selection is scoped to the emitting session:
+when the host provides the caller's session id in `OPENCODE_SESSION_ID`,
+`latest` resolves within that session's own journal tree (a child-keyed
+emitter resolves to its parent, because the fold rows (gate/verdict/plan)
+are parent-keyed) and a session with no journaled rows emits the `noTask`
+document rather than another session's task. Without that variable (a human
+terminal, a host that does not set it) `latest` scans the global tail as
+before; a child-keyed last line resolves to the parent session whose tree
+the window reads. An
 explicit `--task` reads only that session's tree. Nothing is filtered out
 of a larger object: the document is built from whitelisted keys, so a
 journal field cannot leak into a public artifact by oversight. It adds no
