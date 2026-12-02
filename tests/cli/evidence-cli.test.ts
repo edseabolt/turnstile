@@ -1919,6 +1919,31 @@ test("evidence: --task latest resolves a child-keyed last line to the parent ses
   }
 })
 
+test('evidence: a task with no plan approval emits plan.at "" and still validates', () => {
+  // docstring: a task that never recorded a plan verdict or a reviewer
+  // verdict folds to `plan.at: ""` (nothing to timestamp). The validator
+  // must accept the empty value the same way it accepts an empty
+  // `tests.at`: absent evidence degrades the document, it does not
+  // invalidate what the emitter just wrote (the committed-artifact CI step
+  // runs --validate).
+  const dir = metricsDir()
+  try {
+    const rows = greenTask("np-par").filter((e) => e.type !== "plan" && e.type !== "verdict")
+    writeJournal(dir, join("sessions", "np-par.jsonl"), rows)
+    writeJournal(dir, "turnstile.jsonl", rows)
+    const out = join(dir, "evidence.json")
+    const wres = runEvidence(dir, ["--task", "latest", "--out", out])
+    assert.equal(code(wres), 0, `stderr: ${wres.stderr}`)
+    const obj = JSON.parse(readFileSync(out, "utf8")) as EvidenceDoc
+    assert.equal(obj.plan.at, "", "no plan approval means no plan timestamp")
+    assert.equal(obj.plan.verdict, null, "no plan approval means no verdict")
+    const vres = runEvidence(dir, ["--validate", out])
+    assert.equal(code(vres), 0, `validate stderr: ${vres.stderr}`)
+  } finally {
+    rmSync(dir, { recursive: true, force: true })
+  }
+})
+
 test("evidence: an explicit task with rows only in another session exits 2", () => {
   // docstring: an explicit id whose session tree holds no rows anywhere — no
   // sink, no shared rows — is an input error, so it exits 2 loudly.

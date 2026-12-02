@@ -1,7 +1,7 @@
 /**
  * @fileoverview Scratch-target predicate for parent write/edit exemption: a
  * target path that resolves under the platform temp dir (`os.tmpdir()`) is
- * scratch — an operation with zero governance value (not implementation work,
+ * scratch: an operation with zero governance value (not implementation work,
  * not project I/O), so the hands-on gate exempts it with telemetry instead of
  * running the ladder. Deliberately temp-dir-scoped, NOT "outside projectDir":
  * worktrees live outside the main checkout but are load-bearing project
@@ -12,8 +12,8 @@
  * the temp-dir boundary: both the base (`tmpdir()`) and the target are
  * canonicalized through their deepest existing ancestor (a not-yet-existing
  * scratch file resolves through its nearest existing ancestor plus the
- * unmatched tail), and any final-component symlink chain — including a
- * dangling link, which the host would write through — is resolved manually
+ * unmatched tail), and any final-component symlink chain, including a
+ * dangling link the host would write through, is resolved manually
  * before the walk. The comparison is a canonical-prefix check, so a symlink
  * escaping the temp dir classifies as not scratch. Non-string and empty
  * inputs fail toward gating: the predicate returns false and the ordinary
@@ -26,7 +26,7 @@
  *
  * This boundary owns only the temp-dir question. The write/edit exemption
  * and the planner write-target guard consume it (both in
- * bash-write-guard.ts) — one predicate, two consumers, no second
+ * bash-write-guard.ts): one predicate, two consumers, no second
  * implementation.
  */
 
@@ -36,11 +36,11 @@ import * as path from "node:path"
 
 /**
  * Resolves a symlinked final component before the ancestor walk: a dangling
- * symlink (target not yet created — the common scratch-write shape through a
+ * symlink (target not yet created: the common scratch-write shape through a
  * link) cannot be canonicalized by `realpathSync`, but the host would write
  * through it, so the link is read and resolved manually. Bounded to a small
  * chain depth; on depth exhaustion `null` is returned, which the predicate
- * treats as fail toward gating — an unresolvable chain must never be
+ * treats as fail toward gating: an unresolvable chain must never be
  * trusted with a path the walk could not finish.
  * @param resolved The fully resolved (absolute, normalized) path.
  * @returns The path with any final-component symlink chain resolved, or

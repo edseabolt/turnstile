@@ -183,10 +183,10 @@ false` opts out (telemetry continues).
   `true`) protects CI/CD configuration paths (`.github/workflows/**`,
   `.gitlab-ci.yml`, `Jenkinsfile`, …) from parent write/edit and write-shaped
   bash commands; registered child sessions are exempt (any edge-registered
-  subagent, mirroring the hands-on exemption — not just the executor).
+  subagent, not just the executor, mirroring the hands-on exemption).
   `toolPolicy.cicdPaths` replaces the built-in pattern list (regex sources,
   case-insensitive); `toolPolicy.cicdExtraPaths` appends opt-in deployment
-  manifests; `toolPolicy.cicdAllow` exempts matching paths — anchor a pattern
+  manifests; `toolPolicy.cicdAllow` exempts matching paths; anchor a pattern
   on the repo's directory name (e.g. `"git/turnstile/\\.github/"`) to scope a
   global-config exemption to one repository. Relative paths without a repo
   marker cannot be scoped per-repo from the global config.

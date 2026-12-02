@@ -1,6 +1,6 @@
 /**
  * @fileoverview Event-stream per-event handlers: the dispatch table consumed
- * by `startEventStream` (`src/hooks-events.ts`) — child→parent resolution and
+ * by `startEventStream` (`src/hooks-events.ts`): child→parent resolution and
  * marker parsing from child sessions (created/text/ended/delta), permission
  * ask/reply bookkeeping (plan-gate, landing-gate, and hands-on-gate latches),
  * inbox prompt admission plus synthetic subagent-completion marker parsing
@@ -49,7 +49,7 @@ export type EventHandler = (properties: EventProperties) => void | Promise<void>
 /**
  * Reply latency under which a human could not plausibly have read and
  * answered the ask: a release reply arriving faster than this journals a
- * provenance suspicion. Heuristic only — the release still applies and the
+ * provenance suspicion. Heuristic only: the release still applies and the
  * row gates nothing; the journal keeps the audit trail honest about replies
  * that look machine-generated (a non-interactive client auto-answering).
  */
@@ -63,7 +63,7 @@ const SUMMARY_TEXT_BOUND = 300
  * match the window fold just tail-sliced away that was never seen complete
  * in streaming (a span already fully inside the previous window was credited
  * then, so its loss is not a truncation). Diagnostic only: the span is never
- * parsed as authoritative — gate credit is unaffected, arriving from
+ * parsed as authoritative: gate credit is unaffected, arriving from
  * streaming first-sight or the task-result delivery re-parse. Fail-open: an
  * internal error journals an `error` entry and never throws from the event
  * hook.
@@ -292,7 +292,7 @@ function recordPlanAskLatch(ctx: TurnstileContext, id: string, sid: string, pare
 
 /**
  * Records an empty-message landing escalate echo for the landing gate
- * only. Reached only when the plan latch is NOT live — a coincident
+ * only. Reached only when the plan latch is NOT live: a coincident
  * double-escalation (both latches live, one empty-message echo) resolves
  * to the plan gate by branch order, a documented edge: the human still
  * sees one ask, and the other latch survives for its own prefixed echo.
@@ -309,7 +309,7 @@ function recordLandingAskEcho(ctx: TurnstileContext, id: string, sid: string): v
  * (the evaluate echo) or when the session is live-latched and the ask
  * carries no message of its own (the escalated echo). A non-empty
  * message WITHOUT either prefix is an unrelated ask (bash, write, …)
- * even under a latched escalation — the evaluate handler always composes
+ * even under a latched escalation: the evaluate handler always composes
  * a prefix into its message, so a prefixed-or-empty message is the
  * expected echo and anything else must never be recorded (a human's
  * approval of an unrelated ask cannot release the plan or landing
@@ -350,7 +350,7 @@ function recordAskedPlan(ctx: TurnstileContext, id: string, sid: string, message
 /**
  * Handles a permission.asked event: records plan-gate, landing-gate, and
  * hands-on-gate asks (disjoint by message prefix). A missing/non-string id
- * is inert (nothing is recorded). Fail-open — the outer loop journals any
+ * is inert (nothing is recorded). Fail-open: the outer loop journals any
  * throw.
  * @param ctx The shared per-setup context.
  * @param properties The resolved event properties.
@@ -378,7 +378,7 @@ function handlePermissionAsked(ctx: TurnstileContext, properties: EventPropertie
  * Journals a fast-reply provenance suspicion when a recorded ask was
  * answered faster than a human could plausibly read it (see
  * {@link FAST_REPLY_MS}). Journal-only: the suspicion never gates, and the
- * release the reply carries still applies — the row keeps the audit trail
+ * release the reply carries still applies: the row keeps the audit trail
  * honest about machine-looking replies (a non-interactive client
  * auto-answering) without inventing a host signal that does not exist.
  * @param ctx The shared per-setup context.
@@ -542,7 +542,7 @@ function applyLandingGrant(ctx: TurnstileContext, rid: string, reply: unknown): 
  * falsy-record guard guarantees the record exists): "always" releases the
  * hands-on gate for the rest of the task (task-scoped, dropped by the next
  * prompt); "once" stamps a single-edit grant consumed by exactly one parent
- * write/edit; any other reply leaves the gate red — the next parent edit
+ * write/edit; any other reply leaves the gate red: the next parent edit
  * re-blocks and re-arms. The record is consumed (deleted) on every path.
  * @param ctx The shared per-setup context.
  * @param rid The host request id matching the recorded ask.
@@ -595,12 +595,12 @@ function noteUnrecordedReply(ctx: TurnstileContext, rid: string, sessionID: stri
 
 /**
  * Handles a permission.replied event: matches the reply against
- * RECORDED asks only — a plan-gate ask (keyed by requestID, consumed
+ * RECORDED asks only: a plan-gate ask (keyed by requestID, consumed
  * once, releases/holds the plan gate), a landing-gate ask (consumed
  * once, grants/holds a push), or a hands-on-gate ask. A requestID
  * absent from all three maps was never an ask we raised, so the reply
- * is inert — an approval of an unrelated permission ask cannot release
- * any gate. Fail-open — the outer loop journals any throw.
+ * is inert: an approval of an unrelated permission ask cannot release
+ * any gate. Fail-open: the outer loop journals any throw.
  * @param ctx The shared per-setup context.
  * @param properties The resolved event properties.
  */
@@ -625,11 +625,11 @@ function handlePermissionReplied(ctx: TurnstileContext, properties: EventPropert
  * `attributePlanVerdict`, whose journaled `plan` entry carries the
  * replay-creditable source), and only a reviewer child credits the
  * reviewer-approval (landing-gate) signal from the first-sight marker
- * events. Parsing itself never credits — crediting is the caller's job.
+ * events. Parsing itself never credits: crediting is the caller's job.
  * @param ctx The shared per-setup context.
  * @param c The parsed synthetic completion (child ID, agent, text).
  * @param markerEvents The first-sight marker events the parse journaled
- *     (empty on a dedup hit — a replayed durable event — so the credits
+ *     (empty on a dedup hit: a replayed durable event, so the credits
  *     are skipped and the approval stays single).
  */
 async function creditSyntheticCompletion(
@@ -663,7 +663,7 @@ async function creditSyntheticCompletion(
  * {@link creditSyntheticCompletion}). The per-child scope keeps the
  * `(scope, marker)` dedup from colliding across children or with the
  * streaming sources (whose verdict markers are near-identical boilerplate)
- * while still making a durable-event replay — the same scope and marker —
+ * while still making a durable-event replay: the same scope and marker,
  * a no-op. Non-subagent or malformed items return
  * silently; a throw propagates to the outer loop's fail-open journaling.
  * @param ctx The shared per-setup context.
@@ -688,7 +688,7 @@ async function handleSyntheticCompletion(
 
 /**
  * Handles a session.inbox.enqueued event: prompt admission via the
- * inbox stream — the transport adopted because its publication is exact
+ * inbox stream: the transport adopted because its publication is exact
  * host-admission parity: the host publishes it inside its own admit
  * region, immediately after the prompt hook fires. A user-authored
  * prompt (type "user") carrying non-empty text is admitted; a synthetic
@@ -698,9 +698,9 @@ async function handleSyntheticCompletion(
  * (compaction / move, or a synthetic without subagent metadata) stay
  * inert (provenance invariant). The inbox id dedupes against the hook
  * path on the shared host message id. `delivered`/`cancelled` are
- * intentionally unhandled — the captured admission point is the host's
+ * intentionally unhandled: the captured admission point is the host's
  * own publish, and a later drain or cancel cannot retroactively un-admit
- * it. Fail-open — the outer loop journals any throw.
+ * it. Fail-open: the outer loop journals any throw.
  * @param ctx The shared per-setup context.
  * @param properties The resolved event properties.
  */
@@ -733,7 +733,7 @@ async function handleInboxEnqueued(
 /**
  * Best-effort toast delivery of the session-end summary: a rejecting or
  * throwing toast journals an `error` entry and changes nothing else
- * (fail-open) — the journal entry is the headless log line either way.
+ * (fail-open): the journal entry is the headless log line either way.
  * @param ctx The shared per-setup context.
  * @param line The summary line to toast.
  */
@@ -787,14 +787,14 @@ async function runSessionEndVerify(ctx: TurnstileContext, sid: string): Promise<
  * per the `sessionSummary` config. "off" is silent; a zero-activity session
  * is silent under "quiet" and prints the all-green line under "on"; an
  * active session prints the recap line (verified test-claims, premature
- * dispatches blocked, waivers — counts derived from this session's journal
+ * dispatches blocked, waivers: counts derived from this session's journal
  * entries via `countSessionActivity`). Delivery: journaled always as a
  * `type:"session-summary"` delivery-proof entry (the headless log),
- * toasted best-effort when the host offers `tui.toast` — a toast failure
+ * toasted best-effort when the host offers `tui.toast`: a toast failure
  * journals and changes nothing else (fail-open). Deduped per session via
  * the bounded `ctx.summarizedSessions` set, so one summary per session per
  * host process; a host restart may re-summary a still-idle session once
- * (accepted; the journal entry makes it diagnosable). Fail-open — the
+ * (accepted; the journal entry makes it diagnosable). Fail-open: the
  * outer loop journals any throw.
  * @param ctx The shared per-setup context.
  * @param properties The resolved event properties.
@@ -936,7 +936,7 @@ function flushTokenUsageRollup(ctx: TurnstileContext, sid: string): void {
  * mode, journaled as one rollup row at `session.idle`). Snapshots dedup by
  * message ID so only the final completed
  * update of a turn counts. `parentID` resolves via the `childToParent` map
- * (own ID for parent sessions) so every row groups by task root. Fail-open —
+ * (own ID for parent sessions) so every row groups by task root. Fail-open:
  * the outer consume loop journals any throw.
  * @param ctx The shared per-setup context.
  * @param properties The resolved event properties.

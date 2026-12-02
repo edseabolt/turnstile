@@ -28,7 +28,7 @@ touches the trace file, so it works with `trace: false`.
    output, add `--json`.
 3. If the user names any other options (e.g. `--tail 100`, `--plans-dir
 <path>`), forward them verbatim to the invocation; if the CLI rejects
-   one, surface the usage error verbatim — never retry blind, never drop
+   one, surface the usage error verbatim; never retry blind, never drop
    the flag.
 
 ## Reading the bundle

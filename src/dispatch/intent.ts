@@ -3,7 +3,7 @@
  * conservative detector of implementation intent in a user-authored prompt
  * (imperative work verbs addressed at code, a GitHub issue reference, a
  * plan-file reference, or a plan-dispatch request). Pure text in, one signal
- * kind or null out — no fs, no host access, no throwing: every read is a
+ * kind or null out: no fs, no host access, no throwing; every read is a
  * total string operation, so the prompt admission path can call it unguarded
  * and still fail open. Deliberately conservative: questions, explanations,
  * status requests, and ordinary chat never classify, because a false positive
@@ -23,7 +23,7 @@ export type IntentKind =
   | "work"
 
 /**
- * The `IntentKind` union as a runtime list — the canonical source every
+ * The `IntentKind` union as a runtime list: the canonical source every
  * consumer that must visit every kind (e.g. clearing all per-kind nudge
  * latch keys) iterates, so a new kind added to the union cannot be missed.
  */
@@ -32,7 +32,7 @@ export const INTENT_KINDS: readonly IntentKind[] = ["issue", "plan-ref", "dispat
 /**
  * Interrogative opener: a prompt that starts with a question word (or an
  * auxiliary verb forming a question) is a question or a request for
- * information, not implementation work — even when it also names a work verb
+ * information, not implementation work, even when it also names a work verb
  * or an issue ("how do I fix the gate?" must not classify).
  */
 const INTERROGATIVE_RE =
@@ -81,7 +81,7 @@ const WORK_VERB_RE =
 
 /**
  * True when the prompt reads as a question, an explanation request, a status
- * request, or ordinary chat — the deliberate non-intent framings.
+ * request, or ordinary chat: the deliberate non-intent framings.
  * @param prompt The user prompt text (any string).
  * @returns True when the framing excludes implementation intent.
  */

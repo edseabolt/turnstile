@@ -3,7 +3,7 @@
  * child→parent resolution and marker parsing from child sessions (the
  * primary path when task results are summarized), permission ask/reply
  * bookkeeping (plan-gate and landing-gate latches), inbox prompt
- * admission, and session errors — the per-event handlers live in
+ * admission, and session errors: the per-event handlers live in
  * `src/event-stream-handlers.ts`. Only a THROWN subscription/iterator
  * death burns the restart budget (one `event subscription:` journal per
  * death); a clean host recycle re-subscribes for free, so a healthy host
@@ -133,8 +133,8 @@ async function superviseStream(
  * death); a clean host recycle re-subscribes for free, so a healthy host
  * never spends the budget, and the stream-ended telemetry for a run of
  * clean closes journals once per stop, not once per close. The returned
- * promise is the supervision loop: it never rejects — every throw is
- * caught and journaled — and resolves with the stop reason so setup.ts
+ * promise is the supervision loop: it never rejects; every throw is
+ * caught and journaled, and resolves with the stop reason so setup.ts
  * surfaces the spent-budget disablement exactly once.
  * @param ctx The shared per-setup context (journaler, ledger, marker
  *     services, ask latches, delta windows, admission state).
@@ -149,7 +149,7 @@ export function startEventStream(
   signal: AbortSignal,
 ): Promise<StopReason> {
   // Mutated inside the consume loop only (a delivered event re-arms the
-  // note), never in a handler — so it stays local to the factory.
+  // note), never in a handler, so it stays local to the factory.
   const endNote: EndNote = { noted: false }
   const handlers = createEventHandlers(ctx)
   const consume = () => consumeStream(ctx, handlers, subscribe, signal, endNote)

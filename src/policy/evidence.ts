@@ -6,7 +6,7 @@
  * the test-overlap evidence sets: executed test-file tokens (from command
  * lines and command stdout) and touched change-set paths.
  *
- * This owns only the *evidence* dimension — whether the claimed tests ran.
+ * This owns only the *evidence* dimension: whether the claimed tests ran.
  * Marker authority (*who* may flip gates) is deliberately separate
  * and out of scope here. The ledger is in-memory only (never command text
  * or stdout); audited verdicts are journaled so replay restores
@@ -87,7 +87,7 @@ export interface EvidenceTracker {
    * Records a plausible exit-0 test execution under `raw`, returning whether a
    * hit was recorded. Non-zero exits and non-matching commands are ignored;
    * the command text is never stored. On a hit, the command line and the
-   * stdout window are scanned for test-file tokens (scanned and discarded —
+   * stdout window are scanned for test-file tokens (scanned and discarded:
    * only the resulting tokens are retained).
    * @param raw The session ID that ran the command.
    * @param command The command string (matched, never retained).
@@ -139,7 +139,7 @@ export interface EvidenceTracker {
   /**
    * Diagnostic view: a copy of every tracked session ID with its latest hit
    * timestamp, in insertion order. Pure read: no LRU promotion, no cap, no
-   * mutation — safe for the attribution layer that decides what a refusal
+   * mutation: safe for the attribution layer that decides what a refusal
    * must name.
    * @returns One `{ session, last }` per tracked session.
    */

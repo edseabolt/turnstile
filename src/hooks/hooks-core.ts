@@ -85,7 +85,7 @@ type ToastShow = NonNullable<NonNullable<Host["tui"]>["toast"]>["show"]
  * event never arrives stops latching after this window, so a stale latch
  * cannot record an unrelated later ask. Fail-toward-strict: expired = not
  * recorded = a reply to any later ask stays inert and the gate re-asks on
- * the next dispatch — the safe direction when a stream event is lost. No
+ * the next dispatch: the safe direction when a stream event is lost. No
  * config key: users rarely reason about timing defaults, and the strict
  * expiry is never a user-visible behavior worth tuning.
  */
@@ -743,7 +743,7 @@ interface CoreState {
   /** See {@link markTaskComplete}. */
   markTaskComplete(sessionID: string, s: GateState): void
   /**
-   * Retires the parent's task unconditionally — the planless-tolerant retire
+   * Retires the parent's task unconditionally: the planless-tolerant retire
    * used when no plan is bound; see {@link markTaskComplete} for the
    * plan-bound form.
    */
@@ -1181,7 +1181,7 @@ function prependPolicy(
   event: ToolHookEvent,
   delivery: Extract<Delivery, { kind: "string" | "structured" }>,
 ): void {
-  // Dormant-until-engaged: a dormant session's deliveries stay clean — the
+  // Dormant-until-engaged: a dormant session's deliveries stay clean: the
   // policy head lands only once enforcement is armed.
   if (!st.enforcementArmed(parent)) return
   const policyState = st.ledger.state(parent)
@@ -1225,7 +1225,7 @@ function handlePromptIntent(
     if (kind === null) return
     // Engagement replaced the nudge for the engaging kinds: a dispatch or
     // plan-reference prompt journals its intent row but never nudges (the
-    // pipeline is armed instead) — consistently, regardless of
+    // pipeline is armed instead): consistently, regardless of
     // `alwaysEnforce`. Issue/work intents keep the one-shot advisory
     // nudge: that is dormant mode's one-time hint.
     if (shouldEngage(kind)) {
@@ -1327,8 +1327,8 @@ function journalReviewCredit(
  * child's observed model ID) when `reviewEnsembleDiversity` is active: one
  * slot per counted dispatch, filled by the next delivery after the count
  * advanced (serial reviewer rounds attribute a delivery to the next
- * un-identified counted dispatch). Capture is verdict-agnostic — a BLOCK
- * delivery fills its slot exactly like an APPROVE — and waived dispatches
+ * un-identified counted dispatch). Capture is verdict-agnostic: a BLOCK
+ * delivery fills its slot exactly like an APPROVE, and waived dispatches
  * never claim a slot (they never advanced the count). Fail-open: an
  * internal error is journaled, never thrown.
  * @param st The shared core state.
@@ -1409,13 +1409,13 @@ function creditReviewApproval(
   if (!st.gates.reviewEnsembleComplete(parent, st.ledger)) return
   st.ledger.state(parent).hasReviewApprove = true
   // Credit the bucket-free trace too: the flag above dies on the landing
-  // prompt's reset, but the journaled APPROVE outlives it — the trace is
+  // prompt's reset, but the journaled APPROVE outlives it: the trace is
   // what the landing gate reads to escalate the first push instead of
   // throwing the misleading `no-landing-approval` block.
   st.ledger.markCreditedApproval(parent)
   // Clear any standing refusal stamp (an earlier ungrounded or
   // ensemble-incomplete refusal): replay is last-wins, so a credited
-  // approval must not be suppressed on restart by an older refusal —
+  // approval must not be suppressed on restart by an older refusal:
   // the same clearing rule the human always-grant path applies.
   st.journaler.journal(
     reviewerEnsembleEntry(
@@ -1576,7 +1576,7 @@ async function attributePlanVerdict(st: CoreState, child: string, output: string
   if (d.attributed) {
     const rec = st.ledger.childVerdict(d.attributed)
     // Attributed candidates are evidenced (a non-empty stored marker and a
-    // non-empty source label), so marker needs no "<none>" fallback here —
+    // non-empty source label), so marker needs no "<none>" fallback here:
     // the edge-resolved branch above keeps its fallback for marker-less
     // deliveries.
     const marker = own || rec.marker
@@ -1600,7 +1600,7 @@ function observeActive(st: CoreState, sessionID: string): boolean {
 /**
  * True when enforcement is armed for the session's parent: `alwaysEnforce`
  * short-circuits to true; otherwise the parent bucket's `engaged` flag is
- * read. A pure read — the probe runs on every read-budget and
+ * read. A pure read: the probe runs on every read-budget and
  * policy-injection decision, so it must not mint a bucket (dormant sessions
  * would otherwise churn the LRU on each check); a missing bucket reads as
  * not armed. Journals `engagement read:` and fails toward false on error.
@@ -1734,8 +1734,8 @@ function retireTaskBody(st: CoreState, sessionID: string, s: GateState): void {
   }
   // The successor task must be able to nudge again: a retire clears the
   // per-kind dedupe latch exactly like a plan approval does (all retire
-  // paths — the explicit marker, the gate flip, and the plan-review
-  // reject — route here).
+  // paths: the explicit marker, the gate flip, and the plan-review
+  // reject: route here).
   st.clearIntentNudge(sessionID)
   st.journaler.journal({ type: "task-complete", sessionID, plan: s.activePlan })
   // Tamper evidence: close the partial epoch and publish pending anchor
@@ -1823,7 +1823,7 @@ function buildCoreConfig(opts: TurnstileOptions, st: CoreState): void {
 function buildCoreJournaler(st: CoreState): void {
   // Per-session sink routing resolves through the ledger's parent map. The
   // resolver closure reads `ledger` before its declaration line, but it only
-  // fires once hooks run — after `createHooksCore` finished constructing both
+  // fires once hooks run: after `createHooksCore` finished constructing both
   // the journaler and the ledger. `parentOf` returns the session itself for
   // unregistered parents (a parent's own entries → its own file) and falls
   // back to the session when a child's edge is not yet resolved; both files
@@ -1851,7 +1851,7 @@ function buildCorePosture(st: CoreState): void {
   // journaler exists and before any concern captures it (gates, tool
   // policy, evidence, and the wired concerns all take `st.journaler` at
   // construction), so no journal path bypasses arming. The arm closure
-  // reads `st.ledger` lazily — it only fires once hooks run, after
+  // reads `st.ledger` lazily: it only fires once hooks run, after
   // `createCoreState` finished building the ledger.
   st.posture = createPostureState()
   st.journaler = wrapJournalerForPosture(st.journaler, (sessionID) =>
@@ -1862,7 +1862,7 @@ function buildCorePosture(st: CoreState): void {
 function buildCoreRegexes(st: CoreState): void {
   // Surfaces unresolved config-validation warnings once per plugin load by
   // prepending a `[turnstile] config:` block to the first tool result with
-  // string output — from any session, primary or child — the model-facing
+  // string output: from any session, primary or child, the model-facing
   // channel proven by the policy injection and the read-budget prefix.
   // Fail-open: a throwing mutation journals
   // `{type:"config", surfaced:false}` and never blocks the tool; the journal
@@ -1889,7 +1889,7 @@ function buildCoreServices(st: CoreState): void {
   // The resolved secret-pattern list compiles once here (built-ins plus the
   // configured extras, invalid extras dropped with a journaled error) and is
   // threaded into both the tool-policy state (the write-time guard) and the
-  // decision-ledger capture (redaction) — one derivation, two consumers.
+  // decision-ledger capture (redaction): one derivation, two consumers.
   st.secretPatterns = compileSecretPatterns(st.journaler, st.config.secrets.patterns)
 
   // Stateless denylist for bash/shell and write/edit tools in execute.before
@@ -1945,7 +1945,7 @@ function buildCoreNearMissMaps(st: CoreState): void {
   // Near-miss marker diagnostics pending surfacing, keyed by parent session ID.
   // Hits are detected and journaled at prompt admission (see admitPrompt) and
   // parked here; the session's next string-output tool delivery surfaces them
-  // once as a `[turnstile] marker:` block — the same model-facing channel as
+  // once as a `[turnstile] marker:` block: the same model-facing channel as
   // the config-warning and read-budget blocks. A blocked dispatch never reaches
   // execute.after, so the diagnostic lands on the next string output. Bounded
   // like the admission dedupe set: FIFO-evict the oldest parent past the cap.
@@ -2036,15 +2036,15 @@ function buildCoreAdmissionMaps(st: CoreState): void {
   st.admittedIds = new Set<string>()
 
   // Cap on tracked dedupe keys (FIFO; evict the first-seen key past the
-  // cap — Set insertion order is never refreshed, which is fine: the host
-  // never re-fires an old admission id, so recency adds nothing) — bounded
+  // cap: Set insertion order is never refreshed, which is fine; the host
+  // never re-fires an old admission id, so recency adds nothing): bounded
   // memory per plugin instance.
   st.maxTrackedAdmittedIds = 64
 }
 
 function buildCoreSummaryMaps(st: CoreState): void {
   // Session-end summary dedupe: one summary per session per host process.
-  // In-memory only — after a restart the same session may re-summary once
+  // In-memory only: after a restart the same session may re-summary once
   // (accepted; the journaled `session-summary` entry makes it diagnosable).
   // Bounded like the admitted-id set (cap = maxSessions, the same LRU bound
   // the ledger uses; a session that idled once never fires again).
@@ -2139,7 +2139,7 @@ function buildCoreLandingAskMaps(st: CoreState): void {
   // guard sets this on a repeat `git push` attempt: no reviewer approval AND
   // >= 1 prior landing block). Parent → arm
   // time. The landing arm consults it (not the command, whose wire shape in the
-  // permission event is unverified — the guard is the single source of truth
+  // permission event is unverified: the guard is the single source of truth
   // for landing-candidate detection via isPushLanding). Bounded by
   // boundLandingAsks; expires like awaitingPlanAsk so a lost stream event
   // cannot latch a parent indefinitely.
@@ -2156,7 +2156,7 @@ function buildCoreLandingGateAsks(st: CoreState): void {
   // Landing-gate permission asks, keyed by host request id → the parent session
   // the ask was raised for + when it was recorded. Only asks by the evaluate
   // handler's landing arm (message prefixed with `LANDING_ASK_MESSAGE_PREFIX`
-  // from `src/delivery.ts`) are
+  // from `src/hooks/delivery.ts`) are
   // recorded, so a reply to an unrelated permission ask can never match or
   // release the landing gate; per-reason keying keeps a landing `once` grant
   // from ever being consumed by a plan-gate (task) dispatch and vice versa.
@@ -2167,7 +2167,7 @@ function buildCoreLandingGateAsks(st: CoreState): void {
 
   // Landing-ask dedupe: parent → Date.now() of the parent's last landing
   // escalation. A re-arm within `askLatchTtlMs` of the previous escalation
-  // collapses into the already-armed latch's single ask row — the guard
+  // collapses into the already-armed latch's single ask row: the guard
   // journals no second `permission` ask row and takes the block path instead
   // while the latch stays live for the evaluate handler. Bounded by
   // boundLandingAsks; cleared wherever pendingLandingAsk is cleared.
@@ -2198,7 +2198,7 @@ function buildCoreHandsOnGateAsks(st: CoreState): void {
   // Hands-on-gate permission asks, keyed by host request id → the parent
   // session the ask was raised for + when it was recorded. Only asks by the
   // evaluate handler's hands-on arm (message prefixed with
-  // `HANDSON_ASK_MESSAGE_PREFIX` from `src/delivery.ts`) are recorded, so a reply to an unrelated
+  // `HANDSON_ASK_MESSAGE_PREFIX` from `src/hooks/delivery.ts`) are recorded, so a reply to an unrelated
   // permission ask can never match or release the hands-on gate; per-reason
   // keying keeps a hands-on `once` grant from ever being consumed by a
   // plan-gate (task) dispatch or a landing push and vice versa. Bounded: evict
@@ -2214,7 +2214,7 @@ function buildCoreIntentMaps(st: CoreState): void {
   // Latest-wins when one prompt's nudge is still undelivered and a later
   // prompt classifies a different kind: the earlier kind is preserved in the
   // journaled `intent` row, but only the latest armed kind rides the next
-  // delivery — the pending map holds one kind per parent by design (a
+  // delivery: the pending map holds one kind per parent by design (a
   // per-parent queue would let stale nudges land long after their prompt).
   // A task-scope drop releases any undelivered nudge (task-scoped delivery
   // state); bounded by boundIntentNudges alongside the dedupe set.
@@ -2233,7 +2233,7 @@ function buildCoreIntentMaps(st: CoreState): void {
   // Intent-nudge one-shot latch: `${sessionID}:${kind}` keys already nudged.
   // One nudge per detected intent signal, deduped across the task scope (a
   // repeated intent prompt journals but does not re-nudge); the
-  // latch is NOT cleared by a task-scope drop — a plan approval clears it, so
+  // latch is NOT cleared by a task-scope drop: a plan approval clears it, so
   // a later task's intents can nudge again. Bounded: evict oldest past the cap.
   st.intentNudgedKinds = new Set<string>()
 
@@ -2289,7 +2289,7 @@ function buildCorePromptHolders(st: CoreState): void {
   // `promptHookFires` counts prompt-hook dispatches (the hook increments it
   // before it admits); a zero count when the inbox stream admits means this
   // surface does not dispatch the prompt hook, so admission is served by the
-  // inbox stream — surfaced once as a one-time telemetry error.
+  // inbox stream: surfaced once as a one-time telemetry error.
   st.promptHookFires = { current: 0 }
 
   // The plan-verdict and prompt-admission concerns are mutually recursive at

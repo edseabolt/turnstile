@@ -47,7 +47,7 @@ export function canonicalJson(value: unknown): string {
  * Computes one record's chain hash: SHA-256 over the canonical JSON of the
  * fixed-shape object `{ prevHash, ts, payload }`. Wrapping the three fields
  * in one canonical object (rather than string concatenation) removes the
- * concatenation ambiguity — canonical JSON of a fixed shape is injective.
+ * concatenation ambiguity: canonical JSON of a fixed shape is injective.
  * @param prevHash The previous record's hex hash ("" at a chain start).
  * @param ts The record's ISO timestamp.
  * @param payload The record's data fields (everything except the chain
@@ -73,7 +73,7 @@ export function sha256Hex16(text: string): string {
  * Computes the Merkle root over a list of hex hashes. Each level reduces
  * pairwise via `sha256(a + b)`; an odd trailing node is hashed with itself
  * (Bitcoin-style promotion), and the single surviving node is hashed with
- * itself one final time to produce the root — the same rule a one-element
+ * itself one final time to produce the root, the same rule a one-element
  * input follows directly. The empty list hashes the empty string. The
  * concatenation input is the two hex strings joined directly (no
  * separator); the fixed 64-character width of the inputs keeps the join
@@ -126,7 +126,7 @@ export interface MerklePathStep {
 /**
  * Derives one leaf's audit path to the root `merkleRoot(hashes)` computes.
  * At each level the sibling index is `index ^ 1`; a sibling past the level's
- * end is the odd-promotion case — the node is hashed with itself, and the
+ * end is the odd-promotion case: the node is hashed with itself, and the
  * path records the node's own hash with side "right". Stops at the single
  * survivor; the final self-hash that produces the root is applied by
  * `merklePathRoot`, not recorded in the path. Returns [] when the list has
@@ -198,7 +198,7 @@ export interface EpochSummary {
   source: string
   /** 0-based epoch index within the family. */
   epoch: number
-  /** The epoch commit row's declared data-row count — for a window whose
+  /** The epoch commit row's declared data-row count: for a window whose
    *  earliest rows were pruned this is the committed count, larger than the
    *  surviving leaf list; when the commit row's count is not a number, the
    *  surviving data-row count. */
@@ -241,7 +241,7 @@ export interface ProvRowContext {
   /** The epoch window index the row was folding into. */
   epoch: number
   /** Whether that epoch window was already committed (always false for a
-   *  row the fold rejected — it had not reached a commit yet). */
+   *  row the fold rejected: it had not reached a commit yet). */
   committed: boolean
 }
 
@@ -288,8 +288,8 @@ export interface FoldOptions {
 /**
  * Verifies one chained row against the running chain state. A trust-root
  * row (first chained row of a pruned family) skips the prevHash continuity
- * check and the expected-seq match — its seq need only be a non-negative
- * integer — but its self-hash is still verified against its own declared
+ * check and the expected-seq match (its seq need only be a non-negative
+ * integer), but its self-hash is still verified against its own declared
  * prevHash.
  * @param row The row to check.
  * @param prevHash The previous verified row's hash ("" at chain start).
@@ -407,7 +407,7 @@ function withProvContext(broken: ChainBroken, row: ParsedRow, windowEpoch: numbe
 /**
  * Consumes one chain-verified row into the fold state: a `chain-epoch` row
  * closes the current window (advancing the window index), any other row
- * accumulates into it — and into the collected-row list when collecting.
+ * accumulates into it, and into the collected-row list when collecting.
  * @param row The verified row.
  * @param ctx The fold's running state (epoch hashes, summaries, window
  *     index, optional collected rows).
@@ -491,8 +491,8 @@ function epochRootHeadMismatch(
  * the epoch's data-row hashes and its head against the last data-row hash,
  * then records the epoch summary. A window that begins at or before the
  * trust root is incomplete (its earliest data rows were pruned), so the
- * recomputed root cannot match: the declared root/head — themselves
- * chain-hash-protected payload — are recorded as declared instead.
+ * recomputed root cannot match: the declared root/head, themselves
+ * chain-hash-protected payload, are recorded as declared instead.
  * @param row The `chain-epoch` row (already chain-verified).
  * @param epochHashes The epoch's data-row hashes accumulated so far.
  * @param epochs The epoch summaries accumulated so far (appended to).

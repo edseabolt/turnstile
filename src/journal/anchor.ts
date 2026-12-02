@@ -5,7 +5,7 @@
  * `{plugin}` sinks resolved by lazy `import()` with a factory shape-check.
  * Every failure path degrades fail-open: resolution problems become warning
  * strings, publish/verify rejections are returned or thrown to a caller that
- * journals them — nothing here breaks the host.
+ * journals them; nothing here breaks the host.
  */
 
 import * as fs from "node:fs"
@@ -50,7 +50,7 @@ function git(exec: ExecFile, projectDir: string, args: string[]): string {
 /**
  * Builds the builtin `session-state` sink: refs are appended as JSON lines
  * to `<metricsDir>/anchors.jsonl` and verified by scanning that file. An
- * honest host-domain anchor — a second file a journal rewriter must also
+ * honest host-domain anchor: a second file a journal rewriter must also
  * forge; it defeats lazy edit-in-place only.
  * @param options The anchor options (metrics dir).
  * @returns The sink.
@@ -146,7 +146,7 @@ function gitNoteVerdict(
 
 /**
  * Builds the builtin `git-note` sink: refs are stored as git notes on HEAD
- * in `refs/notes/turnstile` (repo trust domain — the git object store).
+ * in `refs/notes/turnstile` (repo trust domain: the git object store).
  * Publish and verify shell out to git in the project directory; a git
  * failure throws to the caller's fail-open journaling.
  * @param options The anchor options (project dir).
@@ -195,9 +195,9 @@ function defaultExec(command: string, args: ReadonlyArray<string>, options?: Exe
 /**
  * Builds the builtin `commit-trailer` sink (repo trust domain, corroboration
  * channel only): publish records the pending ref in
- * `<project>/.git/turnstile/trailer-anchors.jsonl` — the trailer itself is
+ * `<project>/.git/turnstile/trailer-anchors.jsonl` (the trailer itself is
  * added by a landing-commit flow outside core scope, so verify reports
- * `missing` until then. Verify scans recent commit bodies for a
+ * `missing` until then). Verify scans recent commit bodies for a
  * `Turnstile-Anchor:` trailer matching the ref.
  * @param options The anchor options (project dir).
  * @param exec The execution seam (tests inject a routed or throwing seam).
@@ -331,7 +331,7 @@ function isAnchorSink(value: unknown): value is AnchorSink {
  * Resolves the configured anchor selection into sinks. A string names a
  * builtin; `{plugin}` lazy-imports an external factory; an array resolves
  * every element (all publish, verify intersects). Malformed entries yield a
- * warning and no sink — never a throw.
+ * warning and no sink, never a throw.
  * @param anchor The configured selection.
  * @param options The anchor options (metrics + project dir).
  * @returns The resolved sinks plus the degradation warnings.

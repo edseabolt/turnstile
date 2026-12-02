@@ -1,6 +1,6 @@
 /**
  * @fileoverview Policy boundary: composition of the per-gate enforcement
- * modules (dispatch gates, plan gates) — this module wires them into the
+ * modules (dispatch gates, plan gates): this module wires them into the
  * host-facing `Gates` interface.
  * Functions here either return normally or throw a deliberate BLOCKED
  * error; every other failure fails open upstream (hooks guard and journal).
@@ -33,7 +33,7 @@ export interface Gates {
    * configured agent names in the waiver text scopes it to those stages'
    * gates (the plan gate is covered by either its plan-reviewer or executor
    * stage name), and a scoped waiver stays live until that stage's waiver
-   * allowance is spent — metered separately from the ordinary dispatch caps.
+   * allowance is spent: metered separately from the ordinary dispatch caps.
    * The waiver holds for the whole task scope; a task-scope change drops it.
    * Without `search` the gate-unverified
    * refusal renders byte-identical to the legacy message and journals no
@@ -53,11 +53,12 @@ export interface Gates {
   ): void
   /**
    * Decides whether the landing gate may credit a reviewer `VERDICT: APPROVE`
-   * for a task. Under `reviewEnsemble: enforce` the task needs at least two
-   * unwaived reviewer dispatches counted this task (`reviewerDispatches >= 2`);
-   * `advise` credits unconditionally. When the landing gate is already
+   * for a task. Under `reviewEnsemble: enforce` the task needs at least
+   * `REVIEW_ENSEMBLE_SIZE` unwaived reviewer dispatches counted this task
+   * (the ensemble-size constant); `advise` credits unconditionally. When the
+   * landing gate is already
    * released (`hasReviewApprove`), a later APPROVE delivery is credited
-   * without journaling — the release (e.g. a human grant) must not be
+   * without journaling: the release (e.g. a human grant) must not be
    * re-stamped as a refusal by a smaller-count delivery. With too few
    * dispatches under `enforce`
    * it journals a `blocked` (`reason:"ensemble-incomplete"`, carrying `count`
@@ -74,7 +75,7 @@ export interface Gates {
   /**
    * Counts one reviewer dispatch toward the landing ensemble: advances
    * `reviewerDispatches` and journals the plain `{type:"ensemble"}` count
-   * entry (restart-sticky, and — replay-side — clears a prior refusal
+   * entry (restart-sticky, and replay-side clears a prior refusal
    * stamp). Used by the dormant arm's admit path, which bypasses
    * `guardReviewerDispatch` and would otherwise leave the count at zero
    * when the reviewers' APPROVE arrives.
@@ -90,14 +91,14 @@ export interface Gates {
    * the global budget (`maxTotalDispatches`) are mechanical loop backstops,
    * analogous to `reviewRounds`. A waiver covering the dispatched stage
    * exempts its leg cap and the budget without counting (an unscoped waiver
-   * covers every stage — the legacy whole-task exemption) — the user
+   * covers every stage: the legacy whole-task exemption), the user
    * authorized the loop. When
    * a leg cap is exceeded the block names the leg, journals a
    * `{type:"escalation"}` entry, and tells the dispatcher to STOP and escalate;
    * when the budget is exceeded it refuses every further dispatch. Either way
    * the dispatcher is looping, so the message is STOP-and-escalate from any
    * session. The counters advance in `countDispatch` (single-count point) once
-   * every guard has admitted the dispatch — a blocked attempt draws down
+   * every guard has admitted the dispatch: a blocked attempt draws down
    * nothing. The returned verdict is the waiver-exemption state snapshotted
    * at this check: the metering commit consumes it as given, because a later
    * guard in the same dispatch (the reviewer gate's consumption of a covered
@@ -123,7 +124,7 @@ export interface Gates {
    * waiver) may clear the waiver between the budget check and this commit,
    * and a re-read would count a dispatch the guard exempted. A true verdict
    * exempts without counting, mirroring the guard's waiver short-circuit.
-   * Must be paired with `guardDispatchBudget` at every admitted dispatch —
+   * Must be paired with `guardDispatchBudget` at every admitted dispatch:
    * the wiring layer invokes it only once every guard has admitted the
    * dispatch, with the verdict that guard returned.
    * @param sessionID The parent session ID.
@@ -151,7 +152,7 @@ export interface Gates {
    * AC-n they implement. The resolved plan is the dispatch prompt's named
    * plan when it names exactly one existing plan file, else the session's
    * bound plan when it still exists, else the first sorted decomposed plan
-   * (the legacy rule — what a no-ledger call enforces, byte-identically).
+   * (the legacy rule: what a no-ledger call enforces, byte-identically).
    * Unreadable plans dirs fail open.
    * @param sessionID The parent session ID (used in journal entries).
    * @param prompt The dispatch prompt text to check for chunk citations.
@@ -171,7 +172,7 @@ export interface Gates {
   /**
    * Enforces the plan-approval gate: executor dispatches require a current
    * plan-reviewer `VERDICT: APPROVE` for the session (or a waiver) for the
-   * plans the dispatch resolves — the prompt-referenced existing plans, else
+   * plans the dispatch resolves: the prompt-referenced existing plans, else
    * the session's bound plan, else (nothing resolvable) every pending plan;
    * a plans dir holding only unrelated stale plans no longer blocks a
    * dispatch whose own plan approval is live. A bound approval (the
@@ -188,8 +189,8 @@ export interface Gates {
    * (`ledger.state().userWaiver`, captured from the user prompt): a waiver
    * covers every gate while unscoped (the reviewer gate consumes an unscoped
    * waiver on the first dispatch it unlocks); naming configured agent names
-   * in the waiver text scopes it to those stages' gates — this gate is
-   * covered by either its plan-reviewer or executor stage name — and a
+   * in the waiver text scopes it to those stages' gates: this gate is
+   * covered by either its plan-reviewer or executor stage name, and a
    * scoped waiver stays live until that stage's waiver allowance is spent,
    * metered separately from the ordinary dispatch caps; the waiver holds for
    * the whole task scope, a task-scope change drops it. A waiver covering
@@ -243,20 +244,20 @@ export interface Gates {
    * project-scoped approval in the ledger's approval store (a legacy
    * whole-file record whose bytes are unchanged is live and transparently
    * re-keyed). The gate resolves
-   * the dispatch's relevant plans — the prompt-referenced existing plans, else
-   * the session-bound plan, else (nothing resolvable) every pending plan —
+   * the dispatch's relevant plans: the prompt-referenced existing plans, else
+   * the session-bound plan, else (nothing resolvable) every pending plan:
    * and is red only when that resolution still holds a pending plan: a
    * dispatch whose own plan holds a live (durable or session) approval is
    * green even while unrelated plans stay pending, but with nothing
    * resolvable every pending plan blocks, as before. The red preview and
-   * `blockers` name the resolved set's pending plans only — the
+   * `blockers` name the resolved set's pending plans only: the
    * prompt-referenced pending plans in prompt order, else the session-bound
    * pending plan, else (nothing resolvable) every pending plan in sorted
    * scan order; the preview names `blockers[0]`, so a stale bound
    * approval's ask still names that plan. The red `cause` classifies
    * `blockers[0]`: `durable-key-stale` when a durable record matches neither
    * key scheme (the plan changed after approval, or the record is from an
-   * obsolete scheme that cannot prove the spec region unchanged — one
+   * obsolete scheme that cannot prove the spec region unchanged: one
    * re-approval re-keys it), `never-approved` otherwise.
    * @param projectDir The current project directory.
    * @param ledger The gate ledger to read (and reconcile) state from.
@@ -274,7 +275,7 @@ export interface Gates {
   /**
    * Extracts the plan file names a dispatch prompt mentions: the basenames of
    * every `*.md` token, last five (keeps a hostile or pathological prompt
-   * bounded). Pure text — no fs, no membership check; callers resolve the
+   * bounded). Pure text: no fs, no membership check; callers resolve the
    * candidates against the current scan.
    * @param prompt The dispatch prompt text.
    * @returns The mentioned plan basenames in prompt order, capped at five.
@@ -284,7 +285,8 @@ export interface Gates {
    * Resolves the plan identity to bind an approval to: the dispatch prompt's
    * plan candidates intersected with the current plans dir. Exactly one
    * distinct candidate that exists in the dir binds (`{ name, key }`, the key
-   * being that file's sha256 hex); zero candidates, an ambiguous set, an
+   * being the sha256 hex of the plan's spec region); zero candidates, an
+   * ambiguous set, an
    * absent dir, or an unreadable dir fail open to undefined (the approval
    * stays unbound and keeps the dir-signature rule).
    * @param projectDir The current project directory.

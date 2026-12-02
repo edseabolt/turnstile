@@ -9,7 +9,7 @@
 /**
  * True when the arg is an uninspectable commit flag: a message arrives from a
  * file (`-F`/`--file`), a template (`-t`/`--template`), or an editor
- * (`-e`/`--edit`) — the operator cannot see the subject, so the lint
+ * (`-e`/`--edit`): the operator cannot see the subject, so the lint
  * fail-closes on these.
  * @param a One commit arg word.
  * @returns True when the arg names an uninspectable message source.
@@ -26,7 +26,7 @@ function isUninspectableFlag(a: string): boolean {
  * or `uninspectable: true` when an `e`/`t`/`F` character precedes `m`, when
  * `m` requires a separate next token that is missing or is itself a flag.
  * Characters after `m` are its inline value (git bundling semantics), so they
- * are never scanned for editor flags — e.g. `-am"feat: x"` tokenizes to
+ * are never scanned for editor flags: e.g. `-am"feat: x"` tokenizes to
  * `-amfeat: x`. Returns `{ uninspectable: false }` (no message) when the
  * cluster has no `m` at all.
  * @param token The cluster word including the leading `-` (e.g. `-am`).

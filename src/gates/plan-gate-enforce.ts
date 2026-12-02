@@ -4,8 +4,8 @@
  * plan carries a `## Decomposition` block) and the plan-approval gate
  * (executor dispatches require a current plan-reviewer `VERDICT: APPROVE` or
  * a waiver for the plans the dispatch resolves). Extracted from
- * `src/gates-plan.ts`; the red-status mirror it escalates from lives in
- * `src/plan-gate-status.ts`. Functions here either return normally or throw
+ * `src/gates/gates-plan.ts`; the red-status mirror it escalates from lives in
+ * `src/gates/plan-gate-status.ts`. Functions here either return normally or throw
  * a deliberate BLOCKED error; every other failure fails open (unreadable
  * plan dirs are journaled, never fatal).
  */
@@ -116,7 +116,7 @@ function journalPlanBlocked(
  * `durable-key-stale` journals the distinct reason and names the
  * one-re-approval recovery (the record matches neither key scheme, so one
  * re-approval re-keys it). Both messages share the verdict-marker/waiver
- * tail (one copy — the escape ladder is the same).
+ * tail (one copy: the escape ladder is the same).
  * @param config The resolved plugin configuration.
  * @param journaler The telemetry writer.
  * @param sessionID The parent session ID.
@@ -245,15 +245,15 @@ function blockMissingChunkRef(st: PlanGateEnforceState, sessionID: string, targe
 /**
  * Enforces the plan-approval gate: executor dispatches require a current
  * plan-reviewer `VERDICT: APPROVE` for the session (or a waiver) for the
- * plans the dispatch resolves — the prompt-referenced existing plans, else
+ * plans the dispatch resolves: the prompt-referenced existing plans, else
  * the session's bound plan, else (nothing resolvable) every pending plan;
  * a plans dir holding only unrelated stale plans no longer blocks a
  * dispatch whose own plan approval is live. A plan
  * is pending when its bytes carry no live durable, project-scoped approval in
- * the ledger's approval store — a legacy whole-file record whose bytes are
+ * the ledger's approval store: a legacy whole-file record whose bytes are
  * unchanged is live (and transparently re-keyed); a record matching neither
  * key scheme is pending with the distinct `durable-key-stale` cause and
- * recovery message, everything else with `no-plan-verdict` — so a
+ * recovery message, everything else with `no-plan-verdict`, so a
  * byte-identical plan's exemption
  * survives replay-aging, a process restart, and a new-task-scope reset. A
  * bound approval (the session's plan identity) is invalidated only when
@@ -269,8 +269,8 @@ function blockMissingChunkRef(st: PlanGateEnforceState, sessionID: string, targe
  * (`ledger.state().userWaiver`, captured from the user prompt): a waiver
  * covers every gate while unscoped (the reviewer gate consumes an unscoped
  * waiver on the first dispatch it unlocks); naming configured agent names
- * in the waiver text scopes it to those stages' gates — this gate is
- * covered by either its plan-reviewer or executor stage name — and a
+ * in the waiver text scopes it to those stages' gates: this gate is
+ * covered by either its plan-reviewer or executor stage name, and a
  * scoped waiver stays live until that stage's waiver allowance is spent,
  * metered separately from the ordinary dispatch caps; the waiver holds for
  * the whole task scope, a task-scope change drops it. A waiver covering

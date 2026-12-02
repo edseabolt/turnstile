@@ -2,7 +2,7 @@
  * @fileoverview Shared gate-message builders for the dispatch-domain gates:
  * the cap-block composer (edge-aware parent/child recovery tails) and the
  * gate-unverified refusal renderer with its attribution summary. Extracted
- * from `src/gates-dispatch.ts` so the review gate and the dispatch-budget
+ * from `src/gates/gates-dispatch.ts` so the review gate and the dispatch-budget
  * modules compose the same messages without duplication; `gates-common.ts`
  * keeps its own export list untouched. Pure text: no I/O, no state.
  */
@@ -15,7 +15,7 @@ import { waiverStateNote } from "./gates-common.ts"
  * executions exist and why none verified the claim. Built by the wiring layer
  * (the only layer that can see the evidence tracker) and consumed by
  * `guardReviewerDispatch` purely for the refusal text and the `searched`
- * journal field — never for the gate decision itself. Lists render in stable
+ * journal field: never for the gate decision itself. Lists render in stable
  * order: attributed children first, then unresolved ones, insertion order.
  */
 export interface EvidenceSearch {
@@ -44,7 +44,7 @@ export interface EvidenceSearch {
 /**
  * The recovery tail for a cap block on an edge-registered child session. A
  * child never admits a user prompt, so it cannot "wait for new instructions"
- * for a reset that never arrives — instead it ends its turn and reports the
+ * for a reset that never arrives, instead it ends its turn and reports the
  * escalation payload in its final output, which the task-result delivery
  * surfaces to the parent orchestrator; the parent's next user prompt then
  * releases the child's counters.
@@ -151,8 +151,8 @@ export function loopSuspendedBlockMessage(
 /**
  * The session IDs a gate-unverified refusal searched: the searched parent
  * first, then every child named by the search (attributed, then
- * unresolved, in the search's stable order). IDs only — no command text
- * (redaction contract) — so the refusal is forensically reconstructable.
+ * unresolved, in the search's stable order). IDs only: no command text
+ * (redaction contract), so the refusal is forensically reconstructable.
  * @param sessionID The searched parent session ID.
  * @param search The attribution diagnostic.
  * @returns The searched session IDs.

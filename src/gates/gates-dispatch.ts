@@ -3,8 +3,9 @@
  * gate (round cap + gate evidence), the ensemble-completeness credit
  * decision, the per-leg loop caps + total-dispatch budget, and the
  * whole-file read horizon. The enforcement bodies live in
- * `src/dispatch-review-gate.ts` and `src/dispatch-budget.ts`; the shared
- * gate-message builders in `src/gate-messages.ts`. Functions here either
+ * `src/dispatch/dispatch-review-gate.ts` and `src/dispatch/dispatch-budget.ts`;
+ * the shared gate-message builders in `src/gates/gate-messages.ts`. Functions
+ * here either
  * return normally or throw a deliberate BLOCKED error; every other failure
  * fails open upstream (hooks guard and journal). All tunables (thresholds,
  * marker, agent names) come from the injected config; persistence goes

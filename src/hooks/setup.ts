@@ -4,8 +4,8 @@
  * event-stream lifecycle, and cleanup (the stream itself lives in
  * src/hooks-events.ts). Shared state and services are built by
  * src/hooks-core.ts and consumed through the per-setup context; enforcement
- * decisions delegate to src/gates.ts; marker parsing to src/markers.ts;
- * persistence to src/journal.ts; bookkeeping to src/state.ts.
+ * decisions delegate to src/gates/gates.ts; marker parsing to src/markers/markers.ts;
+ * persistence to src/journal/journal.ts; bookkeeping to src/state/state.ts.
  *
  * Fail-open by contract: every hook body is guarded; only the deliberate
  * BLOCKED errors thrown by the gate layer propagate to the host.
@@ -120,9 +120,9 @@ async function registerPermissionHook(
 
 /**
  * Builds the `execute.before` hook body: the only hook whose throw is
- * sanctioned — the gate layer's deliberate BlockError is rethrown to the
+ * sanctioned: the gate layer's deliberate BlockError is rethrown to the
  * host (unless a user-typed gate suspension is active, in which case it is
- * journaled and swallowed — see `suspendBlock`); every other failure
+ * journaled and swallowed: see `suspendBlock`); every other failure
  * journals (fail-open).
  * @param ctx The per-setup shared context (journaler).
  * @param before The gate-layer before hook to guard.
@@ -186,7 +186,7 @@ async function registerToolHooks(
  * Subscribes the event mirror (child→parent resolution, marker parsing from
  * child sessions, errors). Thrown deaths burn a cumulative restart budget; a
  * clean host recycle re-subscribes for free. The stream's supervisor never
- * rejects, so a stop is surfaced exactly once as a journaled error — never
+ * rejects, so a stop is surfaced exactly once as a journaled error: never
  * thrown (the disposer stays synchronous and never awaits the stream).
  * @param h The live host context.
  * @param ctx The per-setup shared context.
@@ -198,7 +198,7 @@ function registerEventStream(h: Host, ctx: TurnstileContext, cleanups: Array<() 
   const controller = new AbortController()
   const consuming = startEventStream(ctx, h.event.subscribe, controller.signal)
   // Surface *why* marker ingestion stopped, exactly once, the moment the
-  // supervisor stops — so a spent budget is never silent and a clean host
+  // supervisor stops, so a spent budget is never silent and a clean host
   // recycle never reaches this line. A dispose/abort resolves "aborted"
   // (silent), matching the abort-silent contract.
   void consuming.then((reason) => {
@@ -398,7 +398,7 @@ async function registerAllHooks(
 /**
  * Binds the host surfaces the shared context needs up front: the session API
  * for the shared `resolveParent` helper (hooks already fire post-setup) and
- * the toast surface (optional-chained — an absent or broken `tui.toast.show`
+ * the toast surface (optional-chained: an absent or broken `tui.toast.show`
  * is a no-op binder, so the session-end summary then delivers journal-only,
  * the headless path).
  * @param ctx The per-setup shared context.
@@ -450,11 +450,11 @@ async function runSetup(
   await bindAnchorSinks(ctx)
   // Child-edge re-seed BEFORE any hook register: a live pipeline child from
   // before the reload must resolve through its restored edge (and emitter
-  // agent) on the first post-reload write — the post-reload re-seed window is
+  // agent) on the first post-reload write: the post-reload re-seed window is
   // exactly the gap between setup and the child's next tool call.
   const edgesRestored = ctx.reseedChildEdges()
   // Load heartbeat: one entry per host-session boot, emitted after every
-  // registration so `hooks` is accurate. Telemetry only — it never blocks.
+  // registration so `hooks` is accurate. Telemetry only: it never blocks.
   const hooks = await registerAllHooks(h, ctx, cleanups)
   writeSetupHeartbeat(ctx, version, compat, hooks, edgesRestored)
   return disposeAll(cleanups)

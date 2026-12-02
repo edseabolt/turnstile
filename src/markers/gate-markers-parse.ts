@@ -1,8 +1,8 @@
 /**
  * @fileoverview Gate-marker parsing boundary: the GATE/VERDICT marker arms
- * extracted from `parseGateMarkers` in `src/markers.ts`. Pure with respect to
- * journal and filesystem — the caller journals the returned marker events.
- * The marker regex literals stay canonical in `src/markers.ts`; this module
+ * extracted from `parseGateMarkers` in `src/markers/markers.ts`. Pure with respect to
+ * journal and filesystem; the caller journals the returned marker events.
+ * The marker regex literals stay canonical in `src/markers/markers.ts`; this module
  * receives the compiled regexes as parameters.
  */
 
@@ -19,7 +19,7 @@ import { GATE_RE, QUESTION_RE, VERDICT_RE, gateResultOf } from "./markers.ts"
  * cross-child suppression. Returns false when the key was already seen (the
  * marker is a dedup hit), true on first sight. On a dedup hit whose raw
  * session differs from the stored provenance, the pending cross-child
- * suppression counter is incremented — but only for gate-kind keys (see the
+ * suppression counter is incremented, but only for gate-kind keys (see the
  * provenance note on parseGateMarkers); re-delivery by the same raw session
  * stays silent.
  * @param state Mutable gate state for the parent session.
@@ -151,7 +151,7 @@ function applyGateResult(
 
 /**
  * Applies the last gate marker in a text: dedup first, then the authority
- * predicate (a denied kind is applied nowhere and stamps nothing —
+ * predicate (a denied kind is applied nowhere and stamps nothing;
  * `observeMarker` has already registered the dedup key, so re-delivery of the
  * same text stays silent and the marker alone is emitted first-sight for
  * audit), then the result arm.
@@ -204,7 +204,7 @@ function applyGateMarker(
 
 /**
  * Applies the last verdict marker in a text: dedup first, then the authority
- * predicate (a denied kind is applied nowhere — not even the verdict store —
+ * predicate (a denied kind is applied nowhere (not even the verdict store)
  * and stamps nothing; marker-only first-sight event for the caller to
  * journal). `rounds` reflects the dispatch-based reviewer round count;
  * verdicts no longer increment it (cap is enforced per dispatch in gates.ts).
@@ -394,7 +394,7 @@ function applyLastMarkers(
  * One first-sight `QUESTION:` observation: the full matched marker text, the
  * question text (everything after `QUESTION: `), and the authority verdict
  * (`"ok"` when the emitting session may open a question, `"suppressed"`
- * otherwise — an audit-only observation that pauses nothing).
+ * otherwise (an audit-only observation that pauses nothing).
  */
 export interface QuestionEvent {
   marker: string
@@ -405,7 +405,7 @@ export interface QuestionEvent {
 /**
  * Extracts the question text from one matched marker span: everything after
  * the `QUESTION: ` token (the leading markdown decoration the regex tolerates
- * precedes the token, so the token index — not a fixed offset — is the split
+ * precedes the token, so the token index, not a fixed offset, is the split
  * point).
  * @param marker The full matched marker text.
  * @returns The question text ("" when the token is somehow absent).

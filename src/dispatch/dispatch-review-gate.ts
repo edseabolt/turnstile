@@ -2,10 +2,10 @@
  * @fileoverview Reviewer dispatch gate: the round-cap + gate-evidence
  * enforcement for a pending reviewer `task` dispatch, the waiver journaling
  * and consumption, and the ensemble-completeness credit decision for the
- * landing gate. Extracted from `src/gates-dispatch.ts`; the shared cap-block
- * message composers live in `src/gate-messages.ts`. Functions here either
+ * landing gate. Extracted from `src/gates/gates-dispatch.ts`; the shared cap-block
+ * message composers live in `src/gates/gate-messages.ts`. Functions here either
  * return normally or throw a deliberate BLOCKED error (`reviewEnsembleComplete`
- * never throws — enforcement is "do not credit the review"); every other
+ * never throws: enforcement is "do not credit the review"); every other
  * failure fails open upstream (hooks guard and journal).
  */
 
@@ -186,7 +186,7 @@ function blockReviewRoundLimit(
 ): void {
   // One edge read feeds both the message tail swap and the journal stamps.
   const edge = ledger.childToParent.get(sessionID)
-  // Exhausting the round cap means the reviewer is re-dispatched in a loop —
+  // Exhausting the round cap means the reviewer is re-dispatched in a loop:
   // escalate and stop (a subagent never receives a fresh user prompt to
   // reset the cap, so "wait for a new task" would dead-end).
   blockWithEscalation(
@@ -261,7 +261,7 @@ function enforceReviewerRoundCaps(
  * gate-unverified `BlockError`, naming the evidence contract for a
  * dispatch that claimed a PASS without correlated test execution. The
  * `searched` journal field carries searched session IDs only (no command
- * text — redaction contract), so the refusal is forensically
+ * text: redaction contract), so the refusal is forensically
  * reconstructable.
  * @param st The shared dispatch-gate state.
  * @param sessionID The parent session ID.
@@ -320,7 +320,7 @@ function blockNoGatePass(st: DispatchGateState, sessionID: string, s: GateState)
 /**
  * Counts one unwaived reviewer dispatch toward the ensemble: advances
  * `reviewerDispatches` and journals the plain count entry (restart-sticky,
- * and — replay-side — clears a prior refusal stamp) carrying the actual
+ * and replay-side clears a prior refusal stamp) carrying the actual
  * dispatched agent, which may be any configured reviewer-set member. Shared
  * by the engaged path (`applyReviewerMutation`) and the dormant arm's admit
  * path.
@@ -386,7 +386,7 @@ function applyReviewerMutation(
  * agent names in the waiver text scopes it to those stages' gates (the
  * plan gate is covered by either its plan-reviewer or executor stage name),
  * and a scoped waiver stays live until that stage's waiver allowance is
- * spent — metered separately from the ordinary dispatch caps. A new user
+ * spent: metered separately from the ordinary dispatch caps. A new user
  * prompt drops the waiver. The cap counts reviewer dispatches themselves
  * (per the documented "max 2 reviewer dispatches per task" contract), not
  * BLOCK verdicts: the ordinary unwaived cap is `reviewRounds`, and a
@@ -438,7 +438,7 @@ function guardReviewerDispatch(
 /**
  * Decides whether the replayed identity list satisfies the configured
  * ensemble diversity requirement. The list must cover every counted
- * dispatch (an unobserved identity cannot prove diversity — fail-closed)
+ * dispatch (an unobserved identity cannot prove diversity: fail-closed)
  * and carry at least `REVIEW_ENSEMBLE_SIZE` resolvable, pairwise-distinct
  * values on the chosen axis.
  * @param mode The configured diversity mode (`agent` or `model`).
@@ -509,7 +509,7 @@ function journalEnsembleRefusal(
  * delivery; a list shorter than the dispatch count fails closed (an
  * unobserved identity cannot prove diversity). When the landing gate is already
  * released (`hasReviewApprove`), a later APPROVE delivery is credited
- * without journaling — the release (e.g. a human grant) must not be
+ * without journaling: the release (e.g. a human grant) must not be
  * re-stamped as a refusal by a smaller-count delivery. With too few
  * dispatches under `enforce` it journals the refusal (see
  * {@link journalEnsembleRefusal}) and returns false. It never throws:
@@ -529,7 +529,7 @@ function reviewEnsembleComplete(
   const s = ledger.state(sessionID)
   // Already-approved short-circuit: when the landing gate is released (e.g.
   // by a human grant), a later APPROVE delivery at a smaller count must not
-  // journal the refusal stamp — the stamp's last-wins replay would overwrite
+  // journal the refusal stamp: the stamp's last-wins replay would overwrite
   // the human's clearing entry and drop the release on restart. This branch
   // journals nothing and credits, so the credit decision is idempotent.
   if (s.hasReviewApprove) return true

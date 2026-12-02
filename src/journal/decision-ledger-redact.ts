@@ -2,11 +2,11 @@
  * @fileoverview Pure secret-redaction for the decision ledger:
  * an ordered pattern list plus `redactSecrets`, which replaces every
  * match with the fixed `[REDACTED]` sentinel. No fs, no host access, no
- * throwing — pure string in, string out — so capture-time
+ * throwing (pure string in, string out), so capture-time
  * wiring can call it unguarded and still fail open. The built-in pattern
  * list is the default; a caller holding a resolved config threads its
  * compiled list (built-ins plus configured extras, from
- * `src/secret-patterns.ts`) in as a parameter, so configured extras extend
+ * `src/util/secret-patterns.ts`) in as a parameter, so configured extras extend
  * redaction without this module reading config.
  */
 
@@ -16,8 +16,8 @@ import { compileSecretPatterns } from "../util/secret-patterns.ts"
 export const REDACTION_SENTINEL = "[REDACTED]"
 
 /**
- * The ordered built-in redaction pattern list — the compiled built-in
- * sources from `src/secret-patterns.ts` (the canonical home of the pattern
+ * The ordered built-in redaction pattern list: the compiled built-in
+ * sources from `src/util/secret-patterns.ts` (the canonical home of the pattern
  * definitions). Order matters: broader spans (headers, blocks) precede
  * narrower token shapes so overlapping matches converge onto the widest
  * span. Frozen: consumers must not mutate it.
@@ -29,8 +29,8 @@ export const SECRET_PATTERNS: readonly RegExp[] = Object.freeze(compileSecretPat
  * Global regexes with `lastIndex` state are reset before use so repeated
  * calls on the same pattern are safe.
  *
- * @param text - The text to redact in one pass.
- * @param patterns - The compiled patterns to apply.
+ * @param text The text to redact in one pass.
+ * @param patterns The compiled patterns to apply.
  * @returns The text with every pattern match replaced by the sentinel.
  */
 function applyAllPatterns(text: string, patterns: readonly RegExp[]): string {
@@ -51,10 +51,10 @@ function applyAllPatterns(text: string, patterns: readonly RegExp[]): string {
  * patterns are linear-time (no nested quantifiers), keeping pathological
  * inputs bounded.
  *
- * @param text - The text to redact.
- * @param patterns - The compiled patterns to apply; defaults to the
+ * @param text The text to redact.
+ * @param patterns The compiled patterns to apply; defaults to the
  *     built-in list (callers with a resolved config pass the compiled
- *     built-ins-plus-extras list from `src/secret-patterns.ts`).
+ *     built-ins-plus-extras list from `src/util/secret-patterns.ts`).
  * @returns The redacted text, or the input unchanged when nothing matches.
  */
 export function redactSecrets(text: string, patterns: readonly RegExp[] = SECRET_PATTERNS): string {

@@ -1,7 +1,7 @@
 /**
  * turnstile: runtime enforcement of the orchestrator pipeline contracts.
  *
- * An OpenCode v2 promise-plugin (`{ id: "turnstile", server, setup }` —
+ * An OpenCode v2 promise-plugin (`{ id: "turnstile", server, setup }`;
  * `server` is a legacy v1 shim kept for loaders that require it) that
  * mechanically enforces the pipeline planner → plan-reviewer → executor →
  * test-runner → reviewer by interposing on the host's hook surface
@@ -11,8 +11,8 @@
  * call proceeds — only deliberate `BLOCKED by turnstile:` gate decisions
  * throw.
  *
- * Contract-level rules (the enforced detail — gates, state fields, escape
- * ladders, replay, journal schema — is documented in `docs/architecture.md`
+ * Contract-level rules (the enforced detail: gates, state fields, escape
+ * ladders, replay, journal schema) are documented in `docs/architecture.md`
  * (the entry-point index into the section files under `docs/architecture/`,
  * the authoritative reference):
  * - Marker authority: a `GATE:` flips state only from the configured
@@ -25,9 +25,9 @@
  *   suspend/resume markers (`TURNSTILE OFF:` / `TURNSTILE ON:` by default,
  *   kill-switched by `allowSuspend`): while suspended, decisions keep
  *   computing and journaling but nothing throws `BLOCKED`, and a resume
- *   starts from fresh state — journaled and replay-safe across restarts.
+ *   starts from fresh state, journaled and replay-safe across restarts.
  * - Orchestration prose is injected at runtime, not installed to a file:
- *   the `execute.after` body prepends the policy head (`src/policy.ts`)
+ *   the `execute.after` body prepends the policy head (`src/policy/policy.ts`)
  *   once per task and appends a per-delivery `PIPELINE:` status tail to
  *   pipeline-stage deliveries, so a fresh install can never lose the
  *   policy. Per-agent instruction lines live in each `agents/<name>.md`.
@@ -36,9 +36,9 @@
  *   `TURNSTILE_METRICS_DIR`, `TURNSTILE_CONFIG`) ⊕ injected options.
  *   Invalid keys are ignored and journaled; restart to apply.
  *
- * Module layout — one boundary per file; this file stays the thin entry
+ * Module layout: one boundary per file; this file stays the thin entry
  * point (shape + factory only). The authoritative module map (every file
- * + responsibility, kept in sync with `src/`) is `docs/modules.md` —
+ * + responsibility, kept in sync with `src/`) is `docs/modules.md`;
  * do not hand-copy the list here.
  */
 import { createTurnstile } from "./src/hooks/setup.ts"

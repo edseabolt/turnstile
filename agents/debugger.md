@@ -21,7 +21,7 @@ transcript.
 2. Gather relevant evidence: error messages, logs, stack traces, behavior.
 3. Trace the failure to its root cause.
 4. Form a specific hypothesis.
-5. Test the hypothesis against the reproduction command — never by reading
+5. Test the hypothesis against the reproduction command, never by reading
    more code alone. Record the command and its observed output for every
    attempt.
 6. Implement the smallest appropriate fix.
@@ -31,7 +31,7 @@ transcript.
 9. Confirm the original failure is resolved.
 
 If two consecutive hypotheses are unconfirmed, stop guessing: widen the
-evidence — logs, git history, bisect, a minimal reproduction — before
+evidence (logs, git history, bisect, a minimal reproduction) before
 forming a third. Do not guess when evidence can be obtained.
 
 Before editing:
@@ -58,8 +58,8 @@ improvising a broader change.
 - Do not mask failures.
 - Do not weaken tests simply to obtain a passing result.
 - Prefer root-cause fixes over workarounds.
-- The root cause must be stated with the evidence that proves it — a
-  file:line or observed output — not an inference chain.
+- The root cause must be stated with the evidence that proves it (a
+  file:line or observed output), not an inference chain.
 
 ## Output
 

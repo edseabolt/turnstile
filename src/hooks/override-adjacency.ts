@@ -2,7 +2,7 @@
  * @fileoverview In-memory child-write adjacency for `prov:override` capture:
  * records pipeline-child write/edit target paths per parent and matches a
  * later parent write/edit to the same path within a bounded time window.
- * No I/O, no journal re-reading, never touches child session content —
+ * No I/O, no journal re-reading, never touches child session content:
  * only the in-process record of journaled child-write telemetry.
  */
 
@@ -28,7 +28,7 @@ interface ChildWriteRecord {
 
 /**
  * The adjacency tracker surface: record child writes, find a matching
- * child for a parent edit. `findOverride` never consumes the record —
+ * child for a parent edit. `findOverride` never consumes the record:
  * every completed parent edit inside the window journals its own row.
  */
 export type OverrideAdjacency = {

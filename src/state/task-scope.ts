@@ -1,7 +1,7 @@
 /**
  * @fileoverview Task-scope boundary: the active-task identity of a parent
- * session (`activePlan` — the path-free name of the most recently
- * plan-approved plan file — with the worktree fingerprint as the planless
+ * session (`activePlan`: the path-free name of the most recently
+ * plan-approved plan file, with the worktree fingerprint as the planless
  * fallback) and the pure predicates deciding whether an admitted prompt
  * changes the task scope. Scope resets exactly on: a plan-approval binding a
  * plan different from the bucket's `activePlan` (the capture resets before
@@ -18,7 +18,7 @@ import type { GateState } from "../util/types.ts"
  * Decides whether an admitted prompt keeps the current task scope (no reset,
  * no task-scope drop). True only for a plan-bound bucket: a plan file is the
  * active task's identity, so every prompt while that plan is bound and the
- * task is not retired is the same scope — side chatter, follow-ups, and
+ * task is not retired is the same scope: side chatter, follow-ups, and
  * unapproved mentions of other plans are no-ops for state. Everything else
  * resets: no prior bucket, a retired task (`taskComplete`), a planless
  * bucket (the worktree-fingerprint fallback preserves today's per-prompt
@@ -40,7 +40,7 @@ export function keepsTaskScope(prior: GateState | undefined, continuationCarry: 
 
 /**
  * Decides whether a retired plan-bound task's earned state is recoverable: the
- * review phase was interrupted mid-flight. All three signals must hold — the
+ * review phase was interrupted mid-flight. All three signals must hold: the
  * test gate went green (`hasGatePass`), no reviewer approval was credited yet
  * (`hasReviewApprove` false), and reviewer activity was already counted (at
  * least one counted dispatch or one waived reviewer round; waived dispatches
@@ -63,10 +63,10 @@ export function isInterruptedReview(prior: GateState): boolean {
  * Decides whether a plan-approval event binding `boundPlan` changes the
  * bucket's task scope (the reset-at-capture rule). A binding approval resets
  * scope exactly when it binds a plan DIFFERENT from the bucket's current
- * `activePlan` — including the first binding over the empty planless
- * identity — or when the prior task is already retired (`taskComplete`: the
+ * `activePlan` (including the first binding over the empty planless
+ * identity) or when the prior task is already retired (`taskComplete`: the
  * re-approval restarts the scope, matching the replay fold's post-completion
- * re-approval arm). An unbound approval (`""` — zero/ambiguous/unreadable
+ * re-approval arm). An unbound approval (`""`: zero/ambiguous/unreadable
  * candidates) is a no-op for scope: it never establishes, flips, or resets.
  * Prompt mentions of plan files never reach this predicate (they only ride
  * the plan gate's prompt-referenced resolution).

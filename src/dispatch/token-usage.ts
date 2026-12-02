@@ -4,7 +4,7 @@
  * `message.updated` event (hosts ≤ 2.3.x) or `session.step.ended` event
  * (hosts ≥ 2.4.x). No host, no journaler, no state: the caller
  * (`handleMessageUpdated` / `handleStepEnded` in
- * `src/event-stream-handlers.ts`) reads the event payload, dedups by message
+ * `src/hooks/event-stream-handlers.ts`) reads the event payload, dedups by message
  * ID against the bounded context sets, and journals; this module only decides
  * what a completed assistant-turn usage snapshot looks like and how totals
  * combine. Pure and throw-free throughout.
@@ -47,7 +47,7 @@ export interface ExtractedUsage {
 }
 
 /**
- * Zero totals — the accumulator seed and the non-numeric-field fallback.
+ * Zero totals: the accumulator seed and the non-numeric-field fallback.
  * @returns A fresh all-zero totals object.
  */
 export function zeroTotals(): TokenUsageTotals {
@@ -76,7 +76,7 @@ function str(value: unknown): string {
 
 /**
  * Reads a nested object field, returning undefined for absent or non-object
- * values (arrays excluded — a host never sends token maps as arrays).
+ * values (arrays excluded: a host never sends token maps as arrays).
  * @param value The raw field value.
  * @returns The value when a plain object, else undefined.
  */
@@ -108,7 +108,7 @@ function cacheTotals(
 /**
  * Extracts a completed assistant-turn usage snapshot from a
  * `message.updated` `info` payload. Guards: non-null object, assistant role,
- * a completion signal (`time.completed` number or a truthy `finish` — either
+ * a completion signal (`time.completed` number or a truthy `finish`: either
  * indicates a final snapshot), and a non-empty string message ID. Token and
  * cost fields default to 0 when absent or non-numeric.
  * @param info The raw `properties.info` value from the host event.

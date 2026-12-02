@@ -21,10 +21,10 @@ import type { CompactionDraft, GenerateDraft, PromptHookProperties } from "../ut
 
 /**
  * Applies the pipeline-agent decoding clamps to a generation draft:
- * reviewer and plan-reviewer run at temperature 0 — forced even when the
+ * reviewer and plan-reviewer run at temperature 0: forced even when the
  * host sent no options object at all, since an early return would otherwise
  * skip the clamp in exactly that case. Executor, test-runner, and debugger
- * clamp to ≤ 0.2 — the clamp also applies when the host sent no temperature,
+ * clamp to ≤ 0.2: the clamp also applies when the host sent no temperature,
  * since an unset temperature is whatever the host defaults to, which is
  * exactly what the ≤ 0.2 contract bounds. Shared by the generate and context
  * bodies: on v2.2.x hosts the primary turns ride `session.context`, so the
@@ -51,7 +51,7 @@ function applyClamps(ctx: TurnstileContext, draft: GenerateDraft): void {
 
 /**
  * Prompt-hook body: counts the fire (a zero count when the inbox stream
- * admits marks this surface as hook-less — the dead-channel telemetry
+ * admits marks this surface as hook-less: the dead-channel telemetry
  * key) and admits the prompt once across both transport paths.
  * @param ctx The shared per-setup context.
  * @param properties The host prompt-hook payload.
@@ -75,7 +75,7 @@ export function sessionPromptBody(ctx: TurnstileContext, properties: PromptHookP
 
 /**
  * Generate-hook body: applies the decoding clamps (background
- * `Session.generate` calls — goal judge, warming) and journals the
+ * `Session.generate` calls: goal judge, warming) and journals the
  * one-per-boot draft telemetry. No policy or nudge text lands here:
  * background generations stay clean of governance prose.
  * @param ctx The shared per-setup context.
@@ -89,7 +89,7 @@ export function sessionGenerateBody(ctx: TurnstileContext, draft: GenerateDraft)
 /**
  * Context-hook body: the primary-turn surface (pre-first-model-call).
  * Applies the decoding clamps (primary turns ride this hook, not
- * generate — registering both repairs the clamp gap), observes the draft
+ * generate: registering both repairs the clamp gap), observes the draft
  * once per boot, then injects the policy head + pending nudge into the
  * draft's system array (pure read of ledger state; no enforcement change).
  * @param ctx The shared per-setup context.

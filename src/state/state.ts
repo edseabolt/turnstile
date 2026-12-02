@@ -1,7 +1,7 @@
 /**
  * @fileoverview State boundary: per-session gate state shape (fresh bucket,
  * metering-counter clearing), snapshot and pipeline rendering, and the
- * replay merge (`mergeAfterReplay`). The ledger boundary (`src/ledger.ts`) owns
+ * replay merge (`mergeAfterReplay`). The ledger boundary (`src/state/ledger.ts`) owns
  * persistence: the LRU session maps, journal replay, and eviction protection.
  * Pure bookkeeping; no enforcement decisions here.
  */
@@ -19,7 +19,7 @@ export { mergeAfterReplay, newState } from "./state-carry.ts"
  * advisory-row dedup flags), the read warning flag, and any pending unverified gate-refusal
  * claim. Earned credit
  * (the gate/plan/review flags, the ensemble dispatch count, approvals, and
- * waivers) is untouched — clearing a counter never withdraws credit already
+ * waivers) is untouched: clearing a counter never withdraws credit already
  * granted. The unverified-claim reset is the fail-open direction: it drops a
  * stale pending refusal, never grants credit; the next unverified claim
  * re-registers in the session's fresh window.
@@ -62,9 +62,9 @@ export function clearMeteringCounters(s: GateState): boolean {
 
 /**
  * Renders the waiver word shared by the gate snapshot and the posture line:
- * exactly one of four states — live+unscoped (`ACTIVE`), live+scoped (the
+ * exactly one of four states: live+unscoped (`ACTIVE`), live+scoped (the
  * parsed scope, comma-joined), consumed (an unscoped waiver the reviewer gate
- * spent), or none. `reviewWaiverRounds` is deliberately not rendered — the
+ * spent), or none. `reviewWaiverRounds` is deliberately not rendered: the
  * round-limit block message is the allowance authority, and the snapshot's
  * `- rounds:` line stays byte-stable. One source so the two renderers cannot
  * drift.
@@ -83,8 +83,8 @@ function waiverWord(s: GateState): string {
  * compaction: the concrete gate state (last GATE/VERDICT markers, plan and
  * reviewer approval, round/dispatch counts, waiver/human flags, landing,
  * hands-on, and read counts, task fingerprint) rather than merely demanding
- * markers the orchestrator may no longer remember. A pure read of `GateState` — it never
- * journals, mints, or throws, so it is safe on the compaction hook — and a
+ * markers the orchestrator may no longer remember. A pure read of `GateState` (it never
+ * journals, mints, or throws, so it is safe on the compaction hook), and a
  * restart-restored bucket still renders `GREEN`/`APPROVED` with `last=none`
  * because replay restores the flags (journaled) but not the raw marker text.
  * @param s The gate state bucket to render (from `ledger.peek`).
@@ -114,7 +114,7 @@ export function formatGateSnapshot(s: GateState): string {
  * The unwaived reviewer dispatches counted per task that the landing gate
  * requires before a reviewer `APPROVE` is credited, under
  * `reviewEnsemble: enforce`. Canonical value consumed by both the
- * enforcement sites in `src/gates.ts` and the status renderer below, so the
+ * enforcement sites in `src/gates/gates.ts` and the status renderer below, so the
  * count cannot drift between the gate and the line that reports it.
  */
 export const REVIEW_ENSEMBLE_SIZE = 2
@@ -123,7 +123,7 @@ export const REVIEW_ENSEMBLE_SIZE = 2
  * The five pipeline stages' agent names, read from `config.agents`. A
  * structural shape, not a config-schema key: `config.agents` satisfies it
  * directly, so the status renderer routes successor names through the
- * configured values — a renamed install names its renamed stages.
+ * configured values: a renamed install names its renamed stages.
  */
 export interface PipelineStages {
   /** Optional pre-planner requirements leg (present only when configured). */
@@ -145,7 +145,7 @@ export interface PipelineStages {
  * `REVIEW_ENSEMBLE_SIZE`, names the landing after a credited `APPROVE`, and
  * escalates once the ensemble is exhausted without approval. A name that is
  * not one of the five stages (including the debugger and unknown names)
- * returns "" — the caller skips the status line; this matches the
+ * returns "" (the caller skips the status line; this matches the
  * injection's residual for non-pipeline deliveries.
  * @param s The gate state bucket after the just-arrived delivery.
  * @param stages The configured agent names for the five pipeline stages.
@@ -174,14 +174,14 @@ function nextStage(s: GateState, stages: PipelineStages, justCompleted: string):
  * Renders the per-delivery pipeline status line appended to the model-visible
  * task result: one line reporting the just-completed stage, the live plan and
  * test gate flags, the reviewer ensemble count, and the successor stage the
- * orchestrator should dispatch next. A pure read of `GateState` — it never
- * journals, mints, or throws — so it is safe on the injection path, and a
+ * orchestrator should dispatch next. A pure read of `GateState` (it never
+ * journals, mints, or throws), so it is safe on the injection path, and a
  * restart-restored bucket still renders from the restored flags. Returns ""
  * for a `justCompleted` that is not a pipeline stage; the caller skips the
  * append entirely, leaving non-pipeline deliveries byte-identical.
  *
  * Every status word is a non-marker token, so an echoed copy of the line
- * never parses as a `GATE:`/`VERDICT:` marker — the same `<n>`-placeholder
+ * never parses as a `GATE:`/`VERDICT:` marker: the same `<n>`-placeholder
  * philosophy the injected policy follows.
  *
  * Capped-leg residual (documented, not threaded): the other legs carry
@@ -223,8 +223,8 @@ export type PostureMode = "armed" | "dormant" | "suspended"
 /**
  * Renders the one-line live posture summary appended to a primary-turn
  * context draft after a journaled gate-state transition: the enforcement
- * mode plus each gate's state — held gates name their release condition,
- * satisfied gates render bare — and the abbreviated waiver word (the same
+ * mode plus each gate's state (held gates name their release condition,
+ * satisfied gates render bare) and the abbreviated waiver word (the same
  * four-state word the compaction snapshot renders, via the shared helper).
  * A pure read of `GateState` plus the caller-resolved mode; never journals,
  * mints, or throws, so it is safe on the context hook. Every status word is

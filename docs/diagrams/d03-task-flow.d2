@@ -43,6 +43,13 @@ flow: {
   user -> hooks: "reply: always (verdict stands) / once (one dispatch) / reject"
 
   agents -> hooks: "executor result cites chunk-N / AC-n"
+  agents -> hooks: "executor stops with QUESTION: <text> marker"
+  hooks -> journal: "question row — questionPending set,\nany task dispatch draws a deliberate block"
+  hooks -> user: "question relayed to the user"
+  user -> hooks: "answer (next dispatch prompt) /\nQUESTION CANCELLED: / timeout"
+  hooks -> journal: "question row resolved (answer / cancel / timeout);\nquestionPending cleared, pipeline resumes" {
+    style.stroke-dash: 4
+  }
   hooks -> agents: "policy head prepended once per task\n(built from resolved config)\n▸ PIPELINE status appended per delivery"
 
   agents -> hooks: "test-runner: GATE: PASS tests=n passed=n failed=n"

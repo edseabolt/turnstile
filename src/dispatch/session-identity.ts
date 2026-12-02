@@ -51,7 +51,7 @@ export function createSessionIdentity(maxEntries: number): SessionIdentity {
  * row: `{}` when the host is unknown (rows stay byte-identical to legacy
  * output), `{host}` when only the host is known, and `{host, model}` when
  * the producing child's model was observed. Empty strings are never
- * journaled — an unresolvable value omits its field.
+ * journaled: an unresolvable value omits its field.
  * @param host The execution host hostname ("" when unknown).
  * @param model The producing child's observed model ID ("" when unrecorded).
  * @returns The conditional spread.

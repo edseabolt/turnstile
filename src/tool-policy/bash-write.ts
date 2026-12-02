@@ -3,15 +3,15 @@
  * verdict (`gate` / `telemetry` / `none`) per command, shared by the hands-on
  * telemetry (`observeBashWrite`) and the bash write gate (`guardBashWrite`).
  *
- * A command classifies `gate` when a known file-writer mutates files — a
+ * A command classifies `gate` when a known file-writer mutates files: a
  * redirect from a writer head (`cat`/`echo`/`printf`/`head`/`tail`), `tee`
  * with a file operand, `sed` in-place (`-i`/`-I`/`--in-place[=…]`),
- * `cp`/`mv`/`dd`/`truncate`/`touch` — and `telemetry` for any other head with
+ * `cp`/`mv`/`dd`/`truncate`/`touch`, and `telemetry` for any other head with
  * a non-`/dev` redirect (output capture such as `npm test > log` is observed,
  * never gated). Output-capture and no-op shapes never classify `gate`:
  * `echo hi > /dev/null`, `grep x file > /dev/null`, `git push > /dev/null`,
  * `echo "a > b"` (quoted), `cmd 2>&1` (fd dup). A heredoc operator (`<<`/
- * `<<<`) caps the whole command at `telemetry` — the splitter sees the
+ * `<<<`) caps the whole command at `telemetry`: the splitter sees the
  * heredoc body lines as independent simple commands, but they are stdin
  * data, so a heredoc-bearing command never gates (a real redirect hidden on
  * the head, e.g. `cat > f <<EOF`, is observed, not blocked). `tee` operands
@@ -20,14 +20,14 @@
  * `NAME=value` assignments and `sudo`/`env`/`nice`/`command` wrappers are
  * stripped before the head dispatch (`sudo cp a b` gates like `cp a b`).
  * Deliberately not gated at all: `rsync`, `install`, `mkdir` (dir-only),
- * interactive editors (`vim`/`nano` — they cannot run in a non-tty tool call),
+ * interactive editors (`vim`/`nano`; they cannot run in a non-tty tool call),
  * and `rm` (destructive, not a file write; out of scope for the hands-on
  * gate). Remaining by-design gates that may surprise: `echo x > build.log`,
- * `mv a b`, `cp -n`, `touch` on an existing file — real file writes,
+ * `mv a b`, `cp -n`, `touch` on an existing file: real file writes,
  * consistent with the write/edit tool gate that ignores paths.
  *
- * The shell-aware tokenizer lives in `src/shell-parse.ts` (one parser shared
- * with landing and commit-lint — no second parser); this boundary re-exports
+ * The shell-aware tokenizer lives in `src/tool-policy/shell-parse.ts` (one parser shared
+ * with landing and commit-lint, no second parser); this boundary re-exports
  * `splitCommands`/`tokenizeWords` so `tool-policy` and the tests keep
  * importing them from here, and the dependency direction stays acyclic
  * (`tool-policy → bash-write → shell-parse`).
@@ -82,7 +82,7 @@ function isSedInPlaceFlag(word: string): boolean {
 
 /**
  * True when the word is a redirect operator token or a token that embeds one
- * (`>f`, `>>log`) — used to keep `tee`'s operand scan from counting a
+ * (`>f`, `>>log`): used to keep `tee`'s operand scan from counting a
  * redirect target as a file operand.
  * @param word A tokenized word of the simple command.
  * @returns True when the word is (or carries) a redirect operator.
@@ -94,7 +94,7 @@ function isRedirectToken(word: string): boolean {
 /**
  * True when the string carries a heredoc operator (`<<` or `<<<`) outside
  * quotes: everything after the operator's line is stdin data, which
- * {@link splitCommands} still sees as independent simple commands — so a
+ * {@link splitCommands} still sees as independent simple commands, so a
  * heredoc-bearing command must not be gated on its body lines.
  * @param simple One simple command string (already separator-split).
  * @returns True when a heredoc operator is present.
@@ -156,7 +156,7 @@ function ddWritesNoFile(words: string[]): boolean {
 }
 
 /**
- * True when a tokenized `tee` operand is a real file operand: not a flag, not
+ * True when a tokenized `tee` operand is a real file operand, not a flag, not
  * a redirect operator token, not a `/dev` target, and not an fd-dup form.
  * One copy shared by the classifier's tee arm and
  * {@link collectBashWriteTargets}.
@@ -236,7 +236,7 @@ export interface BashWriteSimple {
    * True when the heredoc flag was already on BEFORE this simple: the simple
    * is a heredoc body line (stdin data, never a write), so a target
    * collector must skip it. The operator-carrying simple itself is not a
-   * body line — its redirect/`tee` targets are real file writes.
+   * body line: its redirect/`tee` targets are real file writes.
    */
   body: boolean
 }

@@ -1,7 +1,7 @@
 /**
  * @fileoverview State-carry boundary: the fresh gate-state bucket factory and
- * the replay/continuation carry merge, extracted from `src/state.ts`. Pure
- * bookkeeping; the ledger boundary (`src/ledger.ts`) owns persistence.
+ * the replay/continuation carry merge, extracted from `src/state/state.ts`. Pure
+ * bookkeeping; the ledger boundary (`src/state/ledger.ts`) owns persistence.
  */
 
 import type { GateState } from "../util/types.ts"
@@ -68,7 +68,7 @@ function freshReleaseFlags(): Pick<
     // ask. Fresh false on every task-scope reset; restart-restored by the
     // sticky-decision replay (a replayed `always` hands-on decision row
     // re-stamps it) and carried through mergeAfterReplay like the other
-    // standing releases — a restart mid-task keeps the release.
+    // standing releases: a restart mid-task keeps the release.
     handsOnRelease: false,
     // Task-scoped standing human release provenance (waiver captured through
     // the sticky decision-row family, or restored by replay). Fresh false;
@@ -89,7 +89,7 @@ function freshReleaseFlags(): Pick<
 }
 
 /**
- * Builds the fresh waiver family: task-scoped — cleared on an ordinary
+ * Builds the fresh waiver family: task-scoped: cleared on an ordinary
  * task-scope reset, but carried one prompt through mergeAfterReplay (like the
  * restart-sticky flags) so a grace prompt keeps the waiver self-consistent
  * for the block messages that read it. Fresh here: scope [] (unscoped),
@@ -179,7 +179,7 @@ function freshCounters(): Pick<
     // turn-usage stream that feeds the token-usage rows (task root + its
     // children). Fresh 0 on every task-scope reset, never carried through
     // mergeAfterReplay and never replay-restored (a restart mid-task drops
-    // the running total — the fail-open direction, mirroring handsOnBlocks).
+    // the running total: the fail-open direction, mirroring handsOnBlocks).
     tokensUsed: 0,
     costUsed: 0,
     // Advisory token-budget dedup flags: one advise row per task per cap
@@ -256,8 +256,8 @@ function carryStickyFlags(s: GateState, prior: GateState): void {
   s.hasGatePass = prior.hasGatePass
   // Engagement is restart-sticky like the gate flags: a restart mid-task
   // keeps enforcement armed; the no-carry reset (a fresh bucket from the
-  // early return or a non-carried reset) drops it — the "no continuation
-  // credit" disengagement case.
+  // early return or a non-carried reset) drops it (the "no continuation
+  // credit" disengagement case).
   s.engaged = prior.engaged
   s.hasPlanVerdict = prior.hasPlanVerdict
   // Restart-sticky like hasPlanVerdict: a restored human approval survives the
@@ -269,7 +269,7 @@ function carryStickyFlags(s: GateState, prior: GateState): void {
   s.hasReviewApprove = prior.hasReviewApprove
   // Standing releases are restart-sticky like the flags above: a hands-on
   // `always` release restored by the sticky-decision replay (and the waiver
-  // sticky-release provenance) survives the first post-restart prompt — the
+  // sticky-release provenance) survives the first post-restart prompt: the
   // task-scoped human release must not be dropped by a restart.
   s.handsOnRelease = prior.handsOnRelease
   s.stickyRelease = prior.stickyRelease
@@ -283,7 +283,7 @@ function carryStickyFlags(s: GateState, prior: GateState): void {
   s.reviewerEnsembleIdentities = prior.reviewerEnsembleIdentities.map((i) => ({ ...i }))
   // The user-review pause is restart-sticky like the reviewer-dispatch count:
   // armed at planner admit, it survives the grace prompt until the user
-  // resolves it. A completed task (reject retire) never carries it —
+  // resolves it. A completed task (reject retire) never carries it:
   // mergeAfterReplay returns a fresh bucket before this runs.
   s.planReviewPending = prior.planReviewPending
   // The question pause is restart-sticky like the user-review pause: an open
@@ -316,7 +316,7 @@ function carryPlanIdentity(s: GateState, prior: GateState): void {
  * self-consistent: the block-message readers pair its fields, so dropping any
  * one would misreport the others at the next block site. Replay restores the
  * redacted presence marker (`"<present>"`) through the scope fold, so a
- * journal-replay bucket can arrive with a live waiver too — the carry then
+ * journal-replay bucket can arrive with a live waiver too: the carry then
  * keeps the restored family intact for the grace prompt (and a
  * continuation-carry bucket may hold a fully-captured one).
  * @param s The grace-prompt bucket to mutate.
@@ -330,26 +330,26 @@ function carryWaiverFamily(s: GateState, prior: GateState): void {
 }
 
 /**
- * Builds the gate state for the grace prompt — the first prompt after a
+ * Builds the gate state for the grace prompt: the first prompt after a
  * journal replay or a same-worktree continuation re-admission: carries the
- * prior bucket's current flag _values_ forward — not provenance — so a live
+ * prior bucket's current flag _values_ forward (not provenance), so a live
  * `GATE: FAIL` after replay is never resurrected. The carry set is the
  * restart-sticky bundle: `hasGatePass`, `hasPlanVerdict`, `humanApproval`,
  * `hasReviewApprove`, `handsOnRelease`, `stickyRelease`,
  * `reviewerDispatches`, `reviewerEnsembleIdentities` (paired with the
  * count), and the fields paired with
- * `hasPlanVerdict` — the `plansSignature` stamp and the bound plan identity
- * (`approvedPlan`/`approvedPlanKey`) — carried only while `hasPlanVerdict`
+ * `hasPlanVerdict` (the `plansSignature` stamp and the bound plan identity
+ * (`approvedPlan`/`approvedPlanKey`)), carried only while `hasPlanVerdict`
  * itself survives. The waiver family (`userWaiver`, `userWaiverScope`,
  * `userWaiverConsumed`, `reviewWaiverRounds`) travels as a unit: replay
  * restores the redacted presence marker (`"<present>"`) through the scope
- * folds (`restoreScopeFolds` in `src/ledger.ts`), so a journal-replay bucket
- * can arrive with a live waiver — the carry keeps the restored family intact
+ * folds (`restoreScopeFolds` in `src/state/ledger.ts`), so a journal-replay bucket
+ * can arrive with a live waiver: the carry keeps the restored family intact
  * for the grace prompt (and a continuation-carry bucket may hold a fully-
  * captured one). The family must stay self-consistent because the
  * block-message readers pair its fields (`waiverCovers` reads the quote +
  * scope, `waiverStateNote` adds the consumed flag, and the reviewer round-cap
- * allowance clause reads the scope + spent slots) — dropping any one would
+ * allowance clause reads the scope + spent slots): dropping any one would
  * misreport the others at the next block site. Everything else is
  * deliberately dropped: `unverifiedPass` and the raw marker text are
  * display/diagnostic state whose flags are already replay-restored,
@@ -359,7 +359,7 @@ function carryWaiverFamily(s: GateState, prior: GateState): void {
  * `requirementsRounds`, `totalDispatches`, `landingBlocks`, `handsOnBlocks`) intentionally re-arm
  * on every task-scope reset, and the dedup/telemetry/fingerprint fields
  * (`seenFrom`, `suppressedPending`, `reads`, `readWarned`, `seen`,
- * `replayGrace`, `taskFingerprint`) are intrinsic to this bucket —
+ * `replayGrace`, `taskFingerprint`) are intrinsic to this bucket:
  * `replayGrace` is consumed by design and `taskFingerprint` is re-stamped
  * by the caller. The returned bucket's `replayGrace` is consumed (false).
  * @param prior The replayed or continuation-carry bucket being reset.
@@ -368,7 +368,7 @@ function carryWaiverFamily(s: GateState, prior: GateState): void {
 export function mergeAfterReplay(prior: GateState): GateState {
   const s = newState()
   // A completed task carries NOTHING: the retire is the task boundary, so no
-  // flag, release, counter, or plan identity from it reaches the next task —
+  // flag, release, counter, or plan identity from it reaches the next task,
   // except the interrupted-review recovery: a green gate with reviewer
   // activity already counted and no credited approval was an aborted review,
   // so the earned context rides the grace window for re-dispatch.

@@ -1,6 +1,6 @@
 /**
  * @fileoverview Tool-surface execute.before body: routes the tool call to its
- * guard — task/subagent dispatch, the parent-keyed read budget, the bash/shell
+ * guard: task/subagent dispatch, the parent-keyed read budget, the bash/shell
  * and write/edit denylist guards, and session_move. Extracted from
  * `src/hooks-tool.ts` (the factory holds no state; everything delegates to the
  * shared context). A blocked call throws the deliberate `BlockError` from the
@@ -29,7 +29,7 @@ function routeDenylistGuards(ctx: TurnstileContext, event: ToolHookEvent): void 
   }
   if (event?.tool === "write" || event?.tool === "edit") {
     // Path denylist first, then the hands-on gate (see
-    // handleWriteEditDispatch — only a registered pipeline child's own
+    // handleWriteEditDispatch: only a registered pipeline child's own
     // write/edit is exempt; non-pipeline subagents gate like parents).
     ctx.handleWriteEditDispatch(event, event.tool)
   }
@@ -39,7 +39,7 @@ function routeDenylistGuards(ctx: TurnstileContext, event: ToolHookEvent): void 
  * execute.before body: routes the tool call to its guard. task/subagent
  * goes to handleTaskDispatch (plan gate, round cap, dispatch budget,
  * loop caps, waivers); read draws down the parent's read budget (keyed
- * off the parent session — a subagent's reads consume the parent's
+ * off the parent session: a subagent's reads consume the parent's
  * budget, not a per-child one); bash/shell and write/edit run through
  * routeDenylistGuards; session_move the worktree-move guard. A blocked
  * call throws the deliberate BlockError.

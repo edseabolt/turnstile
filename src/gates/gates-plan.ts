@@ -1,9 +1,10 @@
 /**
  * @fileoverview Plan-domain enforcement decisions: the plan-approval gate and
  * the decomposition gate, built on a cached plans-dir content scan (per
- * `createGates` instance). The scan cache lives in `src/plans-scan.ts`, the
- * status mirror and plan-scope surfaces in `src/plan-gate-status.ts`, and the
- * enforcement bodies in `src/plan-gate-enforce.ts`. Functions here either
+ * `createGates` instance). The scan cache lives in `src/gates/plans-scan.ts`,
+ * the status mirror and plan-scope surfaces in `src/gates/plan-gate-status.ts`,
+ * and the enforcement bodies in `src/gates/plan-gate-enforce.ts`. Functions
+ * here either
  * return normally or throw a deliberate BLOCKED error; every other failure
  * fails open (unreadable plan dirs are journaled, never fatal). All tunables
  * (plans dir, agent names, marker) come from the injected config; persistence

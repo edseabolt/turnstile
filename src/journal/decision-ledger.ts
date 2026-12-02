@@ -1,7 +1,7 @@
 /**
  * @fileoverview Pure event-shape builders for the decision ledger:
  * the `prov:*` journal entry constructors for human decision surfaces. No
- * I/O, no journaling, no classification — the builders shape and redact,
+ * I/O, no journaling, no classification: the builders shape and redact,
  * period; origin/relevance classification is exclusively an offline
  * derived-view concern. Entries carry no `ts` field: the journaler prepends
  * it at write time. Payloads stay canonically serializable (stable key order
@@ -57,7 +57,7 @@ export interface ProvDeniedEntry {
   kind: ProvDeniedKind
 }
 
-/** One journaled human gate waiver (designed shape; wiring is post-MVP). */
+/** One journaled human gate waiver. */
 export interface ProvWaiverEntry {
   /** Discriminator: a human gate waiver. */
   type: "prov:waiver"
@@ -77,11 +77,11 @@ export interface ProvStatedInput {
 
 /**
  * Build a `prov:stated` entry from a raw human prompt. Ordering is explicit:
- * redact-then-truncate — a secret straddling the cap boundary is masked
+ * redact-then-truncate: a secret straddling the cap boundary is masked
  * before truncation, never left half-visible in the prefix.
  *
- * @param input - The session ID and raw prompt text.
- * @param patterns - The compiled secret patterns to redact with (defaults to
+ * @param input The session ID and raw prompt text.
+ * @param patterns The compiled secret patterns to redact with (defaults to
  *     the built-ins; callers with a resolved config pass built-ins plus
  *     configured extras).
  * @returns The entry with redacted, capped text and the truncation marker.
@@ -107,7 +107,7 @@ export interface ProvDeniedInput {
 /**
  * Build a `prov:denied` entry for a human permission denial.
  *
- * @param input - The session ID and the ask kind that was denied.
+ * @param input The session ID and the ask kind that was denied.
  * @returns The entry with keys in construction order.
  */
 export function provDeniedEntry(input: ProvDeniedInput): ProvDeniedEntry {
@@ -129,7 +129,7 @@ export interface ProvWaiverInput {
  * quote text is already redacted upstream, so the entry carries only the
  * covered stages.
  *
- * @param input - The session ID and the covered gate stages.
+ * @param input The session ID and the covered gate stages.
  * @returns The entry with keys in construction order.
  */
 export function provWaiverEntry(input: ProvWaiverInput): ProvWaiverEntry {
@@ -152,12 +152,12 @@ export interface ProvOverrideInput {
  * Build a `prov:override` entry for a parent write/edit that follows a
  * pipeline-child write to the same path. Journaled at the parent write/edit
  * after-surface, gated on `decisionLedger.enabled`. Ordering is explicit:
- * redact-then-truncate — a secret straddling the cap boundary is masked
+ * redact-then-truncate: a secret straddling the cap boundary is masked
  * before truncation, never left half-visible in the prefix. No `truncated`
  * flag: the path cap is bounded by design, unlike prompt text.
  *
- * @param input - The session ID, tool, raw target path, and child session.
- * @param patterns - The compiled secret patterns to redact with (defaults to
+ * @param input The session ID, tool, raw target path, and child session.
+ * @param patterns The compiled secret patterns to redact with (defaults to
  *     the built-ins; callers with a resolved config pass built-ins plus
  *     configured extras).
  * @returns The entry with redacted, capped path and keys in construction

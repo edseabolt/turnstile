@@ -140,7 +140,7 @@ function emitterAgentBody(st: ParentResolutionState, sessionID: string): string 
 /**
  * Resolves a tool event session's registration status through the
  * child-registration boundary: a non-empty event agent name in the
- * configured pipeline set is authoritative (edge or not — parents never
+ * configured pipeline set is authoritative (edge or not; parents never
  * carry a subagent agent name); otherwise the child→parent edge plus the
  * emitter-authority fallback decides; anything unresolved is `"unknown"`
  * and gates like a parent (fail closed). Supersedes the former
@@ -164,7 +164,7 @@ function childStatusBody(
 /**
  * Emits a predicate answering whether a gate/verdict kind is authoritative
  * for a session's emitter agent. A gate flips only for `test-runner`; a
- * verdict only for a reviewer-set member or `plan-reviewer` — each also
+ * verdict only for a reviewer-set member or `plan-reviewer`: each also
  * required to be marker-contracted: in `bareOutput` (the aggregated
  * marker-contracted set) or a configured reviewer (reviewer-set members are
  * VERDICT-contracted by definition, so a second reviewer works without being
@@ -213,8 +213,8 @@ function currentProjectDirBody(st: ParentResolutionState, sessionID: string): st
  * (fail-open; the exact `type:"error"` counts in the open-suite must stay
  * stable). One journal exception: when the resolved directory differs from
  * this session's cached one, a `session_move` telemetry entry
- * (`reason:"re-resolved"`) is written — a move the `session_move` tool hook
- * did not witness — so an enforced project switch is never silent.
+ * (`reason:"re-resolved"`) is written: a move the `session_move` tool hook
+ * did not witness, so an enforced project switch is never silent.
  * @param st The parent-resolution state.
  * @param sessionID The dispatching session to resolve.
  * @returns The resolved (or fallback) project directory.
@@ -249,7 +249,7 @@ async function resolveProjectDirBody(
  * Applies a successfully fetched session record to the parent-resolution
  * state: seeds the emitter authority from the record's agent, registers the
  * edge (with the agent, so the journaled row feeds the post-reload re-seed)
- * when the record names a parent, and back-fills the evidence promotion —
+ * when the record names a parent, and back-fills the evidence promotion:
  * the edge may land after the claim and its evidence were recorded, so a
  * pending unverified PASS verifies the moment it can. A parent-less record
  * is negatively cached (a stable signal: the session exists and has no

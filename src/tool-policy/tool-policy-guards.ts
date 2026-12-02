@@ -3,11 +3,11 @@
  * (`guardBash`, `guardPath`), the commit-message lint (`guardCommitMessage`),
  * the landing gate (`guardLanding`), the hands-on gates (`guardHandsOn`,
  * `guardBashWrite`), the non-blocking telemetry observers, and the compiled
- * denylist/commit-format builders — extracted from `src/tool-policy.ts`,
+ * denylist/commit-format builders: extracted from `src/tool-policy/tool-policy.ts`,
  * which now only builds the shared {@link ToolPolicyState} and composes the
  * creators. The pure text helpers (`gitInvocation`, `isPushLanding`,
  * `describeCommitMismatch`) live here too (one home each) and are re-exported
- * from `src/tool-policy.ts` so the public import path is unchanged. A match
+ * from `src/tool-policy/tool-policy.ts` so the public import path is unchanged. A match
  * throws the same `BlockError` the gate layer throws (the hook rethrows it),
  * and every internal failure fails open (journaled, never thrown).
  *
@@ -29,11 +29,11 @@ import type { TurnstileConfig } from "../util/types.ts"
  * Core landing-gate text shared by the enforce-path throw and the human ask
  * message, so the two never drift. Stamped after `BLOCKED by turnstile:` (the
  * ask message is `turnstile: ${LANDING_REQUIREMENT}`, prefixed with
- * `LANDING_ASK_MESSAGE_PREFIX` in `src/delivery.ts` so the stream
+ * `LANDING_ASK_MESSAGE_PREFIX` in `src/hooks/delivery.ts` so the stream
  * consumer can recognize a landing ask).
  * Mode-true in both escalation modes: it instructs stop-and-report and names
  * the release signals (user waiver / earned reviewer verdict), promising no
- * permission ask — correct under `escalation: "block"`, and still the right
+ * permission ask: correct under `escalation: "block"`, and still the right
  * instruction under `"ask"` (the ask happens, but the agent must stop and
  * report until the reply lands).
  */
@@ -44,7 +44,7 @@ export const LANDING_REQUIREMENT =
  * Core hands-on-gate text (enforce throw + ask message share it, so the two
  * never drift). Stamped after `BLOCKED by turnstile:` (the ask message is
  * `turnstile: ${HANDSON_REQUIREMENT}`, prefixed with
- * `HANDSON_ASK_MESSAGE_PREFIX` in `src/delivery.ts` so the stream consumer
+ * `HANDSON_ASK_MESSAGE_PREFIX` in `src/hooks/delivery.ts` so the stream consumer
  * can recognize a hands-on ask).
  * Mode-true in both escalation modes (see LANDING_REQUIREMENT): it instructs
  * stop-and-report and drops the ask promise.
@@ -63,7 +63,7 @@ const COMMIT_TYPE_LIST = "feat|fix|docs|style|refactor|perf|test|build|ci|chore|
 /**
  * Suffix added to the invalid-commit-block error, stating the accepted shape.
  * The separator alternatives mirror the default regex's `(?:[!]:?|:) `
- * separator — each requires a trailing space — so a message the gate accepts
+ * separator: each requires a trailing space, so a message the gate accepts
  * is never denied by this text.
  */
 const COMMIT_EXPECTED =
@@ -95,14 +95,14 @@ export interface CompiledRule {
  * The stateful landing-gate capability handed to the landing guard
  * so the stateful ledger never crosses into the pure tool-policy boundary. The
  * stateful side (`landingBlocks`, `hasReviewApprove`) lives only in
- * `src/bash-write-guard.ts` (`landingGateHandles`); tool-policy mutates it
+ * `src/hooks/bash-write-guard.ts` (`landingGateHandles`); tool-policy mutates it
  * exclusively through `recordBlock`/`escalate`.
  */
 export interface LandingGateCapability {
   /** True when the task already carries a reviewer `VERDICT: APPROVE` (release signal). */
   hasApproval(): boolean
   /**
-   * True when the session journaled a credited reviewer APPROVE — the
+   * True when the session journaled a credited reviewer APPROVE: the
    * bucket-free credit that a task-scope reset drops the `hasReviewApprove` flag
    * for (refuses only a refusal-stamped verdict). Lets guardLanding escalate
    * a credited session's first push instead of throwing the first block.
@@ -121,7 +121,7 @@ export interface LandingGateCapability {
   /**
    * True when `command` is a statically-provable empty-diff push (a total
    * probe: every refspec's branch resolves to the same commit as its
-   * upstream — ref equality, so a behind branch never qualifies; every
+   * upstream: ref equality, so a behind branch never qualifies; every
    * ambiguous shape, force flags included, is `false`). Consulted only with
    * `gitGates.emptyDiffExempt` on.
    */
@@ -129,7 +129,7 @@ export interface LandingGateCapability {
 }
 
 /**
- * The stateful hands-on-gate capability `setup.ts` hands to the hands-on
+ * The stateful hands-on-gate capability the hook layer hands to the hands-on
  * guard (mirrors LandingGateCapability): the stateful side (`handsOnBlocks`,
  * `handsOnRelease`, the waiver read, the pending-hands-on-ask latch) lives
  * only in the hook layer; tool-policy mutates it exclusively through
@@ -233,13 +233,14 @@ export function gitInvocation(words: string[]): { verb: string; index: number } 
 }
 
 /**
- * True when `command` invokes a `git push` — the landing gate's enforcement
+ * True when `command` invokes a `git push`: the landing gate's enforcement
  * target. Detection routes through the shell-aware tokenizer (shared with
  * commit linting) so the candidate set has no false positives: `git push`
  * matches (tolerating global options like `-C dir` before the subcommand), but
  * `echo remember to git push`, `git commit -m "docs: git push"`, and
  * `git log --grep push` do not (their subcommand is `echo`/`commit`/`log`).
- * Exported so `setup.ts` arms the evaluate-handler ask against this exact
+ * Exported so the hook layer (`src/hooks/permission-evaluate.ts`) arms the
+ * evaluate-handler ask against this exact
  * candidate set (single source of truth; no duplicate-regex drift).
  * @param command The raw bash/shell command string.
  * @returns True for a `git push` candidate.
@@ -254,7 +255,7 @@ export function isPushLanding(command: string): boolean {
 /**
  * Extracts the subject text following the type (and optional scope) of a
  * commit message's first line, or `null` when no accepted separator
- * (`'! '`, `'!: '`, or `': '` — mirroring the default regex's
+ * (`'! '`, `'!: '`, or `': '`, mirroring the default regex's
  * `(?:[!]:?|:) `, each requiring a trailing space) is present. Helper for
  * {@link describeCommitMismatch}.
  * @param rest The first line after the leading type word.
@@ -276,7 +277,7 @@ function subjectAfterSeparator(rest: string): string | null {
 /**
  * Classifies why `message` failed the compiled commit format, returning a
  * concrete clause for the block error (empty string when no specific class
- * matches — e.g. a custom `gitGates.commitFormat` rejecting a message the
+ * matches: e.g. a custom `gitGates.commitFormat` rejecting a message the
  * default-shape classes all pass). Pure: no config, no I/O. First match wins.
  * The clauses describe the DEFAULT format; when an operator overrides
  * `gitGates.commitFormat` the block error carries an additional note (see the
@@ -333,7 +334,7 @@ export function compileDenylist(
  * regex SOURCE (no anchors); the returned regex wraps it with `"^…$"` + the
  * `"s"` flag so `.` spans the optional body line. The default (a validated
  * conventional-commit source) is the fall-back when the configured source does
- * not compile — `mergeConfig` already drops invalid sources, so this is a
+ * not compile: `mergeConfig` already drops invalid sources, so this is a
  * defensive re-check, but it is journaled (never silent) if a source slips
  * through.
  * @param config The resolved plugin configuration.
@@ -357,7 +358,7 @@ export function compileCommitFormat(config: TurnstileConfig, journaler: Journale
 }
 
 /**
- * Journals a gate block — one source for the landing, commit-lint, and
+ * Journals a gate block: one source for the landing, commit-lint, and
  * hands-on block entries, so the three ladders cannot drift in entry shape.
  * @param state The shared tool-policy state.
  * @param tool The tool name, recorded in the journal entry.
@@ -468,7 +469,7 @@ export function guardFailOpen(state: ToolPolicyState, e: unknown): void {
  * @param tool The tool name, recorded in the journal entry.
  * @param sessionID The committing session (the burst counter's key).
  * @param message The invalid commit message.
- * @throws BlockError — the deliberate block (rethrown by the guard's
+ * @throws BlockError: the deliberate block (rethrown by the guard's
  *     fail-open wrapper, never swallowed).
  */
 function blockInvalidCommit(
@@ -507,7 +508,7 @@ function blockInvalidCommit(
  * extracted `-m` messages and whether the invocation is uninspectable
  * (`-F`/`-t`/`--edit`/`-e` present, or a bundled cluster carrying an
  * editor/template flag). Returns null when `words` is not a `git commit`
- * invocation — so `git commit-graph` (subcommand `commit-graph`) and
+ * invocation, so `git commit-graph` (subcommand `commit-graph`) and
  * `echo git commit` (command `echo`) never match.
  * @param words The tokenized words of one simple command.
  * @returns The messages and uninspectable flag, or `null` for a non-commit.
@@ -542,12 +543,12 @@ interface LadderTail {
 
 /**
  * Shared guard ladder tail, ask-first: an armed attempt arms the one-shot
- * ask latch (`gate.escalate()`) and — when the arm is not a within-window
- * duplicate — journals the permission ask row and allows (the evaluate
+ * ask latch (`gate.escalate()`) and, when the arm is not a within-window
+ * duplicate, journals the permission ask row and allows (the evaluate
  * handler forces the human ask off the latch). The deliberate block-throw
  * is the FALLBACK, not the default: it fires when the escalation is not
  * armed (first attempt) or the latch cannot be armed (within-TTL
- * duplicate arm — the ask is already live for this gate). This holds in
+ * duplicate arm: the ask is already live for this gate). This holds in
  * BOTH `escalation` modes: the mode does not select block-vs-ask on
  * armed attempts, because an
  * interactive host can surface the ask in either and the throw only
@@ -806,7 +807,7 @@ function lintOneCommand(
   const analysis = analyzeCommit(tokenizeWords(simple))
   if (analysis === null) return
   // Uninspectable (an -F/-t/--edit/-e flag, or a bare interactive commit
-  // with no -m): the operator cannot see the subject, so fail-closed —
+  // with no -m): the operator cannot see the subject, so fail-closed:
   // treat it as non-conventional.
   if (analysis.uninspectable || analysis.messages.length === 0) {
     journalGateBlock(state, tool, sessionID, "commit-message-uninspectable")
@@ -855,7 +856,7 @@ function guardCommitMessage(
 
 /**
  * Journals landing telemetry (`{type:"tool", tool:"bash", landing:true}`) for
- * `git push` / `gh pr create|ready|merge` candidates — in every mode, and
+ * `git push` / `gh pr create|ready|merge` candidates: in every mode, and
  * never blocking. `gh pr` telemetry is disjoint from a configured
  * `bashDeny` deny of `gh pr create|merge` (with the empty default that deny
  * fires only when configured; when it is configured, `guardBash` fires first
@@ -879,7 +880,7 @@ function observeLanding(state: ToolPolicyState, sessionID: string, command: unkn
 /**
  * Guards a parent-session `write`/`edit` target path. `gate` is the
  * stateful capability from the hook layer (registered pipeline children
- * never reach it — the caller's dispatch skip owns the parent-only
+ * never reach it: the caller's dispatch skip owns the parent-only
  * contract). A live release or an executor-scoped waiver allows silently;
  * otherwise the shared ladder tail runs (see {@link guardHandsOn}'s
  * interface doc). An empty/absent path journals the misconfiguration and
@@ -946,9 +947,9 @@ function guardBashWrite(
 
 /**
  * Gates a `git push` on a reviewer `VERDICT: APPROVE`. `gate` is the
- * stateful capability from `setup.ts`. With approval: allow, no journal noise
+ * stateful capability from the hook layer. With approval: allow, no journal noise
  * beyond telemetry. Without, the first block journals
- * `no-landing-approval` and throws — unless the session already carries a
+ * `no-landing-approval` and throws, unless the session already carries a
  * credited reviewer APPROVE that a task-scope reset dropped, in which case even
  * the first attempt is the human decision point: it journals a `permission`
  * ask and signals escalation, allowing `execute.before` to pass so the
@@ -956,7 +957,7 @@ function guardBashWrite(
  * With `gitGates.emptyDiffExempt` (default true; `false` is the strict
  * opt-out), a push the capability proves statically empty against upstream is
  * journaled `exempt:"empty-diff"` and allowed; every ambiguous shape falls
- * through to the ladder — fail-toward-strict.
+ * through to the ladder: fail-toward-strict.
  * @param state The shared tool-policy state.
  * @param tool The tool name, recorded in the journal.
  * @param command The raw command value from the host payload (`unknown`).
@@ -1013,7 +1014,7 @@ function allowEmptyDiff(
 
 /**
  * The landing ladder arm: a journaled credit escalates the first attempt
- * too — the task-scope reset dropped the `hasReviewApprove` flag, but the
+ * too: the task-scope reset dropped the `hasReviewApprove` flag, but the
  * session still carries a non-refused reviewer APPROVE, so the human
  * decides this first push rather than one wasted `no-landing-approval`
  * block earlier.
@@ -1069,7 +1070,7 @@ function observeSessionMove(
 
 /**
  * Journals scratch-target write/edit telemetry (`{type:"tool",
- * tool:"write"|"edit", scratch:true, path}`) — the audit trail for the
+ * tool:"write"|"edit", scratch:true, path}`): the audit trail for the
  * temp-dir exemption. The target path is recorded unconditionally
  * (bounded), unlike the trace-gated `session_move` directory: the audit
  * trail is the point of the row. Fail-open on an internal error.
@@ -1099,7 +1100,7 @@ function observeScratchWrite(
 
 /**
  * Journals hands-on bash write telemetry (`{type:"tool", tool:"bash",
- * handsOn:true}`) for write-shaped commands — always, in every mode, for
+ * handsOn:true}`) for write-shaped commands: always, in every mode, for
  * every session (children included, like landing telemetry), and never
  * blocking. No-op for a non-write-shaped command.
  * @param state The shared tool-policy state.

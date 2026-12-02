@@ -1,10 +1,10 @@
 /**
  * @fileoverview Cross-process file-lock boundary: an atomic mkdir mutex at
  * `<file>.lock` with bounded retry and mtime-based stale steal. Extracted
- * from the rotation path in `src/journal-sinks.ts` so the chained append,
+ * from the rotation path in `src/journal/journal-sinks.ts` so the chained append,
  * the approval sidecar, and rotation share exactly one lock protocol (DRY);
  * the semantics are the rotation path's proven ones. Fail-open by contract:
- * lock-state failures return a degradation result instead of throwing — the
+ * lock-state failures return a degradation result instead of throwing; the
  * caller decides how to proceed.
  */
 
@@ -72,7 +72,7 @@ function lockPath(file: string): string {
 
 /**
  * Makes one acquisition attempt: mkdir the mutex; on `EEXIST` steal a stale
- * lock (mtime past `staleMs`) once — rmdir, notify, one mkdir retry — and
+ * lock (mtime past `staleMs`) once (rmdir, notify, one mkdir retry) and
  * report a fresh contention as busy. Unexpected lock-state errors (a
  * non-EEXIST mkdir failure, an unstealable stale lock, a vanished lock, a
  * lost re-acquire race) throw to the caller's fail-open catch, mirroring
@@ -101,7 +101,7 @@ function attemptAcquire(file: string, staleMs: number, onStaleSteal?: () => void
  * Runs `fn` under the held lock and releases it. Release failure is
  * swallowed (the rotation path's finally contract): a lock that cannot be
  * removed is left for the stale steal, never turned into a caller error.
- * An exception from `fn` propagates after release — the caller owns its
+ * An exception from `fn` propagates after release: the caller owns its
  * body's error handling, and swallowing it here would make the caller
  * re-run work that already (partially) happened.
  * @param file The guarded file path.
@@ -132,7 +132,7 @@ function runLocked(
 /**
  * Runs `fn` while holding an atomic mkdir mutex at `<file>.lock`. Fails
  * open: after the retry bound (or on any unexpected lock-state error) it
- * returns `{ held: false }` instead of throwing, and `fn` never ran — the
+ * returns `{ held: false }` instead of throwing, and `fn` never ran: the
  * caller degrades to its unlocked path. A stale lock (mtime past
  * `staleMs`) is stolen once, mirroring the rotation protocol's single
  * retry. An exception from `fn` propagates after release (see

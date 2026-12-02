@@ -1,12 +1,12 @@
 /**
  * @fileoverview Test-overlap boundary: pure helpers behind the
- * `requireTestOverlap` gate corroboration — path-token extraction from
+ * `requireTestOverlap` gate corroboration: path-token extraction from
  * command lines and command stdout, cross-ecosystem test-file
  * classification over a configurable regex list, glob translation for the
  * exemption list, and the overlap computation itself. Leaf module: no
  * imports, no fs, no journal; throws nothing over its documented inputs.
  * The policy decision (what a zero overlap means) lives in
- * `src/verdict-capture.ts`; this module only computes the evidence.
+ * `src/dispatch/verdict-capture.ts`; this module only computes the evidence.
  */
 
 /**
@@ -70,7 +70,7 @@ export const DEFAULT_TEST_FILE_PATTERNS: readonly string[] = [
  * everything else is escaped.
  * @param glob The glob source (e.g. `docs/**`, `**\/*.generated.ts`).
  * @returns The compiled regex, or null when the glob is empty/blank (the
- *     caller skips it — a silent skip keeps this module pure).
+ *     caller skips it: a silent skip keeps this module pure).
  */
 export function globToRegExp(glob: string): RegExp | null {
   if (glob.trim().length === 0) return null
@@ -160,7 +160,7 @@ export function extractTestFiles(
 /**
  * Normalizes a path for the overlap join: backslashes become posix
  * separators and a leading `./` is stripped. Case is preserved (the join
- * is suffix/segment based, so case differences degrade to a miss — the
+ * is suffix/segment based, so case differences degrade to a miss: the
  * under-block direction, never over-block).
  * @param p The path as written.
  * @returns The normalized posix-relative-ish path.

@@ -29,21 +29,26 @@
     not _pending_: the plan gate stays green for it even after its
     journal APPROVE line has aged out of `replayTailLines` and across
     prompt resets; an edited or replaced plan (key mismatch) stays
-    pending. A legacy record whose whole-file key still matches the
+    pending.
+
+    A legacy record whose whole-file key still matches the
     whole-file sha256 at the current plans scan is honored and re-keyed to
     the spec scheme on first touch (journaled `plan-rekey`; the re-key
     writes the current spec key). A cached scan may reflect the bytes at
     its last refresh rather than the current file: a progress-only edit
     leaves the spec region (and the cached scan signature) unchanged, so a
-    legacy record can be honored across such an edit. A record matching
+    legacy record can be honored across such an edit.
+
+    A record matching
     neither key blocks with
     the `durable-key-stale` reason and a one-re-approval recovery message.
     Fail-open: read/write errors are journaled and the gate
     degrades to journal-replay semantics
-- Retention is bounded: 2 files × (1 current + 5 generations) × 5 MB ≈
-  ~30 MB per journal, plus gzip archives (≤ 5 pruned generations,
-  ~2.5 MB per journal; worst case ~65 MB total) plus the approved-plan
-  sidecar (≤ 256 short records). With `journalPerSession` on, each live
+- Retention is bounded: each journal family is (1 current + 5 generations)
+  × 5 MB ≈ ~30 MB, so the two families together are ≈ ~60 MB, plus gzip
+  archives (≤ 5 pruned generations, ~2.5 MB per journal; worst case ~65 MB
+  total) plus the approved-plan sidecar (≤ 256 short records). With
+  `journalPerSession` on, each live
   session adds its own `sessions/<parentID>.jsonl` with the same per-file
   bounds, so aggregate retention and boot replay read cost scale with the
   live session count. Rotate overshoot is another

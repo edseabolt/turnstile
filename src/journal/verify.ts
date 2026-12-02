@@ -195,7 +195,7 @@ function readAnchoredRefs(metricsDir: string): AnchorRef[] {
  * its epoch index lies below the family's lowest retained index (that
  * generation was pruned, so absence is undetectable). It is reported absent
  * only when the root matches nothing AND the index is at or above the
- * lowest retained index — a gap within, or truncation of, retained history.
+ * lowest retained index (a gap within, or truncation of, retained history).
  * @param metricsDir The metrics directory hosting the anchor store.
  * @param refs The epoch refs collected from the journal's chain-epoch rows.
  * @returns One detail string per absent anchored epoch.

@@ -6,8 +6,8 @@
  * sessions to apply. Invalid keys are ignored and journaled to the
  * env-resolved metrics directory (the journaler does not exist until
  * config resolves): config errors never crash the host, per the fail-open
- * contract. Per-key merge arms live in `src/config-merge.ts`; scalar
- * validation and resolved-config invariants in `src/config-validate.ts`.
+ * contract. Per-key merge arms live in `src/config/config-merge.ts`; scalar
+ * validation and resolved-config invariants in `src/config/config-validate.ts`.
  */
 
 import { createHash } from "node:crypto"
@@ -133,7 +133,7 @@ function defaultLoopCaps(): Pick<
     maxTotalDispatches: 16,
     maxSessions: 64,
     // Compliance retry: a marker-less bare-output delivery is re-prompted
-    // once before it counts a violation — agent-compliance failure, not
+    // once before it counts a violation: agent-compliance failure, not
     // work-quality. 0 disables the retry (first bare delivery violates).
     agentMarkerRetry: 1,
     // Per-task token/cost budget: `advise` journals one advisory
@@ -279,7 +279,7 @@ function defaultEnforcementScalars(): DefaultEnforcementScalars {
     planImpactStrict: false,
     // User plan review (opt-in): when true, the plan-reviewer dispatch is
     // blocked after a planner dispatch until the user's own prompt carries
-    // the accept or reject literal. Default false — fully-automated flow.
+    // the accept or reject literal. Default false: fully-automated flow.
     planUserReview: false,
     // Requirements phase (opt-in): when true, non-trivial tasks dispatch the
     // requirements subagent before the planner; the orchestrator relays the
@@ -289,7 +289,7 @@ function defaultEnforcementScalars(): DefaultEnforcementScalars {
     requirementsPhase: false,
     // Test-overlap corroboration (opt-in): when true, a first-sight
     // GATE: PASS must show file overlap between the tests that ran and the
-    // files the task touched. Default false — the evidence gate alone.
+    // files the task touched. Default false: the evidence gate alone.
     requireTestOverlap: false,
   }
 }
@@ -360,13 +360,13 @@ function defaultDecisionLedgerScalars(): Pick<TurnstileConfig, "decisionLedger">
 /**
  * Builds the loop-guard defaults. Evidence strength rises from tool calls to
  * gate failures to review blocks, so the thresholds tighten in the same
- * order. tool: 8 — an identical tool call is weak evidence per occurrence
+ * order. tool: 8, an identical tool call is weak evidence per occurrence
  * (legitimate retries of a flaky command or a long-running check repeat 2-4
  * times, and a read-then-act cadence can legitimately revisit one file), so
- * suspension waits for clear repetition. test: 4 — an identical gate-fail
+ * suspension waits for clear repetition. test: 4, an identical gate-fail
  * cycle means the same fix attempt failed four times; the existing
  * maxTestRunnerRounds cap (4) bounds the leg, and this names the loop one
- * round earlier on the executor side. review: 2 — a repeated identical BLOCK
+ * round earlier on the executor side. review: 2, a repeated identical BLOCK
  * marker set means the ensemble blocked the same findings twice; one full
  * uniform round is already strong evidence the findings were not addressed.
  * @returns The loop-guard-shaped default fields.
@@ -434,7 +434,7 @@ export function defaultConfig(
  * Merges a patch into a base config with per-key validation. Unknown keys
  * and wrongly-typed values are skipped and reported as warnings; the
  * `agents` sub-object merges one level deep. Per-key arms live in
- * `src/config-merge.ts` (`mergeConfigKey`); this function owns the shallow
+ * `src/config/config-merge.ts` (`mergeConfigKey`); this function owns the shallow
  * copy and the non-object patch guard.
  * @param base The config to merge into.
  * @param patch Candidate overrides (typically parsed JSON or injected opts).
@@ -648,7 +648,7 @@ function applyEnvLayer(config: TurnstileConfig, env: Record<string, string | und
  * list is still the unset sentinel (i.e. nobody configured it), so a renamed
  * agent stays bare-output-qualified automatically. Derivation keys off the
  * configured/unset distinction by reference identity, not list equality, so
- * an explicit non-empty list — reordered or default-valued — is always kept
+ * an explicit non-empty list (reordered or default-valued) is always kept
  * verbatim and no configured name ever vanishes. An explicit empty list is
  * treated as unset: it has no defensible meaning beyond denying every
  * child-session marker, and JSON cannot express the sentinel, so a config
@@ -711,11 +711,11 @@ export function loadConfig(
 
 /**
  * Renders a resolved list of config-validation warnings as a compact,
- * model-facing block for the once-per-load surfacing in `src/setup.ts`. Pure
+ * model-facing block for the once-per-load surfacing in `src/hooks/setup.ts`. Pure
  * and side-effect free (throws nothing): a fixed header carries the count and
  * the journal path, one `- ` line per warning up to `maxLines`, and a tail
  * naming the hidden remainder past `maxLines` (the journal holds the full
- * list) — the header, line format, and block rendering are shared with
+ * list); the header, line format, and block rendering are shared with
  * `formatNearMissDiagnostics` through `formatDiagnosticBlock`; only the
  * header wording, line prefix, and surfacing budget are warning-specific.
  * An empty list renders a zero-count header with no lines; callers gate on a
@@ -740,10 +740,10 @@ export function formatConfigWarnings(
 
 /**
  * Renders the end-of-period observe-mode summary as a compact, model-facing
- * block for the once-per-load surfacing in `src/hooks-core.ts`. Pure and
+ * block for the once-per-load surfacing in `src/hooks/hooks-core.ts`. Pure and
  * side-effect free (throws nothing): a fixed first line reports the period
- * totals — how many deliberate blocks were suppressed and how many sessions
- * were observed — and names that enforcement is now on, followed by a single
+ * totals (how many deliberate blocks were suppressed and how many sessions
+ * were observed) and names that enforcement is now on, followed by a single
  * journal-path line pointing at the JSONL journal that holds the full audit.
  * The shape (fixed header, one journal line) mirrors `formatConfigWarnings`;
  * both render through the shared `formatDiagnosticBlock` and diverge only in
@@ -765,13 +765,13 @@ export function formatObserveSummary(
  *
  * The digest is the first 12 hex characters of the SHA-256 of the config's
  * JSON serialization: two setups with the same config produce the same
- * digest, and any config change flips it — so the digest ties a session's
+ * digest, and any config change flips it, so the digest ties a session's
  * journal entries to the exact config that drove them (and is reproducible
  * offline). `JSON.stringify` serializes a plain object's keys in insertion
  * order, and every config is built by the same literal + spread paths
  * (`defaultConfig`, `mergeConfig`), so the serialization is stable *today*.
  * A future refactor that conditionally inserts keys would change the
- * serialization and invalidate historical digests — by design, a changed
+ * serialization and invalidate historical digests: by design, a changed
  * config should no longer match an old one.
  * @param config The resolved config to digest.
  * @returns 12 lowercase hex characters.

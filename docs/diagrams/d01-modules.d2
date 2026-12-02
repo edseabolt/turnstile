@@ -91,6 +91,11 @@ core: "src/ — one concern per boundary" {
   anchor: "anchor.ts\ntamper-evidence anchor: session-state\nsnapshot + durable anchor file"
   verify: "verify.ts\njournal chain verification\n(CLI + verifyOnSessionEnd)"
   overrideadjacency: "override-adjacency.ts\nchild-write adjacency for prov:override\ncapture (bounded, in-memory)"
+  posture: "posture.ts\nlive gate posture: transition-type set,\npending-posture arm/consume, journaler wrap\narming a posture on each gate transition"
+  reviewcredit: "review-credit.ts\nreviewer-credit grounding: correlates an\nAPPROVE against the task's journaled\nverification facts (pure decision)"
+  cicdguard: "cicd-guard.ts\nCI/CD protected class: guardCicdPath +\nguardCicdBashWrite over cicdPaths ⊕ extras\n(fail-open via the shared guardFailOpen tail)"
+  overlap: "overlap.ts\ntest-overlap helpers: path-token extraction,\ntest-file classification, glob translation,\noverlap computation (pure leaf, no imports)"
+  tokenusage: "token-usage.ts\nusage extraction/merge/rollup helpers\n(extractUsage, extractStepUsage, addTotals —\npure and throw-free)"
 }
 
 persist: "~/.local/share/opencode/metrics/" {
@@ -123,7 +128,9 @@ core.contextsurface -> core.generateinjection
 core.contextsurface -> core.policy
 core.parentresolution -> core.childreg
 core.verdictcapture -> core.markers
-core.planverdict -> core.plangatestatus
+core.plangatestatus -> core.planregion
+core.plansscan -> core.planregion
+
 core.dispatchguard -> core.maintenance
 core.dispatchguard -> core.childreg
 core.bashwriteguard -> core.toolpolicy
@@ -216,6 +223,16 @@ core.eventstreamhandlers -> core.decisionledger
 core.decisionledger -> core.decisionledgerredact
 core.decisionledgerredact -> core.secretpatterns
 core.toolpolicyguards -> core.secretpatterns
+core.hookscore -> core.secretpatterns
+core.toolpolicy -> core.secretpatterns
+core.markers -> core.gatemarkersparse
+core.toolhooksafter -> core.decisionledger
+core.plangateenforce -> core.plangatestatus
+core.loopguard -> core.chain
+core.toolpolicyguards -> core.bashwrite
+core.config -> core.overlap
+core.statecarry -> core.taskscope
+core.gatemessages -> core.gatescommon
 core.journal -> persist.jsonl
 core.journal -> persist.trace
 core.gates -> core.gatesdispatch
@@ -244,3 +261,10 @@ core.verify -> core.anchor
 core.eventstreamhandlers -> core.verify
 core.hookscore -> core.overrideadjacency
 core.bashwriteguard -> core.overrideadjacency
+core.hookscore -> core.posture
+core.hookscore -> core.reviewcredit
+core.toolpolicy -> core.cicdguard
+core.verdictcapture -> core.overlap
+core.evidence -> core.overlap
+core.eventstreamhandlers -> core.tokenusage
+core.summary -> core.tokenusage: "type-only"

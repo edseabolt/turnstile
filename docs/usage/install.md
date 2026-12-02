@@ -147,12 +147,12 @@ installer will refuse to touch.
 
 ### Set the agents' models
 
-The seven agent definitions in `agents/` ship **without** a `model:`
+The eight agent definitions in `agents/` ship **without** a `model:`
 frontmatter key. Each subagent therefore runs on the model of the session
 that dispatched it (OpenCode v2's documented inheritance rule), so there is
 nothing to configure for the common case. The `--print-model-config`
-printer covers the six pipeline-stage names; the requirements agent
-inherits the dispatching session's model and needs no pin.
+printer covers the six pipeline-stage names; the requirements and reviewer2
+agents inherit the dispatching session's model and need no pin.
 
 To pin a specific model per agent, paste a block into
 `~/.config/opencode/opencode.json` (**plural** `agents` is the v2 key; v1
@@ -246,7 +246,8 @@ Two sanctioned ways to change the pipeline:
   `~/.config/opencode/agents/`; the installer never touches files it does
   not own. Then point turnstile at them via
   `~/.config/opencode/turnstile.json`: `agents.planReviewer`,
-  `agents.reviewer`, `agents.executor`, `agents.testRunner`, and
+  `agents.reviewer`, `agents.executor`, `agents.testRunner`,
+  `agents.planner`, `agents.requirements`, and
   `agents.debugger` take the names turnstile should recognize, clamp, and
   hold to the marker contract. Your agents get the same gates the shipped
   ones do. Gate authority follows these configured names, not the agent's

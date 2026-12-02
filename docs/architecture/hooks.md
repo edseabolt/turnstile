@@ -39,7 +39,9 @@ per-surface modules named below; `setup.ts` wires them and owns the lifecycle.
     and the winning action is journaled `type:"suspended"`. An OFF suspends
     enforcement for the session (fresh-start state clear via `clearState`,
     no restart-sticky merge); an ON resumes it (also fresh: no credit
-    earned while suspended rehydrates). When `allowSuspend:false`, both
+    earned while suspended rehydrates).
+
+    When `allowSuspend:false`, both
     markers are refused: journaled `refused:true` (with the refused
     marker's `action`) plus a parked marker-style diagnostic; no state
     changes, and the refused entry folds replay-inert (a refusal can never
@@ -47,6 +49,7 @@ per-surface modules named below; `setup.ts` wires them and owns the lifecycle.
     prompt with `PLAN APPROVED:` or `USER WAIVER:`, the waiver/approval is
     captured first and then wiped by the fresh-start clear (the clear is
     authoritative), with a skip notice journaled.
+
   - _Near-miss diagnostics._ The body scans the text for marker-shaped
     near misses of the two literals (case, separator, or colon variants).
     This is diagnostic-only: the strict literal capture is untouched, the
@@ -111,7 +114,9 @@ per-surface modules named below; `setup.ts` wires them and owns the lifecycle.
     release condition. The line is advisory, read-only over the ledger
     (`peek`, no mint), fail-open, and lands after the parent guard and
     before the armed early-return, so suspended and dormant posture still
-    surface. The pending posture is in-memory only: it is not journaled and
+    surface.
+
+    The pending posture is in-memory only: it is not journaled and
     replay does not restore it, so a transition fired just before a host
     restart or plugin reload delivers no line. That costs one missed
     advisory line; the next transition re-arms, and replay still restores
@@ -200,12 +205,14 @@ surfaces pending near-miss marker diagnostics once per prompt batch (a
 `[turnstile] marker:` block prepended to the first string-output result of a
 parent with a parked hit, journaled `type:"marker"` / `surfaced`), then
 runs the tool-kind loop guard for every non-task tool under
-`loopGuard.enabled` (the (threshold+1)-th identical call — same tool plus a
-hash of the arguments, counted per calling session — has its result rewritten
+`loopGuard.enabled` (the (threshold+1)-th identical call, same tool plus a
+hash of the arguments and counted per calling session, has its result rewritten
 into a synthetic `[turnstile] loop suspended:` failure with a
 `turnstile:"loop-suspended"` metadata stamp and journals `loop-suspended` +
 `blocked` (reason `tool-loop-suspended`, kind `tool`); fail-open, an internal
-error journals `type:"error"` and the real result stands), then
+error journals `type:"error"` and the real result stands).
+
+It then
 parses markers out of task deliveries, attributes plan verdicts, credits reviewer
 approval (ensemble-gated); both on the delivery's agent, resolved through the
 child→parent edge + host session record when the dispatch input names none;
@@ -214,7 +221,9 @@ appends the per-delivery `PIPELINE:` status tail
 orchestrator policy head once per task (the first pipeline delivery reads
 head+tail, later deliveries tail-only),
 corrects the read counter charge down when a read produced no string output
-(`execute.before` charged it on the guard), and promotes an `unverifiedPass`
+(`execute.before` charged it on the guard).
+
+Finally it promotes an `unverifiedPass`
 when a correlated exit-0 test execution appears (the same correlation
 re-checks when a child→parent edge resolves late (a background dispatch, via
 `session.created` or `session.get`) and again at reviewer-dispatch time,
@@ -225,7 +234,9 @@ a task dispatch (the host exposes the action as `subagent` on current hosts and 
 within the supported compat range), the task arm's behavior follows `escalation`: under `"ask"` it _forces_ an interactive
 `ask` to the user, while under the default `"block"` it stays inert (the dispatch guard
 (`enforcePlanApproval`) blocks with the stop-and-report instruction and release flows via
-`PLAN APPROVED:` plus the sticky waiver/ask paths. The landing arm does the same when a push lacks reviewer approval and the
+`PLAN APPROVED:` plus the sticky waiver/ask paths.
+
+The landing arm does the same when a push lacks reviewer approval and the
 parent carries a live `pendingLandingAsk` latch; the write/edit arm does the
 same for the hands-on gate: a
 parent `write`/`edit` with a live `pendingHandsOnAsk` latch (each armed by the
@@ -234,7 +245,9 @@ latch on the armed repeat attempt; the block-throw is only the no-human
 fallback, so both arms fire the ask whenever the latch is live) is forced to
 `ask`. Replies are matched to recorded ask request-IDs only:
 `always` stands a verdict/approval, `once` releases exactly one dispatch/push/edit,
-`reject` keeps the gate red. Both arms are inert while the parent's gate
+`reject` keeps the gate red.
+
+Both arms are inert while the parent's gate
 enforcement is suspended (the [suspension overlay](gates.md#gate-suspension-overlay)): the task arm returns
 before the ask and its latch, and the landing arm returns after deleting the
 parent's armed `pendingLandingAsk` latch (the one-shot consume), so a latch
@@ -257,7 +270,9 @@ replies, each journal one `prov:denied` entry via `journalProvDenied`
 `decisionLedger.enabled`, replay-inert),
 prompt admission via `session.inbox.enqueued` (opencode ≥ 2.0.29; an
 additive channel the host publishes immediately after the prompt hook fires,
-deduped against the hook path on the shared host message id), background
+deduped against the hook path on the shared host message id).
+
+Background
 subagent-completion parsing on the same event (opencode ≥ 2.0.29: a
 synthetic item with `metadata.source === "subagent"` carries a background
 child's final text, which turnstile parses child-keyed under the
@@ -267,7 +282,9 @@ while a durable-event replay still dedupes) and credits through the
 child→parent edge, so a
 background plan-reviewer's `VERDICT: APPROVE` moves the plan-approval gate
 the same way a foreground tool result does; on 2.0.22–2.0.28 the event does
-not exist and completions arrive as foreground tool results), the
+not exist and completions arrive as foreground tool results).
+
+The
 session-end summary (`session.idle` on hosts ≤ 2.3.x or
 `session.execution.succeeded`/`session.execution.failed` on hosts ≥ 2.4.1,
 one recap per session per host process: the once-per-session dedup means
@@ -275,15 +292,20 @@ the recap and token rollup land after the FIRST trigger, so on 2.4.1 that is
 after the first agent run rather than at true quiescence; see the
 `session-summary` entry kind in [persistence](persistence.md); the recap
 line carries the session's token/cost rollup when the journal holds
-token-usage rows for it). The rollup row and the `session-summary` proof row
+token-usage rows for it).
+
+The rollup row and the `session-summary` proof row
 are journaled synchronously before the session-end anchor and verify awaits,
 so both survive headless hosts that exit the process right after
 `session.execution.succeeded`.
+
 token-usage journaling (`message.updated` on hosts ≤ 2.3.x, `session.step.ended`
 on hosts ≥ 2.4.1 → a `token-usage` per-message row or a session-end rollup per
 the `tokenUsage` mode, see the `token-usage`
 entry kind in [persistence](persistence.md)), and error
-telemetry. Streamed child text
+telemetry.
+
+Streamed child text
 is ingested through a per-session sliding window: a marker the host splits
 across `session.text.delta` chunks is reassembled and re-parsed so a completed
 marker is first-sighted once (dedup-suppressing the re-parse), then the window
@@ -293,7 +315,9 @@ for a span never seen complete in streaming (a span already credited by
 streaming first-sight is not reported), and gate credit is unaffected: it
 arrives from streaming first-sight or the task-result delivery re-parse. A marker that
 never completes within any pre-truncation buffer stays undetectable until
-delivery. A subscription that throws is
+delivery.
+
+A subscription that throws is
 journaled per death and the consumer re-subscribes under a cumulative
 budget of 5 restarts; the disablement journals once, then
 `session.text.*` ingestion stops. A clean host recycle (a stream that

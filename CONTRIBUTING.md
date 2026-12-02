@@ -59,6 +59,9 @@ event.subscribe }`, with permission registered when the host exposes it),
    behavior must be identical to the documented defaults.
 6. **Dependencies:** zero runtime dependencies is a stated feature;
    devDependencies are tooling only.
+
+Rules for shipped artifacts and docs:
+
 7. **Shipped scripts are dependency-free:** `scripts/*.mjs` and `bin/cli.mjs`
    import only `node:` builtins; they run from `npx opencode-turnstile`
    without a repo clone. Do not add imports beyond Node builtins, and keep

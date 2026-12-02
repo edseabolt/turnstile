@@ -59,11 +59,11 @@ points (`guardedTaskDispatch`, `handleBashDispatch`, `handleWriteEditDispatch`,
 | Decomposition      | `enforceDecomposition`                           | executor task without a chunk cite when the resolved plan (dispatch-named → session-bound → first sorted _pending_ decomposed) carries `## Decomposition`                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                        | none                                                                                                                                                                                                                   |
 | Loop caps / budget | `guardDispatchBudget`                            | planner>3, plan-reviewer>3, test-runner>4, total>16; then the per-task token/cost budget (`guardTokenBudget`: `maxTokensPerTask`/`maxCostPerTaskUsd` under `tokenBudgetMode`, see [below](#per-task-tokencost-budget-opt-in-caps)); a block on an edge-registered child carries the end-the-turn-and-report clause (it never admits a user prompt) and stamps `parent` on the entries                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                            | `userWaiver` covering the dispatched stage (unscoped covers every stage); the parent's next prompt (releases the registered children's counters)                                                                       |
 | Read horizon       | `guardReadLimit`                                 | whole-file read #15+ per parent (warn once at 8)                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                 | none                                                                                                                                                                                                                   |
-| Reviewer ensemble  | `reviewEnsembleComplete`                         | landing credit below 2 unwaived reviewer dispatches (a reviewer dispatch admitted on the dormant arm, i.e. a session disengaged by `continuation-drop`, also increments the ensemble counter and journals the count entry via `countReviewerEnsemble`, so the credit check stays symmetric with dispatch-time admission; the dormant arm neither consumes nor is bounded by the round cap); a counted APPROVE must also be grounded in a journaled `GATE: PASS` or an evidence-tracker hit (see [reviewer credit grounding](#reviewer-credit-grounding)); under `reviewEnsembleDiversity:"agent"`/`"model"` (enforce mode only) the counted dispatches must additionally carry distinct reviewer agents / model IDs, observed at reviewer result delivery into `reviewerEnsembleIdentities` (one slot per counted dispatch, filled verdict-agnostically — a BLOCK delivery fills its slot too; waived dispatches never claim one); the eligible reviewer names are the configured `agents.reviewerSet` (default: exactly the scalar `agents.reviewer` name), so dispatches to any set member count and capture their own identity; an identity list shorter than the dispatch count, or a duplicate identity on the chosen axis, refuses the credit (fail-closed: an unobserved identity cannot prove diversity) | `reviewEnsemble:"advise"`; `reviewEnsembleDiversity:"off"` (the default) skips the identity check entirely                                                                                                             |
-| Landing            | `guardLanding`                                   | `git push` without `hasReviewApprove` — a repeat attempt (or a credited first attempt) journals the permission ask and arms the latch in BOTH `escalation` modes (within-TTL dedupe hits take the block path — the no-human fallback)                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                            | reviewer `VERDICT: APPROVE` / `PLAN APPROVED:` / permission `always` / `once` / provable empty diff (`emptyDiffExempt`)                                                                                                |
+| Reviewer ensemble  | `reviewEnsembleComplete`                         | landing credit below 2 unwaived reviewer dispatches (a reviewer dispatch admitted on the dormant arm, i.e. a session disengaged by `continuation-drop`, also increments the ensemble counter and journals the count entry via `countReviewerEnsemble`, so the credit check stays symmetric with dispatch-time admission; the dormant arm neither consumes nor is bounded by the round cap); a counted APPROVE must also be grounded in a journaled `GATE: PASS` or an evidence-tracker hit (see [reviewer credit grounding](#reviewer-credit-grounding)); under `reviewEnsembleDiversity:"agent"`/`"model"` (enforce mode only) the counted dispatches must additionally carry distinct reviewer agents / model IDs, observed at reviewer result delivery into `reviewerEnsembleIdentities` (one slot per counted dispatch, filled verdict-agnostically (a BLOCK delivery fills its slot too; waived dispatches never claim one)); the eligible reviewer names are the configured `agents.reviewerSet` (default: exactly the scalar `agents.reviewer` name), so dispatches to any set member count and capture their own identity; an identity list shorter than the dispatch count, or a duplicate identity on the chosen axis, refuses the credit (fail-closed: an unobserved identity cannot prove diversity) | `reviewEnsemble:"advise"`; `reviewEnsembleDiversity:"off"` (the default) skips the identity check entirely                                                                                                             |
+| Landing            | `guardLanding`                                   | `git push` without `hasReviewApprove`: a repeat attempt (or a credited first attempt) journals the permission ask and arms the latch in BOTH `escalation` modes (within-TTL dedupe hits take the block path, the no-human fallback)                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                              | reviewer `VERDICT: APPROVE` / `PLAN APPROVED:` / permission `always` / `once` / provable empty diff (`emptyDiffExempt`)                                                                                                |
 | Hands-on           | `guardHandsOn` / `guardBashWrite`                | parent-session and non-pipeline-subagent `write`/`edit` (always on; a registered pipeline child never gates: a configured pipeline agent name on the event exempts, with the child→parent edge + emitter fallback behind it via `resolveChildStatus`, fail-closed on an unresolved agent; plan approval does not release it) and, via `guardBashWrite` (`toolPolicy.bashWriteGate`, default true), confident file-writing bash commands (`cat > f`, `echo x >> f`, `tee f`, `sed -i`/`--in-place`, `cp`/`mv`/`dd`/`truncate`/`touch`); output capture (`> /dev/null`, `npm test > log`), `2>&1`, heredoc-bearing commands (`cat <<EOF`: body lines are stdin data, so the command is observed, never gated), `tee /dev/null`/fd-dup operands, and `dd of=/dev/...` never gate, and every write-shaped command journals `handsOn` telemetry via `observeBashWrite`; a repeat attempt journals the permission ask and arms the latch in BOTH `escalation` modes (within-TTL dedupe hits take the block path, the no-human fallback)                                                                                                                                                                                                                                                                                | `handsOnRelease` (permission `always`), `pendingOnceGrant.handsOn`, `userWaiver` covering `executor` (unscoped covers every stage)                                                                                     |
 | Tool policy        | `guardBash` / `guardCommitMessage` / `guardPath` | denied git operations (worktree, branch switch, merge, `gh pr`), non-conforming commit subjects                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                  | the denylists default empty: configuring a rule is what turns it on; `TURNSTILE OFF:` suspends session-wide                                                                                                            |
-| CI/CD class        | `guardCicdPath` / `guardCicdBashWrite`           | the built-in CI/CD configuration protected class (`toolPolicy.cicdGuard`, default true): parent `write`/`edit` targets and write-shaped bash redirect/`tee` targets (via `collectBashWriteTargets`) matching `cicdPaths` ⊕ `cicdExtraPaths` — `.github/workflows/`, `.github/CODEOWNERS`, `.gitlab-ci.yml`, `.circleci/`, `.drone.yml`, `Jenkinsfile`, `azure-pipelines.yml`, `.travis.yml` by default; enforces regardless of arming (like the denylists) and after the child/scratch exemptions, so a registered child session's planned edits are never blocked (any edge-registered subagent, mirroring the hands-on exemption); a match journals `{type:"blocked", reason:"cicd-guard", rule:<index>, list:<source list>}` and throws; heredoc body lines are never targets (the bash arm skips the simples marked as body lines, while the heredoc operator-carrying simple keeps its redirect/`tee` targets collectable, so `cat > f <<EOF` into a protected path blocks); reads (`cat .github/workflows/ci.yml`) and `/dev`/output-capture targets never match; `cp`/`mv`/`sed -i`/`touch`/`dd` destinations are not extracted (they still hit the hands-on ladder for parents)                                                                                                                          | `toolPolicy.cicdAllow` (checked before the class; anchor a pattern on the repo's directory name to scope a global-config exemption to one repository); `cicdGuard: false`; a `pathDeny` match still blocks (deny wins) |
+| CI/CD class        | `guardCicdPath` / `guardCicdBashWrite`           | the built-in CI/CD configuration protected class (`toolPolicy.cicdGuard`, default true): parent `write`/`edit` targets and write-shaped bash redirect/`tee` targets (via `collectBashWriteTargets`) matching `cicdPaths` ⊕ `cicdExtraPaths`: `.github/workflows/`, `.github/CODEOWNERS`, `.gitlab-ci.yml`, `.circleci/`, `.drone.yml`, `Jenkinsfile`, `azure-pipelines.yml`, `.travis.yml` by default; enforces regardless of arming (like the denylists) and after the child/scratch exemptions, so a registered child session's planned edits are never blocked (any edge-registered subagent, mirroring the hands-on exemption); a match journals `{type:"blocked", reason:"cicd-guard", rule:<index>, list:<source list>}` and throws; heredoc body lines are never targets (the bash arm skips the simples marked as body lines, while the heredoc operator-carrying simple keeps its redirect/`tee` targets collectable, so `cat > f <<EOF` into a protected path blocks); reads (`cat .github/workflows/ci.yml`) and `/dev`/output-capture targets never match; `cp`/`mv`/`sed -i`/`touch`/`dd` destinations are not extracted (they still hit the hands-on ladder for parents)                                                                                                                           | `toolPolicy.cicdAllow` (checked before the class; anchor a pattern on the repo's directory name to scope a global-config exemption to one repository); `cicdGuard: false`; a `pathDeny` match still blocks (deny wins) |
 | Secret write       | `guardSecretWrite`                               | a write/edit/bash payload whose content matches a secret pattern (the compiled built-ins plus `secrets.patterns` extras, from `src/util/secret-patterns.ts`): the write/edit arm scans `input.content` ?? `input.newString` (new content only; `oldString` is already on disk) before the child/scratch exemptions, so a pipeline child's write is covered too, and the bash arm scans the full command text (heredoc bodies ride inside it); the tool-call payload only, never a file read; `secrets.writeGuard: "advise"` (default) journals `{type:"tool", secretWrite:true, pattern:<index>}` and stashes one advisory nudge for the next delivery, `enforce` journals `{type:"blocked", reason:"secret-write"}` and throws, `off` disables; with `secrets.entropy` on, a no-match write carrying a high-entropy literal journals an advisory-only `entropy:true` row that never blocks                                                                                                                                                                                                                                                                                                                                                                                                                      | `secrets.writeGuard: "off"`; `TURNSTILE OFF:` suspends session-wide                                                                                                                                                    |
 
 ### Reviewer credit grounding
@@ -76,6 +76,7 @@ credit only when a prior journaled `GATE: PASS` for the parent in the task
 window (`hasGatePass`) or a live evidence-tracker hit grounds it. Dispatch
 records and touched change-set paths are journaled as informational hits but
 never ground alone, so a waiver-opened reviewer dispatch cannot self-ground.
+
 An ungrounded verdict is uncounted (`hasReviewApprove` stays false), journals
 a `review-credit` row with `decision:"uncounted"` plus a refusal-stamped
 ensemble entry (`refusedApprove:true`, the same replay suppression the
@@ -86,7 +87,9 @@ re-review. The re-prompt shares the compliance retry's per-child
 `agentMarkerRetry` budget and journals the same `marker-retry` row shape.
 When a later grounded credit lands, a clearing ensemble entry
 (`refusedApprove:false`) is journaled so replay's last-wins suppression does
-not bury it. `gateEvidence:"off"` skips the correlation entirely (credit
+not bury it.
+
+`gateEvidence:"off"` skips the correlation entirely (credit
 behaves as before the grounding check). Correlation errors fail open: an
 `error` row is journaled and the verdict credits. Every correlation outcome
 is journaled as a `review-credit` row ([persistence](persistence.md)), so the
@@ -106,14 +109,18 @@ stream that feeds the `token-usage` rows: each completed assistant turn adds
 its five token components and its host-precomputed cost to the owning task
 root's bucket (a child's usage draws down the parent's task budget via the
 childToParent edge), so `tokenUsage: "off"` disables the budget too. Both
-caps default `0` (unlimited), so the default config is inert. Check order:
+caps default `0` (unlimited), so the default config is inert.
+
+Check order:
 token cap, then cost cap; the first exceeded reason wins. Under `enforce`
 the crossing dispatch is blocked with the standard STOP-and-escalate
 `BLOCKED by turnstile:` message (journaled `blocked` + `escalation`, reason
 `token-budget`, details `{kind, used, cap}`); under `advise` the dispatch
 proceeds and one advisory `token-budget` row (`enforced:false`) is journaled
 per task per cap kind (a sticky flag dedups a sustained exceedance until the
-task-scope reset clears it). A waiver covering the dispatched stage exempts
+task-scope reset clears it).
+
+A waiver covering the dispatched stage exempts
 the budget like every other dispatch cap, and a new task resets the counters
 (fresh 0, never replay-restored: a restart mid-task drops the running total,
 the fail-open direction).
@@ -127,14 +134,18 @@ counts identical tool calls (same tool plus a hash of the arguments) per
 calling session in the `execute.after` arm; past the threshold the call's
 result is rewritten into a synthetic `[turnstile] loop suspended:` failure
 (journaled `loop-suspended` + `blocked`, reason `tool-loop-suspended`, kind
-`tool`) so the model experiences a failure and breaks the cycle. The `test` kind counts same-target `GATE: FAIL` cycles
+`tool`) so the model experiences a failure and breaks the cycle.
+
+The `test` kind counts same-target `GATE: FAIL` cycles
 per task (snapshot semantics: the first FAIL's hashed target anchors the
 series, evidence growth between FAILs stays on it) and blocks executor
 dispatches past the threshold; the `review` kind counts same-marker
 `VERDICT: BLOCK` cycles per task and blocks reviewer dispatches. Both
 dispatch suspensions throw the standard `BLOCKED by turnstile:` message
 (journaled `loop-suspended` + `blocked`, reason `loop-suspended`), name what
-kept failing, and are exempted by a stage-scoped waiver. Recovery: a flipping
+kept failing, and are exempted by a stage-scoped waiver.
+
+Recovery: a flipping
 `GATE: PASS` clears the test counter, a first-sight `VERDICT: APPROVE` clears
 the review counter, and a new user prompt resets both task-scoped counters
 (the tool kind is per session and dies by LRU eviction). Fail-open
@@ -149,14 +160,18 @@ gated. A `BlockError` from a task-dispatch guard or the read-budget guard is
 caught in the hook body (`dispatchBlockOutcome` / `handleReadBudget`),
 journaled as a `would-block` entry, and the call proceeds, metered like an
 admitted dispatch (tool-policy and git-gate blocks are not suppressed;
-their own `mode` knobs govern). The phase is per session: prompt admission
+their own `mode` knobs govern).
+
+The phase is per session: prompt admission
 calls `stampObserveAdmission`, which reads `observePhase`. A process-new
 session increments the running `observed` total (phase `observe` while
 `observed <= N`, `enforce` past it, `off` for `N = 0`, the default path that
 stamps and journals nothing) and journals one `observe` entry per first
 admission; repeat admissions read the stored phase and journal nothing.
 `observeActive` gates the suppression and fails toward enforce: any ledger
-throw journals an `error` entry and the block proceeds normally. On the
+throw journals an `error` entry and the block proceeds normally.
+
+On the
 period-completing stamp, or at boot when the replayed tail shows a
 completed period whose summary never surfaced, the `observeSummaryPending`
 flag (beside `surfaceObserveSummary`) arms, and the first string-output
@@ -174,13 +189,17 @@ like the observe period but session-scoped instead of adoption-scoped: gate
 decisions keep computing and journaling; only the deliberate block (and the
 permission asks) are suppressed. The flag lives in the ledger's suspension
 map (outside the per-prompt bucket, like the observe period), keyed per
-parent; children draw on the parent's suspension via `ledger.parentOf`. At
+parent; children draw on the parent's suspension via `ledger.parentOf`.
+
+At
 each deliberate-block site (`dispatchBlockOutcome`, `handleReadBudget`, and
 the `guardedToolBefore` choke via `suspendBlock`) the suspension predicate ORs
 with `observeActive`, and the observe branch wins the flavor: a suppression
 during an observe period journals under the observe totals, otherwise a
 `suspended` / `event:"would-block"` audit entry is journaled and the call
-proceeds (metered like an admit on the dispatch path). Suspension clears the
+proceeds (metered like an admit on the dispatch path).
+
+Suspension clears the
 session's gate state fresh (`clearState`, the shared reset body with the
 `replayGrace` merge disabled) both on OFF and ON, so no credit earned before
 or during the suspension rehydrates; a suspension survives a restart (the
@@ -196,13 +215,17 @@ pipeline pauses between the planner writing a plan and the plan-reviewer
 dispatch: an admitted planner dispatch arms `planReviewPending` (journaled as
 a `plan-review` `pause` row), and the next plan-reviewer dispatch is blocked
 with a deliberate `BLOCKED by turnstile:` error naming the plans dir and the
-two literals. The user edits the plan file if they wish, then accepts or
+two literals.
+
+The user edits the plan file if they wish, then accepts or
 rejects via their OWN prompt: `planReviewAcceptMarker` (default
 `PLAN REVIEWED:`) clears the pause so the reviewer dispatch proceeds (the
 edited file is what the reviewer reads at dispatch time), and
 `planReviewRejectMarker` (default `PLAN REJECTED:`) retires the task scope
 with no counted plan-reviewer dispatch (a new planner dispatch re-arms the
-pause). The flag is restart-sticky: it rides `carryStickyFlags` across
+pause).
+
+The flag is restart-sticky: it rides `carryStickyFlags` across
 task-scope resets and is restored by the last-wins `plan-review` replay fold,
 so the pause survives both a restart and the user-prompt boundary. The
 literals are admission-only (never agent-dispatchable) and waivers do not
@@ -213,20 +236,24 @@ bypass the pause; a prompt carrying neither literal leaves the pause armed
 
 When the executor's task result carries a first-sight `QUESTION: <text>`
 marker (parsed by `parseQuestionMarker`; only the configured executor stage's
-deliveries carry question authority — a question from any other emitter is
+deliveries carry question authority: a question from any other emitter is
 journaled `authority:"suppressed"` and pauses nothing), the parent's bucket
 arms `questionPending`/`questionOpenedAt` and journals a `question` `open`
 row. The next pipeline dispatch is blocked with a deliberate
 `BLOCKED by turnstile:` error naming the question (journaled
 `reason:"question-pending"`); the dispatch after that block is the
-user-relayed answer — both fields clear, an `answer` row journals, and the
-dispatch proceeds with its prompt verbatim. The user can cancel instead:
+user-relayed answer: both fields clear, an `answer` row journals, and the
+dispatch proceeds with its prompt verbatim.
+
+The user can cancel instead:
 `questionCancelMarker` (default `QUESTION CANCELLED:`) in their own prompt
 clears the pause and journals a `cancel` row. A pending question aged past
 `questionTimeoutMinutes` (default `0`: never) resolves per
 `questionTimeoutAction`: `hold` (default) keeps blocking; `resume` clears the
 pause, journals a `timeout` row, and lets the dispatch proceed with a warning
-line appended to the dispatch prompt. The pause is task-scoped and
+line appended to the dispatch prompt.
+
+The pause is task-scoped and
 restart-sticky: it rides `carryStickyFlags`/`mergeAfterReplay` and the
 continuation-carry predicate, and is restored by the last-wins `question`
 replay fold (the open row's `ts` re-arms the timeout clock, so a restart does
@@ -242,11 +269,15 @@ criteria `AC-1…AC-n`, and Open Questions each marked blocking or
 non-blocking). The orchestrator relays any remaining Open Questions to the
 user, folds the written answers in (an explicit delegation is recorded with
 its scope), and passes the finalized spec verbatim into the planner dispatch
-prompt. If the task needs the spec on disk, the dispatch prompt names a path
+prompt.
+
+If the task needs the spec on disk, the dispatch prompt names a path
 under `.opencode/requirements/`; the requirements agent's definition allows
 writes there (a repo-local convention, not a config key) and it still
 returns the spec verbatim. Trivial tasks (small fixes, renames, doc/config changes) skip the
-leg. The phase is soft and ungated: it emits no marker and no gate. The only
+leg.
+
+The phase is soft and ungated: it emits no marker and no gate. The only
 enforcement surface is the loop cap (`maxRequirementsRounds`, default 2,
 counted in `requirementsRounds` and the total dispatch budget, waived
 dispatches exempt) and the injected policy prose

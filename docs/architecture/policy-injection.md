@@ -7,59 +7,71 @@ the pre-first-model-call `session.context` hook: `injectContextPolicy` in
 into the parent's primary-turn draft `system` array before the first model
 call, parent-guarded and latched (see the `context` hook in [hooks](hooks.md)).
 The `execute.after` body in `src/hooks/hooks-tool.ts` stays armed as the fallback.
+
 Via the `tool.hook("execute.after")` handler (the same hook the plugin already
 uses to rewrite tool output reaching the model), it prepends the orchestrator
 policy paragraph from `src/policy/policy.ts` (via `src/hooks/delivery.ts`) to the first
 `task` (or `subagent`) result delivery per task (once per task) and appends
 a per-delivery `PIPELINE:` status tail to every
-pipeline-stage delivery (see Pipeline continuation below). Each
-delivery is classified once by `classifyDelivery` into its host shape: the
-v1 string shape (child-keyed event, text in `result.output`, the child
+pipeline-stage delivery (see Pipeline continuation below).
+
+Each delivery is classified once by `classifyDelivery` into its host shape:
+the v1 string shape (child-keyed event, text in `result.output`, the child
 optionally named by a string `metadata.sessionID`) or the v2 structured shape
 (parent-keyed event, structured `result.output`, the child on
 `metadata.sessionID` or the structured `output.sessionID`, the canonical
 child text in `output.output`, model-visible `content` as a string or a block
-array). String-shape text is child output only when the event origin
+array).
+
+String-shape text is child output only when the event origin
 (`event.sessionID`) is the child or is absent; a non-empty origin that differs
 from the resolved child means the text was authored by the emitting session
 (the parent-side background-subagent acknowledgment among them) and
 classifies as a third, silent `parent-authored` shape: it parses zero
 markers, credits nothing, fires no bare-output retry, and receives no policy
-head or status tail. The policy head and the status tail both land on that shape's
+head or status tail.
+
+The policy head and the status tail both land on that shape's
 model-visible text through the shared shape ladder (`mutateDeliveryText`):
 `result.output` for the string shape; string or block-array `result.content`
 for the structured one (a string carries both mutations in place, a block
 array gains one prepended head block and one appended tail block, and absent
 or other content falls back to the structured output string, which the host
 stringifies into the transcript).
+
 The classified child and text also drive marker parsing, the bare-output
 check, and the reviewer capture, always from the canonical `output.output`
 string, so a structured delivery parses and attributes to the real child
 exactly like its string twin. The bare-output compliance re-prompt restates,
 never quotes, markers: its quoted prior-output tail strips any `GATE:`/
 `VERDICT:` line, and the prompt directs the child to recompute counts from
-its own recorded results, never to copy or invent them. Dispatch and
-injection texts are hash-stamped for tamper attribution: every `dispatch`
-journal row carries the sha256-16 of the dispatch prompt (`promptHash`), the
-`marker-retry` prompted row carries the sha256-16 of the injected text
-(`textHash`), and a structured delivery whose echoed prompt hashes
-differently journals one `dispatch-tamper` audit row (best-effort, inert to
-gate state; the stamp is keyed by the dispatching parent and the resolved
-agent, so concurrent dispatches from one parent never cross-match).
-Attribution is
-edge-first: the `childToParent` edge (seeded by `session.created`, back-filled
-via `session.get` in `resolveParent`) decides where the policy lands, so both
-shapes inject on the receiving parent. The `policyInjected` flag and the
-`injected:true` journal entry key on that resolved parent. The source of truth
-is code shipped with the plugin, so a fresh install can never lose it, and it
-follows the plugin through updates and uninstall–reinstall cycles.
+its own recorded results, never to copy or invent them.
+
+Dispatch and injection texts are hash-stamped for tamper attribution: every
+`dispatch` journal row carries the sha256-16 of the dispatch prompt
+(`promptHash`), the `marker-retry` prompted row carries the sha256-16 of the
+injected text (`textHash`), and a structured delivery whose echoed prompt
+hashes differently journals one `dispatch-tamper` audit row (best-effort,
+inert to gate state; the stamp is keyed by the dispatching parent and the
+resolved agent, so concurrent dispatches from one parent never cross-match).
+
+Attribution is edge-first: the `childToParent` edge (seeded by
+`session.created`, back-filled via `session.get` in `resolveParent`) decides
+where the policy lands, so both shapes inject on the receiving parent. The
+`policyInjected` flag and the `injected:true` journal entry key on that
+resolved parent. The source of truth is code shipped with the plugin, so a
+fresh install can never lose it, and it follows the plugin through updates
+and uninstall–reinstall cycles.
 
 - **Fail-open.** The injection is fully guarded with an inner try/catch; on
   failure it journals a `type:"policy"` entry with `injected:false` and
-  proceeds, so a broken injection never blocks a tool call ([invariants](invariants.md)). The status
+  proceeds, so a broken injection never blocks a tool call
+  ([invariants](invariants.md)). The status
   tail has its own fail-open catch: a throwing append journals
   `{type:"error", error:"pipeline-status: …"}` without rethrowing, and the
-  independent policy head still lands (and vice versa). The only silent skips
+  independent policy head still lands (and vice versa).
+
+  The only silent skips
   are the once-flag (which gates only the policy head; the tail lands on
   every pipeline-stage delivery) and an absent result (nothing to deliver);
   a parent-authored delivery (a non-empty event origin differing from the
@@ -72,6 +84,7 @@ follows the plugin through updates and uninstall–reinstall cycles.
   bounded, value-free summary of the unrecognized result (per-field types
   plus the sorted key names of an object `output`, capped at 8), so a broken
   shape is discoverable by grepping `type:"policy"` like every other skip.
+
 - **Per-task idempotency.** A `GateState.policyInjected` flag (cleared on
   each new prompt, so the block re-injects per task) means the policy is
   prepended exactly once per task, not once per turn. The `PIPELINE:` tail
@@ -87,7 +100,9 @@ follows the plugin through updates and uninstall–reinstall cycles.
   by `formatPipelineStatus` (`src/state/state.ts`) from the resolved parent's gate
   state after the just-arrived delivery: `PIPELINE: <stage>=done
 plan=APPROVED|PENDING tests=GREEN|RED reviewer=<n>/2 next=<successor> —
-<directive>`. The successor is the stage the orchestrator dispatches next,
+<directive>`.
+
+  The successor is the stage the orchestrator dispatches next,
   decidable from the gate flags alone: planner → plan-reviewer; plan-reviewer
   → executor once `hasPlanVerdict` holds, else planner (a BLOCK re-plans);
   executor → test-runner; test-runner → reviewer once `hasGatePass` holds,
@@ -96,19 +111,23 @@ plan=APPROVED|PENDING tests=GREEN|RED reviewer=<n>/2 next=<successor> —
   is below `REVIEW_ENSEMBLE_SIZE` (2), else the literal `escalate`. The
   directive is "dispatch the next agent in this same turn" for a stage
   successor, "task complete; land through the gated push" for `land`, and
-  "escalate to the user" for `escalate`. Two documented residuals: an agent
+  "escalate to the user" for `escalate`.
+
+  Two documented residuals: an agent
   outside the five stages renders `""` and the append is skipped entirely
   (non-pipeline deliveries stay byte-identical); and on a capped round (the
   other legs carry dispatch caps too: planner 3, plan-reviewer 3,
   test-runner 4) the line may name a stage the dispatch gate will refuse;
-  it reports the pipeline's nominal successor, not the gate's cap check. The
-  tail rides the policy head's `mutateDeliveryText` shape ladder, and the
+  it reports the pipeline's nominal successor, not the gate's cap check.
+
+  The tail rides the policy head's `mutateDeliveryText` shape ladder, and the
   output always reads policy head → child text → `PIPELINE:` tail (the
   once-per-load `[turnstile] config:` block sits between head and child text,
   per the config-surface ordering). Every status word is a non-marker token,
   so an echoed copy of the line never parses as a `GATE:`/`VERDICT:` marker,
   and the line never enters the journal: persistence schema, replay,
   rotation, and `opencode-turnstile status` are unchanged.
+
 - **Edge-first attribution.** A delivery whose child→parent edge is
   registered injects regardless of the `event.agent` name; the name
   heuristic never excludes an edge-resolved delivery. The name guard survives
@@ -116,11 +135,15 @@ plan=APPROVED|PENDING tests=GREEN|RED reviewer=<n>/2 next=<successor> —
   carrying a config-known subagent name whose edge is unresolvable (no
   `session.created` and no `session.get` record) is skipped and journaled
   `{type:"policy", sessionID:<child>, injected:false, skipped:true,
-reason:"agent-name"}` so the decision is observable. Structured deliveries
+reason:"agent-name"}` so the decision is observable.
+
+  Structured deliveries
   skip the guard by construction: the host builds that result on the
   parent's own tool call, so it is always the parent-facing channel and
   `event.agent` there is the parent's agent name. Consulting it risks a
-  bogus skip for a parent running under a config-known name. The one
+  bogus skip for a parent running under a config-known name.
+
+  The one
   residual corner that still injects without an edge is a config-UNKNOWN
   name on a host without a session API:
   with neither an edge nor a name signal there is no way to tell a
@@ -128,6 +151,7 @@ reason:"agent-name"}` so the decision is observable. Structured deliveries
   injection there is a documented, accepted residual. The handler fires only
   on `task`/`subagent` tool results, so child streaming text never receives
   the policy.
+
 - **Marker placeholders.** The injected paragraph quotes the gate/verdict
   markers with `<n>` placeholders (e.g. `GATE: PASS tests=<n> passed=<n>
 failed=<n>`, `VERDICT: APPROVE crit=<n> high=<n> med=<n> low=<n>`) rather

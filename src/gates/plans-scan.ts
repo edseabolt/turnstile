@@ -1,7 +1,7 @@
 /**
  * @fileoverview Plans-dir content scan: the cached scan both plan gates build
- * on — sorted `.md` names, per-file spec-region and whole-file sha256 keys,
- * and the `## Decomposition` set — keyed by the dir's path-free content
+ * on: sorted `.md` names, per-file spec-region and whole-file sha256 keys,
+ * and the `## Decomposition` set: keyed by the dir's path-free content
  * signature. Extracted from `src/gates-plan.ts`; the cache is owned by one
  * object (`createPlansScanCache`), not a closure `let`, so each `createGates`
  * instance gets its own rescan cache and multi-instance consumers never share
@@ -22,7 +22,7 @@ export interface PlansScan {
    * Content signature of the plans dir: `name:sha256hex,…`. Two scans
    * with different keys mean the plans dir _content_ changed (an add,
    * delete, rename, or same-size/content edit); a utimes-only or dir touch
-   * leaves it identical — dir mtime is deliberately not hashed. The key is
+   * leaves it identical: dir mtime is deliberately not hashed. The key is
    * path-free so an approval issued against one checkout survives a
    * same-content move; the empty dir maps to the `"empty"` sentinel (never
    * `""`, which would collide with the accept-once stamp).
@@ -40,7 +40,7 @@ export interface PlansScan {
   decomp: Set<string>
   /**
    * Every plan name → sha256 hex of its spec-region bytes (the
-   * bound-staleness key; `# Progress` content is excluded — see
+   * bound-staleness key; `# Progress` content is excluded: see
    * `src/plan-region.ts`).
    */
   fileKeys: Map<string, string>
@@ -70,7 +70,7 @@ function readEntries(dir: string): Array<{ name: string; bytes: Buffer }> {
 /**
  * sha256 hex of one plan file's spec region (`planSpecRegion`): the per-file
  * content identity that both the dir key and a bound approval's key are
- * built from — one hash per file per scan, never recomputed.
+ * built from: one hash per file per scan, never recomputed.
  * @param bytes The plan file bytes.
  * @returns The hex digest.
  */
@@ -81,7 +81,7 @@ function hashEntry(bytes: Buffer): string {
 /**
  * Content signature of the plans dir: `name:sha256hex,…`, path-free so a
  * same-content move survives an approval. Identical iff the plans dir's
- * content is identical — an add, delete, rename, or same-size/content edit
+ * content is identical: an add, delete, rename, or same-size/content edit
  * changes it; a utimes-only or dir touch does not. The empty dir emits the
  * literal sentinel `"empty"` (never `""`, which collides with the accept-once
  * stamp: an approval stamped on an empty dir must mismatch once a plan file
@@ -146,7 +146,7 @@ interface PlansCacheCell {
  * Returns the current scan for the plans dir, caching by content signature
  * in the caller's cell. The cache skips a redundant rescan: a key hit
  * returns the cached scan, skipping the utf8 decode and `## Decomposition`
- * search; a key miss replaces it — either way the returned key reports the
+ * search; a key miss replaces it: either way the returned key reports the
  * dir's current content. The key is path-free, so the cached scan is
  * directory-agnostic and a same-content move reuses it. One read of the
  * dir feeds both the key check and the rebuilt scan, so they can never
@@ -161,20 +161,20 @@ function cachedScan(cell: PlansCacheCell, dir: string): PlansScan {
   // whole file: the leading `# Progress` section is pipeline-maintained by
   // design, so a progress-only edit must not invalidate a bound approval.
   // Capture (planApprovalBinding), reconcile (reconcileBoundStamp), and the
-  // durable sidecar compare all read this one map — one shared extractor,
+  // durable sidecar compare all read this one map: one shared extractor,
   // one key shape everywhere.
   const pairs = entries.map((e) => ({ name: e.name, hash: hashEntry(planSpecRegion(e.bytes)) }))
   const key = plansKey(pairs)
   const cached = cell.entry
   // Cache-hit caveat, accepted: the signature hashes spec regions only, so
   // a progress-only edit lands here and the returned scan's `wholeFileKeys`
-  // still hash the bytes at the last refresh — the durable store's legacy
+  // still hash the bytes at the last refresh: the durable store's legacy
   // arm can then match against last-scan bytes rather than the current
   // file. Sound to honor: the hit proves the spec region unchanged since
   // that scan, and the re-key it triggers writes the current spec key. The
   // mirror edit-then-revert can leave whole-file hashes from the interim
   // bytes, false-blocking a legacy record until restart or the next
-  // signature change rescan — fail-toward-strict, self-healing.
+  // signature change rescan: fail-toward-strict, self-healing.
   if (cached !== null && cached.key === key) return cached.scan
   const scan = buildScan(key, entries, pairs)
   cell.entry = { key, scan }

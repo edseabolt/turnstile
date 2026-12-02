@@ -1,6 +1,6 @@
 /**
  * @fileoverview Loop-guard boundary: per-kind cycle counting with normalized
- * targets for the three loop kinds — identical tool calls per session
+ * targets for the three loop kinds: identical tool calls per session
  * (`tool`), same-target GATE: FAIL cycles per task (`test`), and same-marker
  * VERDICT: BLOCK cycles per task (`review`). In-memory and bounded (the same
  * `maxSessions` LRU bound the evidence tracker uses), pure w.r.t. journal/fs
@@ -48,7 +48,7 @@ export interface LoopGuard {
    * Test-kind snapshot semantics: the first call for the session stores
    * `cycle.target` as the cycle series' snapshot and starts the count at 1;
    * a later call whose hash equals the snapshot increments the count; a
-   * later call whose hash differs is skipped (no increment, no re-key —
+   * later call whose hash differs is skipped (no increment, no re-key:
    * a genuinely different target is not evidence of the same loop, and
    * re-keying on drift would let an alternating loop evade). Returns the
    * count after the call.
@@ -225,7 +225,7 @@ export function createLoopGuard(config: TurnstileConfig): LoopGuard {
     recordTestCycle: (sessionID, cycle) => {
       // Snapshot semantics without a second map: `recordTestCycle` only ever
       // records the series' first-FAIL target, so the session's single stored
-      // cycle IS the snapshot — it clears with the counter automatically
+      // cycle IS the snapshot: it clears with the counter automatically
       // (clearKind, clearTaskScoped, and LRU eviction all stay in lockstep).
       const snapshot = stores.test.get(sessionID)?.values().next().value as LoopCycle | undefined
       // A differing hash is skipped (no increment, no re-key): a genuinely

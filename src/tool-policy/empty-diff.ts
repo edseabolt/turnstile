@@ -1,8 +1,8 @@
 /**
  * @fileoverview Empty-diff probe boundary: the static analysis and the
  * total, never-throwing git-side decision of whether a `git push` command is
- * *provably* a no-op against its upstream — every planned branch resolving to
- * the same commit as its upstream ref — the opt-in landing-gate
+ * *provably* a no-op against its upstream (every planned branch resolving to
+ * the same commit as its upstream ref): the opt-in landing-gate
  * exemption (`gitGates.emptyDiffExempt`, default on; `false` is the strict
  * opt-out). `planPushRefs` stays pure text;
  * the git-side probes (current branch, remote/upstream, ref-hash equality) run
@@ -74,7 +74,7 @@ export interface PushPlan {
 // deliberately absent: a force push of a branch at or behind its upstream
 // would rewind the remote ref, so it must always gate. Any other flag-shaped
 // token (`--mirror`, `--tags`, `-u`, `--force-with-lease`, `--repo=…`,
-// value-taking or unknown — `--dry-run` deliberately included) makes the push
+// value-taking or unknown, `--dry-run` deliberately included) makes the push
 // statically unresolvable, so the probe gates.
 const PUSH_FLAG_WHITELIST: ReadonlySet<string> = new Set([
   "--quiet",
@@ -86,7 +86,7 @@ const PUSH_FLAG_WHITELIST: ReadonlySet<string> = new Set([
 
 // A refspec side usable as a branch name: no `:`/`^`/whitespace or other
 // ref-syntax characters (the class excludes them), no `..` range, and not a
-// bare 4–40-hex sha (an explicit commit — a branch named `deadbeef` is
+// bare 4–40-hex sha (an explicit commit; a branch named `deadbeef` is
 // conservatively ambiguous and gates).
 const NAME_RE = /^[A-Za-z0-9._/-]+$/
 const SHA_RE = /^[0-9a-f]{4,40}$/i
@@ -148,7 +148,7 @@ function planFromPositionals(positionals: string[]): PushPlan | null {
 /**
  * Plans one positional: a `src:dst` refspec plans its branch only when both
  * sides are probe-safe and equal (a rename or a `HEAD` source gates); a bare
- * name (no `:`) is deliberately not classified statically — whether it names
+ * name (no `:`) is deliberately not classified statically: whether it names
  * a branch or a remote is a git fact, so it is passed through for the probe.
  * @param ref The single positional after the `push` subcommand.
  * @returns The push plan, or `null` when the refspec is ambiguous.
@@ -199,7 +199,7 @@ function isConfiguredRemote(name: string, projectDir: string, exec: ExecFile): b
 
 /**
  * True when `name` is a local branch (`git rev-parse --verify refs/heads/<name>`
- * exits 0) — the disambiguation for a bare name that is both a remote and a
+ * exits 0): the disambiguation for a bare name that is both a remote and a
  * branch.
  * @param name The branch candidate name.
  * @param projectDir The absolute project directory to run against.
@@ -237,7 +237,7 @@ function upstreamRef(branch: string, projectDir: string, exec: ExecFile): string
 /**
  * True when `upstreamRef` and `branch` resolve to the same commit
  * (`git rev-parse <upstreamRef> <branch>` prints one identical hash per
- * line). Ref equality — not just a zero ahead count — is the exemption
+ * line). Ref equality, not just a zero ahead count, is the exemption
  * invariant: a branch *behind* its upstream has zero commits ahead too, but
  * pushing it (let alone force-pushing it) would rewind the remote, so it
  * must gate.
@@ -259,12 +259,12 @@ function refsEqual(
 }
 
 /**
- * True when one planned branch is provably empty against its upstream — the
+ * True when one planned branch is provably empty against its upstream: the
  * branch resolves to the *same commit* as its upstream (ref equality, so a
  * behind branch never qualifies). The
  * explicit remote token wins (upstream ref `<remote>/<branch>`); a bare name
  * that is a configured remote resolves to its current-branch ref
- * `<name>/<head>` (and gates when it is also a local branch — ambiguous);
+ * `<name>/<head>` (and gates when it is also a local branch; ambiguous);
  * otherwise the branch's configured upstream resolves via `@{upstream}`.
  * @param branch The branch name to check.
  * @param plan The classified push (its explicit remote, if any).
@@ -304,7 +304,7 @@ function resolveBranches(plan: PushPlan, projectDir: string, exec: ExecFile): st
 /**
  * True when `command` is a statically-provable empty-diff push: every planned
  * branch resolves to the same commit as its upstream (ref equality, so a
- * behind branch never qualifies). Total — `planPushRefs` `null`
+ * behind branch never qualifies). Total: `planPushRefs` `null`
  * (any ambiguous shape) and every exec failure (throw, timeout, missing git)
  * yield `false`, never a throw, so the guard's fail-open contract holds and
  * the gate decision itself fails toward strict.
