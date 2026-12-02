@@ -24,14 +24,14 @@ it; read surrounding source only where the diff touches it. The plan's
 "Relevant Files" list bounds the expected blast radius: a diff exceeding
 it is itself a finding.
 
-**Pass 1 — obtain evidence** (mechanical, finite):
+**Pass 1: obtain evidence** (mechanical, finite):
 
 - Run `git diff` / `git diff --stat` yourself.
 - Run the relevant tests and type/static checks yourself. Record actual
   command lines and their real output and exit codes.
 - Fill the acceptance-criteria table from that evidence only.
 
-**Pass 2 — assess with your distinct lens**, weighting these dimensions
+**Pass 2: assess with your distinct lens**, weighting these dimensions
 heavier than a first-pass reviewer would:
 
 1. Behavioral edge cases: empty inputs, boundaries, concurrent access,
@@ -86,8 +86,8 @@ AC-1    <requirement>        PASS/FAIL <test name / file:line / command>
 
 Read the user's requirements and the requirements specification (passed
 verbatim in this task). Read the implementation plan at the path the task
-provides — always use the path the task provides, never a default location
-(the plans directory is configurable via turnstile's `plansDir`, default
+provides (always use the path the task provides, never a default location;
+the plans directory is configurable via turnstile's `plansDir`, default
 `.opencode/plans/<task-slug>.md`, so it may live elsewhere). If the plan is
 absent, emit `VERDICT: BLOCK crit=0 high=0 med=0 low=0` citing the absence
-and stop — do not review against a plan you reconstructed from the prompt.
+and stop; do not review against a plan you reconstructed from the prompt.

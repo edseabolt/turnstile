@@ -8,13 +8,13 @@ determined or hostile agent:
 
 - Gate markers (`GATE: PASS tests=…`, `VERDICT: …`) are parsed from plain
   text. A marker emitted by a genuine contracted agent is trusted as to
-  veracity — a hallucinated `GATE: PASS` from the real test-runner flips gate
+  veracity: a hallucinated `GATE: PASS` from the real test-runner flips gate
   state (under the default `gateEvidence:enforce` a PASS additionally needs a
-  correlating exit-0 test execution). Text from other sources — quoted,
-  echoed, streamed by the wrong agent, or from an unattributed session —
+  correlating exit-0 test execution). Text from other sources (quoted,
+  echoed, streamed by the wrong agent, or from an unattributed session)
   never flips state; it is journaled `suppressed`.
 - The waiver and approval markers (`USER WAIVER:`, `PLAN APPROVED:`) are read
-  only from the user's own prompt at admission — a marker inside an
+  only from the user's own prompt at admission: a marker inside an
   agent-composed dispatch prompt unlocks nothing, and a prompt-channel
   `PLAN APPROVED:` is honored exactly like a plan-reviewer verdict. The
   approval path via OpenCode's permission prompt is host-side UI, unreachable
@@ -33,7 +33,7 @@ The plugin writes telemetry outside the repo at
 `~/.local/share/opencode/metrics/` (or `$XDG_DATA_HOME/opencode/metrics`):
 
 - `turnstile.jsonl`: dispatch descriptions, gate/verdict markers, bash
-  command text (up to 500 chars, only when `trace` is enabled — otherwise
+  command text (up to 500 chars, only when `trace` is enabled; otherwise
   journaled as `"<redacted>"`), read counts, errors
 - `gate-events.log`: human-readable event lines
 
@@ -57,7 +57,7 @@ metrics directory (e.g. user-only permissions) or point `metricsDir` at an
 encrypted location.
 
 The read side treats the journal as untrusted data, not a trust root: boot
-replay shape-validates every line before applying it — session IDs failing
+replay shape-validates every line before applying it: session IDs failing
 the ID-shape check are dropped and never become state keys, out-of-range
 ensemble counts clamp, and plan identity fields that fail shape degrade to
 unbound so the existing staleness validation applies. Each dropped line is
@@ -72,8 +72,8 @@ actual boundary against a local writer.
 is meant to leave the machine, and it is a whitelist projection, not an
 excerpt: the document is assembled from permitted keys (derived counts,
 canonical `GATE:`/`VERDICT:` marker lines, a one-way task handle, and the
-sha256 of the most recent journaled line), so the fields above — session
-paths and IDs, bash command text, dispatch descriptions — are absent by
+sha256 of the most recent journaled line), so the fields above (session
+paths and IDs, bash command text, dispatch descriptions) are absent by
 construction rather than redacted after the fact. `evidence --validate`
 re-asserts that in CI, rejecting any artifact carrying a session-ID-shaped or
 path-shaped value.

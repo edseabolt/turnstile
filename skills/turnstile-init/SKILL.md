@@ -7,21 +7,20 @@ description: Install the turnstile plugin and pipeline agents into the user's ~/
 
 Install the turnstile plugin and the pipeline agent definitions into the
 user's `~/.config/opencode` and verify the install. The orchestrator policy
-is injected at runtime by the plugin (`src/policy.ts`) — nothing is written
-to any instructions file, ever.
+is injected at runtime by the plugin (`src/policy/policy.ts`); nothing is
+written to any instructions file, ever.
 
 Two contexts this skill can run in; detect which one you are in first:
 
 - **Inside the turnstile git repo** (a `.git` directory plus a `package.json`
   with an `init` script): use the repo commands `npm run init` /
-  `npm run install:check`. Symlink mode is the default there — the checkout
+  `npm run install:check`. Symlink mode is the default there: the checkout
   stays the source of truth.
 - **Anywhere else** (npm-package or npx context): use the CLI,
   `npx opencode-turnstile init` / `npx opencode-turnstile check`. Do NOT run
-  `npm run init` — that script only exists in the repo. The install mode is
-  resolved from an explicit flag, then the manifest's `mode` field, then
-  auto-detect: a `.git` checkout installs by linking, a package install
-  copies.
+  `npm run init`: that script only exists in the repo. The install mode is
+  resolved from an explicit flag, then auto-detection: a `.git` checkout
+  installs by linking, a package install copies.
 
 ## Steps
 
@@ -39,9 +38,9 @@ Two contexts this skill can run in; detect which one you are in first:
    Targets come from `install.json`; unowned files in the target directories
    are never touched. Conflicts (a real file differing from the repo, or a
    user-edited copy) fail with a per-path summary. Show the user the output
-   and stop — don't force anything with `--force` without asking.
+   and stop; don't force anything with `--force` without asking.
 
-2. Verify — must exit 0:
+2. Verify (must exit 0):
 
    - In the repo: `npm run install:check` (add `-- --copy` for copy mode)
    - Elsewhere: `npx opencode-turnstile check`
@@ -50,14 +49,15 @@ Two contexts this skill can run in; detect which one you are in first:
    write-free "would repair" dry run, and `install --repair` auto-fixes
    missing/stale paths (a real conflict still needs `--force`, with the
    user's say-so). Both `init` and `check` also load-probe the installed
-   plugin entry point and report `loadable`/`unloadable` — an unloadable
+   plugin entry point and report `loadable`/`unloadable`; an unloadable
    import graph fails the run. `npx opencode-turnstile uninstall` removes
    manifest-owned files when the user wants them gone.
 
 3. AGENTS.md is out of scope: turnstile never writes to any instructions
-   file — the orchestrator policy is injected at runtime from `src/policy.ts`,
-   and nothing under `~/.config/opencode` besides the manifest targets
-   should be touched. Do not paste anything into AGENTS.md.
+   file; the orchestrator policy is injected at runtime from
+   `src/policy/policy.ts`, and nothing under `~/.config/opencode` besides
+   the manifest targets should be touched. Do not paste anything into
+   AGENTS.md.
 
 4. Tell the user to **restart OpenCode** (or `opencode service restart`) so
    the plugin loads. Give them the status command for later:
@@ -68,11 +68,12 @@ Two contexts this skill can run in; detect which one you are in first:
 ## Repo-only maintenance note
 
 Inside the repo after changing marker syntax, run `node scripts/check-markers.mjs`
-(it extracts the parser regexes from `turnstile.ts` and `src/markers.ts` and
-asserts every README example, agent template, policy template, and the
+(it extracts the parser regexes from `src/markers/markers.ts` and asserts
+every README example, `docs/usage.md` example, agent template
+(`agents/*.md`), policy template (`src/policy/policy.ts`), and the
 evidence emitter's `MARKER_OK` copy parses; it also guards the canonical
 marker shape and runs malformed/trailing-junk negative probes); that is a
-development check, not part of a user install — skip it elsewhere.
+development check, not part of a user install, so skip it elsewhere.
 
 ## Report
 

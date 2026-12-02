@@ -5,7 +5,7 @@ description: Show the recent turnstile JSONL journal (gate passes, reviewer verd
 
 # Turnstile log
 
-Tail the turnstile JSONL journal via the CLI. Read-only — never modify
+Tail the turnstile JSONL journal via the CLI. Read-only: never modify
 config or journals from this skill.
 
 ## Steps
@@ -20,6 +20,6 @@ config or journals from this skill.
    `--tail 50` unless the user says otherwise. If the user names any other
    options (e.g. `--tail 100`, a sessionID, `--json`), forward them verbatim
    to the invocation; if the CLI rejects one, surface the usage error
-   verbatim — never retry blind, never drop the flag.
+   verbatim; never retry blind, never drop the flag.
 3. Pretty-print entry types (GATE / VERDICT / suspended / refused /
    recovery).

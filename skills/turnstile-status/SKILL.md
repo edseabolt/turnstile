@@ -5,7 +5,7 @@ description: Run the turnstile status CLI and present the result readably (gate 
 
 # Turnstile status
 
-Run the turnstile status CLI and present the result readably. Read-only —
+Run the turnstile status CLI and present the result readably. Read-only:
 never modify config or journals from this skill.
 
 ## Steps
@@ -14,5 +14,5 @@ never modify config or journals from this skill.
    elsewhere `npx opencode-turnstile status`.
 2. If the user names any status options (e.g. `--json`, `--check-updates`),
    forward them verbatim to the CLI invocation. If the CLI prints a usage
-   error, show it to the user — do not retry or drop flags.
+   error, show it to the user; do not retry or drop flags.
 3. Present the result: gate state, suspension, journal paths, replayed state.
