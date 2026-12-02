@@ -21,7 +21,8 @@ const evidence = readFileSync(join(root, "scripts", "evidence.mjs"), "utf8")
 
 function extractRegex(name) {
   const m = ts.match(new RegExp(`const ${name} = /(.+)/([a-z]*)`))
-  if (!m) throw new Error(`could not find ${name} in opencode/turnstile.ts or src/markers/markers.ts`)
+  if (!m)
+    throw new Error(`could not find ${name} in opencode/turnstile.ts or src/markers/markers.ts`)
   // strip the g flag: RegExp.test is stateful with /g (lastIndex advances)
   return new RegExp(m[1], m[2].replace(/g/g, ""))
 }
