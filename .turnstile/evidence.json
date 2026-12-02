@@ -1,11 +1,11 @@
 {
   "schema": "turnstile-evidence/v1",
-  "generatedAt": "2026-12-02T00:55:55.449Z",
+  "generatedAt": "2026-12-02T00:59:33.144Z",
   "noJournal": false,
   "noTask": false,
   "task": "t-10a9a857",
   "green": false,
-  "emittedAt": "2026-12-02T00:55:55.418Z",
+  "emittedAt": "2026-12-02T00:59:33.111Z",
   "plan": {
     "verdict": null,
     "marker": null,
@@ -19,7 +19,7 @@
     "at": "",
     "verified": null,
     "mode": null,
-    "exitZeroRuns": 6
+    "exitZeroRuns": 10
   },
   "review": {
     "approves": 0,
@@ -44,7 +44,7 @@
       "ses_dcc3b43caffeMiPV2ss4uvqoH5.jsonl",
       "turnstile.jsonl"
     ],
-    "lines": 1457,
-    "head": "sha256:776c99586b6a"
+    "lines": 1479,
+    "head": "sha256:8c65b4540688"
   }
 }

@@ -769,7 +769,10 @@ function checkShapes(doc) {
       v.push(`plan.verdict ${p.verdict}: not APPROVE/BLOCK/STALE`)
     if (p.marker !== null && !MARKER_OK.test(p.marker))
       v.push("plan.marker: not a canonical marker")
-    if (!str(p.at) || !TS_RE.test(p.at)) v.push("plan.at: bad timestamp")
+    // `""` (a fold that saw no plan approval) is allowed, the same allowance
+    // `tests.at` has: absent evidence degrades, it does not invalidate the
+    // document the emitter just wrote.
+    if (!str(p.at) || (p.at !== "" && !TS_RE.test(p.at))) v.push("plan.at: bad timestamp")
     if (p.source !== null && !SOURCE_OK.test(p.source))
       v.push(`plan.source ${p.source}: not a provenance literal`)
     if (!bool(p.stale)) v.push("plan.stale must be a boolean")
