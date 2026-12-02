@@ -17,7 +17,7 @@ import * as path from "node:path"
 import {
   callHook,
   emit,
-  importFrom,
+  importPlugin,
   isolatedEnv,
   makeFakeHost,
   normalize,
@@ -137,7 +137,7 @@ const PLAN_ASK_PREFIX = "turnstile: plan approval required"
  * @returns {Promise<{h: Object, dispose: () => void, metricsDir: string}>} The boot.
  */
 async function boot(treeRoot, configExtra = {}, seedLines = []) {
-  const plugin = await importFrom(treeRoot, "turnstile.ts")
+  const plugin = await importPlugin(treeRoot)
   const turnstile = plugin.turnstile
   const metricsDir = tmpMetricsDir()
   if (seedLines.length > 0) {

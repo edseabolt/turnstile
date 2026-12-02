@@ -554,8 +554,15 @@ async function inspectLink(entry) {
   if (kind === "link") {
     const target = await linkTarget(entry.dest)
     if (target === entry.src) return { code: "ok" }
-    if (!ownedByRepo(target))
+    if (!ownedByRepo(target)) {
+      // A dangling repo-owned link (its target file was removed or moved in
+      // the checkout, e.g. by an entry-point relocation) has no realpath;
+      // classify it by its raw target so it repairs as stale instead of
+      // masquerading as an outside-the-repo conflict.
+      const raw = target ?? (await rawLinkTarget(entry.dest))
+      if (target === null && ownedByRepo(raw)) return { code: "stale", detail: `${raw} (dangling)` }
       return { code: "conflict", detail: `symlink points outside the repo: ${target}` }
+    }
     return { code: "stale", detail: target }
   }
   if (kind === "file") {

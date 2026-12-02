@@ -14,7 +14,7 @@ import * as path from "node:path"
 import { createJournaler, sessionJournalPath } from "../../src/journal/journal.ts"
 import { createLedger } from "../../src/state/ledger.ts"
 import { isolatedEnv, makeFakeHost, tmpDir, waitUntil } from "../support/helpers.ts"
-import { turnstile } from "../../turnstile.ts"
+import { turnstile } from "../../opencode/turnstile.ts"
 
 /**
  * Builds a journaler bound to a temp metrics dir with per-session routing.

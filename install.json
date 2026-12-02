@@ -2,12 +2,12 @@
   "ledger": "~/.config/opencode/.turnstile-install.json",
   "links": [
     {
-      "src": "turnstile.ts",
+      "src": "opencode/turnstile.ts",
       "dest": "~/.config/opencode/plugins/turnstile.ts"
     },
     {
       "src": "src",
-      "dest": "~/.config/opencode/plugins/src"
+      "dest": "~/.config/opencode/src"
     },
     {
       "src": "agents/plan-reviewer.md",
@@ -89,6 +89,9 @@
   "retired": [
     {
       "dest": "~/.config/opencode/plugin/turnstile.ts"
+    },
+    {
+      "dest": "~/.config/opencode/plugins/src"
     },
     {
       "dest": "~/.config/opencode/skills/turnstile-suspend/SKILL.md"

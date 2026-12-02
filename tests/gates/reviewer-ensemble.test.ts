@@ -19,7 +19,7 @@ import * as path from "node:path"
 
 import { createLedger } from "../../src/state/ledger.ts"
 import { LANDING_REQUIREMENT } from "../../src/tool-policy/tool-policy.ts"
-import { turnstile } from "../../turnstile.ts"
+import { turnstile } from "../../opencode/turnstile.ts"
 import {
   callPermission,
   callSession,

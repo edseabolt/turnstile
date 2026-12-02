@@ -10,7 +10,7 @@
 import * as path from "node:path"
 import {
   callHook,
-  importFrom,
+  importPlugin,
   isolatedEnv,
   makeFakeHost,
   readJournal,
@@ -74,7 +74,7 @@ async function seedPlan(project) {
  *     The step outcomes and the journal entries.
  */
 export async function runDispatchScript(treeRoot) {
-  const probe = await importFrom(treeRoot, "turnstile.ts")
+  const probe = await importPlugin(treeRoot)
   const plugin = probe.turnstile ?? probe.default
   const metricsDir = tmpMetricsDir()
   const project = tmpProjectDir()

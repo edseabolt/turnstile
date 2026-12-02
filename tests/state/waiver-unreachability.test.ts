@@ -20,7 +20,7 @@ import { createGates } from "../../src/gates/gates.ts"
 import { defaultConfig } from "../../src/config/config.ts"
 import { createJournaler } from "../../src/journal/journal.ts"
 import { createLedger } from "../../src/state/ledger.ts"
-import { turnstile } from "../../turnstile.ts"
+import { turnstile } from "../../opencode/turnstile.ts"
 import {
   callSession,
   callTool,

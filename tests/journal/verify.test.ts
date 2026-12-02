@@ -27,7 +27,7 @@ import {
   tmpDir,
   waitUntil,
 } from "../support/helpers.ts"
-import { turnstile } from "../../turnstile.ts"
+import { turnstile } from "../../opencode/turnstile.ts"
 
 /** Builds the plugin setup bound to a fake host with injected config.
  *  @param host The fake host.

@@ -14,7 +14,7 @@ import * as fs from "node:fs"
 import * as os from "node:os"
 import * as path from "node:path"
 
-import { turnstile } from "../../turnstile.ts"
+import { turnstile } from "../../opencode/turnstile.ts"
 import { BlockError } from "../../src/gates/gates.ts"
 import { createHooksCore } from "../../src/hooks/hooks-core.ts"
 import { createLedger } from "../../src/state/ledger.ts"

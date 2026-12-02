@@ -17,7 +17,7 @@ import * as os from "node:os"
 import * as path from "node:path"
 
 import { createLedger } from "../../src/state/ledger.ts"
-import { turnstile } from "../../turnstile.ts"
+import { turnstile } from "../../opencode/turnstile.ts"
 import {
   callSession,
   callTool,

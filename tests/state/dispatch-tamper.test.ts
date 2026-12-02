@@ -12,7 +12,7 @@ import assert from "node:assert/strict"
 import * as fs from "node:fs"
 import * as path from "node:path"
 
-import { turnstile } from "../../turnstile.ts"
+import { turnstile } from "../../opencode/turnstile.ts"
 import { createLedger } from "../../src/state/ledger.ts"
 import { sha256Hex16 } from "../../src/journal/chain.ts"
 import {
