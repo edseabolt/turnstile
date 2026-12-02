@@ -1389,7 +1389,9 @@ test("status --check-updates reports a newer version from the registry stub", as
       TURNSTILE_UPDATE_URL: stub.url,
     })
     assert.equal(res2.status, 0)
-    const parsed = JSON.parse(res2.stdout) as { data: { update: { checked: boolean; latest: string } } }
+    const parsed = JSON.parse(res2.stdout) as {
+      data: { update: { checked: boolean; latest: string } }
+    }
     assert.equal(parsed.data.update.checked, true)
     assert.equal(parsed.data.update.latest, "9.9.9")
     assert.equal(stub.hits.count, 1)
@@ -1410,7 +1412,9 @@ test("status --check-updates with a fresh cache never touches the network", asyn
       TURNSTILE_UPDATE_URL: stub.url,
     })
     assert.equal(res.status, 0)
-    const parsed = JSON.parse(res.stdout) as { data: { update: { checked: boolean; latest: string } } }
+    const parsed = JSON.parse(res.stdout) as {
+      data: { update: { checked: boolean; latest: string } }
+    }
     assert.equal(parsed.data.update.checked, true)
     assert.equal(parsed.data.update.latest, "9.9.9")
     assert.equal(stub.hits.count, 0)
@@ -1440,7 +1444,9 @@ test("status --check-updates on a registry error reports checked with no cache w
       TURNSTILE_UPDATE_URL: stub.url,
     })
     assert.equal(res.status, 0)
-    const parsed = JSON.parse(res.stdout) as { data: { update: { checked: boolean; error?: string } } }
+    const parsed = JSON.parse(res.stdout) as {
+      data: { update: { checked: boolean; error?: string } }
+    }
     assert.equal(parsed.data.update.checked, true)
     assert.ok(parsed.data.update.error)
     assert.equal(existsSync(join(dir, "update-check.json")), false)

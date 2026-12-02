@@ -988,9 +988,7 @@ async function main(argv) {
   if (files.length === 0) {
     // Read-only no-op: nothing recorded yet.
     if (flags.json) {
-      const update = flags.checkUpdates
-        ? await resolveUpdateCheck(process.env, metricsDir)
-        : null
+      const update = flags.checkUpdates ? await resolveUpdateCheck(process.env, metricsDir) : null
       emitJson(
         "status",
         statusJsonDoc(base, {
