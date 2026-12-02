@@ -56,6 +56,7 @@ import * as os from "node:os"
 import * as path from "node:path"
 
 import { parseLine, readSessionTreeLines, tsKey } from "./journal-read.mjs"
+import { emitJson, emitJsonError } from "./envelope.mjs"
 
 const USAGE = `Usage: opencode-turnstile evidence [--task <session|latest>] [--format json|markdown]
                                      [--out <path>] [--validate <path>] [--help]
@@ -1135,6 +1136,9 @@ async function main(argv) {
     flags = parseArgs(argv)
   } catch (e) {
     const msg = e instanceof Error ? e.message : String(e)
+    // The default format is json, so the error envelope goes to stdout
+    // unless markdown was explicitly requested.
+    if (!argv.includes("markdown")) emitJsonError("evidence", "usage", msg)
     process.stderr.write(`${msg}\n`)
     process.stderr.write(USAGE.replace(/^/gm, "  ") + "\n")
     return 2
@@ -1331,8 +1335,14 @@ async function emitDegraded(flags, doc, metricsDir) {
  */
 async function emit(flags, doc, metricsDir, sessionID) {
   if (flags.out !== null) return writeOut(flags.out, flags.format, doc, metricsDir, sessionID)
-  const text = flags.format === "json" ? JSON.stringify(doc, null, 2) + "\n" : render(doc) + "\n"
-  process.stdout.write(text)
+  if (flags.format === "json") {
+    // Stdout only: the envelope wraps the artifact doc, whose own
+    // schema/generatedAt stay inside `data`. `--out` writes keep the bare
+    // artifact (a persisted, separately schema-versioned file).
+    emitJson("evidence", doc)
+    return 0
+  }
+  process.stdout.write(`${render(doc)}\n`)
   return 0
 }
 
