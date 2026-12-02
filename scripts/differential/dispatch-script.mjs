@@ -1,7 +1,9 @@
 /**
  * @fileoverview The scripted dispatch sequence shared by the `dispatch` and
- * `journal` scenarios: boots the full plugin (`turnstile.ts`) over a minimal
- * fake host in a temp project dir, drives a waiver-scoped reviewer sequence
+ * `journal` scenarios: boots the full plugin (via `importPlugin`, probing
+ * `opencode/turnstile.ts` then the pre-move root `turnstile.ts`) over a
+ * minimal fake host in a temp project dir, drives a waiver-scoped reviewer
+ * sequence
  * plus an executor dispatch through the real hooks, and returns the per-step
  * block/allow outcomes and the journaled entries. Stateful — always runs one
  * subprocess per tree.
