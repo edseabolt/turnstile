@@ -59,8 +59,12 @@ a worktree for each application.
 When the journal contains `token-usage` rows, `status` appends a rollup: one
 line per task root (the `parentID`: a parent session and its subagent
 children aggregate together) and a total line, each showing input, output,
-reasoning, cache-read, and cache-write tokens plus host-computed cost.
-`status --json` carries the same rollup in a `tokenUsage` key. Sessions that
+reasoning, cache-read, and cache-write tokens plus host-computed cost, and a
+`cacheHit <pct>%` segment (`cacheRead / (input + cacheRead)` — `input` is the
+non-cached input component) on lines with cache activity; lines without one
+omit the segment. `status --json` carries the same rollup in a `tokenUsage`
+key, with each record's rate as `cacheHitRate` (`null` when there is no cache
+activity). Sessions that
 journaled per-message rows and later flushed a session rollup are counted
 once, from the rollup. With no `token-usage` rows in the journal (tokenUsage
 `"off"`, or an older journal), the rollup is omitted and the output is

@@ -635,18 +635,58 @@ function aggregate(lines) {
 }
 
 /**
+ * Computes the cache-hit rate for a token totals record:
+ * cacheRead / (input + cacheRead), where `input` is the non-cached input
+ * component. Returns null when there is no cache activity (`cacheRead` is
+ * zero, which also covers a zero denominator): the segment is omitted
+ * rather than printing a meaningless 0.0%.
+ * @param {Record<string, number>} t The token totals record.
+ * @returns {number|null} The rate in [0, 1], or null.
+ */
+function cacheHitRate(t) {
+  return t.cacheRead > 0 ? t.cacheRead / (t.input + t.cacheRead) : null
+}
+
+/**
+ * Adds the derived `cacheHitRate` to every record of a tokenUsage block
+ * (byParent, byStage, total). The key is always present so the JSON shape
+ * is stable; `null` marks a record without cache activity.
+ * @param {{ byParent: Record<string, Record<string, number>>, byStage: Record<string, Record<string, number>>, total: Record<string, number> }} block
+ *     The rollup block (from buildTokenUsage).
+ * @returns {typeof block} A new block with `cacheHitRate` on each record.
+ */
+function withCacheHitRates(block) {
+  const withRate = (t) => ({ ...t, cacheHitRate: cacheHitRate(t) })
+  const byParent = Object.fromEntries(
+    Object.entries(block.byParent).map(([k, t]) => [k, withRate(t)]),
+  )
+  const byStage = Object.fromEntries(
+    Object.entries(block.byStage ?? {}).map(([k, t]) => [k, withRate(t)]),
+  )
+  return { byParent, byStage, total: withRate(block.total) }
+}
+
+/**
  * Renders the table-mode token rollup: one line per task root plus a total
  * line, token counts raw and cost with four decimals, then one `tokens by
  * stage` line per pipeline-stage agent (best-effort attribution via
- * `child-edge` rows; sessions without one group under `parent`).
+ * `child-edge` rows; sessions without one group under `parent`). Lines with
+ * a non-zero denominator carry a `cacheHit <pct>%` segment (one decimal;
+ * `cacheRead / (input + cacheRead)`); lines without cache activity
+ * (`cacheRead` zero, which covers a zero denominator) omit it.
  * @param {{ byParent: Record<string, Record<string, number>>, byStage: Record<string, Record<string, number>>, total: Record<string, number> }} tokenUsage
  *     The rollup block (from buildTokenUsage).
  * @returns {string} The rollup lines, newline-joined.
  */
 function renderTokenLines(tokenUsage) {
-  const fmt = (t) =>
-    `in ${t.input} out ${t.output} reason ${t.reasoning} cacheR ${t.cacheRead} ` +
-    `cacheW ${t.cacheWrite}  $${t.cost.toFixed(4)}`
+  const fmt = (t) => {
+    const rate = cacheHitRate(t)
+    const hit = rate === null ? "" : ` cacheHit ${(rate * 100).toFixed(1)}%`
+    return (
+      `in ${t.input} out ${t.output} reason ${t.reasoning} cacheR ${t.cacheRead} ` +
+      `cacheW ${t.cacheWrite}${hit}  $${t.cost.toFixed(4)}`
+    )
+  }
   const out = []
   for (const [parent, t] of Object.entries(tokenUsage.byParent)) {
     out.push(`tokens: ${fmtSession(parent)}  ${fmt(t)}`)
@@ -1025,7 +1065,9 @@ async function main(argv) {
 
   const tokenRows = tokenRowsOf(lines)
   const tokenUsage =
-    tokenRows.length > 0 ? buildTokenUsage(tokenRows, agentBySessionOf(lines)) : null
+    tokenRows.length > 0
+      ? withCacheHitRates(buildTokenUsage(tokenRows, agentBySessionOf(lines)))
+      : null
 
   const update = flags.checkUpdates ? await resolveUpdateCheck(process.env, metricsDir) : null
   const setupRow = newestSetupRow(lines)
