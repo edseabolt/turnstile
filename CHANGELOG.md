@@ -8,6 +8,13 @@ version section.
 
 ## [Unreleased]
 
+### Fixed
+
+- Copy-mode installs left an orphaned `~/.config/opencode/plugins/src`
+  directory behind after the entry-point move. The installer now removes a
+  retired directory when every file inside it is a ledger-owned repo copy;
+  any unowned or user-edited content is left alone as before (#173).
+
 ### Changed
 
 - **Breaking**: the plugin entry point moved from `turnstile.ts` at the repo
