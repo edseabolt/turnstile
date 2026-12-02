@@ -19,6 +19,7 @@
 //   opencode-turnstile stats --help     This usage. Unknown flags exit 2.
 
 import * as path from "node:path"
+import { emitJson, emitJsonError } from "./envelope.mjs"
 import {
   resolveConfig,
   readJournal,
@@ -161,6 +162,7 @@ async function main(argv) {
     flags = parseArgs(argv)
   } catch (e) {
     const msg = e instanceof Error ? e.message : String(e)
+    if (argv.includes("--json")) emitJsonError("stats", "usage", msg)
     process.stderr.write(`${msg}\n`)
     process.stderr.write("usage: opencode-turnstile stats [--json]\n")
     return 2
@@ -183,9 +185,12 @@ async function main(argv) {
     tokenRows.length > 0 ? buildTokenUsage(tokenRows, agentBySessionOf(lines)) : null
 
   if (flags.json) {
-    process.stdout.write(
-      `${JSON.stringify({ nearMisses, waiverBreakdown: waivers, blockedReasons: Object.fromEntries(blockedReasons), tokenUsage }, null, 2)}\n`,
-    )
+    emitJson("stats", {
+      nearMisses,
+      waiverBreakdown: waivers,
+      blockedReasons: Object.fromEntries(blockedReasons),
+      tokenUsage,
+    })
     return 0
   }
 

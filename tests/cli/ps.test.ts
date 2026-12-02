@@ -208,15 +208,17 @@ test("--json emits the sessionID, children, waitingOn, and gate shape", () => {
     const r = runPs(dir, ["ses1", "--json"])
     assert.equal(code(r), 0)
     const doc = JSON.parse(r.stdout)
-    assert.equal(doc.sessionID, "ses1")
-    assert.equal(doc.children.length, 1)
-    assert.equal(doc.children[0].agent, "executor")
-    assert.equal(doc.children[0].round, 1)
-    assert.equal(doc.children[0].state, "running")
-    assert.equal(typeof doc.children[0].ageSeconds, "number")
-    assert.equal(typeof doc.children[0].lastDispatchTs, "number")
-    assert.match(doc.waitingOn, /test gate failing/)
-    assert.equal(doc.gate, "FAIL")
+    assert.equal(doc.schema, 1)
+    assert.equal(doc.command, "ps")
+    assert.equal(doc.data.sessionID, "ses1")
+    assert.equal(doc.data.children.length, 1)
+    assert.equal(doc.data.children[0].agent, "executor")
+    assert.equal(doc.data.children[0].round, 1)
+    assert.equal(doc.data.children[0].state, "running")
+    assert.equal(typeof doc.data.children[0].ageSeconds, "number")
+    assert.equal(typeof doc.data.children[0].lastDispatchTs, "number")
+    assert.match(doc.data.waitingOn, /test gate failing/)
+    assert.equal(doc.data.gate, "FAIL")
   } finally {
     rmSync(dir, { recursive: true, force: true })
   }
@@ -286,8 +288,8 @@ test("child-edge rows are last-wins per child (a re-registered child's latest ag
     // The dispatch fold drives the rendered rows; the child-edge fold keeps
     // one entry per child with the latest agent (exercised via the shared
     // helper's contract: no duplicate children surface).
-    assert.equal(doc.children.length, 1)
-    assert.equal(doc.children[0].agent, "executor")
+    assert.equal(doc.data.children.length, 1)
+    assert.equal(doc.data.children[0].agent, "executor")
   } finally {
     rmSync(dir, { recursive: true, force: true })
   }
