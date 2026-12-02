@@ -21,7 +21,7 @@ import fs from "node:fs"
 import path from "node:path"
 
 import { BlockError } from "../../src/gates/gates.ts"
-import { turnstile } from "../../turnstile.ts"
+import { turnstile } from "../../opencode/turnstile.ts"
 import {
   callSession,
   callTool,

@@ -20,7 +20,7 @@ import { createLedger } from "../../src/state/ledger.ts"
 import { defaultConfig, mergeConfig } from "../../src/config/config.ts"
 import { orchestratorPolicyFor } from "../../src/policy/policy.ts"
 import type { TurnstileConfig } from "../../src/util/types.ts"
-import { turnstile } from "../../turnstile.ts"
+import { turnstile } from "../../opencode/turnstile.ts"
 import {
   callSession,
   callTool,

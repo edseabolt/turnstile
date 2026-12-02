@@ -19,7 +19,7 @@ import { createHooksCore, type TurnstileContext } from "../../src/hooks/hooks-co
 import { createLedger } from "../../src/state/ledger.ts"
 import { observeEntry, observeSummaryEntry } from "../../src/gates/gates-common.ts"
 import type { TurnstileConfig } from "../../src/util/types.ts"
-import { turnstile } from "../../turnstile.ts"
+import { turnstile } from "../../opencode/turnstile.ts"
 import {
   callSession,
   callTool,

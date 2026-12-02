@@ -21,7 +21,7 @@ import { createLedger } from "../../src/state/ledger.ts"
 import { worktreeFingerprint } from "../../src/state/fingerprint.ts"
 import { defaultConfig, mergeConfig } from "../../src/config/config.ts"
 import type { TurnstileConfig } from "../../src/util/types.ts"
-import { turnstile } from "../../turnstile.ts"
+import { turnstile } from "../../opencode/turnstile.ts"
 import {
   callSession,
   callTool,

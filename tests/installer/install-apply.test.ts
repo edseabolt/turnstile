@@ -335,7 +335,7 @@ test("real manifest smoke: install/check/uninstall/check exit 0/0/0/1 under a te
     assert.ok(m[1]?.startsWith(home), `dest escaped the temp HOME: ${m[1]}`)
   }
   const plugin = homePath(home, ".config/opencode/plugins/turnstile.ts")
-  assert.equal(realpathSync(plugin), join(repoRoot, "turnstile.ts"))
+  assert.equal(realpathSync(plugin), join(repoRoot, "opencode", "turnstile.ts"))
   const check = spawnInstaller(["--check"], { home })
   assert.equal(check.status, 0, check.stderr)
   const uninstall = spawnInstaller(["--uninstall"], { home })
@@ -479,7 +479,7 @@ test("real manifest copy smoke: --copy install makes the default verify path loa
   const home = freshScratch(t)
   const install = spawnInstaller(["--copy"], { home })
   assert.equal(install.status, 0, install.stderr)
-  assert.match(install.stdout, /install: copy .*plugins\/src\/hooks\/setup.ts/)
+  assert.match(install.stdout, /install: copy .*opencode\/src\/hooks\/setup.ts/)
   assert.match(install.stdout, /install: loadable .*plugins\/turnstile\.ts/)
 })
 
@@ -488,10 +488,10 @@ test("--check --repair: a missing installed file is reported unloadable but does
   const home = freshScratch(t)
   const install = spawnInstaller(["--copy"], { home })
   assert.equal(install.status, 0, install.stderr)
-  rmSync(homePath(home, ".config/opencode/plugins/src/hooks/setup.ts"))
+  rmSync(homePath(home, ".config/opencode/src/hooks/setup.ts"))
   const res = spawnInstaller(["--copy", "--check", "--repair"], { home })
   assert.equal(res.status, 0, res.stderr)
-  assert.match(res.stdout, /install: would repair .*plugins\/src\/hooks\/setup.ts \(missing\)/)
+  assert.match(res.stdout, /install: would repair .*opencode\/src\/hooks\/setup.ts \(missing\)/)
   assert.match(
     res.stdout,
     /check: unloadable .*plugins\/turnstile\.ts — .*setup\.ts.*\(would be loadable after repair\)/,

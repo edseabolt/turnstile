@@ -20,7 +20,7 @@ import {
   findTruncatedMarkerSpans,
 } from "../../src/markers/markers.ts"
 import type { TurnstileConfig } from "../../src/util/types.ts"
-import { turnstile } from "../../turnstile.ts"
+import { turnstile } from "../../opencode/turnstile.ts"
 import { isolatedEnv, journalEntries, makeFakeHost, tmpDir, waitUntil } from "../support/helpers.ts"
 
 /** A literal marker text past the 512 floor, shared by the seam and

@@ -19,7 +19,7 @@ import { spawnSync } from "node:child_process"
 import * as path from "node:path"
 import {
   emit,
-  importFrom,
+  importPlugin,
   isolatedEnv,
   makeFakeHost,
   normalize,
@@ -105,7 +105,7 @@ function runStatus(treeRoot, metricsDir, args) {
  *     The scenario result.
  */
 export async function scenario(treeRoot) {
-  const probe = await importFrom(treeRoot, "turnstile.ts")
+  const probe = await importPlugin(treeRoot)
   const plugin = probe.turnstile ?? probe.default
   const metricsDir = tmpMetricsDir()
   const h = makeFakeHost()

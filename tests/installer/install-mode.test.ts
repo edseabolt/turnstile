@@ -161,6 +161,39 @@ test("repair: relinks a stale link-mode entry and exits 0", (t) => {
   assert.equal(realpathSync(dest), join(repoRoot, "bin/cli.mjs"))
 })
 
+/** --repair relinks a dangling repo-owned link (its target file is gone, e.g.
+ *  after an entry-point relocation in the checkout) and exits 0. */
+test("repair: relinks a dangling repo-owned link and exits 0", (t) => {
+  const home = freshScratch(t)
+  const manifest = writeManifest(home, {
+    mode: "link",
+    links: [{ src: "bin/cli.mjs", dest: "~/.config/opencode/agents/x" }],
+  })
+  const dest = homePath(home, ".config/opencode/agents/x")
+  mkdirSync(dirname(dest), { recursive: true })
+  // Points into the repo at a file that no longer exists: realpath throws.
+  symlinkSync(join(repoRoot, "gone/file.mjs"), dest)
+  const res = spawnInstaller(["--manifest", manifest, "--repair"], { home })
+  assert.equal(res.status, 0, res.stderr)
+  assert.match(res.stdout, /install: repair .*agents\/x \(stale\)/)
+  assert.equal(realpathSync(dest), join(repoRoot, "bin/cli.mjs"))
+})
+
+/** --check reports a dangling foreign link as a conflict, not repairable. */
+test("--check: a dangling link pointing outside the repo is a conflict", (t) => {
+  const home = freshScratch(t)
+  const manifest = writeManifest(home, {
+    mode: "link",
+    links: [{ src: "bin/cli.mjs", dest: "~/.config/opencode/agents/x" }],
+  })
+  const dest = homePath(home, ".config/opencode/agents/x")
+  mkdirSync(dirname(dest), { recursive: true })
+  symlinkSync(homePath(home, "nowhere.txt"), dest)
+  const res = spawnInstaller(["--manifest", manifest, "--check"], { home })
+  assert.equal(res.status, 1)
+  assert.match(res.stderr, /check: conflict .*agents\/x/)
+})
+
 /** --check --repair is a write-free dry run: prints `would repair`, exits 0. */
 test("--check --repair: dry run writes nothing and prints would repair", (t) => {
   const home = freshScratch(t)

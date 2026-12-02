@@ -13,7 +13,7 @@ import { test } from "node:test"
 import assert from "node:assert/strict"
 
 import { BlockError } from "../../src/gates/gates.ts"
-import { turnstile } from "../../turnstile.ts"
+import { turnstile } from "../../opencode/turnstile.ts"
 import { defaultConfig, mergeConfig } from "../../src/config/config.ts"
 import { orchestratorPolicyFor } from "../../src/policy/policy.ts"
 import { clearMeteringCounters, formatPipelineStatus, newState } from "../../src/state/state.ts"

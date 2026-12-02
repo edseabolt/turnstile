@@ -28,7 +28,7 @@ import { newState } from "../../src/state/state-carry.ts"
 import type { GateState, MarkerEvent, TurnstileConfig } from "../../src/util/types.ts"
 import { BlockError } from "../../src/gates/gates.ts"
 import { createHooksCore, type TurnstileContext } from "../../src/hooks/hooks-core.ts"
-import { turnstile } from "../../turnstile.ts"
+import { turnstile } from "../../opencode/turnstile.ts"
 import {
   callSession,
   callTool,
