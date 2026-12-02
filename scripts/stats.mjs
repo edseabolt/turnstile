@@ -19,7 +19,7 @@
 //   opencode-turnstile stats --help     This usage. Unknown flags exit 2.
 
 import * as path from "node:path"
-import { emitJson, emitJsonError } from "./envelope.mjs"
+import { emitJson, emitJsonError, runWithRuntimeGuard } from "./envelope.mjs"
 import {
   resolveConfig,
   readJournal,
@@ -203,4 +203,8 @@ async function main(argv) {
   return 0
 }
 
-main(process.argv.slice(2)).then((code) => process.exit(code ?? 0))
+runWithRuntimeGuard(
+  "stats",
+  () => process.argv.includes("--json"),
+  () => main(process.argv.slice(2)),
+).then((code) => process.exit(code ?? 0))

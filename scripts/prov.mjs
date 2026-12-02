@@ -50,7 +50,7 @@ import {
   verifyFamilies,
   verifySessionFamilies,
 } from "./chain-read.mjs"
-import { emitJson, emitJsonError } from "./envelope.mjs"
+import { emitJson, emitJsonError, runWithRuntimeGuard } from "./envelope.mjs"
 
 const USAGE = `Usage: opencode-turnstile prov [sessionID] [--json] [--tail <n>]
        opencode-turnstile prov --verify
@@ -353,15 +353,29 @@ function reportUnanchored(weakest, verdicts) {
 
 /**
  * Runs the `--verify` check: folds every journal family, then verifies the
- * collected epoch refs against the configured anchor sinks. Read-only.
+ * collected epoch refs against the configured anchor sinks. Read-only. The
+ * human path prints the historical prose lines; `--json` emits the same
+ * verdicts as one envelope document.
+ * @param {{ json: boolean }} args The parsed args.
  * @returns {Promise<number>} The exit code: 0 ok, 1 broken/unanchored.
  */
-async function runVerify() {
+async function runVerify(args) {
   const { metricsDir } = resolveConfig(process.env, null)
   const report = verifyFamilies(metricsDir, maxGenerationsOf(process.env))
-  const broken = report.families.find((f) => f.verdict.status === "broken")
-  if (broken) {
-    process.stdout.write(`chain broken at ${broken.verdict.detail}\n`)
+  const brokenFamily = report.families.find((f) => f.verdict.status === "broken")
+  if (brokenFamily) {
+    const broken = { detail: brokenFamily.verdict.detail }
+    if (args.json) {
+      emitJson("prov", {
+        chain: { status: "broken", rows: report.rows, epochs: report.refs.length },
+        broken,
+        unanchored: [],
+        absentAnchored: [],
+        anchoredBy: null,
+      })
+    } else {
+      process.stdout.write(`chain broken at ${broken.detail}\n`)
+    }
     return 1
   }
   const { sinks, warnings } = await resolveAnchorSinks(anchorSelectionOf(process.env), {
@@ -380,20 +394,43 @@ async function runVerify() {
     )
   }
   const { verdicts, weakest } = await verifyAnchors(sinks, report.refs)
-  if (reportUnanchored(weakest, verdicts) === 1) return 1
+  const unanchored = weakest
+    .filter((w) => w.domain === null)
+    .map((w) => {
+      const v = verdicts.find((x) => x.ref === w.ref && x.verdict.status !== "ok")
+      return {
+        ref: `${w.ref.source}#${w.ref.epoch}`,
+        detail: v ? v.verdict.detail : "not anchored by any configured sink",
+      }
+    })
   const absent = absentAnchoredRefs(metricsDir, report.refs)
-  if (absent.length > 0) {
-    for (const d of absent) process.stdout.write(`${d}\n`)
-    return 1
-  }
   const domains = [...new Set(weakest.map((w) => w.domain))].join("+")
-  const ids = [...new Set(verdicts.filter((v) => v.verdict.status === "ok").map((v) => v.sink))]
-  const anchored =
-    report.refs.length === 0 ? "nothing to anchor" : `anchored by ${domains} [${ids.join(", ")}]`
-  process.stdout.write(
-    `chain ok (${report.rows} rows, ${report.refs.length} epochs) · ${anchored}\n`,
-  )
-  return 0
+  const sinkIds = [...new Set(verdicts.filter((v) => v.verdict.status === "ok").map((v) => v.sink))]
+  if (args.json) {
+    emitJson("prov", {
+      chain: { status: "ok", rows: report.rows, epochs: report.refs.length },
+      broken: null,
+      unanchored,
+      absentAnchored: absent,
+      anchoredBy: report.refs.length === 0 ? null : { domains, sinks: sinkIds },
+    })
+  } else {
+    if (reportUnanchored(weakest, verdicts) === 1) return 1
+    if (absent.length > 0) {
+      for (const d of absent) process.stdout.write(`${d}\n`)
+      return 1
+    }
+    const anchored =
+      report.refs.length === 0
+        ? "nothing to anchor"
+        : `anchored by ${domains} [${sinkIds.join(", ")}]`
+    process.stdout.write(
+      `chain ok (${report.rows} rows, ${report.refs.length} epochs) · ${anchored}\n`,
+    )
+    return 0
+  }
+  if (unanchored.length > 0) return 1
+  return absent.length > 0 ? 1 : 0
 }
 
 /**
@@ -420,7 +457,7 @@ function main(argv) {
     return 0
   }
   if (args.verify && args.session !== "") return runVerifyScoped(args)
-  if (args.verify) return runVerify()
+  if (args.verify) return runVerify(args)
   const read = resolveAndRead(args, args.json)
   if (typeof read === "number") return read
   emit(read.entries, args.json)
@@ -844,4 +881,10 @@ function scopedRowLine(r, leafLists, facts, anchoredRefs) {
   return `${rendered}  ${rowTag} epoch=${r.epoch} merkle=${merkle} anchored=${anchored}`
 }
 
-process.exit((await main(process.argv.slice(2))) ?? 0)
+process.exit(
+  (await runWithRuntimeGuard(
+    "prov",
+    () => process.argv.includes("--json"),
+    () => main(process.argv.slice(2)),
+  )) ?? 0,
+)

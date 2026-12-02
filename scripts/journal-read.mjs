@@ -562,7 +562,8 @@ export function lastSharedSessionID(journalPath, tailLines) {
  * @param {string} sessionID The parent session ID.
  * @returns {Map<string, { round: number, lastDispatchTs: number }>} Per agent:
  *     the 1-based dispatch ordinal and the epoch-ms timestamp of the last
- *     unblocked dispatch.
+ *     unblocked dispatch (an internal value; inFlightChildren converts it to
+ *     an ISO-8601 string at the emit boundary).
  */
 export function childRounds(entries, sessionID) {
   const rounds = new Map()
@@ -588,7 +589,7 @@ export function childRounds(entries, sessionID) {
  * @param {Record<string, unknown>[]} entries Parsed journal entries, oldest-first.
  * @param {string} sessionID The parent session ID.
  * @param {number} nowMs The current epoch-ms clock (injected for testability).
- * @returns {{ agent: string, round: number, lastDispatchTs: number, ageSeconds: number, state: "running" | "done" }[]} The children, sorted by last dispatch time (oldest first).
+ * @returns {{ agent: string, round: number, lastDispatchTs: string, ageSeconds: number, state: "running" | "done" }[]} The children, sorted by last dispatch time (oldest first); `lastDispatchTs` is an ISO-8601 string (the envelope contract forbids epoch-ms).
  */
 export function inFlightChildren(entries, sessionID, nowMs) {
   const rounds = childRounds(entries, sessionID)
@@ -610,12 +611,13 @@ export function inFlightChildren(entries, sessionID, nowMs) {
     rows.push({
       agent,
       round,
-      lastDispatchTs,
+      dispatchMs: lastDispatchTs,
+      lastDispatchTs: new Date(lastDispatchTs).toISOString(),
       ageSeconds: Math.max(0, Math.floor(ageMs / 1000)),
       state: completed ? "done" : "running",
     })
   }
-  return rows.sort((a, b) => a.lastDispatchTs - b.lastDispatchTs)
+  return rows.sort((a, b) => a.dispatchMs - b.dispatchMs).map(({ dispatchMs: _, ...row }) => row)
 }
 
 /**

@@ -19,7 +19,7 @@
 import { test } from "node:test"
 import assert from "node:assert/strict"
 import { spawnSync } from "node:child_process"
-import { mkdirSync, mkdtempSync, rmSync, utimesSync, writeFileSync } from "node:fs"
+import { chmodSync, mkdirSync, mkdtempSync, rmSync, utimesSync, writeFileSync } from "node:fs"
 import { tmpdir } from "node:os"
 import { dirname, join } from "node:path"
 import { fileURLToPath } from "node:url"
@@ -216,7 +216,11 @@ test("--json emits the sessionID, children, waitingOn, and gate shape", () => {
     assert.equal(doc.data.children[0].round, 1)
     assert.equal(doc.data.children[0].state, "running")
     assert.equal(typeof doc.data.children[0].ageSeconds, "number")
-    assert.equal(typeof doc.data.children[0].lastDispatchTs, "number")
+    assert.match(
+      doc.data.children[0].lastDispatchTs,
+      /^\d{4}-\d{2}-\d{2}T/,
+      "lastDispatchTs is an ISO-8601 string, not epoch-ms",
+    )
     assert.match(doc.data.waitingOn, /test gate failing/)
     assert.equal(doc.data.gate, "FAIL")
   } finally {
@@ -253,6 +257,27 @@ test("a malformed session id exits 2 with a message", () => {
     assert.equal(code(r), 2)
     assert.match(r.stderr, /unknown or malformed session id "bad id!"/)
   } finally {
+    rmSync(dir, { recursive: true, force: true })
+  }
+})
+
+test("a --json runtime read error emits the journal-read envelope and exits 1", () => {
+  const dir = metricsDir()
+  try {
+    mkdirSync(join(dir, "sessions"), { recursive: true })
+    const sink = join(dir, "sessions", "ses1.jsonl")
+    writeFileSync(sink, "")
+    chmodSync(sink, 0o000)
+    const r = runPs(dir, ["ses1", "--json"])
+    assert.equal(code(r), 1, `stderr: ${r.stderr}`)
+    const doc = JSON.parse(r.stdout)
+    assert.equal(doc.schema, 1)
+    assert.equal(doc.command, "ps")
+    assert.equal(doc.error.code, "journal-read")
+    assert.equal(typeof doc.error.message, "string")
+    assert.equal(doc.data, null)
+  } finally {
+    chmodSync(join(dir, "sessions", "ses1.jsonl"), 0o644)
     rmSync(dir, { recursive: true, force: true })
   }
 })

@@ -80,3 +80,30 @@ export function emitJson(command, data) {
 export function emitJsonError(command, code, message) {
   process.stdout.write(`${JSON.stringify(jsonErrorEnvelope(command, code, message), null, 2)}\n`)
 }
+
+/**
+ * Runs one script entry point under the runtime-error contract: a thrown
+ * error (anything a script's own usage and journal-read handling did not
+ * catch) emits the "internal" error envelope on stdout and yields exit 1 in
+ * json mode, while the human path rethrows so its crash behavior (stderr
+ * stack, nonzero exit) is unchanged. `isJson` is a callback because several
+ * scripts only know the mode after their own arg parsing.
+ * @param {string} command The subcommand name.
+ * @param {() => boolean} isJson Whether the run requested JSON output.
+ * @param {() => number | Promise<number>} run The entry-point body.
+ * @returns {number | Promise<number>} The exit code (1 on a handled runtime
+ *     error in json mode; otherwise whatever `run` returned).
+ */
+export function runWithRuntimeGuard(command, isJson, run) {
+  const fail = (e) => {
+    if (!isJson()) throw e
+    emitJsonError(command, "internal", e instanceof Error ? e.message : String(e))
+    return 1
+  }
+  try {
+    const result = run()
+    return result instanceof Promise ? result.then(undefined, fail) : result
+  } catch (e) {
+    return fail(e)
+  }
+}

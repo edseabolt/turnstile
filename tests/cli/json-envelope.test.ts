@@ -9,7 +9,10 @@
  *  - a `--json` runtime error emits `{ error: { code, message } }` on stdout
  *    with a nonzero exit;
  *  - human default output carries no envelope keys (byte-shape unchanged);
- *  - no epoch-ms timestamps anywhere in `status --json` (tree walk).
+ *  - no epoch-ms timestamps anywhere in `status` or `ps` `--json` (tree walk);
+ *  - a `--json` runtime error outside the usage path emits the `internal`
+ *    error envelope with exit 1, while the human path keeps its crash
+ *    behavior (no stdout document).
  *
  * All fixtures live in a temp dir under the OS temp dir, never the real
  * metrics directory, and the scripts are read-only.
@@ -18,7 +21,7 @@
 import { test } from "node:test"
 import assert from "node:assert/strict"
 import { spawnSync } from "node:child_process"
-import { mkdtempSync, rmSync, writeFileSync } from "node:fs"
+import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from "node:fs"
 import { tmpdir } from "node:os"
 import { dirname, join } from "node:path"
 import { fileURLToPath } from "node:url"
@@ -59,7 +62,7 @@ function code(res: { status: number | null; exitCode?: number | null }): number 
   return res.status ?? res.exitCode ?? -1
 }
 
-/** Writes a minimal shared journal with one dispatch row. */
+/** Writes a minimal shared journal with one dispatch row and one prov row. */
 function seedJournal(dir: string): void {
   writeJournal(dir, "turnstile.jsonl", [
     {
@@ -68,6 +71,12 @@ function seedJournal(dir: string): void {
       sessionID: "ses1",
       agent: "executor",
       description: "d",
+    },
+    {
+      ts: "2026-01-01T10:00:01Z",
+      type: "prov:stated",
+      sessionID: "ses1",
+      prompt: "do the thing",
     },
   ])
 }
@@ -150,9 +159,16 @@ test("human default output carries no envelope keys", () => {
   const dir = metricsDir()
   try {
     seedJournal(dir)
-    for (const cmd of ["stats", "ps", "log"]) {
-      const r = run(cmd, dir, [])
-      assert.equal(code(r), 0, `${cmd} exits 0`)
+    // evidence's default format is json, so its human (prose) path is the
+    // explicit markdown run; every other command's default output is prose.
+    const cases: [string, string[]][] = COMMANDS.map((cmd) => [
+      cmd,
+      cmd === "evidence" ? ["--format", "markdown"] : [],
+    ])
+    for (const [cmd, args] of cases) {
+      const r = run(cmd, dir, args)
+      assert.equal(code(r), 0, `${cmd} exits 0 (stderr: ${r.stderr})`)
+      assert.ok(r.stdout.length > 0, `${cmd} human output is non-empty`)
       assert.doesNotMatch(r.stdout, /"schema"/, `${cmd} human output has no schema key`)
       assert.doesNotMatch(r.stdout, /"generatedAt"/, `${cmd} human output has no generatedAt`)
     }
@@ -161,14 +177,50 @@ test("human default output carries no envelope keys", () => {
   }
 })
 
-test("no epoch-ms timestamps anywhere in status --json (tree walk)", () => {
+test("no epoch-ms timestamps anywhere in status or ps --json (tree walk)", () => {
   const dir = metricsDir()
   try {
     seedJournal(dir)
-    const r = run("status", dir, ["--json", "--check-updates"])
-    assert.equal(code(r), 0, `stderr: ${r.stderr}`)
+    for (const cmd of ["status", "ps"]) {
+      const args = cmd === "status" ? ["--json", "--check-updates"] : ["--json"]
+      const r = run(cmd, dir, args)
+      assert.equal(code(r), 0, `stderr: ${r.stderr}`)
+      const doc = JSON.parse(r.stdout)
+      assert.deepEqual(findEpochMs(doc), [], `${cmd}: every timestamp is ISO-8601, not epoch-ms`)
+    }
+  } finally {
+    rmSync(dir, { recursive: true, force: true })
+  }
+})
+
+test("a --json runtime error emits the internal envelope and exits 1", () => {
+  const dir = metricsDir()
+  try {
+    // A directory where the shared journal file belongs makes the stats
+    // fold throw (readFileSync on a directory), exercising the top-level
+    // runtime guard the usage and journal-read handlers do not cover.
+    mkdirSync(join(dir, "turnstile.jsonl"))
+    const r = run("stats", dir, ["--json"])
+    assert.equal(code(r), 1)
     const doc = JSON.parse(r.stdout)
-    assert.deepEqual(findEpochMs(doc), [], "every timestamp is ISO-8601, not epoch-ms")
+    assert.equal(doc.schema, 1)
+    assert.equal(doc.command, "stats")
+    assert.equal(doc.error.code, "internal")
+    assert.equal(typeof doc.error.message, "string")
+    assert.equal(doc.data, null)
+  } finally {
+    rmSync(dir, { recursive: true, force: true })
+  }
+})
+
+test("a human-mode runtime error keeps the crash behavior (no stdout envelope)", () => {
+  const dir = metricsDir()
+  try {
+    mkdirSync(join(dir, "turnstile.jsonl"))
+    const r = run("stats", dir, [])
+    assert.equal(code(r), 1)
+    assert.equal(r.stdout, "")
+    assert.match(r.stderr, /Error/)
   } finally {
     rmSync(dir, { recursive: true, force: true })
   }

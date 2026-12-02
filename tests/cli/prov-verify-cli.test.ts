@@ -14,6 +14,8 @@
  *  - an anchored epoch whose root matches no retained ref exits 1 with
  *    the root-mismatch detail;
  *  - an empty metrics directory exits 0 (vacuously ok);
+ *  - `--json` emits the verify report as one envelope document (ok, broken,
+ *    and unanchored arms);
  *  - usage errors (unknown flag) exit 2.
  *
  * All fixtures live in a temp dir under the OS temp dir, never the real
@@ -234,6 +236,64 @@ test("prov --verify exits 0 vacuously on an empty metrics directory", () => {
     const r = runProv(dir, ["--verify"])
     assert.equal(code(r), 0)
     assert.match(r.stdout, /chain ok \(0 rows, 0 epochs\) · nothing to anchor/)
+  } finally {
+    rmSync(dir, { recursive: true, force: true })
+  }
+})
+
+test("prov --verify --json emits the verify envelope on an intact anchored chain", () => {
+  const dir = metricsDir()
+  try {
+    const ref = seedChainedJournal(dir, 1)
+    seedAnchors(dir, ref)
+    const r = runProv(dir, ["--verify", "--json"])
+    assert.equal(code(r), 0, `stderr: ${r.stderr}`)
+    const doc = JSON.parse(r.stdout)
+    assert.equal(doc.schema, 1)
+    assert.equal(doc.command, "prov")
+    assert.equal(doc.data.chain.status, "ok")
+    assert.equal(doc.data.chain.rows, 2)
+    assert.equal(doc.data.chain.epochs, 1)
+    assert.equal(doc.data.broken, null)
+    assert.deepEqual(doc.data.unanchored, [])
+    assert.deepEqual(doc.data.absentAnchored, [])
+    assert.equal(doc.data.anchoredBy.domains, "host")
+    assert.deepEqual(doc.data.anchoredBy.sinks, ["session-state"])
+  } finally {
+    rmSync(dir, { recursive: true, force: true })
+  }
+})
+
+test("prov --verify --json emits a broken chain envelope and exits 1", () => {
+  const dir = metricsDir()
+  try {
+    seedChainedJournal(dir, 2)
+    const file = join(dir, "turnstile.jsonl")
+    const lines = readLines(file)
+    const first = JSON.parse(lines[0]!) as Entry
+    lines[0] = JSON.stringify({ ...first, type: "edited" })
+    writeFileSync(file, lines.join("\n") + "\n")
+    const r = runProv(dir, ["--verify", "--json"])
+    assert.equal(code(r), 1)
+    const doc = JSON.parse(r.stdout)
+    assert.equal(doc.data.chain.status, "broken")
+    assert.match(doc.data.broken.detail, /hash mismatch/)
+  } finally {
+    rmSync(dir, { recursive: true, force: true })
+  }
+})
+
+test("prov --verify --json reports unanchored refs and exits 1", () => {
+  const dir = metricsDir()
+  try {
+    seedChainedJournal(dir, 1)
+    const r = runProv(dir, ["--verify", "--json"])
+    assert.equal(code(r), 1)
+    const doc = JSON.parse(r.stdout)
+    assert.equal(doc.data.chain.status, "ok")
+    assert.equal(doc.data.unanchored.length, 1)
+    assert.equal(doc.data.unanchored[0].ref, "shared#0")
+    assert.equal(typeof doc.data.unanchored[0].detail, "string")
   } finally {
     rmSync(dir, { recursive: true, force: true })
   }

@@ -56,7 +56,7 @@ import * as os from "node:os"
 import * as path from "node:path"
 
 import { parseLine, readSessionTreeLines, tsKey } from "./journal-read.mjs"
-import { emitJson, emitJsonError } from "./envelope.mjs"
+import { emitJson, emitJsonError, runWithRuntimeGuard } from "./envelope.mjs"
 
 const USAGE = `Usage: opencode-turnstile evidence [--task <session|latest>] [--format json|markdown]
                                      [--out <path>] [--validate <path>] [--help]
@@ -1125,6 +1125,24 @@ function taskWindow(scoped, sid, bar) {
 }
 
 /**
+ * Scans the raw argv for the requested `--format` value without full
+ * parsing: the usage-error path runs before (or despite) a successful parse,
+ * so an unknown flag later in the line must not mask the format decision
+ * that decides whether the error envelope goes to stdout.
+ * @param {string[]} argv Arguments after the `evidence` subcommand.
+ * @returns {string} The requested format ("json" when absent or malformed).
+ */
+function requestedFormat(argv) {
+  for (let i = 0; i < argv.length; i++) {
+    if (argv[i] === "--format" && i + 1 < argv.length) return argv[i + 1]
+    if (typeof argv[i] === "string" && argv[i].startsWith("--format=")) {
+      return argv[i].slice("--format=".length)
+    }
+  }
+  return "json"
+}
+
+/**
  * Entry point. Parses args, resolves the journal, selects the task, folds and
  * renders the document, and prints or writes it (or validates, when given).
  * @param {string[]} argv Arguments after the `evidence` subcommand.
@@ -1138,7 +1156,7 @@ async function main(argv) {
     const msg = e instanceof Error ? e.message : String(e)
     // The default format is json, so the error envelope goes to stdout
     // unless markdown was explicitly requested.
-    if (!argv.includes("markdown")) emitJsonError("evidence", "usage", msg)
+    if (requestedFormat(argv) !== "markdown") emitJsonError("evidence", "usage", msg)
     process.stderr.write(`${msg}\n`)
     process.stderr.write(USAGE.replace(/^/gm, "  ") + "\n")
     return 2
@@ -1346,4 +1364,14 @@ async function emit(flags, doc, metricsDir, sessionID) {
   return 0
 }
 
-main(process.argv.slice(2)).then((code) => process.exit(code ?? 0))
+runWithRuntimeGuard(
+  "evidence",
+  () => {
+    try {
+      return requestedFormat(process.argv.slice(2)) !== "markdown"
+    } catch {
+      return true
+    }
+  },
+  () => main(process.argv.slice(2)),
+).then((code) => process.exit(code ?? 0))

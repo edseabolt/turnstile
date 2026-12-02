@@ -44,7 +44,7 @@ import {
   buildTokenUsage,
   fmtSession,
 } from "./journal-read.mjs"
-import { emitJson, emitJsonError } from "./envelope.mjs"
+import { emitJson, emitJsonError, runWithRuntimeGuard } from "./envelope.mjs"
 
 const USAGE = `Usage: opencode-turnstile status [--json] [--check-updates]
 
@@ -1073,4 +1073,8 @@ async function main(argv) {
   return 0
 }
 
-main(process.argv.slice(2)).then((code) => process.exit(code ?? 0))
+runWithRuntimeGuard(
+  "status",
+  () => process.argv.includes("--json"),
+  () => main(process.argv.slice(2)),
+).then((code) => process.exit(code ?? 0))

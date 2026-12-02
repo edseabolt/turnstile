@@ -33,7 +33,7 @@ import {
   requireSessionShape,
   resolveConfig,
 } from "./journal-read.mjs"
-import { emitJson, emitJsonError } from "./envelope.mjs"
+import { emitJson, emitJsonError, runWithRuntimeGuard } from "./envelope.mjs"
 
 const USAGE = `Usage: opencode-turnstile prov-views [sessionID] [--json] [--tail <n>]
 
@@ -468,4 +468,10 @@ function main(argv) {
   return 0
 }
 
-process.exit(main(process.argv.slice(2)) ?? 0)
+process.exit(
+  runWithRuntimeGuard(
+    "prov-views",
+    () => process.argv.includes("--json"),
+    () => main(process.argv.slice(2)),
+  ) ?? 0,
+)

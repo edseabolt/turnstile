@@ -33,7 +33,7 @@ import {
   tsKey,
 } from "./journal-read.mjs"
 import * as path from "node:path"
-import { emitJson, emitJsonError } from "./envelope.mjs"
+import { emitJson, emitJsonError, runWithRuntimeGuard } from "./envelope.mjs"
 
 const USAGE = `Usage: opencode-turnstile ps [sessionID] [--json]
 
@@ -205,10 +205,19 @@ function main(argv) {
     }
   } catch (e) {
     const msg = e instanceof Error ? e.message : String(e)
-    if (argv.includes("--json")) emitJsonError("ps", "journal-read", msg)
     process.stderr.write(`ps: journal unavailable (${msg})\n`)
+    if (argv.includes("--json")) {
+      emitJsonError("ps", "journal-read", msg)
+      return 1
+    }
   }
   return 0
 }
 
-process.exit(main(process.argv.slice(2)) ?? 0)
+process.exit(
+  runWithRuntimeGuard(
+    "ps",
+    () => process.argv.includes("--json"),
+    () => main(process.argv.slice(2)),
+  ) ?? 0,
+)

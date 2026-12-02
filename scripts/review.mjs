@@ -39,7 +39,7 @@ import {
   resolveConfig,
   sessionSinkPaths,
 } from "./journal-read.mjs"
-import { emitJson, emitJsonError } from "./envelope.mjs"
+import { emitJson, emitJsonError, runWithRuntimeGuard } from "./envelope.mjs"
 
 const USAGE = `Usage: opencode-turnstile review [<sessionID|latest>] [--plans-dir <path>]
                            [--json] [--tail <n>] [--help]
@@ -745,4 +745,10 @@ function main(argv) {
   return 0
 }
 
-process.exit(main(process.argv.slice(2)) ?? 0)
+process.exit(
+  runWithRuntimeGuard(
+    "review",
+    () => process.argv.includes("--json"),
+    () => main(process.argv.slice(2)),
+  ) ?? 0,
+)
