@@ -1,5 +1,13 @@
 # Hooks: where the plugin intercepts the host
 
+The host-facing seam is the `src/adapter/` boundary. The entry point the host
+loads (`opencode/turnstile.ts`) is a thin factory; the OpenCode vendor adapter
+(`src/adapter/opencode-adapter.ts`) maps the v2 hook payloads onto the
+host-free `HarnessEvent` envelope and maps `GateVerdict`s back to host
+outcomes (the sanctioned `BLOCKED by turnstile:` throw, forced asks, mutated
+drafts). The core (`src/adapter/core.ts`) routes each event to the same hook
+bodies described below, so the enforcement behavior is adapter-independent.
+
 Before any registration, `setup(h)` runs the host-compat guard
 (`src/hooks/host-compat.ts`): the host version (`app.version`) is compared against
 the shipped range (`HOST_COMPAT`, ≥ 2.0.22 and < 3.0.0). An **incompatible**
