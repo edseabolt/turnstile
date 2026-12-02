@@ -1,0 +1,325 @@
+/**
+ * @fileoverview Tests for the Claude Code shim: the `agent_type`
+ * short-circuit (telemetry row, no lock, no state), payload translation for
+ * each hook surface, the fail-open tail, and the CLI plumbing (budget
+ * override, stdin/stdout IO, direct-invocation guard).
+ */
+
+import assert from "node:assert/strict"
+import { PassThrough, Readable, Writable } from "node:stream"
+import { mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs"
+import { tmpdir } from "node:os"
+import { join, resolve } from "node:path"
+import { dirname } from "node:path"
+import { fileURLToPath, pathToFileURL } from "node:url"
+import { after, describe, test } from "node:test"
+import { BlockError } from "../../../src/gates/gates.ts"
+import {
+  CONFIGURED_AGENT_NAMES,
+  runHook,
+  translatePayload,
+} from "../../../src/adapter/claude-code/shim.ts"
+import type {
+  ClaudeCodePayload,
+  ShimDeps,
+  ShimTelemetryRow,
+} from "../../../src/adapter/claude-code/shim.ts"
+import {
+  SHIM_BUDGET_MS,
+  appendTelemetryRow,
+  defaultDeps,
+  hookVerdict,
+  isDirectInvocation,
+  main,
+  readStdin,
+  resolveShimBudgetMs,
+  telemetryDir,
+  writeStdout,
+} from "../../../claude-code/bin/turnstile-hook.ts"
+
+/** Records every shim interaction so tests assert exact side effects. */
+function makeFakeDeps(): ShimDeps & {
+  rows: ShimTelemetryRow[]
+  lockAttempts: number
+  stateLoads: number
+} {
+  return {
+    rows: [],
+    lockAttempts: 0,
+    stateLoads: 0,
+    journalTelemetry(row: ShimTelemetryRow): void {
+      this.rows.push(row)
+    },
+  }
+}
+
+/** Builds a temp directory cleaned up after the suite. */
+function makeTempDir(): string {
+  return mkdtempSync(join(tmpdir(), "turnstile-cc-shim-"))
+}
+
+const tempDirs: string[] = []
+after(() => {
+  for (const dir of tempDirs) rmSync(dir, { recursive: true, force: true })
+})
+
+describe("agent_type short-circuit", () => {
+  test("unmatched agent_type journals telemetry and never takes the lock", async () => {
+    const deps = makeFakeDeps()
+    const verdict = await runHook(
+      { hook_event_name: "PreToolUse", tool_name: "Bash", agent_type: "nobody" },
+      deps,
+    )
+    assert.deepEqual(verdict, { action: "allow" })
+    assert.equal(deps.lockAttempts, 0)
+    assert.equal(deps.stateLoads, 0)
+    assert.deepEqual(deps.rows, [{ type: "unmatched-agent-type", agentType: "nobody" }])
+  })
+
+  test("matched agent_type allows without journaling", async () => {
+    const deps = makeFakeDeps()
+    const verdict = await runHook(
+      {
+        hook_event_name: "PreToolUse",
+        tool_name: "Task",
+        agent_type: [...CONFIGURED_AGENT_NAMES][0],
+      },
+      deps,
+    )
+    assert.deepEqual(verdict, { action: "allow" })
+    assert.deepEqual(deps.rows, [])
+  })
+
+  test("absent agent_type skips the short-circuit entirely", async () => {
+    const deps = makeFakeDeps()
+    const verdict = await runHook({ hook_event_name: "PreToolUse", tool_name: "Bash" }, deps)
+    assert.deepEqual(verdict, { action: "allow" })
+    assert.deepEqual(deps.rows, [])
+  })
+
+  test("non-string agent_type is ignored, not treated as unmatched", async () => {
+    const deps = makeFakeDeps()
+    const verdict = await runHook({ hook_event_name: "PreToolUse", agent_type: 42 }, deps)
+    assert.deepEqual(verdict, { action: "allow" })
+    assert.deepEqual(deps.rows, [])
+  })
+})
+
+describe("payload translation", () => {
+  test("PreToolUse translates to a before-phase tool event", () => {
+    const payload: ClaudeCodePayload = {
+      hook_event_name: "PreToolUse",
+      tool_name: "Write",
+      tool_input: {},
+    }
+    assert.deepEqual(translatePayload(payload), {
+      kind: "tool",
+      phase: "before",
+      toolName: "Write",
+      toolOutputFidelity: "absent",
+      payload,
+    })
+  })
+
+  test("PreToolUse without a tool name translates with an empty tool name", () => {
+    const event = translatePayload({ hook_event_name: "PreToolUse" })
+    assert.equal(event?.kind === "tool" ? event.toolName : null, "")
+  })
+
+  test("SubagentStop translates to an after-phase capture of the child output", () => {
+    const payload: ClaudeCodePayload = {
+      hook_event_name: "SubagentStop",
+      agent_transcript_path: "/t.jsonl",
+    }
+    assert.deepEqual(translatePayload(payload), {
+      kind: "tool",
+      phase: "after",
+      toolName: "Agent",
+      toolOutputFidelity: "full",
+      payload,
+    })
+  })
+
+  test("Stop translates to an after-phase capture with no tool output", () => {
+    const payload: ClaudeCodePayload = { hook_event_name: "Stop" }
+    assert.deepEqual(translatePayload(payload), {
+      kind: "tool",
+      phase: "after",
+      toolName: "",
+      toolOutputFidelity: "truncated",
+      payload,
+    })
+  })
+
+  test("unrecognized hook surface translates to null and journals an error row", async () => {
+    const deps = makeFakeDeps()
+    const verdict = await runHook({ hook_event_name: "SessionStart" }, deps)
+    assert.deepEqual(verdict, { action: "allow" })
+    assert.deepEqual(deps.rows, [
+      { type: "error", error: 'claude-code shim: unrecognized hook_event_name "SessionStart"' },
+    ])
+  })
+
+  test("missing hook surface translates to null", () => {
+    assert.equal(translatePayload({}), null)
+  })
+})
+
+describe("fail-open tail", () => {
+  test("a throwing journal sink journals an error row and allows", async () => {
+    const rows: ShimTelemetryRow[] = []
+    let calls = 0
+    const deps: ShimDeps = {
+      journalTelemetry(row: ShimTelemetryRow): void {
+        calls += 1
+        if (calls === 1) throw new Error("sink down")
+        rows.push(row)
+      },
+    }
+    const verdict = await runHook({ hook_event_name: "PreToolUse", agent_type: "nobody" }, deps)
+    assert.deepEqual(verdict, { action: "allow" })
+    assert.deepEqual(rows, [{ type: "error", error: "claude-code shim: Error: sink down" }])
+  })
+
+  test("a deliberate block error propagates instead of failing open", async () => {
+    const block = new BlockError("blocked by gate", "plan")
+    const deps: ShimDeps = {
+      journalTelemetry(): void {
+        throw block
+      },
+    }
+    await assert.rejects(
+      () => runHook({ hook_event_name: "PreToolUse", agent_type: "nobody" }, deps),
+      (e: unknown) => e === block,
+    )
+  })
+})
+
+describe("shim budget", () => {
+  test("absent env var resolves the default budget", () => {
+    assert.equal(resolveShimBudgetMs({}), SHIM_BUDGET_MS)
+  })
+
+  test("a valid integer override wins", () => {
+    assert.equal(resolveShimBudgetMs({ TURNSTILE_SHIM_BUDGET_MS: "2500" }), 2500)
+  })
+
+  test("malformed and non-positive overrides fall back to the default", () => {
+    const env = { TURNSTILE_SHIM_BUDGET_MS: "" }
+    assert.equal(resolveShimBudgetMs(env), SHIM_BUDGET_MS)
+    assert.equal(resolveShimBudgetMs({ TURNSTILE_SHIM_BUDGET_MS: "abc" }), SHIM_BUDGET_MS)
+    assert.equal(resolveShimBudgetMs({ TURNSTILE_SHIM_BUDGET_MS: "12.5" }), SHIM_BUDGET_MS)
+    assert.equal(resolveShimBudgetMs({ TURNSTILE_SHIM_BUDGET_MS: "0" }), SHIM_BUDGET_MS)
+    assert.equal(resolveShimBudgetMs({ TURNSTILE_SHIM_BUDGET_MS: "-3" }), SHIM_BUDGET_MS)
+  })
+})
+
+describe("CLI plumbing", () => {
+  test("direct invocation is detected only for this module as the entry script", () => {
+    const url = pathToFileURL(
+      resolve(
+        dirname(fileURLToPath(import.meta.url)),
+        "../../../claude-code/bin/turnstile-hook.ts",
+      ),
+    ).href
+    assert.equal(isDirectInvocation(url, undefined), false)
+    assert.equal(isDirectInvocation(url, "/other/entry.ts"), false)
+    assert.equal(isDirectInvocation(url, fileURLToPath(url)), true)
+  })
+
+  test("readStdin drains string and buffer chunks as UTF-8", async () => {
+    const input = new Readable({ objectMode: true, read() {} })
+    input.push("hello ")
+    input.push(Buffer.from("world"))
+    input.push(null)
+    assert.equal(await readStdin(input), "hello world")
+  })
+
+  test("writeStdout writes the verdict text", () => {
+    const chunks: string[] = []
+    const output = new Writable({
+      write(chunk: unknown, _enc: unknown, cb: () => void): void {
+        chunks.push(String(chunk))
+        cb()
+      },
+    })
+    writeStdout('{"action":"allow"}', output)
+    assert.equal(chunks.join(""), '{"action":"allow"}')
+  })
+
+  test("hookVerdict allows unparseable stdin without journaling", async () => {
+    const deps = makeFakeDeps()
+    assert.deepEqual(await hookVerdict("not json", deps), { action: "allow" })
+    assert.deepEqual(deps.rows, [])
+  })
+
+  test("hookVerdict routes parsed JSON through the shim", async () => {
+    const deps = makeFakeDeps()
+    assert.deepEqual(await hookVerdict(JSON.stringify({ hook_event_name: "Stop" }), deps), {
+      action: "allow",
+    })
+    assert.deepEqual(deps.rows, [])
+  })
+
+  test("direct invocation runs the CLI: stdin payload in, verdict JSON out", async () => {
+    const input = new PassThrough()
+    input.end(JSON.stringify({ hook_event_name: "PreToolUse", tool_name: "Write" }))
+    const chunks: string[] = []
+    const output = new Writable({
+      write(chunk: unknown, _enc: unknown, cb: () => void): void {
+        chunks.push(String(chunk))
+        cb()
+      },
+    })
+    const stdinDesc = Object.getOwnPropertyDescriptor(process, "stdin")
+    const stdoutDesc = Object.getOwnPropertyDescriptor(process, "stdout")
+    Object.defineProperty(process, "stdin", { value: input, configurable: true })
+    Object.defineProperty(process, "stdout", { value: output, configurable: true })
+    try {
+      const url = pathToFileURL(
+        resolve(
+          dirname(fileURLToPath(import.meta.url)),
+          "../../../claude-code/bin/turnstile-hook.ts",
+        ),
+      ).href
+      await main(fileURLToPath(url))
+    } finally {
+      if (stdinDesc) Object.defineProperty(process, "stdin", stdinDesc)
+      if (stdoutDesc) Object.defineProperty(process, "stdout", stdoutDesc)
+    }
+    assert.deepEqual(JSON.parse(chunks.join("")), { action: "allow" })
+  })
+
+  test("importing the module is side-effect free: non-direct invocation returns", async () => {
+    await main(undefined)
+  })
+})
+
+describe("inline telemetry sink", () => {
+  test("telemetryDir resolves under the shared metrics home", () => {
+    assert.match(telemetryDir(), /opencode[\\/]metrics[\\/]claude-code$/)
+  })
+
+  test("defaultDeps appends telemetry rows as JSON lines", () => {
+    const dir = join(makeTempDir(), "nested", "telemetry")
+    tempDirs.push(dir)
+    defaultDeps(dir).journalTelemetry({ type: "unmatched-agent-type", agentType: "nobody" })
+    const lines = readTelemetryLines(dir)
+    assert.deepEqual(lines, [{ type: "unmatched-agent-type", agentType: "nobody" }])
+  })
+
+  test("a telemetry write failure never throws", () => {
+    const dir = join(makeTempDir(), "blocker")
+    tempDirs.push(dir)
+    writeFileSync(dir, "not a directory")
+    assert.doesNotThrow(() => appendTelemetryRow({ type: "error", error: "x" }, dir))
+  })
+})
+
+/** Reads the telemetry sink as parsed JSON lines for assertions. */
+function readTelemetryLines(dir: string): ShimTelemetryRow[] {
+  return (readFileSync(join(dir, "telemetry.jsonl"), "utf8") as string)
+    .split("\n")
+    .filter((line) => line.length > 0)
+    .map((line) => JSON.parse(line) as ShimTelemetryRow)
+}

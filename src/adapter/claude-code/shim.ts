@@ -1,0 +1,177 @@
+/**
+ * @fileoverview Claude Code adapter shim core: translates a Claude Code hook
+ * payload (PreToolUse, child result, stop) into the host-free `HarnessEvent`
+ * envelope and applies the `agent_type` short-circuit. The short-circuit runs
+ * before any lock or state load: an `agent_type` matching no configured name
+ * journals an `unmatched-agent-type` telemetry row through the injected deps
+ * and allows. The fail-open tail follows the adapter contract: internal errors
+ * are journaled and the tool proceeds; only a deliberate
+ * `BLOCKED by turnstile:` error propagates. The locked state cycle and the
+ * two-gate profile land in later chunks; until then every translated payload
+ * allows.
+ */
+
+import { BlockError } from "../../gates/gates.ts"
+import { ALLOW } from "../core.ts"
+import type { GateVerdict, HarnessEvent } from "../core.ts"
+
+/**
+ * A Claude Code hook payload, lenient at the wire: only the fields the shim
+ * reads are named; everything else passes through untouched inside `payload`.
+ */
+export interface ClaudeCodePayload {
+  /** The hook surface that fired (e.g. `PreToolUse`, `SubagentStop`, `Stop`). */
+  hook_event_name?: unknown
+  /** The tool being dispatched (PreToolUse only). */
+  tool_name?: unknown
+  /** The subagent type a dispatch targets, when the payload carries one. */
+  agent_type?: unknown
+  [key: string]: unknown
+}
+
+/** Telemetry row recorded when a payload names an unknown agent type. */
+export interface UnmatchedAgentTypeRow {
+  type: "unmatched-agent-type"
+  agentType: string
+}
+
+/** Telemetry row recording an internal error or an untranslatable payload. */
+export interface ShimErrorRow {
+  type: "error"
+  error: string
+}
+
+/** Every telemetry row the shim can journal. */
+export type ShimTelemetryRow = UnmatchedAgentTypeRow | ShimErrorRow
+
+/**
+ * Host-facing seams the shim depends on. Injected so tests observe journaling
+ * without touching the filesystem; the locked state cycle and profile gates
+ * extend this interface in later chunks.
+ */
+export interface ShimDeps {
+  /** Appends one telemetry row to the session's journal sink. */
+  journalTelemetry(row: ShimTelemetryRow): void
+}
+
+/**
+ * The agent types the pipeline configures. An `agent_type` outside this set
+ * is not a pipeline child: the shim journals and allows without taking the
+ * lock or loading state.
+ */
+export const CONFIGURED_AGENT_NAMES: ReadonlySet<string> = new Set([
+  "planner",
+  "plan-reviewer",
+  "requirements",
+  "executor",
+  "test-runner",
+  "reviewer",
+  "reviewer2",
+  "debugger",
+])
+
+/**
+ * Builds the harness tool event for a PreToolUse payload: a before-phase
+ * dispatch of the named tool, no output yet.
+ * @param payload The host payload (lenient at the wire).
+ * @returns The harness envelope.
+ */
+function preToolUseEvent(payload: ClaudeCodePayload): HarnessEvent {
+  return {
+    kind: "tool",
+    phase: "before",
+    toolName: typeof payload.tool_name === "string" ? payload.tool_name : "",
+    toolOutputFidelity: "absent",
+    payload,
+  }
+}
+
+/**
+ * Builds the harness tool event for a child-result payload (SubagentStop):
+ * an after-phase capture of the dispatched child's output.
+ * @param payload The host payload (lenient at the wire).
+ * @returns The harness envelope.
+ */
+function childResultEvent(payload: ClaudeCodePayload): HarnessEvent {
+  return {
+    kind: "tool",
+    phase: "after",
+    toolName: "Agent",
+    toolOutputFidelity: "full",
+    payload,
+  }
+}
+
+/**
+ * Builds the harness tool event for a stop payload: an after-phase capture
+ * with no tool output of its own, so the fidelity is `truncated`.
+ * @param payload The host payload (lenient at the wire).
+ * @returns The harness envelope.
+ */
+function stopEvent(payload: ClaudeCodePayload): HarnessEvent {
+  return {
+    kind: "tool",
+    phase: "after",
+    toolName: "",
+    toolOutputFidelity: "truncated",
+    payload,
+  }
+}
+
+/**
+ * Translates one Claude Code payload into the harness envelope. An
+ * unrecognized hook surface translates to `null`; the caller journals and
+ * allows (fail-open), never guessing a surface it does not know.
+ * @param payload The host payload (lenient at the wire).
+ * @returns The harness envelope, or `null` when the surface is unrecognized.
+ */
+export function translatePayload(payload: ClaudeCodePayload): HarnessEvent | null {
+  const name = typeof payload.hook_event_name === "string" ? payload.hook_event_name : ""
+  if (name === "PreToolUse") return preToolUseEvent(payload)
+  if (name === "SubagentStop") return childResultEvent(payload)
+  if (name === "Stop") return stopEvent(payload)
+  return null
+}
+
+/**
+ * Enforces one payload: the `agent_type` short-circuit first (before any lock
+ * or state load), then translation. The skeleton stops after translation: the
+ * state cycle and profile gates arrive in later chunks, so every translated
+ * payload allows.
+ * @param payload The host payload (lenient at the wire).
+ * @param deps The injected host-facing seams.
+ * @returns The enforcement verdict.
+ */
+function enforcePayload(payload: ClaudeCodePayload, deps: ShimDeps): GateVerdict {
+  const agentType = typeof payload.agent_type === "string" ? payload.agent_type : undefined
+  if (agentType !== undefined && !CONFIGURED_AGENT_NAMES.has(agentType)) {
+    deps.journalTelemetry({ type: "unmatched-agent-type", agentType })
+    return ALLOW
+  }
+  if (translatePayload(payload) === null) {
+    deps.journalTelemetry({
+      type: "error",
+      error: `claude-code shim: unrecognized hook_event_name ${JSON.stringify(payload.hook_event_name)}`,
+    })
+  }
+  return ALLOW
+}
+
+/**
+ * The shim entry: enforces one payload behind the fail-open tail. An internal
+ * error (including a throwing journal sink) journals an error row and allows;
+ * a deliberate `BlockError` propagates so the host sees the block.
+ * @param payload The host payload (lenient at the wire).
+ * @param deps The injected host-facing seams.
+ * @returns The enforcement verdict.
+ * @throws The deliberate block error when one surfaces from enforcement.
+ */
+export async function runHook(payload: ClaudeCodePayload, deps: ShimDeps): Promise<GateVerdict> {
+  try {
+    return enforcePayload(payload, deps)
+  } catch (e) {
+    if (e instanceof BlockError) throw e
+    deps.journalTelemetry({ type: "error", error: `claude-code shim: ${String(e)}` })
+    return ALLOW
+  }
+}
