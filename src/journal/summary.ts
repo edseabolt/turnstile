@@ -187,12 +187,29 @@ function fmtCompact(n: number): string {
 }
 
 /**
+ * Formats the token segment of the session-end summary, including the
+ * cache-hit percent (integer, `cacheRead / (input + cacheRead)`) when
+ * `cacheRead` is non-zero.
+ * @param tokens The session token/cost totals.
+ * @returns The segment text, or "" for all-zero totals.
+ */
+function tokenSegment(tokens: TokenUsageTotals): string {
+  const hit =
+    tokens.cacheRead > 0
+      ? ` · ${Math.round((tokens.cacheRead / (tokens.input + tokens.cacheRead)) * 100)}% cache-hit`
+      : ""
+  return ` · ${fmtCompact(tokens.input)} in/${fmtCompact(tokens.output)} out tok${hit} · $${tokens.cost.toFixed(4)}`
+}
+
+/**
  * Formats the one-line session-end summary, singularizing "dispatch"/"waiver"
  * when the count is exactly 1:
  * `turnstile: 5 test-claims verified · 1 premature dispatch blocked · 0 waivers · journal <path>`.
  * When non-null token totals are passed, a
  * ` · <in>/<out> tok · $<cost>` segment inserts before the journal segment
- * (cost at four decimals); null or all-zero totals omit the segment, so the
+ * (cost at four decimals), followed by ` · <n>% cache-hit` (integer percent,
+ * `cacheRead / (input + cacheRead)`) when `cacheRead` is non-zero; null
+ * or all-zero totals omit the segment, so the
  * two-argument output is byte-identical to the no-tokens line. Pure; throws
  * nothing.
  * @param counts The derived counts.
@@ -212,7 +229,7 @@ export function formatSessionSummary(
     counts.loopsSuspended > 0
       ? ` · ${counts.loopsSuspended} loop${counts.loopsSuspended === 1 ? "" : "s"} suspended`
       : ""
-  const tokenSegment =
+  const tokenSegmentText =
     tokens &&
     !(
       tokens.input === 0 &&
@@ -222,9 +239,9 @@ export function formatSessionSummary(
       tokens.cacheWrite === 0 &&
       tokens.cost === 0
     )
-      ? ` · ${fmtCompact(tokens.input)} in/${fmtCompact(tokens.output)} out tok · $${tokens.cost.toFixed(4)}`
+      ? tokenSegment(tokens)
       : ""
-  return `turnstile: ${counts.verified} test-claims verified · ${counts.blockedDispatches} ${dispatchNoun} · ${counts.waivers} ${waiverNoun}${loopSegment}${tokenSegment} · journal ${journalPath}`
+  return `turnstile: ${counts.verified} test-claims verified · ${counts.blockedDispatches} ${dispatchNoun} · ${counts.waivers} ${waiverNoun}${loopSegment}${tokenSegmentText} · journal ${journalPath}`
 }
 
 /**
