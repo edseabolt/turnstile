@@ -15,7 +15,9 @@ metered like an admitted dispatch. When the next session admits past the
 boundary, the period completes and enforcement switches on; the first
 string-output delivery after it carries a once-per-load `[turnstile]
 observe:` block reporting the would-have-blocked counts, and that
-surfacing is journaled so a restart never re-fires it. The default
+surfacing is journaled so a restart never re-fires it.
+
+The default
 `observeSessions: 0` enforces from the first session, byte-identical to
 the pre-observe behavior. Fail-toward-enforce: if the observe phase read
 itself fails, the error is journaled and the block proceeds. The

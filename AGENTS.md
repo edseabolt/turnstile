@@ -16,16 +16,17 @@
 
 OpenCode v2 promise-plugin: `turnstile.ts` is the thin entry point the host
 loads; behavior lives in focused modules under `src/`, one boundary per
-file. The authoritative module map (every file + responsibility) is
+directory. The authoritative module map (every file + responsibility) is
 `docs/modules.md`; do not hand-copy it here.
-It
-mechanically enforces an agent pipeline (planner → plan-reviewer →
+
+The plugin mechanically enforces an agent pipeline (planner → plan-reviewer →
 executor → test-runner → reviewer). The orchestrator policy is injected
-into the parent session at runtime by the plugin (from `src/policy.ts`),
+into the parent session at runtime by the plugin (from `src/policy/policy.ts`),
 primarily via the `session.context` channel with the `execute.after` hook
 as the fallback re-supply, rather than written to any instructions
 file at install time; a fresh install can never lose it; per-agent
 instruction lines live in each `agents/<name>.md`.
+
 The plugin and pipeline subagent definitions are installed by
 `npm run init` (symlinks by default, `--copy` for real copies; manifest:
 `install.json`), making this repo the source of truth for
@@ -42,6 +43,7 @@ the shipped definitions carry no `model:` frontmatter: subagents inherit
 the dispatching session's model, and per-agent pins belong in
 `~/.config/opencode/opencode.json` under `agents.<name>.model`; installs
 never carry user state.
+
 `--print-model-config` optionally prints a ready-to-paste `{"agents": {…}}`
 model snippet (repeatable `--model [name=]provider/model[#variant]` seeds;
 model ids may be multi-segment, e.g. `oMLX/oQ/GLM-5.3-Flash-oQ4-mtp`;
@@ -49,6 +51,7 @@ model ids may be multi-segment, e.g. `oMLX/oQ/GLM-5.3-Flash-oQ4-mtp`;
 miss; `--model`/`--validate` given without `--print-model-config` exit 2) and
 writes nothing: `install.mjs` prints the snippet and short-circuits before
 any manifest work (see the README).
+
 Verification tooling: ESLint + typescript-eslint (lint), Prettier
 (format), `tsc` strict (typecheck), and `scripts/check-markers.mjs` (marker
 drift). `npm test` enforces 100% line, branch, and function coverage over
@@ -78,12 +81,12 @@ commit messages, and agent/skill definition text. Prioritize the standard's
 core principles: write for your readers, keep it findable and usable, and
 say only what's needed, nothing more.
 
-Em dashes are a taste rule on top of the standard: use them sparingly — at
+Em dashes are a taste rule on top of the standard: use them sparingly, at
 most one per document, and only for a genuine break no comma, colon,
 parenthesis, or sentence split can carry. The routine appositive pattern
-("X — qualification — continuation") is rewritten as a colon, commas,
-parentheses, or a split sentence. This applies to the same surfaces as the
-paragraph above.
+(a qualification set off by a pair of em dashes) is rewritten as a colon,
+commas, parentheses, or a split sentence. This applies to the same surfaces
+as the paragraph above.
 
 ### Functional design (function size cap)
 
@@ -106,7 +109,7 @@ defect, not a shortcut. Concretely in this repo:
   another (e.g. a computed path or count is threaded as a parameter, not
   rebuilt at each call site).
 - Marker syntax, config defaults, and policy text each have one canonical
-  source (`src/markers.ts`, `src/config.ts`, `src/policy.ts`); anything that
+  source (`src/markers/markers.ts`, `src/config/config.ts`, `src/policy/policy.ts`); anything that
   needs them imports or is checked against the source by
   `scripts/check-markers.mjs`; never copy them by hand.
 - When a repeated block appears a third time, extract it in the same change
@@ -117,10 +120,10 @@ defect, not a shortcut. Concretely in this repo:
 
 Follow SOLID principles. Each module or component should have a single,
 well-defined responsibility. Avoid tight coupling between modules. (The
-`src/` boundaries are the architecture: `gates.ts` decides, `markers.ts`
-parses, `state.ts` remembers, `ledger.ts` persists and evicts, `journal.ts`
-persists, the `hooks-*` modules carry the per-surface hook bodies, and
-`setup.ts` wires.
+`src/` boundaries are the architecture: `src/gates/` decides, `src/markers/`
+parses, `src/state/` remembers, `src/state/ledger.ts` persists and evicts, `src/journal/`
+persists, the `src/hooks/` modules carry the per-surface hook bodies, and
+`src/hooks/setup.ts` wires.
 Dependencies flow one way; no cycles. New behavior extends existing
 boundaries through their exported interfaces: a boundary is never reached
 into or bypassed to avoid touching its API.)
@@ -141,7 +144,7 @@ optimization but be mindful of algorithmic complexity.
 
 Write tests for critical paths and complex logic. Aim for high test coverage
 on business logic. Use descriptive test names that explain the expected
-behavior. All tests should have docstrings too. (The gate state machine in `src/state.ts` and `src/markers.ts` is
+behavior. All tests should have docstrings too. (The gate state machine in `src/state/state.ts` and `src/markers/markers.ts` is
 the critical path; the harness is `node:test` with
 `--experimental-strip-types --experimental-test-isolation=none`, wired into `npm run ci`.
 Coverage is enforced at 100% lines, branches, and functions over `src/` +
@@ -183,7 +186,7 @@ classes. Follow language-specific conventions (camelCase for TypeScript).
 
 Follow language-specific formatting standards. Use consistent indentation
 and spacing. (Enforced mechanically by Prettier, `npm run format`, except
-the marker regex literals in `src/markers.ts`, which are `prettier-ignore`d
+the marker regex literals in `src/markers/markers.ts`, which are `prettier-ignore`d
 because `scripts/check-markers.mjs` extracts them as single lines.)
 
 ### Dependencies
@@ -234,7 +237,7 @@ stated feature; devDependencies are tooling only.)
   requires updating both the regexes here and the marker examples in the
   validated sources: README.md, `docs/usage.md` (the usage index, which
   carries the canonical marker-example block), `agents/*.md`, and
-  `src/policy.ts`, checked together by `scripts/check-markers.mjs`.
+  `src/policy/policy.ts`, checked together by `scripts/check-markers.mjs`.
 - The read-counter keys off the parent session (`childToParent` map); state
   is per parent, not per child subagent session.
 - Shipped agent definitions (`agents/*.md`) must treat configured values as
@@ -252,18 +255,17 @@ stated feature; devDependencies are tooling only.)
 
 - Journals live outside the repo at `~/.local/share/opencode/metrics/`
   (`turnstile.jsonl` and each `sessions/<parentID>.jsonl` rotate at 5 MB,
-  5 generations per file). Retention is bounded:
-  2 files × (1 current + 5 generations) × 5 MB ≈ ~30 MB per journal family;
-  with archive-on-rotate (default `journalArchiveGenerations: 5`) each family
-  additionally keeps up to 5 gzip-compressed pruned generations
+  5 generations per file). Retention is bounded: each journal family is
+  (1 current + 5 generations) × 5 MB ≈ ~30 MB, so the two families together
+  are ≈ ~60 MB. With archive-on-rotate (default `journalArchiveGenerations: 5`)
+  each family additionally keeps up to 5 gzip-compressed pruned generations
   (~5 MB ÷ ~10 compression each, ≈ ~2.5 MB per family), so the worst case
   per journal family is ≈ ~32.5 MB. Archiving starts with the first
   rotation after the feature is present; no backfill. The archive is cold
   storage only: replay never reads it; verify and the CLI surfaces do.
-  Plus one bounded sink per live parent session. With
-  `trace: false` the trace file is never written,
-  roughly halving that; the JSONL journal is the audit trail and always
-  writes.
+  Plus one bounded sink per live parent session.
+- With `trace: false` the trace file is never written, roughly halving
+  that footprint; the JSONL journal is the audit trail and always writes.
 - Executor dispatch blocking scans `.opencode/plans/*.md` in the project dir
   for `## Decomposition`; plans there are load-bearing, not scratch files.
 - `CONTRIBUTING.md` is the contributor-facing summary of the rules in this
@@ -329,7 +331,7 @@ document describe, update them in the same change set, not as a follow-up.
   update it in the same change set. CONTRIBUTING.md defers detail to this
   file; keep it a summary, not a second source of truth.
 - **`examples/turnstile.example.json` mirrors `defaultConfig()`**: the
-  example carries every key from the defaults in `src/config.ts` verbatim,
+  example carries every key from the defaults in `src/config/config.ts` verbatim,
   with exactly one deliberate omission (`metricsDir`, computed at load
   time). When a default value, key, or sub-block (`agents`, `toolPolicy`,
   `gitGates`) changes in `defaultConfig()`, update the example in the same

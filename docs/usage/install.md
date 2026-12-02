@@ -147,12 +147,12 @@ installer will refuse to touch.
 
 ### Set the agents' models
 
-The seven agent definitions in `agents/` ship **without** a `model:`
+The eight agent definitions in `agents/` ship **without** a `model:`
 frontmatter key. Each subagent therefore runs on the model of the session
 that dispatched it (OpenCode v2's documented inheritance rule), so there is
 nothing to configure for the common case. The `--print-model-config`
-printer covers the six pipeline-stage names; the requirements agent
-inherits the dispatching session's model and needs no pin.
+printer covers the six pipeline-stage names; the requirements and reviewer2
+agents inherit the dispatching session's model and need no pin.
 
 To pin a specific model per agent, paste a block into
 `~/.config/opencode/opencode.json` (**plural** `agents` is the v2 key; v1
@@ -246,7 +246,8 @@ Two sanctioned ways to change the pipeline:
   `~/.config/opencode/agents/`; the installer never touches files it does
   not own. Then point turnstile at them via
   `~/.config/opencode/turnstile.json`: `agents.planReviewer`,
-  `agents.reviewer`, `agents.executor`, `agents.testRunner`, and
+  `agents.reviewer`, `agents.executor`, `agents.testRunner`,
+  `agents.planner`, `agents.requirements`, and
   `agents.debugger` take the names turnstile should recognize, clamp, and
   hold to the marker contract. Your agents get the same gates the shipped
   ones do. Gate authority follows these configured names, not the agent's
@@ -299,7 +300,7 @@ Shared caveats:
   delete the checkout; if you relocate it, re-run `npm run init`.
 - `npm run install:check` reports drift between the manifest and what is
   actually installed. There is no `install:agents:check`: the orchestrator
-  policy is injected from code (`src/policy.ts`), not a manifest-managed
+  policy is injected from code (`src/policy/policy.ts`), not a manifest-managed
   template, so nothing to verify there. `npm run ci:installed` is now just
   `install:check`. These install checks must run after `npm run init` on a
   machine with artifacts installed; a fresh clone has nothing to check. The
@@ -313,22 +314,26 @@ Shared caveats:
 
 ### Vendored skills
 
-The full install ships nine skills into `~/.config/opencode/skills/`:
+The full install ships eleven skills into `~/.config/opencode/skills/`:
 
-| Skill                  | What it does                                                                                                                     |
-| ---------------------- | -------------------------------------------------------------------------------------------------------------------------------- |
-| `turnstile-init`       | Install, check, uninstall, or inspect the turnstile install (`init` / `check` / `uninstall` / `status`).                         |
-| `turnstile-off`        | Compose a copy-ready suspend prompt for **you** to send (see below).                                                             |
-| `turnstile-on`         | Compose a copy-ready resume prompt for **you** to send.                                                                          |
-| `turnstile-evidence`   | Publish or inspect an evidence bundle (`evidence`, [status](status.md)).                                                         |
-| `turnstile-config`     | Show which config keys are overridden vs default, read-only.                                                                     |
-| `turnstile-status`     | Run `status` and present the result readably; forwards options the user names (e.g. `--json`).                                   |
-| `turnstile-log`        | Tail the JSONL journal via `log` (default `--tail 50`); forwards options the user names.                                         |
-| `turnstile-prov`       | Report the decision ledger via `prov` (`prov:stated` prompts, `prov:denied` denials, `prov:waiver` waivers); forwards options.   |
-| `turnstile-prov-views` | Show derived views over the decision ledger via `prov-views` (origin labels, chatter noise rate, taste-drift); forwards options. |
+| Skill                  | What it does                                                                                                                                                                                       |
+| ---------------------- | -------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| `turnstile-init`       | Install, check, uninstall, or inspect the turnstile install (`init` / `check` / `uninstall` / `status`).                                                                                           |
+| `turnstile-off`        | Compose a copy-ready suspend prompt for **you** to send (see below).                                                                                                                               |
+| `turnstile-on`         | Compose a copy-ready resume prompt for **you** to send.                                                                                                                                            |
+| `turnstile-evidence`   | Publish or inspect an evidence bundle (`evidence`, [status](status.md)).                                                                                                                           |
+| `turnstile-config`     | Show which config keys are overridden vs default, read-only.                                                                                                                                       |
+| `turnstile-status`     | Run `status` and present the result readably; forwards options the user names (e.g. `--json`).                                                                                                     |
+| `turnstile-stats`      | Run `stats` and present the rollups readably (near-miss rate, waiver frequency, block reasons, token/cost per task); forwards options the user names (e.g. `--json`).                              |
+| `turnstile-log`        | Tail the JSONL journal via `log` (default `--tail 50`); forwards options the user names.                                                                                                           |
+| `turnstile-prov`       | Report the decision ledger via `prov` (`prov:stated` prompts, `prov:denied` denials, `prov:waiver` waivers, plus the `gate`/`verdict` credit rows with their producer identity); forwards options. |
+| `turnstile-prov-views` | Show derived views over the decision ledger via `prov-views` (origin labels, chatter noise rate, taste-drift, per-model producer aggregation); forwards options.                                   |
+| `turnstile-review`     | Render a per-task review bundle via `review` (plan verdicts, decomposition evidence, gate history, reviewer verdicts); read-only; forwards options.                                                |
 
-Derived views (origin labels, noise rate, taste-drift) are available offline
-via `opencode-turnstile prov-views`; they read the same `prov:*` rows and
+Derived views (origin labels, noise rate, taste-drift, and the per-model
+aggregation of the `gate`/`verdict` credit rows, where rows without an
+observed model group under "(unknown)") are available offline
+via `opencode-turnstile prov-views`; they read the same ledger rows and
 never mutate them.
 
 The on/off skills never send the suspend/resume markers themselves: the
@@ -353,6 +358,6 @@ copy-ready prompt: "Send this yourself (do not let the agent send it):
 (the kill switch), the skill says so and stops; it does not compose a
 prompt that would be refused. A renamed marker (`suspendMarker` in the [configuration](configuration.md)
 table) is picked up automatically because the value always comes from the
-CLI, never from the skill text. All nine skills forward
+CLI, never from the skill text. All eleven skills forward
 any options you name to the CLI verbatim and surface usage errors instead
 of retrying.

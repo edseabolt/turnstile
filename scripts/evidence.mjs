@@ -4,7 +4,7 @@
 // This is the `turnstile evidence` surface: it derives, for a single task, a
 // whitelist projection of the JSONL journal that is safe to publish. It is
 // deliberately a plain ESM script outside the 100% coverage gate (bin/ and
-// scripts/ never are), and it is exercised by tests/evidence-cli.test.ts via
+// scripts/ never are), and it is exercised by tests/cli/evidence-cli.test.ts via
 // spawn rather than import.
 //
 // The document is built key by key — that is the redaction mechanism — so a
@@ -18,25 +18,32 @@
 // The journal file is `turnstile.jsonl`; its rotated generations
 // (`${journal}.1`, `.2`, …) are walked newest-first with an early stop, so the
 // `replayTailLines` replay tail (default 2000) holds across all retained
-// generations — replay parity with src/ledger.ts. The task window is scoped
+// generations — replay parity with src/state/ledger.ts. The task window is scoped
 // to the task's session tree: its per-session sink, the child sinks its
 // `child-edge` rows name, and the shared file filtered to those sessions —
 // another session's journal activity can neither enter the artifact nor
-// refresh its freshness signal. `latest` selection still scans the global
-// tail; a child-keyed last line (a `child-edge` row) resolves to the parent
-// session whose tree the window reads. An explicit `--task` reads only that
-// session's tree.
+// refresh its freshness signal. `latest` resolves within the emitting
+// session's own journal tree when the host provides `OPENCODE_SESSION_ID`
+// (a child-keyed emitter resolves to its parent); without it the global tail
+// is scanned, where a child-keyed last line (a `child-edge` row) resolves to
+// the parent session whose tree the window reads. An explicit `--task` reads
+// only that session's tree.
 //
 //   opencode-turnstile evidence [--task <session|latest>] [--format json|markdown]
 //                               [--out <path>] [--validate <path>] [--help]
 //
-// `--task` defaults to `latest` (the session owning the last journaled line,
-// resolved to its parent through `child-edge` rows when that line is
-// child-keyed);
+// `--task` defaults to `latest` (with the host-provided `OPENCODE_SESSION_ID`,
+// the emitting session's own last task, resolved to its parent through
+// `child-edge` rows when that session is child-keyed; without the variable,
+// the session owning the last journaled line in the global tail, resolved the
+// same way);
 // `--format` defaults to `json`. `--out` writes the artifact (and, for a
 // `.json` path, the sibling `.md` the Action posts) instead of stdout, and
 // journals one unchained `event:"emit"` row for the task (stdout output
-// journals nothing). `--validate` re-checks a committed artifact and writes
+// journals nothing). The one exception: a degraded emit (a scoped-latest
+// `noTask`, or a global-tail `noJournal`/`noTask`) prints to stdout and
+// writes nothing, so a stale committed artifact is never overwritten by a
+// degraded document. `--validate` re-checks a committed artifact and writes
 // nothing. An absent
 // journal emits a `noJournal` document and exits 0; the default `latest`
 // selector with no session rows in the tail emits `noTask` and exits 0, while
@@ -48,6 +55,8 @@ import * as fs from "node:fs"
 import * as os from "node:os"
 import * as path from "node:path"
 
+import { parseLine, readSessionTreeLines, tsKey } from "./journal-read.mjs"
+
 const USAGE = `Usage: opencode-turnstile evidence [--task <session|latest>] [--format json|markdown]
                                      [--out <path>] [--validate <path>] [--help]
 
@@ -58,10 +67,13 @@ canonical marker lines, and shas; session IDs, prompts, and command text never
 appear.
 
 Options:
-  --task <session|latest>  Task to summarize (default: latest)
+  --task <session|latest>  Task to summarize (default: latest; with
+                           OPENCODE_SESSION_ID set, the emitting session's
+                           own last task, otherwise the global tail's)
   --format json|markdown   Output format (default: json)
   --out <path>             Write to <path> (a .json path also writes the
-                           sibling .md) instead of stdout
+                           sibling .md) instead of stdout; a noTask emit
+                           prints to stdout instead of overwriting <path>
   --validate <path>        Re-check a committed artifact, write nothing
   --help                   Show this help`
 
@@ -75,7 +87,7 @@ const SCHEMA = "turnstile-evidence/v1"
 const DEFAULT_REPLAY_TAIL_LINES = 2000
 
 /**
- * The reviewer-ensemble size (src/state.ts `REVIEW_ENSEMBLE_SIZE`). The
+ * The reviewer-ensemble size (src/state/state.ts `REVIEW_ENSEMBLE_SIZE`). The
  * standalone script cannot import TS source, so the constant is copied: under
  * the default `enforce` mode the landing gate credits at two unwaived reviewer
  * dispatches, so that is the bar the artifact reports against.
@@ -83,7 +95,7 @@ const DEFAULT_REPLAY_TAIL_LINES = 2000
 const REVIEW_ENSEMBLE_SIZE = 2
 
 /**
- * The default `reviewEnsemble` mode (src/config.ts). `enforce` requires the
+ * The default `reviewEnsemble` mode (src/config/config.ts). `enforce` requires the
  * full ensemble; `advise` credits a single reviewer APPROVE, so the reported
  * bar is one.
  */
@@ -91,14 +103,14 @@ const DEFAULT_REVIEW_ENSEMBLE = "enforce"
 
 /**
  * Host session-ID alphabet, length-capped. Mirrors the canonical constant in
- * src/ledger.ts (this standalone script cannot import TS source): a session
+ * src/state/ledger.ts (this standalone script cannot import TS source): a session
  * whose ID fails the shape is not a session, so a hostile journal line mints no
  * task key.
  */
 const REPLAY_SESSION_RE = /^[A-Za-z0-9._-]{1,64}$/
 
 /**
- * The canonical marker pair, rebuilt from the parser shape in src/markers.ts.
+ * The canonical marker pair, rebuilt from the parser shape in src/markers/markers.ts.
  * A journaled `marker` string is emitted only when it matches this verbatim;
  * an oversized or free-text marker (the journaled field is length-bounded)
  * degrades to null, so the artifact carries counts, canonical marker lines,
@@ -310,118 +322,9 @@ function readJournal(journalPath, sessionsDir, tailLines) {
   }
 }
 
-/**
- * Parses one raw JSONL journal line into an object, or null when the line is
- * not JSON or not a plain object (fail-open: malformed rows are skipped).
- * @param {string} line A raw JSONL journal line.
- * @returns {Record<string, unknown> | null} The parsed entry, or null.
- */
-function parseLine(line) {
-  try {
-    const e = JSON.parse(line)
-    return e && typeof e === "object" && !Array.isArray(e) ? e : null
-  } catch {
-    return null
-  }
-}
-
-/**
- * Collects the child session IDs of one parent from `child-edge` rows
- * (mirroring scripts/log.mjs's `childIDsOf`): child-keyed rows carry the
- * child session ID, so the session-tree read must walk their sinks too.
- * @param {Record<string, unknown>[]} entries Parsed shared-file entries.
- * @param {string} sessionID The requested parent session ID.
- * @returns {Set<string>} The valid child IDs whose parent is the session.
- */
-function childIDsOf(entries, sessionID) {
-  const children = new Set()
-  for (const e of entries) {
-    if (
-      e.type === "child-edge" &&
-      e.parent === sessionID &&
-      typeof e.sessionID === "string" &&
-      REPLAY_SESSION_RE.test(e.sessionID)
-    ) {
-      children.add(e.sessionID)
-    }
-  }
-  return children
-}
-
-/**
- * Drops exact duplicate lines (a row can exist in both a sink and the shared
- * file after a routing change). Local copy for standalone use — the canonical
- * implementation is `dedupeSinks` in scripts/journal-read.mjs.
- * @param {string[]} lines Journal lines, any order.
- * @returns {string[]} The deduplicated lines, first-occurrence order.
- */
-function dedupeLines(lines) {
-  return [...new Set(lines)]
-}
-
-/**
- * Reads one session's journal tree: the session's per-session sink family,
- * the sink families of the child sessions its shared-file `child-edge` rows
- * name, and the shared file filtered to those sessions (parse-failed lines
- * dropped, fail-open). Merged lines are exact-deduped, `ts`-ordered (missing/
- * unparseable sorts oldest) — a quiet session's rows are not evicted by a
- * hot shared tail because its sink family is walked in full (rotation already
- * bounds it), while the shared file stays within the replay tail. Fail-open:
- * unreadable or absent files contribute nothing.
- * @param {string} metricsDir The resolved metrics directory.
- * @param {string} sessionID The requested parent session ID.
- * @param {number} tailLines The replay tail bound in lines to keep.
- * @returns {{ files: string[], lines: string[] }} The files read (oldest-first
- *     basenames) and the tail-bounded lines, oldest-first.
- */
-function readSessionTree(metricsDir, sessionID, tailLines) {
-  if (tailLines <= 0) return { files: [], lines: [] }
-  const sessionsDir = path.join(metricsDir, "sessions")
-  const sharedBlocks = readFileGenerations(path.join(metricsDir, "turnstile.jsonl"), tailLines)
-  const sharedLines = sharedBlocks.flatMap((b) => b.lines)
-  const children = childIDsOf(
-    sharedLines.map(parseLine).filter((e) => e !== null),
-    sessionID,
-  )
-  const keep = new Set([sessionID, ...children])
-  const sinkBlocks = [sessionID, ...children].flatMap((id) =>
-    // The sink family is walked in full: it is the session's own record and
-    // rotation bounds it, so a hot shared tail can never evict these rows.
-    readFileGenerations(path.join(sessionsDir, id + ".jsonl"), Number.POSITIVE_INFINITY),
-  )
-  const inTree = sharedLines.filter((l) => {
-    const e = parseLine(l)
-    return e !== null && typeof e.sessionID === "string" && keep.has(e.sessionID)
-  })
-  // The shared file's contribution honors the replay tail (the sink family
-  // does not — it is the session's own record, bounded by rotation).
-  const sharedTail = inTree.slice(-tailLines)
-  const lines = dedupeLines([...sinkBlocks.flatMap((b) => b.lines), ...sharedTail])
-  lines.sort((a, b) => {
-    const ka = tsKey(a)
-    const kb = tsKey(b)
-    return ka === kb ? 0 : ka < kb ? -1 : 1
-  })
-  return {
-    files: [...sinkBlocks, ...sharedBlocks].map((b) => b.name),
-    lines,
-  }
-}
-
-/**
- * Extracts a lexicographic sort key from a journal line's `ts` field. A
- * missing or unparseable `ts` sorts oldest (empty string).
- * @param {string} line A raw JSONL journal line.
- * @returns {string} The sort key.
- */
-function tsKey(line) {
-  try {
-    const ts = JSON.parse(line).ts
-    return typeof ts === "string" && !Number.isNaN(Date.parse(ts)) ? ts : ""
-  } catch {
-    return ""
-  }
-}
+// parseLine, readSessionTreeLines, and tsKey are the session-tree scoping
+// helpers, extracted to scripts/journal-read.mjs (the one canonical tree
+// read, shared with the review surface) and imported above.
 
 /**
  * True when a journal entry is exit-0 evidence: the journaled `exit` is 0
@@ -456,7 +359,7 @@ function greenRule(plan, tests, review) {
 
 /**
  * Folds one `ensemble` entry into the task's last-wins ensemble state, mirroring
- * src/ledger.ts's `foldEnsemble`: `ensemble` entries carry the RUNNING
+ * src/state/ledger.ts's `foldEnsemble`: `ensemble` entries carry the RUNNING
  * unwaived-dispatch count, so the state is overwritten (never summed), the
  * count is clamped to the reviewer bar (the configured ensemble size — equal
  * to ledger's REVIEW_ENSEMBLE_SIZE under the enforce default, smaller under
@@ -482,7 +385,7 @@ function foldEnsembleEntry(entry, expected, state) {
 /**
  * The review credit, encoded in the reported approval count so the green rule
  * stays a pure read of the document. Mirrors the runtime's own rule
- * (src/ledger.ts `restoreHumanGrants` + the gate's ensemble check): the
+ * (src/state/ledger.ts `restoreHumanGrants` + the gate's ensemble check): the
  * ensemble is satisfied at the bar with the last stamp not a refusal, or a
  * human release cleared one — a release outranks the mechanical ensemble, so
  * the artifact reports the review requirement as satisfied by the same
@@ -509,7 +412,7 @@ function reviewCredit(state, expected) {
  * the plan red. Malformed lines and lines whose sessionID fails the shape
  * check are skipped before any fold.
  * @param {Record<string, unknown>} acc The task-window accumulator.
- * @returns {{ plan: Record<string, unknown>, tests: Record<string, unknown>, review: Record<string, number>, waivers: number, blocks: number, dispatches: number, exitZeroRuns: number, emitTs: string }}
+ * @returns {{ plan: Record<string, unknown>, tests: Record<string, unknown>, review: Record<string, number>, waivers: number, blocks: number, dispatches: number, nearMisses: number, exitZeroRuns: number, emitTs: string }}
  *     The folded sections, running counts, and the last emit-event timestamp.
  */
 function foldTask(acc) {
@@ -521,7 +424,7 @@ function foldTask(acc) {
   let verdictResult = null
   let verdictMarker = ""
   let verdictTs = ""
-  let gateResult = undefined
+  let gateResult = null
   let gateVerified = undefined
   let gateMode = undefined
   let gateMarker = ""
@@ -529,9 +432,10 @@ function foldTask(acc) {
   let dispatches = 0
   let blocks = 0
   let waivers = 0
+  let nearMisses = 0
   let exitZeroRuns = 0
   let emitTs = ""
-  // The ensemble fold mirrors src/ledger.ts's replay (foldEnsemble +
+  // The ensemble fold mirrors src/state/ledger.ts's replay (foldEnsemble +
   // restoreHumanGrants): `ensemble` entries carry the RUNNING dispatch count,
   // so last-wins — not summation — is the honest read. Summing the running
   // counts reported a two-dispatch, fully-credited ensemble as three approvals.
@@ -583,6 +487,10 @@ function foldTask(acc) {
       if (isExitZero(e)) exitZeroRuns++
     } else if (type === "ensemble") {
       foldEnsembleEntry(e, acc.expected, ensemble)
+    } else if (type === "marker" && e.event === "near-miss") {
+      // Only the detection row counts: the later `event:"surfaced"` row
+      // reports the same near-miss, so counting both would double-report.
+      nearMisses++
     }
   }
 
@@ -627,6 +535,7 @@ function foldTask(acc) {
     waivers,
     blocks,
     dispatches,
+    nearMisses,
     exitZeroRuns,
     emitTs,
   }
@@ -637,7 +546,9 @@ function foldTask(acc) {
  * document is built key by key from whitelisted values, so a journal field
  * cannot leak by omission; the task is named by a one-way handle (a sha256
  * of the session ID, truncated) and the journal by the sha256 of the
- * task's last journaled entry line.
+ * task's last journaled entry line. The document's `generatedAt` is the
+ * wall-clock time the artifact was emitted, distinct from the
+ * journal-derived `emittedAt`.
  * @param {{ entries: Record<string, unknown>[], head: string | null, expected: number }} window
  *     The task's journaled entries, the journal-head line, and the reviewer bar.
  * @param {string} sessionID The parent session the task is named after.
@@ -645,10 +556,10 @@ function foldTask(acc) {
  */
 function buildDoc(window, sessionID) {
   const hash = (s) => crypto.createHash("sha256").update(s).digest("hex")
-  const { plan, tests, review, waivers, blocks, dispatches, emitTs } = foldTask(window)
+  const { plan, tests, review, waivers, blocks, dispatches, nearMisses, emitTs } = foldTask(window)
   return {
     schema: SCHEMA,
-    generatedAt: new Date(0).toISOString(),
+    generatedAt: new Date().toISOString(),
     noJournal: false,
     noTask: false,
     task: "t-" + hash(sessionID).slice(0, 8),
@@ -660,6 +571,7 @@ function buildDoc(window, sessionID) {
     waivers,
     blocks,
     dispatches,
+    nearMisses,
     journal: {
       files: window.files,
       lines: window.lines,
@@ -671,6 +583,8 @@ function buildDoc(window, sessionID) {
 /**
  * The degraded document emitted when there is no journal or no task in the
  * tail. It carries the schema and the honest flags the validator re-checks.
+ * The document's `generatedAt` is the wall-clock time the artifact was
+ * emitted, distinct from the journal-derived `emittedAt`.
  * @param {{ noJournal: boolean, noTask: boolean, files: string[], lines: number, head: string | null, expected: number }} info
  *     The document's flags and the (empty) journal window.
  * @returns {Record<string, unknown>} The degraded document.
@@ -678,7 +592,7 @@ function buildDoc(window, sessionID) {
 function emptyDoc(info) {
   return {
     schema: SCHEMA,
-    generatedAt: new Date(0).toISOString(),
+    generatedAt: new Date().toISOString(),
     noJournal: info.noJournal,
     noTask: info.noTask,
     task: null,
@@ -690,6 +604,7 @@ function emptyDoc(info) {
     waivers: 0,
     blocks: 0,
     dispatches: 0,
+    nearMisses: 0,
     journal: { files: info.files, lines: info.lines, head: info.head },
   }
 }
@@ -740,6 +655,7 @@ function render(doc) {
   const extras = []
   if (doc.waivers > 0) extras.push(`· waivers ${doc.waivers}`)
   if (doc.blocks > 0) extras.push(`· blocks ${doc.blocks}`)
+  if (doc.nearMisses > 0) extras.push(`· near-misses ${doc.nearMisses}`)
   if (extras.length) line3 += ` ${extras.join(" ")}`
   return [
     "<!-- turnstile:evidence -->",
@@ -820,6 +736,7 @@ function checkShapes(doc) {
     "waivers",
     "blocks",
     "dispatches",
+    "nearMisses",
     "journal",
   ])
   for (const k of Object.keys(doc)) if (!TOP.has(k)) v.push(`unknown key ${k}`)
@@ -836,6 +753,10 @@ function checkShapes(doc) {
     (!str(doc.emittedAt) || (doc.emittedAt !== "" && !TS_RE.test(doc.emittedAt)))
   )
     v.push("emittedAt: bad timestamp")
+  // Legacy artifacts predate `nearMisses`; like `emittedAt`, the rule is
+  // conditional on the key's presence so they stay valid.
+  if (doc.nearMisses !== undefined && !isCount(doc.nearMisses))
+    v.push("nearMisses: must be a non-negative integer")
 
   for (const k of ["waivers", "blocks", "dispatches"])
     if (!isCount(doc[k])) v.push(`${k}: must be a non-negative integer`)
@@ -848,7 +769,10 @@ function checkShapes(doc) {
       v.push(`plan.verdict ${p.verdict}: not APPROVE/BLOCK/STALE`)
     if (p.marker !== null && !MARKER_OK.test(p.marker))
       v.push("plan.marker: not a canonical marker")
-    if (!str(p.at) || !TS_RE.test(p.at)) v.push("plan.at: bad timestamp")
+    // `""` (a fold that saw no plan approval) is allowed, the same allowance
+    // `tests.at` has: absent evidence degrades, it does not invalidate the
+    // document the emitter just wrote.
+    if (!str(p.at) || (p.at !== "" && !TS_RE.test(p.at))) v.push("plan.at: bad timestamp")
     if (p.source !== null && !SOURCE_OK.test(p.source))
       v.push(`plan.source ${p.source}: not a provenance literal`)
     if (!bool(p.stale)) v.push("plan.stale must be a boolean")
@@ -864,7 +788,10 @@ function checkShapes(doc) {
       v.push(`tests.result ${t.result}: not PASS/FAIL`)
     if (t.marker !== null && !MARKER_OK.test(t.marker))
       v.push("tests.marker: not a canonical marker")
-    if (!str(t.at) || !TS_RE.test(t.at)) v.push("tests.at: bad timestamp")
+    // `""` (a fold that saw no gate marker) is allowed, the same allowance
+    // `emittedAt` has: absent evidence degrades, it does not invalidate the
+    // document the emitter just wrote.
+    if (!str(t.at) || (t.at !== "" && !TS_RE.test(t.at))) v.push("tests.at: bad timestamp")
     if (t.verified !== null && t.verified !== undefined && !bool(t.verified))
       v.push("tests.verified must be a boolean")
     if (t.mode !== null && t.mode !== undefined && !GATE_MODE_OK.test(t.mode))
@@ -1219,6 +1146,12 @@ async function main(argv) {
 
   const { metricsDir, replayTailLines, reviewEnsemble } = resolveConfig(process.env)
   const bar = ensembleBar(reviewEnsemble)
+  // The emitter's session id, when the host provides a well-shaped one. An
+  // absent or ill-shaped value is null (fail-open: `latest` falls back to the
+  // global tail scan).
+  const emitterRaw = process.env.OPENCODE_SESSION_ID
+  const emitter =
+    typeof emitterRaw === "string" && REPLAY_SESSION_RE.test(emitterRaw) ? emitterRaw : null
 
   if (flags.validate !== null) {
     return runValidate(flags.validate)
@@ -1230,7 +1163,7 @@ async function main(argv) {
   // An explicit task reads only that session's tree — no global scan — so a
   // quiet session's rows are emitted even when a hot shared tail evicted them.
   if (taskArg !== "latest") {
-    let scoped = readSessionTree(metricsDir, taskArg, replayTailLines)
+    let scoped = readSessionTreeLines(metricsDir, taskArg, replayTailLines)
     if (scoped.lines.length === 0) {
       // An explicit id that names no session is an input error, not an empty
       // result: it fails loudly so a mistyped id is never mistaken for "no task".
@@ -1243,9 +1176,60 @@ async function main(argv) {
     // the post-append tail.
     if (flags.out !== null) {
       journalEmit(metricsDir, taskArg)
-      scoped = readSessionTree(metricsDir, taskArg, replayTailLines)
+      scoped = readSessionTreeLines(metricsDir, taskArg, replayTailLines)
     }
     return emit(flags, buildDoc(taskWindow(scoped, taskArg, bar), taskArg), metricsDir, taskArg)
+  }
+
+  // With a well-shaped emitter id, `latest` is scoped to the emitting
+  // session's own tree: another session's rows are never picked up, and a
+  // session with no journaled rows emits `noTask` rather than a foreign task.
+  if (emitter !== null) {
+    const scoped = readSessionTreeLines(metricsDir, emitter, replayTailLines)
+    if (scoped.lines.length === 0) {
+      const doc = emptyDoc({
+        noJournal: false,
+        noTask: true,
+        files: scoped.files,
+        lines: scoped.lines.length,
+        head: null,
+        expected: bar,
+      })
+      // A degraded emit with --out would overwrite a previously good committed
+      // artifact with a red, task-null document. Print to stdout instead: the
+      // caller sees the honest noTask signal, and the artifact file is left
+      // byte-unchanged. The explicit `--task` path is untouched.
+      return emitDegraded(flags, doc, metricsDir)
+    }
+    // The emitter is normally the parent; keep the `child-edge` parent
+    // resolution for parity with the global path (the fold rows are
+    // parent-keyed).
+    let taskSid = emitter
+    for (const line of scoped.lines) {
+      const e = parseLine(line)
+      if (e === null) continue
+      if (
+        e.type === "child-edge" &&
+        e.sessionID === emitter &&
+        typeof e.parent === "string" &&
+        REPLAY_SESSION_RE.test(e.parent)
+      ) {
+        taskSid = e.parent
+        break
+      }
+    }
+    let window = taskWindow(
+      readSessionTreeLines(metricsDir, taskSid, replayTailLines),
+      taskSid,
+      bar,
+    )
+    if (flags.out !== null) {
+      journalEmit(metricsDir, taskSid)
+      const reread = readSessionTreeLines(metricsDir, taskSid, replayTailLines)
+      if (reread.lines.length > 0) window = taskWindow(reread, taskSid, bar)
+    }
+    const doc = buildDoc(window, taskSid)
+    return emit(flags, doc, metricsDir, taskSid)
   }
 
   const { files, lines } = readJournal(
@@ -1263,7 +1247,7 @@ async function main(argv) {
       head: null,
       expected: bar,
     })
-    return emit(flags, doc, metricsDir, null)
+    return emitDegraded(flags, doc, metricsDir)
   }
 
   const bySession = new Map()
@@ -1296,7 +1280,7 @@ async function main(argv) {
           : "sha256:" + crypto.createHash("sha256").update(head).digest("hex").slice(0, 12),
       expected: bar,
     })
-    return emit(flags, doc, metricsDir, null)
+    return emitDegraded(flags, doc, metricsDir)
   }
 
   const sid = last.sid
@@ -1306,17 +1290,32 @@ async function main(argv) {
   // freshness signal. An unresolved id (no edge row) is used as-is.
   const taskSid = parentOf.get(sid) ?? sid
   // The window is scoped to the task's session tree, not the global walk.
-  let window = taskWindow(readSessionTree(metricsDir, taskSid, replayTailLines), taskSid, bar)
+  let window = taskWindow(readSessionTreeLines(metricsDir, taskSid, replayTailLines), taskSid, bar)
   // An artifact write journals one emit event, then the tree is re-read so
   // the emit row is inside the folded window and `journal.head` reflects the
   // post-append tail. The task selection stays from the global read.
   if (flags.out !== null) {
     journalEmit(metricsDir, taskSid)
-    const reread = readSessionTree(metricsDir, taskSid, replayTailLines)
+    const reread = readSessionTreeLines(metricsDir, taskSid, replayTailLines)
     if (reread.lines.length > 0) window = taskWindow(reread, taskSid, bar)
   }
   const doc = buildDoc(window, taskSid)
   return emit(flags, doc, metricsDir, taskSid)
+}
+
+/**
+ * Emits a degraded document (noTask or noJournal) without touching `--out`:
+ * a degraded emit with `--out` would overwrite a previously good committed
+ * artifact with a red, task-null document. Prints to stdout instead, so the
+ * caller sees the honest degraded signal and the artifact stays byte-unchanged.
+ * @param {{ out: string | null, format: string }} flags The parsed flags.
+ * @param {Record<string, unknown>} doc The degraded document.
+ * @param {string} metricsDir The resolved metrics directory.
+ * @returns {Promise<number>} The process exit code.
+ */
+async function emitDegraded(flags, doc, metricsDir) {
+  if (flags.out !== null) return emit({ ...flags, out: null }, doc, metricsDir, null)
+  return emit(flags, doc, metricsDir, null)
 }
 
 /**

@@ -6,7 +6,7 @@
 // verdicts, suppressions, marker retries — oldest-first, ending with a
 // one-line summary. It never writes anything and never blocks. Like
 // scripts/status.mjs it is a plain ESM script outside the 100% coverage gate
-// (bin/ and scripts/ never are), exercised by tests/log.test.ts via spawn
+// (bin/ and scripts/ never are), exercised by tests/cli/log.test.ts via spawn
 // rather than imported.
 //
 // Sources: the per-session sink `sessions/<sessionID>.jsonl` (+ rotated
@@ -23,16 +23,20 @@
 import {
   clockOf,
   dedupeSinks,
+  finalGateState as finalGateOf,
+  finalPlanApproval as creditedApprovalOf,
+  lastSharedSessionID,
+  newestSinkSessionID,
   parseLine,
   parseTailValue,
   readFileGenerations,
   REPLAY_SESSION_RE,
   requireSessionShape,
   resolveConfig,
+  sessionSinkPaths,
   truncateField,
   tsKey,
 } from "./journal-read.mjs"
-import * as fs from "node:fs"
 import * as path from "node:path"
 
 const USAGE = `Usage: opencode-turnstile log [sessionID] [--json] [--tail <n>]
@@ -47,12 +51,6 @@ Options:
   --tail <n>  Bound the timeline to the last <n> journal lines (default:
               the configured replayTailLines)
   --help      Show this help`
-
-/**
- * Marker length bound for credited verdicts; mirrors the replay fold's
- * MAX_REPLAY_MARKER_LEN in src/ledger.ts (a longer marker is a shape drop).
- */
-const MAX_REPLAY_MARKER_LEN = 512
 
 /**
  * Parses the log arguments. Recognizes one optional positional sessionID,
@@ -77,31 +75,6 @@ function parseArgs(argv) {
 }
 
 /**
- * Picks the newest per-session journal file by mtime (ties and stat failures
- * fall back to the lexicographically-last entry).
- * @param {string[]} names The `*.jsonl` (non-generation) file names.
- * @param {string} sessionsDir The per-session journal directory.
- * @returns {string} The chosen session ID, or "" when none.
- */
-function newestSessionFile(names, sessionsDir) {
-  let best = ""
-  let bestKey = -1
-  for (const name of [...names].sort()) {
-    let mtime = 0
-    try {
-      mtime = fs.statSync(path.join(sessionsDir, name)).mtimeMs
-    } catch {
-      // unreadable stat: mtime 0, lexicographic order still applies
-    }
-    if (mtime >= bestKey) {
-      bestKey = mtime
-      best = name.replace(/\.jsonl$/, "")
-    }
-  }
-  return best
-}
-
-/**
  * Resolves the session to render: an explicit positional wins (shape
  * validated); otherwise the newest per-session sink; otherwise the last
  * distinct sessionID in the shared journal's tail (the shared-file fallback
@@ -113,40 +86,9 @@ function newestSessionFile(names, sessionsDir) {
  */
 function resolveSessionID(positional, metricsDir, tailLines) {
   if (positional !== "") return requireSessionShape(positional)
-  try {
-    const names = fs
-      .readdirSync(path.join(metricsDir, "sessions"))
-      .filter((name) => /\.jsonl$/.test(name))
-    const newest = newestSessionFile(names, path.join(metricsDir, "sessions"))
-    if (newest !== "" && REPLAY_SESSION_RE.test(newest)) return newest
-  } catch {
-    // No sessions dir (legacy layout) or unreadable: shared-file fallback.
-  }
+  const newest = newestSinkSessionID(sessionSinkPaths(metricsDir))
+  if (newest !== "" && REPLAY_SESSION_RE.test(newest)) return newest
   return lastSharedSessionID(path.join(metricsDir, "turnstile.jsonl"), tailLines)
-}
-
-/**
- * Finds the last distinct sessionID in the shared journal's tail (fail-open:
- * any read or parse problem yields "").
- * @param {string} journalPath Absolute path of the shared journal file.
- * @param {number} tailLines How many trailing lines to scan.
- * @returns {string} The last distinct session ID, or "".
- */
-function lastSharedSessionID(journalPath, tailLines) {
-  try {
-    const lines = fs.readFileSync(journalPath, "utf8").split("\n").filter(Boolean).slice(-tailLines)
-    for (let i = lines.length - 1; i >= 0; i--) {
-      try {
-        const sid = JSON.parse(lines[i]).sessionID
-        if (typeof sid === "string" && REPLAY_SESSION_RE.test(sid)) return sid
-      } catch {
-        // malformed line: keep scanning backwards
-      }
-    }
-  } catch {
-    // missing/unreadable shared journal: nothing recorded
-  }
-  return ""
 }
 
 /**
@@ -464,60 +406,9 @@ function buildTimeline(entries) {
   })
 }
 
-/**
- * Folds the final gate state with the replay flip rule (status.mjs parity):
- * last PASS/FAIL wins; an enforce-mode `verified:false` PASS never flips.
- * @param {Record<string, unknown>[]} entries Parsed journal entries, oldest-first.
- * @returns {"PASS" | "FAIL" | "none"} The final gate state.
- */
-function finalGateOf(entries) {
-  let gate = "none"
-  for (const e of entries) {
-    if (e.type !== "gate") continue
-    if (e.result !== "PASS" && e.result !== "FAIL") continue
-    const flips = !(e.result === "PASS" && e.verified === false && e.mode !== "flag")
-    if (flips) gate = e.result
-  }
-  return gate
-}
-
-/**
- * Folds the credited-approval status the way the replay fold does
- * (src/ledger.ts foldVerdict/foldEnsemble/restoreReviewApprovals/
- * restoreHumanGrants): only `verdict` rows with `source === "task-result"`
- * count, last task-result verdict wins, and a shape-invalid marker (non-string
- * or over the marker bound) is dropped — the previous verdict stays intact.
- * `ensemble` rows carry the last-wins refusal stamp: `refusedApprove:true`
- * stamps a refusal, `refusedApprove:false` is a human-grant clear, and an
- * absent field un-stamps a prior refusal (foldEnsemble parity).
- * Credited when either the final stamp is an explicit human-grant clear
- * (independent of any verdict, like restoreHumanGrants) or the last
- * task-result verdict is APPROVE, unrefused, and attributed to the configured
- * reviewer agent. Deliberate simplification: a verdict row with an absent or
- * non-string `agent` falls back to crediting, where the replay fold requires
- * the exact reviewer name (legacy unattributed rows stay visible as credited
- * in the log rather than silently "no").
- * @param {Record<string, unknown>[]} entries Parsed journal entries, oldest-first.
- * @param {string} reviewerAgent The configured reviewer agent name.
- * @returns {"yes" | "no"} Whether the approval stands credited.
- */
-function creditedApprovalOf(entries, reviewerAgent) {
-  let approved = false
-  let lastAgent = null
-  let refused = null
-  for (const e of entries) {
-    if (e.type === "ensemble") {
-      refused = e.refusedApprove === true ? true : e.refusedApprove === false ? false : null
-    } else if (e.type === "verdict" && e.source === "task-result") {
-      if (typeof e.marker !== "string" || e.marker.length > MAX_REPLAY_MARKER_LEN) continue
-      approved = e.marker.includes("APPROVE")
-      lastAgent = typeof e.agent === "string" ? e.agent : null
-    }
-  }
-  if (refused === false) return "yes"
-  const agentOk = lastAgent === null || lastAgent === reviewerAgent
-  return approved && agentOk && refused !== true ? "yes" : "no"
-}
+// finalGateOf and creditedApprovalOf are the gate/plan-approval folds,
+// extracted to journal-read.mjs (finalGateState / finalPlanApproval) and
+// imported under their local names above.
 
 // Local fold helpers: standalone scripts cannot import src/, so this fold is
 // duplicated in log.mjs and status.mjs; a third consumer triggers the repo's

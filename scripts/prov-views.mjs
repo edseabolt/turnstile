@@ -5,12 +5,13 @@
 // This is the `turnstile prov-views` surface: the "derivation is smart" half
 // of "capture is dumb, derivation is smart". It classifies `prov:stated`
 // prompts by origin (direct instruction, pipeline chatter, waiver-carried
-// directive), computes the chatter noise rate, and aggregates taste-drift
+// directive), computes the chatter noise rate, aggregates taste-drift
 // signals (denied ask kinds, parent overrides of pipeline-child writes)
-// across sessions and UTC days. Purely read-time: journal rows are never
+// across sessions and UTC days, and aggregates the gate/verdict credit rows
+// per producing model. Purely read-time: journal rows are never
 // rewritten, and no derived value feeds gates or capture. Like scripts/prov.mjs
 // it is a plain ESM script outside the 100% coverage gate (bin/ and scripts/
-// never are), exercised by tests/prov-views.test.ts via spawn rather than
+// never are), exercised by tests/cli/prov-views.test.ts via spawn rather than
 // imported.
 //
 // Sources: the same sink walk as `prov` — every per-session sink
@@ -23,6 +24,7 @@
 
 import { createHash } from "node:crypto"
 import {
+  clockOf,
   loadConfigFile,
   parseTailValue,
   provEntriesOf,
@@ -36,7 +38,9 @@ const USAGE = `Usage: opencode-turnstile prov-views [sessionID] [--json] [--tail
 
 Prints derived views over the decision-provenance ledger: origin labels for
 the stated prompts (instruction, pipeline chatter, waiver-carried), the
-chatter noise rate, and taste-drift aggregates over denials and overrides.
+chatter noise rate, taste-drift aggregates over denials and overrides, and
+the per-model producer aggregation over the gate/verdict credit rows
+(rows without an observed model group under "(unknown)").
 Read-time derivation only: journal rows are never rewritten, nothing is
 written, and no derived value feeds gates or capture.
 
@@ -61,7 +65,7 @@ const CHATTER_RE =
   /^(ok|okay|yes|yeah|no|continue|go|go ahead|proceed|thanks|thank you|done|ack|acknowledged|lgtm|ship it|looks good|sure|fine)[.!, ]*$/i
 
 /**
- * Marker defaults; mirrors the runtime config defaults in src/config.ts
+ * Marker defaults; mirrors the runtime config defaults in src/config/config.ts
  * (scripts cannot import TS source). A config file's `waiverMarker` /
  * `approvalMarker` keys override these.
  */
@@ -70,6 +74,9 @@ const DEFAULT_APPROVAL_MARKER = "PLAN APPROVED:"
 
 /** Display cap for the distinct overridden-path list in human output. */
 const PATH_DISPLAY_CAP = 8
+
+/** The bucket label for producer rows without an observed model. */
+const UNKNOWN_MODEL = "(unknown)"
 
 /**
  * Parses the prov-views arguments. Recognizes one optional positional
@@ -213,6 +220,69 @@ function foldEntry(e, acc) {
 }
 
 /**
+ * Labels one gate/verdict row's credit kind for the per-model aggregation.
+ * @param {Record<string, unknown>} e The parsed row.
+ * @returns {string} `gatePass`, `gateFail`, `verdictApprove`, or
+ *     `verdictBlock`.
+ */
+function creditLabel(e) {
+  if (e.type === "gate") return e.result === "FAIL" ? "gateFail" : "gatePass"
+  const blocked = typeof e.marker === "string" && e.marker.includes("BLOCK")
+  return blocked ? "verdictBlock" : "verdictApprove"
+}
+
+/**
+ * Aggregates the admitted gate/verdict rows per producing model: rows
+ * without an observed `model` group under `(unknown)`. Per model it reports
+ * the row count by credit kind, the distinct execution hosts, and the
+ * last-seen timestamp.
+ * @param {Record<string, unknown>[]} entries Parsed ledger entries, oldest-first.
+ * @returns {Record<string, unknown>} The per-model aggregation.
+ */
+function producerViews(entries) {
+  const acc = new Map()
+  for (const e of entries) {
+    if (e.type !== "gate" && e.type !== "verdict") continue
+    const model = typeof e.model === "string" && e.model ? e.model : UNKNOWN_MODEL
+    const bucket = acc.get(model) ?? { rows: {}, hosts: new Set(), lastSeen: "" }
+    const label = creditLabel(e)
+    bucket.rows[label] = (bucket.rows[label] ?? 0) + 1
+    if (typeof e.host === "string" && e.host) bucket.hosts.add(e.host)
+    const ts = typeof e.ts === "string" ? e.ts : ""
+    if (ts > bucket.lastSeen) bucket.lastSeen = ts
+    acc.set(model, bucket)
+  }
+  return Object.fromEntries(
+    [...acc.entries()]
+      .sort((a, b) => (a[0] < b[0] ? -1 : 1))
+      .map(([model, b]) => [
+        model,
+        { rows: b.rows, hosts: [...b.hosts].sort(), lastSeen: b.lastSeen },
+      ]),
+  )
+}
+
+/**
+ * Renders the per-model producer line segment: one `model=…` group per
+ * model with its credit counts, distinct-host count, and last-seen clock.
+ * @param {Record<string, unknown>} producer The per-model aggregation.
+ * @returns {string} The rendered segment ("none" when no rows carry credit).
+ */
+function producerText(producer) {
+  const models = Object.entries(producer)
+  if (models.length === 0) return "none"
+  return models
+    .map(([model, b]) => {
+      const counts = Object.entries(b.rows)
+        .map(([k, n]) => `${k}=${n}`)
+        .join(" ")
+      const last = typeof b.lastSeen === "string" && b.lastSeen ? clockOf(b.lastSeen) : "--:--:--"
+      return `${model} [${counts || "none"} hosts=${b.hosts.length} last=${last}]`
+    })
+    .join(" | ")
+}
+
+/**
  * Builds the origin-labelled rows for `--json`: stated rows gain `origin`
  * and a read-time sha256 `hash` of their text; other rows pass through
  * verbatim plus their ts. Rows are never rewritten in place — each output
@@ -235,19 +305,21 @@ function viewRows(entries, markers) {
 
 /**
  * Renders the human-readable summary.
- * @param {Record<string, unknown>[]} entries Parsed prov entries, oldest-first.
+ * @param {Record<string, unknown>[]} entries Parsed ledger entries, oldest-first.
  * @param {Record<string, unknown>[]} rows The origin-labelled view rows.
  * @param {Record<string, unknown>} drift The drift document.
+ * @param {Record<string, unknown>} producer The per-model aggregation.
  * @param {Set<string>} sessions The distinct session IDs seen.
  * @returns {string} The summary text.
  */
-function renderHuman(entries, rows, drift, sessions) {
+function renderHuman(entries, rows, drift, producer, sessions) {
   const origins = countOrigins(rows)
   const rate = noiseRate(origins)
   const lines = [
-    `prov-views — ${entries.length} prov rows (${sessions.size} sessions)`,
+    `prov-views — ${entries.length} ledger rows (${sessions.size} sessions)`,
     `origins: ${originText(origins)} (noise rate ${(rate.rate * 100).toFixed(1)}%)`,
     `drift: ${driftText(drift)}`,
+    `by-model: ${producerText(producer)}`,
   ]
   for (const d of drift.timeline) {
     lines.push(`per-day: ${d.day} denied=${d.denied} overrides=${d.overrides}`)
@@ -305,29 +377,31 @@ function driftText(drift) {
  * Builds the `--json` document.
  * @param {Record<string, unknown>[]} rows The origin-labelled view rows.
  * @param {Record<string, unknown>} drift The drift document.
+ * @param {Record<string, unknown>} producer The per-model aggregation.
  * @returns {Record<string, unknown>} The JSON document.
  */
-function jsonDocument(rows, drift) {
+function jsonDocument(rows, drift, producer) {
   const origins = countOrigins(rows)
-  return { rows, origins, noiseRate: noiseRate(origins), drift }
+  return { rows, origins, noiseRate: noiseRate(origins), drift, producer }
 }
 
 /**
  * Emits the output: the JSON document or the human summary. An empty ledger
  * prints nothing (exit 0, prov parity).
- * @param {Record<string, unknown>[]} entries Parsed prov entries, oldest-first.
+ * @param {Record<string, unknown>[]} entries Parsed ledger entries, oldest-first.
  * @param {Record<string, unknown>[]} rows The origin-labelled view rows.
  * @param {Record<string, unknown>} drift The drift document.
+ * @param {Record<string, unknown>} producer The per-model aggregation.
  * @param {Set<string>} sessions The distinct session IDs seen.
  * @param {boolean} json Whether `--json` was requested.
  * @returns {void}
  */
-function emit(entries, rows, drift, sessions, json) {
+function emit(entries, rows, drift, producer, sessions, json) {
   if (entries.length === 0) return
   if (json) {
-    process.stdout.write(`${JSON.stringify(jsonDocument(rows, drift), null, 2)}\n`)
+    process.stdout.write(`${JSON.stringify(jsonDocument(rows, drift, producer), null, 2)}\n`)
   } else {
-    process.stdout.write(`${renderHuman(entries, rows, drift, sessions)}\n`)
+    process.stdout.write(`${renderHuman(entries, rows, drift, producer, sessions)}\n`)
   }
 }
 
@@ -382,10 +456,11 @@ function main(argv) {
   const markers = markersOf(process.env)
   const rows = viewRows(read.entries, markers)
   const drift = driftViews(read.entries)
+  const producer = producerViews(read.entries)
   const sessions = new Set(
     read.entries.map((e) => e.sessionID).filter((s) => typeof s === "string"),
   )
-  emit(read.entries, rows, drift, sessions, args.json)
+  emit(read.entries, rows, drift, producer, sessions, args.json)
   return 0
 }
 

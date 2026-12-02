@@ -13,7 +13,7 @@ npm run ci:installed # install:check — only after `npm run init` on a machine 
 - `npm run typecheck`: `tsc --noEmit`, strict
 - `npm run check:markers`: marker-drift guard (see below)
 - `npm test`: `node --test --experimental-strip-types --experimental-test-isolation=none
-tests/*.test.ts`, with 100% line/branch/function coverage enforced over
+tests/**/*.test.ts`, with 100% line/branch/function coverage enforced over
   `src/` + `turnstile.ts` via node:test's built-in thresholds, so no coverage
   extension is needed. `--experimental-test-isolation=none` makes a green suite deterministic, so a
   red branch report is a real never-executed decision, never a merge artifact.
@@ -34,10 +34,10 @@ to re-point `--ref` after a deliberate behavior change.
 
 ## Repo rules
 
-1. **Marker drift:** the regex literals in `src/markers.ts` and the marker
+1. **Marker drift:** the regex literals in `src/markers/markers.ts` and the marker
    examples in `README.md`, `docs/usage.md` (the usage index), `agents/*.md`,
    and the policy
-   templates in `src/policy.ts` are synced by `scripts/check-markers.mjs`,
+   templates in `src/policy/policy.ts` are synced by `scripts/check-markers.mjs`,
    which extracts the literals by name and asserts every example parses.
    Edit all sides together; `prettier-ignore` comments on the literals
    keep them single-line so the extraction keeps working.
@@ -48,17 +48,20 @@ to re-point `--ref` after a deliberate behavior change.
    promise-plugin shape (`{ tool.hook, session.hook, permission.hook,
 event.subscribe }`, with permission registered when the host exposes it),
    verified against opencode v2.0.22. Do not assume hooks, events, or
-   payload fields not already handled in `src/types.ts` without verifying
+   payload fields not already handled in `src/util/types.ts` without verifying
    them against a real host.
 4. **Fail-open contract:** hook bodies are guarded; internal errors are
    journaled and the tool call proceeds. The only deliberate throws are
    `BlockError` instances with the `BLOCKED by turnstile:` prefix. New
    enforcement paths must follow this.
-5. **Config:** defaults live in `src/config.ts`; invalid keys are ignored
+5. **Config:** defaults live in `src/config/config.ts`; invalid keys are ignored
    and journaled, never thrown. With no config file and no env vars,
    behavior must be identical to the documented defaults.
 6. **Dependencies:** zero runtime dependencies is a stated feature;
    devDependencies are tooling only.
+
+Rules for shipped artifacts and docs:
+
 7. **Shipped scripts are dependency-free:** `scripts/*.mjs` and `bin/cli.mjs`
    import only `node:` builtins; they run from `npx opencode-turnstile`
    without a repo clone. Do not add imports beyond Node builtins, and keep
@@ -86,16 +89,19 @@ event.subscribe }`, with permission registered when the host exposes it),
 ## Tests
 
 Tests live in `tests/` and run the real plugin source against a fake host
-(`tests/helpers.ts`) with injected temp `metricsDir`; no test writes to
+(`tests/support/helpers.ts`) with injected temp `metricsDir`; no test writes to
 the real metrics directory. When changing behavior, update the goldens in
-`tests/default-golden.test.ts` deliberately: they pin journal entry shapes,
+`tests/journal/default-golden.test.ts` deliberately: they pin journal entry shapes,
 trace format, and the exact block messages.
 
 ## Release checklist
 
-- At release: bump `HOST_COMPAT` in `src/host-compat.ts` when a new opencode
+- At release: bump `HOST_COMPAT` in `src/hooks/host-compat.ts` when a new opencode
   was tested, update the README compatibility matrix (including the tested
   list), and run `npm run ci`.
+- `CHANGELOG.md` is updated by the gh-release skill as part of cutting a
+  release: the `## [Unreleased]` section is renamed to the new version,
+  populated, and a fresh empty `## [Unreleased]` is opened.
 
 ## Commit style
 

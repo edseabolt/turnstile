@@ -6,14 +6,14 @@
 // host, and its only write is `--check-updates`' 24h cache file. It is
 // deliberately a plain ESM script outside the 100%
 // coverage gate (bin/ and scripts/ never are), and it is exercised by
-// tests/status.test.ts via spawn rather than imported.
+// tests/cli/status.test.ts via spawn rather than imported.
 //
 // Journal resolution precedence (mirrors config.ts's env → file → default):
 //   TURNSTILE_METRICS_DIR  →  TURNSTILE_CONFIG's metricsDir  →  ~ default
 // The journal file is `turnstile.jsonl`; its rotated generations
 // (`${journal}.1`, `.2`, …) are walked newest-first with an early stop, so the
 // `replayTailLines` replay tail (default 2000) holds across all retained
-// generations — replay parity with src/ledger.ts.
+// generations — replay parity with src/state/ledger.ts.
 //
 //   opencode-turnstile status            Human-readable table.
 //   opencode-turnstile status --json     Machine-readable JSON.
@@ -30,9 +30,20 @@ import * as os from "node:os"
 import * as path from "node:path"
 import { fileURLToPath } from "node:url"
 // Shared journal-read helpers (plain ESM sibling): the generation walker (with
-// the gzip-archive walk CLI surfaces do) and the cross-sink dedupe/parse —
-// imported once here rather than re-implemented (DRY).
-import { dedupeSinks, parseLine, readFileGenerations } from "./journal-read.mjs"
+// the gzip-archive walk CLI surfaces do), the cross-sink dedupe/parse, and the
+// shared folds (waivers, blocked reasons, near misses, token rollups) —
+// imported once here rather than re-implemented (DRY; stats.mjs shares them).
+import {
+  readJournal,
+  telemetryEntriesOf,
+  countGateWaivers,
+  countBlockedReasons,
+  countMarkerNearMisses,
+  tokenRowsOf,
+  agentBySessionOf,
+  buildTokenUsage,
+  fmtSession,
+} from "./journal-read.mjs"
 
 const USAGE = `Usage: opencode-turnstile status [--json] [--check-updates]
 
@@ -69,7 +80,7 @@ const DEFAULT_REPLAY_TAIL_LINES = 2000
 
 /**
  * Suspension-config defaults. These mirror the runtime config defaults in
- * src/config.ts (this standalone script cannot import TS source — same
+ * src/config/config.ts (this standalone script cannot import TS source — same
  * precedent as DEFAULT_REPLAY_TAIL_LINES); a configured value in the config
  * file overrides each one.
  */
@@ -186,7 +197,7 @@ async function resolveUpdateCheck(env, metricsDir) {
 
 /**
  * Host session-ID alphabet, length-capped. Mirrors the canonical constant in
- * src/ledger.ts (this standalone script cannot import TS source): a session
+ * src/state/ledger.ts (this standalone script cannot import TS source): a session
  * whose ID fails the shape is not a session — replay parity, so a hostile
  * journal line mints no status row.
  */
@@ -194,14 +205,14 @@ const REPLAY_SESSION_RE = /^[A-Za-z0-9._-]{1,64}$/
 
 /**
  * Upper bound on a journaled VERDICT marker string. Mirrors the canonical
- * bound in src/ledger.ts: an oversized marker is treated like an absent one
+ * bound in src/state/ledger.ts: an oversized marker is treated like an absent one
  * (the existing empty-marker handling), never as a live verdict.
  */
 const MAX_REPLAY_MARKER_LEN = 512
 
 /**
  * Upper bound on a journaled observe-mode counter. Mirrors the canonical
- * bound in src/ledger.ts (this standalone script cannot import TS source): a
+ * bound in src/state/ledger.ts (this standalone script cannot import TS source): a
  * real period stays far below it, so anything larger — or non-integer — is
  * hostile padding, not a count, and the line folds nothing.
  */
@@ -209,7 +220,7 @@ const MAX_REPLAY_OBSERVE_COUNT = 1_000_000
 
 /**
  * Upper bound on a journaled plan file name, and its path-free alphabet.
- * Mirrors the canonical bound/alphabet in src/ledger.ts: an over-length,
+ * Mirrors the canonical bound/alphabet in src/state/ledger.ts: an over-length,
  * path-carrying, or hostile name degrades to the unbound empty name (replay
  * parity — a bound plan identity that fails its shape is unbound).
  */
@@ -331,72 +342,6 @@ function resolveConfig(env) {
 }
 
 /**
- * Reads the journal's retained generations as a single oldest-first line
- * stream: a newest-first generation walk over `turnstile.jsonl`, then the
- * same walk over every `sessions/` file family (every directory entry maps
- * to its family root — `p1.jsonl.2` roots at `p1.jsonl` — and the set of
- * roots is deduplicated, so each generation is visited exactly once by its
- * own family's walk, including a fully rotated family whose current file is
- * absent). Each family's walk is delegated to `readFileGenerations`, which
- * continues into the family's gzip-archived generations (`archive/*.gz`)
- * while the tail bound is unmet — so archived rows are visible to every
- * consumer of this stream (the aggregate, the files list, and the token
- * rollup). The merged lines are ordered by their `ts` field
- * (missing/unparseable sorts oldest) and the global tail is kept, so the
- * stream satisfies the `replayTailLines` tail bound the runtime replay uses
- * and the status flags stay replay-parity. Silently tolerates missing
- * generations and an unreadable sessions dir.
- * @param {string} journalPath Absolute path of `turnstile.jsonl`.
- * @param {string} sessionsDir Absolute path of the per-session journal dir.
- * @param {number} tailLines The replay tail bound in lines to keep.
- * @returns {{ files: string[], lines: string[] }} The files read (oldest-first
- *     basenames) and their tail-bounded lines, oldest-first.
- */
-function readJournal(journalPath, sessionsDir, tailLines) {
-  if (tailLines <= 0) return { files: [], lines: [] }
-  const blocks = readFileGenerations(journalPath, tailLines)
-  let sessionFiles = []
-  try {
-    sessionFiles = [
-      ...new Set(
-        fs
-          .readdirSync(sessionsDir)
-          .filter((name) => /\.jsonl(\.\d+)?$/.test(name))
-          .map((name) => path.join(sessionsDir, name.replace(/(\.\d+)+$/, ""))),
-      ),
-    ]
-  } catch {
-    // No sessions dir (legacy layout) or unreadable: read the shared file only.
-  }
-  for (const file of sessionFiles) blocks.push(...readFileGenerations(file, tailLines))
-  const lines = blocks.flatMap((b) => b.lines)
-  lines.sort((a, b) => {
-    const ka = tsKey(a)
-    const kb = tsKey(b)
-    return ka === kb ? 0 : ka < kb ? -1 : 1
-  })
-  return {
-    files: blocks.map((b) => b.name),
-    lines: lines.slice(-tailLines),
-  }
-}
-
-/**
- * Extracts a lexicographic sort key from a journal line's `ts` field. A
- * missing or unparseable `ts` sorts oldest (empty string).
- * @param {string} line A raw JSONL journal line.
- * @returns {string} The sort key.
- */
-function tsKey(line) {
-  try {
-    const ts = JSON.parse(line).ts
-    return typeof ts === "string" && !Number.isNaN(Date.parse(ts)) ? ts : ""
-  } catch {
-    return ""
-  }
-}
-
-/**
  * Accumulator for one parent session, seeded to the empty status state.
  * @returns {Record<string, unknown>} Fresh session accumulator.
  */
@@ -419,6 +364,7 @@ function freshSession() {
     activePlan: "",
     taskComplete: false,
     suspended: false,
+    suppressedMarkers: 0,
   }
 }
 
@@ -426,7 +372,7 @@ function freshSession() {
  * Validates the two running totals an `observe` or `would-block` line
  * carries. Both must be integers within the replay counter bound (a real
  * period stays far below it; anything larger or non-integer is hostile
- * padding, not a count) — the all-or-nothing shape src/ledger.ts's replay
+ * padding, not a count) — the all-or-nothing shape src/state/ledger.ts's replay
  * validation uses, deliberately parallel because this standalone script
  * cannot import TS source. A line whose counters fail folds nothing (status
  * is observation-only, so a dropped line is silent here rather than
@@ -444,6 +390,30 @@ function observeCountsOf(entry) {
     return null
   }
   return { observed, wouldBlocks }
+}
+
+/**
+ * Counts suppressed marker-attempt rows per session: a `type:"suppressed"`
+ * row with `kind:"gate"` or `kind:"verdict"` is a rejected-channel marker
+ * attempt (an unauthorized emitter or channel tried to mint state); a
+ * `kind:"replay"` row is a replay drop, not an injection attempt, and is
+ * excluded. Any other type folds nothing.
+ * @param {Record<string, unknown>[]} entries Parsed journal entries.
+ * @returns {{ bySession: Map<string, number>, total: number }} sessionID →
+ *     attempt count, plus the global total.
+ */
+function suppressedMarkerCounts(entries) {
+  const bySession = new Map()
+  let total = 0
+  for (const e of entries) {
+    if (e === null || e.type !== "suppressed") continue
+    if (e.kind !== "gate" && e.kind !== "verdict") continue
+    const sid = typeof e.sessionID === "string" ? e.sessionID : ""
+    if (sid === "" || !REPLAY_SESSION_RE.test(sid)) continue
+    bySession.set(sid, (bySession.get(sid) ?? 0) + 1)
+    total++
+  }
+  return { bySession, total }
 }
 
 /**
@@ -474,14 +444,24 @@ function observeCountsOf(entry) {
  * journal holds observe-mode entries at all — the report's observe header
  * line renders only then, so journals without them stay byte-identical.
  * @param {string[]} lines Journal lines, oldest-first.
- * @returns {{ sessions: Map<string, Record<string, unknown>>, observe: { seen: number, observed: number, wouldBlocks: number }, rekeys: Array<{ ts: string, plan: string }> }}
- *     sessionID → accumulator, plus the folded observe-mode state, and the
- *     `plan-rekey` rows (the durable-store scheme-migration audit).
+ *
+ * Suppressed marker-attempt rows (`type:"suppressed"` with `kind:"gate"` or
+ * `"verdict"`) count per session into `suppressedMarkers` via
+ * {@link suppressedMarkerCounts}; they mutate no state and stay outside the
+ * replay-parity fold (replay-inert by design).
+ * @returns {{ sessions: Map<string, Record<string, unknown>>, observe: { seen: number, observed: number, wouldBlocks: number }, rekeys: Array<{ ts: string, plan: string }>, suppressedTotal: number, markerNearMisses: { total: number, byDay: Record<string, number> }, blockedReasons: Array<[string, number]>, waiverCounts: { plan: number, reviewer: number } | null }}
+ *     sessionID → accumulator, plus the folded observe-mode state, the
+ *     `plan-rekey` rows (the durable-store scheme-migration audit), and the
+ *     global suppressed marker-attempt total.
  */
 function aggregate(lines) {
   const sessions = new Map()
   const observe = { seen: 0, observed: 0, wouldBlocks: 0 }
   const rekeys = []
+  const telemetryEntries = telemetryEntriesOf(lines)
+  const suppressed = suppressedMarkerCounts(telemetryEntries)
+  const markerNearMisses = countMarkerNearMisses(telemetryEntries)
+  const blockedReasons = countBlockedReasons(telemetryEntries)
   const forSession = (id) => {
     let a = sessions.get(id)
     if (!a) {
@@ -491,14 +471,8 @@ function aggregate(lines) {
     return a
   }
 
-  for (const line of lines) {
-    let e
-    try {
-      e = JSON.parse(line)
-    } catch {
-      continue // malformed line: skip, replay-parity.
-    }
-    if (!e || typeof e !== "object" || Array.isArray(e)) continue
+  for (const e of telemetryEntries) {
+    if (!e) continue
     const sid = e.sessionID
     if (typeof sid !== "string" || !REPLAY_SESSION_RE.test(sid)) continue
     const a = forSession(sid)
@@ -644,172 +618,18 @@ function aggregate(lines) {
     }
   }
 
-  return { sessions, observe, rekeys }
-}
+  // Suppressed marker attempts are display-only counts, folded after the
+  // state replay so a session with only suppressed rows still surfaces.
+  for (const [sid, n] of suppressed.bySession) forSession(sid).suppressedMarkers = n
 
-// Local fold helpers: standalone scripts cannot import src/, so this fold is
-// duplicated in status.mjs and log.mjs; a third consumer triggers the repo's
-// three-strike DRY rule — extract to journal-read.mjs then.
-/** The token-count fields a `token-usage` row carries (cost sits beside them). */
-const TOKEN_FIELDS = ["input", "output", "reasoning", "cacheRead", "cacheWrite"]
-
-/**
- * Coerces a raw token/cost field to a number: a missing, non-numeric, or
- * non-finite value is 0 (a malformed row renders zeros, it is not dropped).
- * @param {unknown} v The raw field value.
- * @returns {number} The numeric value, or 0.
- */
-function numOr0(v) {
-  return typeof v === "number" && Number.isFinite(v) ? v : 0
-}
-
-/**
- * Fresh zeroed token totals (the five token counts plus host-computed cost).
- * @returns {Record<string, number>} The zeroed totals.
- */
-function zeroTokenTotals() {
-  return { input: 0, output: 0, reasoning: 0, cacheRead: 0, cacheWrite: 0, cost: 0 }
-}
-
-/**
- * Adds one `token-usage` row's tokens and cost into a totals accumulator.
- * @param {Record<string, number>} into The accumulator to add into.
- * @param {Record<string, unknown>} e The parsed `token-usage` row.
- * @returns {Record<string, number>} The accumulator.
- */
-function addTokenRow(into, e) {
-  const tokens = e.tokens && typeof e.tokens === "object" ? e.tokens : {}
-  for (const k of TOKEN_FIELDS) into[k] += numOr0(tokens[k])
-  into.cost += numOr0(e.cost)
-  return into
-}
-
-/**
- * Filters raw journal lines to `token-usage` rows, deduped across sinks (a
- * row parent-keyed into a session sink can also sit in the shared file; the
- * full-line identity dedupe counts it once).
- * @param {string[]} lines Raw journal lines from all walked sinks.
- * @returns {Record<string, unknown>[]} The parsed token-usage rows.
- */
-function tokenRowsOf(lines) {
-  return dedupeSinks(lines)
-    .map(parseLine)
-    .filter((e) => e !== null && e.type === "token-usage")
-}
-
-/**
- * Folds token-usage rows per source session: each session keeps its
- * per-message sum and its session-rollup sum separately, so the caller can
- * prefer the rollup (a per-message session also flushes a rollup at
- * `session.idle` — counting both would double-count). The last seen
- * `parentID` wins (it is constant per session).
- * @param {Record<string, unknown>[]} rows Parsed token-usage rows.
- * @returns {Map<string, { rollup: Record<string, number>, perMessage: Record<string, number>, hasRollup: boolean, parentID: string }>}
- *     sessionID → per-source totals and parent.
- */
-function sessionTokensOf(rows) {
-  const acc = new Map()
-  for (const e of rows) {
-    const sid = typeof e.sessionID === "string" && e.sessionID ? e.sessionID : ""
-    if (sid === "") continue
-    let a = acc.get(sid)
-    if (!a) {
-      a = {
-        rollup: zeroTokenTotals(),
-        perMessage: zeroTokenTotals(),
-        hasRollup: false,
-        parentID: "",
-      }
-      acc.set(sid, a)
-    }
-    if (typeof e.parentID === "string" && e.parentID) a.parentID = e.parentID
-    if (e.event === "session-rollup") {
-      a.hasRollup = true
-      addTokenRow(a.rollup, e)
-    } else {
-      addTokenRow(a.perMessage, e)
-    }
-  }
-  return acc
-}
-
-/**
- * Groups per-session token totals by task root: each session counts once,
- * from its rollup when it flushed one, else from its per-message rows; a
- * session without a `parentID` groups under its own sessionID. Also folds
- * the grand total.
- * @param {Map<string, { rollup: Record<string, number>, perMessage: Record<string, number>, hasRollup: boolean, parentID: string }>} sessionAcc
- *     sessionID → per-source totals and parent (from sessionTokensOf).
- * @returns {{ byParent: Map<string, Record<string, number>>, total: Record<string, number> }}
- *     parentID → `{ sessions, ...totals }`, plus the grand total.
- */
-function groupByParent(sessionAcc) {
-  const byParent = new Map()
-  const total = zeroTokenTotals()
-  for (const [sid, a] of sessionAcc) {
-    const parent = a.parentID !== "" ? a.parentID : sid
-    let entry = byParent.get(parent)
-    if (!entry) {
-      entry = { sessions: 0, ...zeroTokenTotals() }
-      byParent.set(parent, entry)
-    }
-    const totals = a.hasRollup ? a.rollup : a.perMessage
-    entry.sessions++
-    for (const k of [...TOKEN_FIELDS, "cost"]) {
-      entry[k] += totals[k]
-      total[k] += totals[k]
-    }
-  }
-  return { byParent, total }
-}
-
-/**
- * Collects the pipeline-stage agent per session from `child-edge` rows (last
- * row wins, same as the `parentID` handling in `sessionTokensOf`). Sessions
- * with no child-edge row attribute to `"parent"` at the fold site; stage
- * attribution is best-effort (a child-edge row rotated out of the journal
- * window degrades to `"parent"`).
- * @param {unknown[]} lines Raw journal lines (all sinks, oldest-first).
- * @returns {Map<string, string>} sessionID → agent name.
- */
-function agentBySessionOf(lines) {
-  const agents = new Map()
-  for (const e of dedupeSinks(lines).map(parseLine)) {
-    if (e === null || e.type !== "child-edge") continue
-    if (typeof e.sessionID === "string" && e.sessionID && typeof e.agent === "string" && e.agent) {
-      agents.set(e.sessionID, e.agent)
-    }
-  }
-  return agents
-}
-
-/**
- * Builds the `tokenUsage` JSON block from raw token-usage rows.
- * @param {Record<string, unknown>[]} rows Parsed token-usage rows.
- * @param {Map<string, string>} agentBySession sessionID → stage agent (from
- *     agentBySessionOf; sessions absent from the map group under "parent").
- * @returns {{ byParent: Record<string, Record<string, number>>, byStage: Record<string, Record<string, number>>, total: Record<string, number> }}
- *     The rollup block (byParent keyed by parentID, byStage keyed by agent).
- */
-function buildTokenUsage(rows, agentBySession = new Map()) {
-  const sessionAcc = sessionTokensOf(rows)
-  const { byParent, total } = groupByParent(sessionAcc)
-  const byStage = new Map()
-  for (const [sid, a] of sessionAcc) {
-    const stage = agentBySession.get(sid) ?? "parent"
-    let entry = byStage.get(stage)
-    if (!entry) {
-      entry = { sessions: 0, ...zeroTokenTotals() }
-      byStage.set(stage, entry)
-    }
-    const totals = a.hasRollup ? a.rollup : a.perMessage
-    entry.sessions++
-    for (const k of [...TOKEN_FIELDS, "cost"]) entry[k] += totals[k]
-  }
   return {
-    byParent: Object.fromEntries(byParent),
-    byStage: Object.fromEntries(byStage),
-    total,
+    sessions,
+    observe,
+    rekeys,
+    suppressedTotal: suppressed.total,
+    markerNearMisses,
+    blockedReasons,
+    waiverCounts: countGateWaivers(telemetryEntries),
   }
 }
 
@@ -840,15 +660,6 @@ function renderTokenLines(tokenUsage) {
 }
 
 /**
- * Truncates a session ID for a table cell (JSON keeps the full ID).
- * @param {string} id The raw session ID.
- * @returns {string} The display ID.
- */
-function fmtSession(id) {
-  return id.length > 12 ? `${id.slice(0, 9)}…` : id
-}
-
-/**
  * Renders the task-scope cell: the active task's plan name, suffixed ` done`
  * once the task retired (a GATE: PASS flip or a taskDoneMarker prompt), or
  * `·` while no plan is bound (the planless fingerprint fallback has no
@@ -873,15 +684,20 @@ function fmtScope(a) {
  * `seen: 0` and no line is emitted). When the journal holds `plan-rekey`
  * rows (the durable-store scheme migration), one advisory line naming the
  * re-keyed plans renders under the observe line — journals without them
- * render byte-identically to before (the rekeys argument is empty).
+ * render byte-identically to before (the rekeys argument is empty). When the
+ * journal holds suppressed marker-attempt rows (`type:"suppressed"` with
+ * `kind:"gate"`/`"verdict"`), one footer line with the global total renders
+ * after the table: journals without them render byte-identically (the
+ * suppressedTotal argument is 0).
  * @param {Map<string, Record<string, unknown>>} sessions Aggregated sessions.
  * @param {string} journalPath The journal file path for the header.
  * @param {{ seen: number, observed: number, wouldBlocks: number }} observe The folded observe-mode state.
  * @param {number} observeSessions The configured observe period (from the config file).
  * @param {Array<{ ts: string, plan: string }>} rekeys The folded `plan-rekey` rows.
+ * @param {number} suppressedTotal The global suppressed marker-attempt total.
  * @returns {string} The table text.
  */
-function renderTable(sessions, journalPath, observe, observeSessions, rekeys) {
+function renderTable(sessions, journalPath, observe, observeSessions, rekeys, suppressedTotal) {
   const rows = [...sessions.entries()].map(([id, a]) => ({
     session: fmtSession(id),
     gate: a.hasGatePass ? "PASS" : "red",
@@ -961,6 +777,12 @@ function renderTable(sessions, journalPath, observe, observeSessions, rekeys) {
   } else {
     out.push(line(headers))
     for (const r of rows) out.push(line(cells.map((c) => c(r))))
+  }
+  if (suppressedTotal > 0) {
+    // Rejected-channel marker attempts are observable: one
+    // footer line, only when the journal holds at least one, so
+    // suppression-free journals render byte-identically to before.
+    out.push(`suppressed marker attempts: ${suppressedTotal} (see the journal, type:"suppressed")`)
   }
   out.push("", "journal reflects the last prompt-cycle; in-memory state can be fresher.")
   return out.join("\n")
@@ -1052,7 +874,7 @@ function autoacceptAdvisory(env) {
  */
 function newestSetupRow(lines) {
   let best = null
-  for (const e of dedupeSinks(lines).map(parseLine)) {
+  for (const e of telemetryEntriesOf(lines)) {
     if (e === null || e.type !== "setup") continue
     if (typeof e.version !== "string" || parseSemverJs(e.version) === null) continue
     best = e
@@ -1154,7 +976,15 @@ async function main(argv) {
     return 0
   }
 
-  const { sessions, observe, rekeys } = aggregate(lines)
+  const {
+    sessions,
+    observe,
+    rekeys,
+    suppressedTotal,
+    markerNearMisses,
+    blockedReasons,
+    waiverCounts,
+  } = aggregate(lines)
   for (const [id, a] of sessions) {
     base.sessions[id] = a
   }
@@ -1172,7 +1002,10 @@ async function main(argv) {
         {
           ...base,
           ...(tokenUsage ? { tokenUsage } : {}),
+          ...(markerNearMisses.total ? { markerNearMisses } : {}),
+          ...(blockedReasons.length ? { blockedReasons: Object.fromEntries(blockedReasons) } : {}),
           ...(pluginLoad ? { pluginLoad } : {}),
+          ...(waiverCounts ? { waiverCounts } : {}),
           ...(update ? { update } : {}),
           ...(advisory ? { advisories: [advisory] } : {}),
         },
@@ -1181,8 +1014,23 @@ async function main(argv) {
       )}\n`,
     )
   } else {
-    let table = renderTable(sessions, journalPath, observe, observeSessions, rekeys)
+    let table = renderTable(
+      sessions,
+      journalPath,
+      observe,
+      observeSessions,
+      rekeys,
+      suppressedTotal,
+    )
+    if (blockedReasons.length) {
+      const reasons = blockedReasons.map(([reason, count]) => `${reason}=${count}`).join(", ")
+      table += `\nblocked events by reason: ${reasons}`
+    }
+    if (markerNearMisses.total) table += `\nmarker near misses: ${markerNearMisses.total}`
     if (tokenUsage) table += `\n${renderTokenLines(tokenUsage)}`
+    if (waiverCounts) {
+      table += `\nwaiver events by gate: plan=${waiverCounts.plan}, reviewer=${waiverCounts.reviewer}`
+    }
     const loaded = loadedPluginLine(setupRow)
     if (loaded) table += `\n${loaded}`
     if (update) {

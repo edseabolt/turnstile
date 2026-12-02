@@ -39,6 +39,7 @@ core: "src/ — one concern per boundary" {
   bashwrite: "bash-write.ts\nwrite-shape classifier (classifyBashWrite)\n(parser in shell-parse.ts)"
   emptydiff: "empty-diff.ts\nempty-diff probe: planPushRefs (static)\n+ ref-equality check (exec seam)"
   evidence: "evidence.ts\nevidence tracker factory (hits map in\nevidence-hits.ts)"
+  loopguard: "loop-guard.ts\nloop-guard boundary: per-kind cycle\ncounting (tool/test/review) over hashed\ntargets, snapshot semantics, LRU bound"
   fingerprint: "fingerprint.ts\nworktree fingerprint, continuation-carry predicate"
   bounded: "bounded.ts\nbounded-map FIFO eviction"
   journal: "journal.ts\njournaler factory + fail-open reader\n(sinks/rotation in journal-sinks.ts)"
@@ -51,6 +52,7 @@ core: "src/ — one concern per boundary" {
   // hooks-core concern modules (one per concern, state threaded via CoreState)
   contextsurface: "context-surface.ts\nonce-per-load injections: config warnings,\nobserve summary, draft telemetry,\ncontext policy head"
   parentresolution: "parent-resolution.ts\nparent edge + project dir resolution,\nemitter authority, boot re-seed"
+  sessionidentity: "session-identity.ts\nbounded session→model map (createSessionIdentity,\nevictTo bounding) + producerStamp {host?, model?}\nspread for journal rows"
   verdictcapture: "verdict-capture.ts\nmarker parsing + first-sight journaling,\nstreamed verdict recording, lastMatch"
   planverdict: "plan-verdict.ts\nplan-verdict attribution + approval\nbinding + durable plan identity"
   dispatchguard: "dispatch-guard.ts\ntask/subagent dispatch prologue +\nguard-and-meter chain + admit exit"
@@ -63,13 +65,14 @@ core: "src/ — one concern per boundary" {
   eventstreamhandlers: "event-stream-handlers.ts\nper-event dispatch table: edges, marker\nparsing, ask/reply bookkeeping, inbox"
   configmerge: "config-merge.ts\nper-section patch merging for mergeConfig"
   configvalidate: "config-validate.ts\nscalar patch validation + resolved\nconfig invariants"
+  reviewers: "reviewers.ts\nreviewer-set sentinel + derivation,\none membership helper (isReviewerAgent)"
   statecarry: "state-carry.ts\nnewState bucket factory + replay/\ncontinuation carry merge"
   ledgerregistry: "ledger-registry.ts\nchild→parent edge maps, live-parent\nregistry, credit-bearing APPROVE trace"
   gatemarkersparse: "gate-markers-parse.ts\nGATE/VERDICT parse arms (pure; caller\njournals the events)"
   evidencehits: "evidence-hits.ts\nhits-map ops behind the evidence tracker\n(record, correlate, snapshot, clear)"
   journalsinks: "journal-sinks.ts\nappend/rotate primitives, sink resolution,\nrotation locking via the shared lockfile\nboundary, trace formatting"
   lockfile: "lockfile.ts\nwithFileLock: atomic mkdir mutex at\n<file>.lock, bounded retry, mtime stale\nsteal — shared by append, sidecar, rotation"
-  toolpolicyguards: "tool-policy-guards.ts\ndenylist guards, commit lint, landing +\nhands-on gates, telemetry observers"
+  toolpolicyguards: "tool-policy-guards.ts\ndenylist guards, commit lint, landing +\nhands-on gates, secret write guard,\ntelemetry observers"
   dispatchbudget: "dispatch-budget.ts\nper-leg loop caps, total-dispatch budget,\nread horizon"
   dispatchreviewgate: "dispatch-review-gate.ts\nreviewer round-cap + gate-evidence gate,\nwaiver consumption, ensemble credit"
   gatemessages: "gate-messages.ts\nshared cap-block + gate-unverified\nrefusal message composers"
@@ -81,12 +84,18 @@ core: "src/ — one concern per boundary" {
   engagement: "engagement.ts\nshouldEngage predicate + engagement\njournal entry builder (pure)"
   decisionledger: "decision-ledger.ts\nprov:* entry builders for human\nprompts/denials (config.decisionLedger)"
   decisionledgerredact: "decision-ledger-redact.ts\nredaction filter for the decision ledger"
+  secretpatterns: "secret-patterns.ts\ncanonical secret-pattern sources +\ncompiler (built-ins + configured extras),\nentropy heuristic"
   planscope: "plan-scope.ts\nplanScopeFiles + classifyPlanImpact\n(pure): advisory vs structural set,\nplan-impact classification — no fs"
   types: "types.ts\nhost wire shapes, GateState, TurnstileConfig"
   chain: "chain.ts\nrow hash chain + Merkle epoch\npromotion (pure)"
   anchor: "anchor.ts\ntamper-evidence anchor: session-state\nsnapshot + durable anchor file"
   verify: "verify.ts\njournal chain verification\n(CLI + verifyOnSessionEnd)"
   overrideadjacency: "override-adjacency.ts\nchild-write adjacency for prov:override\ncapture (bounded, in-memory)"
+  posture: "posture.ts\nlive gate posture: transition-type set,\npending-posture arm/consume, journaler wrap\narming a posture on each gate transition"
+  reviewcredit: "review-credit.ts\nreviewer-credit grounding: correlates an\nAPPROVE against the task's journaled\nverification facts (pure decision)"
+  cicdguard: "cicd-guard.ts\nCI/CD protected class: guardCicdPath +\nguardCicdBashWrite over cicdPaths ⊕ extras\n(fail-open via the shared guardFailOpen tail)"
+  overlap: "overlap.ts\ntest-overlap helpers: path-token extraction,\ntest-file classification, glob translation,\noverlap computation (pure leaf, no imports)"
+  tokenusage: "token-usage.ts\nusage extraction/merge/rollup helpers\n(extractUsage, extractStepUsage, addTotals —\npure and throw-free)"
 }
 
 persist: "~/.local/share/opencode/metrics/" {
@@ -109,6 +118,8 @@ core.setup -> core.hookscore
 core.hookscore -> core.contextsurface
 core.hookscore -> core.parentresolution
 core.hookscore -> core.verdictcapture
+core.hookscore -> core.sessionidentity
+core.verdictcapture -> core.sessionidentity
 core.hookscore -> core.planverdict
 core.hookscore -> core.dispatchguard
 core.hookscore -> core.bashwriteguard
@@ -117,7 +128,9 @@ core.contextsurface -> core.generateinjection
 core.contextsurface -> core.policy
 core.parentresolution -> core.childreg
 core.verdictcapture -> core.markers
-core.planverdict -> core.plangatestatus
+core.plangatestatus -> core.planregion
+core.plansscan -> core.planregion
+
 core.dispatchguard -> core.maintenance
 core.dispatchguard -> core.childreg
 core.bashwriteguard -> core.toolpolicy
@@ -139,9 +152,18 @@ core.hooksevents -> core.eventstreamhandlers
 core.eventstreamhandlers -> core.verdictcapture
 core.config -> core.configmerge
 core.config -> core.configvalidate
+core.config -> core.reviewers
+core.markers -> core.reviewers
+core.dispatchguard -> core.reviewers
+core.dispatchreviewgate -> core.reviewers
+core.toolhooksafter -> core.reviewers
+core.eventstreamhandlers -> core.reviewers
+core.parentresolution -> core.reviewers
+core.hookssessionbodies -> core.reviewers
 core.state -> core.statecarry
 core.ledger -> core.ledgerregistry
 core.evidence -> core.evidencehits
+core.hookscore -> core.loopguard
 core.journal -> core.journalsinks
 core.journal -> core.lockfile
 core.journalsinks -> core.lockfile
@@ -199,6 +221,18 @@ core.ledger -> core.bounded
 core.promptadmission -> core.decisionledger
 core.eventstreamhandlers -> core.decisionledger
 core.decisionledger -> core.decisionledgerredact
+core.decisionledgerredact -> core.secretpatterns
+core.toolpolicyguards -> core.secretpatterns
+core.hookscore -> core.secretpatterns
+core.toolpolicy -> core.secretpatterns
+core.markers -> core.gatemarkersparse
+core.toolhooksafter -> core.decisionledger
+core.plangateenforce -> core.plangatestatus
+core.loopguard -> core.chain
+core.toolpolicyguards -> core.bashwrite
+core.config -> core.overlap
+core.statecarry -> core.taskscope
+core.gatemessages -> core.gatescommon
 core.journal -> persist.jsonl
 core.journal -> persist.trace
 core.gates -> core.gatesdispatch
@@ -227,3 +261,10 @@ core.verify -> core.anchor
 core.eventstreamhandlers -> core.verify
 core.hookscore -> core.overrideadjacency
 core.bashwriteguard -> core.overrideadjacency
+core.hookscore -> core.posture
+core.hookscore -> core.reviewcredit
+core.toolpolicy -> core.cicdguard
+core.verdictcapture -> core.overlap
+core.evidence -> core.overlap
+core.eventstreamhandlers -> core.tokenusage
+core.summary -> core.tokenusage: "type-only"

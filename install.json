@@ -30,6 +30,10 @@
       "dest": "~/.config/opencode/agents/reviewer.md"
     },
     {
+      "src": "agents/reviewer2.md",
+      "dest": "~/.config/opencode/agents/reviewer2.md"
+    },
+    {
       "src": "agents/debugger.md",
       "dest": "~/.config/opencode/agents/debugger.md"
     },
@@ -72,6 +76,14 @@
     {
       "src": "skills/turnstile-prov-views/SKILL.md",
       "dest": "~/.config/opencode/skills/turnstile-prov-views/SKILL.md"
+    },
+    {
+      "src": "skills/turnstile-review/SKILL.md",
+      "dest": "~/.config/opencode/skills/turnstile-review/SKILL.md"
+    },
+    {
+      "src": "skills/turnstile-stats/SKILL.md",
+      "dest": "~/.config/opencode/skills/turnstile-stats/SKILL.md"
     }
   ],
   "retired": [

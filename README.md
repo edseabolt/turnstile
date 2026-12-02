@@ -6,21 +6,31 @@
 [![deps](https://img.shields.io/badge/runtime%20dependencies-0-brightgreen)](package.json)
 [![license](https://img.shields.io/npm/l/opencode-turnstile)](LICENSE)
 
+**Gates the runtime enforces, not requests the model can ignore.**
+
+Turnstile is an [OpenCode](https://opencode.ai) v2 plugin that runs your work
+through an enforced pipeline: planner → plan-reviewer → executor →
+test-runner → reviewer. Like its namesake, an agent can't proceed until each
+stage pays the toll: a plan, an approval, a green test run. The journal is
+the receipt.
+
 ![turnstile runs the ensemble end to end: planner → plan-reviewer → executor → test-runner → reviewer, with blocked dispatches (red) until VERDICT: APPROVE and verified GATE: PASS evidence flip each gate green, and every decision lands in turnstile.jsonl](docs/images/demo.svg)
 
-**Verify what your agents claim.** An agent that says "tests pass" is asking
-you to trust it. Turnstile checks instead: dispatches that would violate the
-pipeline throw `BLOCKED by turnstile: <reason>` until a real `GATE: PASS` and
-a plan-reviewer `VERDICT: APPROVE` exist, and every decision appends to an
-auditable JSONL journal (`npx opencode-turnstile status` shows the trail).
-Decisions happen in tool and task-dispatch hooks, outside the model loop.
-Zero runtime dependencies, fails open.
+A real run: the two red `BLOCKED by turnstile:` lines flip green once the
+plan approval and verified `GATE: PASS` land. Every decision appends to
+`turnstile.jsonl`.
 
-Turnstile is an [OpenCode](https://opencode.ai) v2 promise-plugin that
-mechanically enforces an agent pipeline: planner → plan-reviewer → executor →
-test-runner → reviewer, with a gate at every hand-off. The orchestrator policy
-is injected at runtime by the plugin; nothing is written to any instructions
-file.
+**What you see:**
+
+```text
+BLOCKED by turnstile: no plan approval for ".opencode/plans/issue-42.md". …
+VERDICT: APPROVE crit=0 high=0 med=2 low=1
+GATE: PASS tests=12 passed=12 failed=0
+```
+
+Blocked (red), then approved (green), then tests pass (green). You never
+type any of this: the markers are the machine's language. Subagents emit
+them, turnstile checks them, and your only vocabulary is plain prompts.
 
 - Quick start: [below](#tldr--try-it-in-two-minutes)
 - The walkthrough: [using it for real work](#using-it-for-real-work)
@@ -57,7 +67,7 @@ You never invoke the pipeline stages directly. Start a task the way you
 already would, and the enforcement wraps it. The one habit to build: open
 with the planner.
 
-![turnstile, the enforced pipeline: planner → plan-reviewer → executor → test-runner → reviewer, with gates blocking every dispatch](docs/images/hero.svg)
+![turnstile, the enforced pipeline: requirements (optional) → planner → plan gate (VERDICT: APPROVE or human approval) → executor (cites chunk-N / AC-n) → test-runner → test gate (GATE: PASS) → reviewer ×2 → review gate (VERDICT: APPROVE ensemble) → landing gate → push](docs/images/hero.svg)
 
 **1. Start a task by invoking the planner.** Paste an issue or a topic into
 your prompt and ask for a plan:
@@ -94,7 +104,12 @@ PLAN APPROVED: ship it as-is, the retry heuristic is good enough for now
 task's history.
 
 **5. The reviewer closes the loop.** Approval requires two unwaived reviewer
-dispatches (ensemble); once credited, the landing gate releases `git push`.
+dispatches (ensemble), and a counted `VERDICT: APPROVE` must be grounded in
+the task's journaled verification facts: a prior `GATE: PASS` or a recorded
+test-run evidence hit. An ungrounded verdict is not counted; the reviewer is
+re-prompted once (bounded by the shared marker-retry budget) to cite the
+verified gate pass or test run it rests on. Once credited, the landing gate
+releases `git push`.
 A provably no-op push is exempt by default (`emptyDiffExempt`).
 
 Enforcement is dormant until engaged: turnstile arms when your prompt
@@ -128,7 +143,7 @@ hatch. Full detail (guards, state fields, escape ladders, diagrams) lives in
 | Plan approval          | `executor` dispatches blocked while the plans dir holds a pending plan (no reviewer `VERDICT: APPROVE` or human approval); editing the plan's spec region invalidates an earlier approval                                                                                |
 | Reviewer dispatch gate | `reviewer` dispatches blocked until a `GATE: PASS` verified by a real exit-0 test execution in this task                                                                                                                                                                 |
 | Reviewer round cap     | Max 2 `reviewer` dispatches per task; waived dispatches bypass and don't count                                                                                                                                                                                           |
-| Reviewer ensemble      | A reviewer APPROVE credits the landing gate only at ≥2 unwaived reviewer dispatches                                                                                                                                                                                      |
+| Reviewer ensemble      | A reviewer APPROVE credits the landing gate only at ≥2 unwaived reviewer dispatches, and only when grounded in a journaled `GATE: PASS` or test-run evidence hit (ungrounded verdicts are uncounted and re-prompted once for a citation)                                 |
 | Loop caps              | Per task: planner 3, plan-reviewer 3, test-runner 4, 16 total dispatches; exhaustion blocks and journals an `escalation` entry                                                                                                                                           |
 | Decomposition gate     | `executor` dispatches must cite `chunk-N` / `AC-n` when a plan has a `## Decomposition` block                                                                                                                                                                            |
 | Read horizon           | Warns at 8 whole-file `read` calls per session, blocks at 15 (prefer grep/glob)                                                                                                                                                                                          |
@@ -136,6 +151,7 @@ hatch. Full detail (guards, state fields, escape ladders, diagrams) lives in
 | Commit-lint            | `git commit -m` subjects must be conventional commits when `gitGates.commitMessages` is on (default)                                                                                                                                                                     |
 | Landing gate           | `git push` without a credited reviewer `VERDICT: APPROVE` blocks; a repeat attempt forces the interactive human ask                                                                                                                                                      |
 | Marker parsing         | `GATE:` / `VERDICT:` markers parsed from task results and child text; only marker-contracted emitters flip state — echoes are journaled `suppressed`                                                                                                                     |
+| Question pause         | an executor `QUESTION:` pauses pipeline dispatches for the task until you answer (the next dispatch prompt), cancel with `QUESTION CANCELLED:`, or the configured timeout resolves it (`hold` default)                                                                   |
 | Trace & telemetry      | JSONL journal of dispatches, gate transitions, verdicts, blocked calls, errors, per-session token/cost usage                                                                                                                                                             |
 | Journal concurrency    | Concurrent OpenCode instances share one journal safely: chained appends and the approval sidecar write under a per-file lock with an in-lock re-read; lock contention degrades to an unlocked write with a journaled `journal-lock:` warning, never blocking enforcement |
 | Decoding clamps        | reviewer/plan-reviewer temperature = 0; executor/test-runner/debugger ≤ 0.2                                                                                                                                                                                              |
@@ -163,6 +179,17 @@ A few behaviors worth knowing; the mechanics live in
   (redirects from writer commands, `tee f`, `sed -i`, `cp`/`mv`/`dd`/…) run
   the same ladder; output capture never gates. `toolPolicy.bashWriteGate:
 false` opts out (telemetry continues).
+- **CI/CD configuration protected class.** `toolPolicy.cicdGuard` (default
+  `true`) protects CI/CD configuration paths (`.github/workflows/**`,
+  `.gitlab-ci.yml`, `Jenkinsfile`, …) from parent write/edit and write-shaped
+  bash commands; registered child sessions are exempt (any edge-registered
+  subagent, not just the executor, mirroring the hands-on exemption).
+  `toolPolicy.cicdPaths` replaces the built-in pattern list (regex sources,
+  case-insensitive); `toolPolicy.cicdExtraPaths` appends opt-in deployment
+  manifests; `toolPolicy.cicdAllow` exempts matching paths; anchor a pattern
+  on the repo's directory name (e.g. `"git/turnstile/\\.github/"`) to scope a
+  global-config exemption to one repository. Relative paths without a repo
+  marker cannot be scoped per-repo from the global config.
 
 ## Waivers and approvals
 
@@ -234,6 +261,26 @@ ending with a summary line. Read-only.
     opencode-turnstile log <sessionID>     # a specific session
     opencode-turnstile log --json          # machine-readable output
 
+### `opencode-turnstile stats`
+
+Aggregate rollups over the journal tail: near-miss rate by day, waiver
+frequency per gate and per worktree, the gate-fail reason breakdown, and
+token/cost per task. Read-only.
+
+    opencode-turnstile stats          # human-readable tables
+    opencode-turnstile stats --json   # machine-readable output
+
+### `opencode-turnstile ps`
+
+Prints the live pipeline view for one session: which pipeline children are in
+flight (agent, round, dispatch age) and what the parent is waiting on.
+Read-only; "in flight" is inferred from the journal tail, so a child killed
+mid-run shows `running` with a growing age.
+
+    opencode-turnstile ps                 # most recent session
+    opencode-turnstile ps <sessionID>     # a specific session
+    opencode-turnstile ps --json          # machine-readable output
+
 ### `opencode-turnstile prov`
 
 Prints the decision-provenance ledger: `prov:stated` (every admitted parent
@@ -261,10 +308,29 @@ no derived value feeds gates.
     opencode-turnstile prov-views <sessionID>     # a specific session
     opencode-turnstile prov-views --json          # machine-readable output
 
+### `opencode-turnstile review`
+
+Renders a per-task review bundle: the plan-delta evidence chain for one task,
+read from the journal sinks alone (including rotated and archived
+generations). It folds the plan verdict history, the bound plan file's
+`## Decomposition` items with their per-item journal evidence (dispatches,
+writes to paths the item names, plan-impact classifications), the files
+touched (unmatched writes called out), the gate history with waivers and
+refusal stamps, the reviewer verdicts (credited and uncredited), and the
+recovery/continuation rows. Read-only: nothing is written, and it works with
+`trace: false` (the JSONL journal is always written; the trace file is never
+touched).
+
+    opencode-turnstile review                 # most recent session
+    opencode-turnstile review <sessionID>     # a specific session
+    opencode-turnstile review --json          # machine-readable output
+    opencode-turnstile review --plans-dir <path>   # plan-file directory
+                                                   # (default .opencode/plans)
+
 ## Markers
 
 Subagents must emit these as the first line of their output. These examples
-are the canonical syntax; CI asserts the parser in `src/markers.ts` accepts
+are the canonical syntax; CI asserts the parser in `src/markers/markers.ts` accepts
 exactly them.
 
 ```
@@ -273,11 +339,14 @@ GATE: FAIL tests=12 passed=10 failed=2
 
 VERDICT: APPROVE crit=0 high=0 med=2 low=1
 VERDICT: BLOCK crit=1 high=0 med=0 low=2
+
+QUESTION: should chunk 3 use worker pools or a queue?
 ```
 
 The parser accepts these markers wrapped in markdown backticks and credits
 them identically to the bare form; only a marker that does not match the
-fields above is treated as absent.
+fields above is treated as absent. A `QUESTION:` marker carries free text
+(no counted fields); only the executor's deliveries open a question.
 
 Waiver and approval markers (must appear in the user's prompt, verbatim; a
 dispatch prompt that merely contains the marker unlocks nothing):
@@ -345,40 +414,64 @@ is described in [`docs/usage/field-tested.md`](docs/usage/field-tested.md).
 
 ## Configuration
 
-Defaults live in code (`src/config.ts`); override via
-`~/.config/opencode/turnstile.json`, environment variables, or both
-(precedence: defaults < file < env; config is read once at setup; restart
+Defaults live in code (`src/config/config.ts`); override via
+`~/.config/opencode/turnstile.json`, a project-local
+`.opencode/turnstile.json`, environment variables, or any combination
+(precedence: defaults < global file < project file (`.opencode/turnstile.json`,
+repo root) < env; config is read once at setup; restart
 sessions to apply). Copy
 [`examples/turnstile.example.json`](examples/turnstile.example.json) as a
 starting point: every key is optional and matches the code defaults. (One
-exception: the example writes `agents.bareOutput: []` because JSON cannot
-express the "unset" sentinel; the loader re-derives the list either way.)
+exception: the example writes `agents.bareOutput: []` and
+`agents.reviewerSet: []` because JSON cannot express the "unset" sentinel;
+the loader re-derives both either way.)
 The knobs most people touch:
 
-| Key                          | Default                | Meaning                                                                                                                                                            |
-| ---------------------------- | ---------------------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------ |
-| `alwaysEnforce`              | `false`                | dormant-until-engaged; `true` restores always-armed from the first prompt                                                                                          |
-| `gateEvidence`               | `enforce`              | `flag`/`off` revert to flip-on-trust for `GATE: PASS`                                                                                                              |
-| `escalation`                 | `block`                | repeat-attempt escalation mode; the plan-gate escalation is mode-gated (`block` blocks, `ask` prompts)                                                             |
-| `gitGates.commitMessages`    | `true`                 | validate `git commit -m` subjects as conventional commits                                                                                                          |
-| `gitGates.landingGate`       | `true`                 | gate `git push` on a credited reviewer `VERDICT: APPROVE`                                                                                                          |
-| `reviewEnsemble`             | `enforce`              | `advise` credits a single-reviewer APPROVE unconditionally                                                                                                         |
-| `planUserReview`             | `false`                | pause the pipeline after the planner until you accept or reject; see [User plan review](#user-plan-review-opt-in)                                                  |
-| `requirementsPhase`          | `false`                | dispatch the requirements subagent before the planner; see [Requirements phase](#requirements-phase-opt-in)                                                        |
-| `sessionSummary`             | `quiet`                | one recap line at session end for active sessions (`on` adds an all-green line for idle ones; `off` disables)                                                      |
-| `tokenUsage`                 | `summary`              | token-usage journaling: `summary` journals one rollup row per session at session.idle; `per-message` journals one row per completed assistant turn; `off` disables |
-| `toolPolicy.bashDeny`        | `[]`                   | regex denylist for `bash`/`shell` (e.g. worktree/branch/merge ops)                                                                                                 |
-| `toolPolicy.bashWriteGate`   | `true`                 | gate confident file-writing bash commands through the hands-on ladder                                                                                              |
-| `maxReviewerRounds` / others | 2 / 3 / 3 / 4 / 2 / 16 | per-leg (incl. requirements) and total dispatch caps per task                                                                                                      |
-| `agents.*`                   | stage names            | rename recognition when you bring your own agents                                                                                                                  |
-| `plansDir`                   | `.opencode/plans`      | where the decomposition scan looks                                                                                                                                 |
-| `decisionLedger.enabled`     | `true`                 | observe-only decision ledger (`opencode-turnstile prov`)                                                                                                           |
-| `tamperEvidence.enabled`     | `false`                | per-record SHA-256 hash chain over every journal row + Merkle epoch commits                                                                                        |
+| Key                          | Default                 | Meaning                                                                                                                                                                                                                                                          |
+| ---------------------------- | ----------------------- | ---------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| `alwaysEnforce`              | `false`                 | dormant-until-engaged; `true` restores always-armed from the first prompt                                                                                                                                                                                        |
+| `gateEvidence`               | `enforce`               | `flag`/`off` revert to flip-on-trust for `GATE: PASS`                                                                                                                                                                                                            |
+| `requireTestOverlap`         | `false`                 | when true, a `GATE: PASS` needs file overlap between executed tests and the change set; see [configuration](docs/usage/configuration.md)                                                                                                                         |
+| `testOverlapExempt`          | `[]`                    | globs the overlap rule never applies to (docs, generated code)                                                                                                                                                                                                   |
+| `testOverlapTestFilePattern` | cross-ecosystem list    | regex list deciding which paths count as test files; extend for runners the defaults miss                                                                                                                                                                        |
+| `escalation`                 | `block`                 | repeat-attempt escalation mode; the plan-gate escalation is mode-gated (`block` blocks, `ask` prompts)                                                                                                                                                           |
+| `gitGates.commitMessages`    | `true`                  | validate `git commit -m` subjects as conventional commits                                                                                                                                                                                                        |
+| `gitGates.landingGate`       | `true`                  | gate `git push` on a credited reviewer `VERDICT: APPROVE`                                                                                                                                                                                                        |
+| `reviewEnsemble`             | `enforce`               | `advise` credits a single-reviewer APPROVE unconditionally                                                                                                                                                                                                       |
+| `reviewEnsembleDiversity`    | `off`                   | `agent`/`model` require distinct reviewer agents / models across the counted ensemble dispatches; identities are observed at reviewer result delivery                                                                                                            |
+| `planUserReview`             | `false`                 | pause the pipeline after the planner until you accept or reject; see [User plan review](#user-plan-review-opt-in)                                                                                                                                                |
+| `questionTimeoutMinutes`     | `0`                     | minutes before an unanswered executor question resolves per `questionTimeoutAction`; `0` holds indefinitely                                                                                                                                                      |
+| `questionTimeoutAction`      | `hold`                  | `hold` keeps blocking past the timeout; `resume` clears the pause and lets the next dispatch proceed with a warning line naming the question                                                                                                                     |
+| `questionCancelMarker`       | `QUESTION CANCELLED:`   | prompt literal that cancels a pending executor question without answering it                                                                                                                                                                                     |
+| `requirementsPhase`          | `false`                 | dispatch the requirements subagent before the planner; see [Requirements phase](#requirements-phase-opt-in)                                                                                                                                                      |
+| `sessionSummary`             | `quiet`                 | one recap line at session end for active sessions (`on` adds an all-green line for idle ones; `off` disables)                                                                                                                                                    |
+| `tokenUsage`                 | `summary`               | token-usage journaling: `summary` journals one rollup row per session at session.idle; `per-message` journals one row per completed assistant turn; `off` disables                                                                                               |
+| `toolPolicy.bashDeny`        | `[]`                    | regex denylist for `bash`/`shell` (e.g. worktree/branch/merge ops)                                                                                                                                                                                               |
+| `toolPolicy.bashWriteGate`   | `true`                  | gate confident file-writing bash commands through the hands-on ladder                                                                                                                                                                                            |
+| `toolPolicy.cicdGuard`       | `true`                  | protect CI/CD configuration paths (`.github/workflows/**`, `.gitlab-ci.yml`, `Jenkinsfile`, …) from parent writes; registered child sessions exempt (any edge-registered subagent); `false` disables                                                             |
+| `toolPolicy.cicdPaths`       | the built-in CI/CD list | the protected class as case-insensitive regex sources; a configured list replaces the default wholesale                                                                                                                                                          |
+| `toolPolicy.cicdExtraPaths`  | `[]`                    | appended to the protected class (opt-in deployment manifests: `k8s/`, `terraform/`, `Dockerfile`, …)                                                                                                                                                             |
+| `toolPolicy.cicdAllow`       | `[]`                    | exemption patterns checked before the class; anchor on the repo's directory name (e.g. `"git/turnstile/\\.github/"`) to scope a global-config exemption to one repository; a `pathDeny` match still blocks                                                       |
+| `maxReviewerRounds` / others | 2 / 3 / 3 / 4 / 2 / 16  | per-leg (incl. requirements) and total dispatch caps per task                                                                                                                                                                                                    |
+| `tokenBudgetMode`            | `advise`                | per-task token/cost budget: `advise` journals one advisory row per exceeded cap per task and never blocks; `enforce` blocks further dispatches; `off` disables                                                                                                   |
+| `maxTokensPerTask`           | `0`                     | per-task token ceiling (all five token components, task root + children); `0` = unlimited; requires `tokenUsage` ≠ `off`                                                                                                                                         |
+| `maxCostPerTaskUsd`          | `0`                     | per-task cost ceiling in USD (host-precomputed turn cost); `0` = unlimited; requires `tokenUsage` ≠ `off`                                                                                                                                                        |
+| `agents.*`                   | stage names             | rename recognition when you bring your own agents; `agents.reviewerSet` (default: the single `agents.reviewer` name) lists the reviewers eligible for ensemble dispatches, so `reviewEnsembleDiversity: "agent"` is satisfiable by configuring a second reviewer |
+| `plansDir`                   | `.opencode/plans`       | where the decomposition scan looks                                                                                                                                                                                                                               |
+| `decisionLedger.enabled`     | `true`                  | observe-only decision ledger (`opencode-turnstile prov`)                                                                                                                                                                                                         |
+| `loopGuard.enabled`          | `true`                  | loop guard: suspends agents stuck repeating identical tool calls or gate/verdict cycles                                                                                                                                                                          |
+| `loopGuard.tool.threshold`   | `8`                     | identical tool calls (same tool + arguments) per session before the result is rewritten into a synthetic failure                                                                                                                                                 |
+| `loopGuard.test.threshold`   | `4`                     | same-target `GATE: FAIL` cycles per task before executor dispatches block                                                                                                                                                                                        |
+| `loopGuard.review.threshold` | `2`                     | same-marker `VERDICT: BLOCK` cycles per task before reviewer dispatches block                                                                                                                                                                                    |
+| `tamperEvidence.enabled`     | `false`                 | per-record SHA-256 hash chain over every journal row + Merkle epoch commits                                                                                                                                                                                      |
+| `secrets.patterns`           | `[]`                    | extra secret-pattern regexes appended to the built-ins for journal redaction and the write-time guard (append semantics; built-ins are never replaceable)                                                                                                        |
+| `secrets.writeGuard`         | `advise`                | write-time secret guard: `off` disables, `advise` journals + nudges and never blocks, `enforce` blocks the matching write                                                                                                                                        |
+| `secrets.entropy`            | `false`                 | advisory-only high-entropy literal flag (never blocks)                                                                                                                                                                                                           |
 
 Invalid keys are ignored, journaled, and summarized once into the session
 context; a malformed config file never breaks the host. The full table
 (every key, default, and environment variable: `TURNSTILE_TRACE`,
-`TURNSTILE_METRICS_DIR`, `TURNSTILE_CONFIG`) is in
+`TURNSTILE_METRICS_DIR`, `TURNSTILE_CONFIG`, `TURNSTILE_PROJECT_CONFIG`) is in
 [`docs/usage/configuration.md`](docs/usage/configuration.md);
 `schemas/turnstile.schema.json` ships with the package for editor
 completion.
@@ -391,28 +484,19 @@ lines, and shas, never session IDs or prompts:
 
     npx opencode-turnstile evidence --task latest --out .turnstile/evidence.json
 
-Commit the JSON and Markdown and a GitHub Action upserts one sticky comment
-per PR. `evidence --validate` re-checks a committed artifact in CI. The
-comment states what it is: a correlated claim, not proof. Re-emit and commit
-both files after every code push to a PR: the journal is per-machine, so CI
-can post the committed badge but never refresh it. To keep a stale badge from
-reading as current, the posting job compares the committed evidence's newest
-journaled timestamp (the plan/verdict, tests, or emit-time event; every
-artifact write journals an `event:"emit"` row that lands in the artifact as
-`emittedAt`) with the latest commit that could have changed code, found by
-walking back from the PR head to the first commit touching anything outside
-`.turnstile/`. Badge staleness therefore means exactly one thing: a code
-commit landed and nobody has re-emitted since: the normal re-emit → commit →
-push cycle is never flagged, on merge commits and mixed commits included.
-The emitter scopes its read to the task's session tree, so another agent's
-journal activity on the same machine cannot refresh the badge's freshness
-signal. One
-workflow
-detail: validation runs on the pull request itself, while the comment posts
-from a trusted `pull_request_target` run; GitHub asks a maintainer to approve
-that run for a first-time contributor's fork PR, so an outside
-contributor's first badge can sit pending; the alternative is a job that
-executes contributor code holding a write token.
+When run from inside an OpenCode session, `latest` means this session's own
+last task; a concurrent session in another checkout can never end up in your
+artifact.
+
+Commit the JSON and Markdown pair and a GitHub Action upserts one sticky
+comment per PR; `evidence --validate` re-checks a committed artifact in CI.
+The comment states what it is: a correlated claim, not proof. Re-emit and
+commit both files after every code push to a PR: the journal is per-machine,
+so CI can post the committed badge but never refresh it. A stale badge means
+exactly one thing: a code commit landed and nobody has re-emitted since. How
+staleness is decided, and the one workflow quirk around first-time
+contributors, are in
+[`docs/journal/replay.md`](docs/journal/replay.md#badge-staleness).
 
 ![turnstile evidence posted on a pull request: one sticky comment with the plan verdict, the verified test counts, and the journal head sha](docs/images/pr-evidence.png)
 
@@ -427,6 +511,8 @@ tools remain unguarded. The full threat model:
 
 ## Behavior contract
 
+- Zero runtime dependencies: the package ships with none; devDependencies are
+  tooling only.
 - Fail-open by design. Every hook body is guarded; internal errors are
   journaled and the tool call proceeds. The only thrown errors are the
   deliberate `BLOCKED by turnstile:` ones.
@@ -438,15 +524,15 @@ tools remain unguarded. The full threat model:
   (`{ tool.hook, session.hook, permission.hook, event.subscribe }`, with the
   permission hook registered when the host exposes it).
 - Host compatibility is checked at setup against the shipped range
-  (`HOST_COMPAT` in `src/host-compat.ts`); see the matrix below.
+  (`HOST_COMPAT` in `src/hooks/host-compat.ts`); see the matrix below.
 
 ### OpenCode compatibility matrix
 
-| OpenCode host       | turnstile (current) | Status                                                                               |
-| ------------------- | ------------------- | ------------------------------------------------------------------------------------ |
-| ≥ 2.0.22, < 3.0.0   | 0.16.x              | Supported (tested: 2.0.22, 2.0.27, 2.0.29, 2.2.0, 2.2.5, 2.2.7, 2.3.0, 2.3.2, 2.4.1) |
-| ≥ 3.0.0 or < 2.0.22 | all                 | Refuses to enforce at setup; upgrade turnstile                                       |
-| version unreadable  | all                 | Enforces; one-time journal warning                                                   |
+| OpenCode host       | turnstile (current) | Status                                                                                      |
+| ------------------- | ------------------- | ------------------------------------------------------------------------------------------- |
+| ≥ 2.0.22, < 3.0.0   | 0.18.x              | Supported (tested: 2.0.22, 2.0.27, 2.0.29, 2.2.0, 2.2.5, 2.2.7, 2.3.0, 2.3.2, 2.4.1, 2.4.3) |
+| ≥ 3.0.0 or < 2.0.22 | all                 | Refuses to enforce at setup; upgrade turnstile                                              |
+| version unreadable  | all                 | Enforces; one-time journal warning                                                          |
 
 2.4.1 verified for the token-usage surface; the 2.0.x event contract is
 preserved by construction and cannot be live-verified where only 2.4.1 is

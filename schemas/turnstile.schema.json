@@ -74,6 +74,21 @@
       "minimum": 1,
       "description": "Total task/subagent dispatches per task, the global loop backstop (default 16)."
     },
+    "tokenBudgetMode": {
+      "type": "string",
+      "enum": ["off", "advise", "enforce"],
+      "description": "Per-task token/cost budget mode: advise (default) journals one advisory token-budget row per exceeded cap kind per task and never blocks; enforce blocks further dispatches once a cap is exceeded; off disables. Requires tokenUsage != off."
+    },
+    "maxTokensPerTask": {
+      "type": "integer",
+      "minimum": 0,
+      "description": "Per-task token ceiling (sum of input + output + reasoning + cacheRead + cacheWrite across the task root and its children); 0 (default) means unlimited."
+    },
+    "maxCostPerTaskUsd": {
+      "type": "number",
+      "minimum": 0,
+      "description": "Per-task cost ceiling in USD (host-precomputed turn cost); 0 (default) means unlimited."
+    },
     "maxSessions": {
       "type": "integer",
       "minimum": 1,
@@ -163,6 +178,19 @@
       "type": "string",
       "description": "Literal marker that, appearing in the user's own prompt, rejects the written plan: retires the task scope without a counted plan-reviewer dispatch. Only consulted while planUserReview is on (default PLAN REJECTED:)."
     },
+    "questionTimeoutMinutes": {
+      "type": "integer",
+      "description": "Minutes before an unanswered pending executor question resolves per questionTimeoutAction; 0 (default) holds indefinitely — the timeout never fires."
+    },
+    "questionTimeoutAction": {
+      "type": "string",
+      "enum": ["hold", "resume"],
+      "description": "What happens when a pending executor question exceeds questionTimeoutMinutes: hold (default) keeps blocking pipeline dispatches; resume clears the pause, journals {action:\"timeout\"}, and lets the next dispatch proceed with a warning line naming the question."
+    },
+    "questionCancelMarker": {
+      "type": "string",
+      "description": "Literal marker that, appearing in the user's own prompt, cancels a pending executor question without answering it (default QUESTION CANCELLED:)."
+    },
     "escalation": {
       "type": "string",
       "enum": ["block", "ask"],
@@ -203,6 +231,11 @@
           "type": "array",
           "items": { "type": "string", "minLength": 1 },
           "description": "Agents contracted to emit GATE/VERDICT markers (unset by default; an absent, omitted, or empty value derives from the configured test-runner, reviewer, and plan-reviewer names — JSON cannot express the code's unset sentinel, so an empty list is read as unset)."
+        },
+        "reviewerSet": {
+          "type": "array",
+          "items": { "type": "string", "minLength": 1 },
+          "description": "Reviewer agents eligible for ensemble dispatches (unset by default; an absent, omitted, or empty value derives to exactly the configured reviewer name, which is always a member)."
         }
       }
     },
@@ -224,9 +257,28 @@
       "enum": ["enforce", "advise"],
       "description": "Enforcement mode for the reviewer ensemble (default enforce)."
     },
+    "reviewEnsembleDiversity": {
+      "type": "string",
+      "enum": ["off", "agent", "model"],
+      "description": "Optional reviewer-ensemble diversity requirement (default off): agent/model require distinct reviewer agents / models across the counted ensemble dispatches; identities are observed at reviewer result delivery."
+    },
     "evidencePattern": {
       "type": "string",
       "description": "Case-insensitive regex source matched against bash/shell commands to count as test-execution evidence."
+    },
+    "requireTestOverlap": {
+      "type": "boolean",
+      "description": "When true, a first-sight GATE: PASS must show file overlap between the tests that ran and the files the task touched (default false; inert under gateEvidence:\"off\")."
+    },
+    "testOverlapExempt": {
+      "type": "array",
+      "items": { "type": "string" },
+      "description": "Glob list of paths the test-overlap rule never applies to (default empty)."
+    },
+    "testOverlapTestFilePattern": {
+      "type": "array",
+      "items": { "type": "string" },
+      "description": "Case-insensitive regex sources deciding which paths count as test files for the overlap join (default: the cross-ecosystem convention list in src/overlap.ts)."
     },
     "toolPolicy": {
       "type": "object",
@@ -250,6 +302,25 @@
         "bashWriteGate": {
           "type": "boolean",
           "description": "Gate confident file-writing bash commands (redirects from writer commands, tee, sed -i/--in-place, cp/mv/dd/truncate/touch) through the parent hands-on ladder (default true); write-shaped commands always journal handsOn telemetry."
+        },
+        "cicdGuard": {
+          "type": "boolean",
+          "description": "Master switch for the built-in CI/CD configuration protected class (default true): parent write/edit targets and write-shaped bash redirect/tee targets matching the class are blocked regardless of arming; pipeline children are exempt."
+        },
+        "cicdPaths": {
+          "type": "array",
+          "items": { "type": "string", "minLength": 1 },
+          "description": "The built-in CI/CD protected class as case-insensitive regex sources matched against write targets; a configured list replaces the default (.github/workflows/, .github/CODEOWNERS, .gitlab-ci.yml, .circleci/, .drone.yml, Jenkinsfile, azure-pipelines.yml, .travis.yml) wholesale."
+        },
+        "cicdExtraPaths": {
+          "type": "array",
+          "items": { "type": "string", "minLength": 1 },
+          "description": "Appended to the effective protected class (opt-in deployment manifests such as k8s/, terraform/, Dockerfile)."
+        },
+        "cicdAllow": {
+          "type": "array",
+          "items": { "type": "string", "minLength": 1 },
+          "description": "Exemption patterns checked before the protected class; a match allows unconditionally. A pathDeny match still blocks (deny wins)."
         }
       }
     },
@@ -292,6 +363,53 @@
         "enabled": {
           "type": "boolean",
           "description": "Whether decision-ledger capture is on: human prompts journal prov:stated, human permission denials journal prov:denied, and human gate waivers journal prov:waiver; false disables all prov:* journaling with no other behavior change (default true)."
+        }
+      }
+    },
+    "loopGuard": {
+      "type": "object",
+      "additionalProperties": false,
+      "description": "Loop-guard configuration: per-kind cycle thresholds that suspend an agent stuck repeating the same tool call, gate-fail cycle, or reviewer BLOCK verdict (enabled default true).",
+      "properties": {
+        "enabled": {
+          "type": "boolean",
+          "description": "Master switch; false disables all three kinds (no loop-suspended rows, no synthetic tool errors, no dispatch blocks) (default true)."
+        },
+        "tool": {
+          "type": "object",
+          "additionalProperties": false,
+          "description": "Identical tool-call repetitions per session before a synthetic error (threshold default 8).",
+          "properties": {
+            "threshold": {
+              "type": "integer",
+              "minimum": 1,
+              "description": "Suspends after this many same-target cycles of this kind."
+            }
+          }
+        },
+        "test": {
+          "type": "object",
+          "additionalProperties": false,
+          "description": "Same-target GATE: FAIL cycles per task before the executor blocks (threshold default 4).",
+          "properties": {
+            "threshold": {
+              "type": "integer",
+              "minimum": 1,
+              "description": "Suspends after this many same-target cycles of this kind."
+            }
+          }
+        },
+        "review": {
+          "type": "object",
+          "additionalProperties": false,
+          "description": "Same-marker VERDICT: BLOCK cycles per task before the reviewer blocks (threshold default 2).",
+          "properties": {
+            "threshold": {
+              "type": "integer",
+              "minimum": 1,
+              "description": "Suspends after this many same-target cycles of this kind."
+            }
+          }
         }
       }
     },
@@ -345,6 +463,27 @@
         "verifyOnSessionEnd": {
           "type": "boolean",
           "description": "Run a chain+anchor verify at session idle and journal the verdict (default false)."
+        }
+      }
+    },
+    "secrets": {
+      "type": "object",
+      "additionalProperties": false,
+      "description": "Secret-detection configuration: the built-in pattern list (in src/secret-patterns.ts) drives both journal redaction and the write-time guard; patterns only ever extends it.",
+      "properties": {
+        "patterns": {
+          "type": "array",
+          "items": { "type": "string", "minLength": 1 },
+          "description": "Extra regex sources (compiled with g) appended to the built-ins for BOTH journal redaction and the write-time guard; an invalid source is dropped with a journaled error and the built-ins are never replaceable (default empty)."
+        },
+        "writeGuard": {
+          "type": "string",
+          "enum": ["off", "advise", "enforce"],
+          "description": "Write-time secret guard: off disables the surface; advise (default) journals an advisory row and stashes one nudge for the next delivery, never blocking; enforce blocks the matching write with a BLOCKED by turnstile: error."
+        },
+        "entropy": {
+          "type": "boolean",
+          "description": "Advisory-only high-entropy heuristic: when true, a write whose content carries a high-entropy literal journals an advisory row and never blocks, even under enforce (default false)."
         }
       }
     }

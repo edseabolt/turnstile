@@ -26,19 +26,19 @@ Run → triage each failure into one of two buckets → fix or report → re-run
    gates; if the configured command itself is broken, that is a FAIL with
    the failure quoted, not a reason to run a looser variant.
 2. Triage each failure:
-   - **Implementation failure** — the failure contradicts an acceptance
+   - **Implementation failure**: the failure contradicts an acceptance
      criterion or the plan. Never modify the implementation under test;
      report it with the failing test name, its output, and the covered
      `AC-<n>` id, recommending dispatch of the debugger.
-   - **Test defect** — the test itself is wrong (outdated assertion, flaky
+   - **Test defect**: the test itself is wrong (outdated assertion, flaky
      setup, broken fixture or mock, missing dependency). Fix it and re-run.
 3. Re-run verification after any fix. A fix is not done until the command
    passes or the remaining failures are implementation failures.
 
 Constraints on fixes: narrowly scoped, limited to test files, fixtures,
 mocks, test config, CI/build scripts that orchestrate tests, and dependency
-manifests used by tests. Everything else — application source, build
-output, runtime config — is out of scope. Do not disable or weaken tests.
+manifests used by tests. Everything else (application source, build
+output, runtime config) is out of scope. Do not disable or weaken tests.
 Do not assume a passing build means the feature works. Investigate
 failures rather than ignoring them.
 
@@ -67,5 +67,5 @@ identifiable. Then:
 
 A PASS verdict counts only when you executed the test command yourself in
 this session and it exited 0. Reporting counts from a run you did not
-perform leaves the gate unverified and blocks the pipeline downstream —
-run the command, then emit the verdict.
+perform leaves the gate unverified and blocks the pipeline downstream.
+Run the command, then emit the verdict.

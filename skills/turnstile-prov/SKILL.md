@@ -5,7 +5,7 @@ description: Report the decisions recorded in the turnstile decision ledger (hum
 
 # Turnstile prov
 
-Report the decisions made, from the turnstile decision ledger. Read-only —
+Report the decisions made, from the turnstile decision ledger. Read-only:
 never modify config or journals from this skill.
 
 ## Steps
@@ -22,26 +22,26 @@ never modify config or journals from this skill.
    default to `--tail 200` so the report stays readable; otherwise default
    to `--tail 50`. If the user names other options (e.g. `--tail 100`,
    `--json`), forward them verbatim to the invocation; if the CLI rejects
-   one, surface the usage error verbatim — never retry blind, never drop
+   one, surface the usage error verbatim; never retry blind, never drop
    the flag.
-3. Verify on request: when the user asks whether the ledger — or one
-   session's decision record — is intact, tamper-evident, or anchored,
+3. Verify on request: when the user asks whether the ledger (or one
+   session's decision record) is intact, tamper-evident, or anchored,
    invoke the verify mode instead of the reporting mode (scoped
    `--session <id>` when they name a session, adding `--json` if asked).
    Report the verdict (chain ok / first broken link / unanchored refs) and,
    in scoped mode, the per-row facts (row hash, epoch, `merkleOk`, anchored
    status, weakest trust domain). Surface exit codes: 0 intact, 1 broken or
-   unanchored, 2 usage error. Read-only — verify writes nothing.
+   unanchored, 2 usage error. Read-only: verify writes nothing.
 4. Report the decisions, grouped per session and in order:
-   - `prov:stated` — a human prompt: quote the redacted text, but skip rows
+   - `prov:stated`: a human prompt. Quote the redacted text, but skip rows
      that are pure pipeline chatter ("continue", bare acknowledgements)
-     unless the user asked for the unfiltered record — the raw row is the
+     unless the user asked for the unfiltered record; the raw row is the
      source of truth, so note how many were skipped.
-   - `prov:denied` — a human permission denial: report the ask kind
+   - `prov:denied`: a human permission denial. Report the ask kind
      (plan / landing / hands-on) as a decision the human made.
-   - `prov:waiver` — a human gate waiver: report the covered stages.
+   - `prov:waiver`: a human gate waiver. Report the covered stages.
 5. Summarize what the record shows about judgment in the loop: what the
    human directed, what they refused, and any gap (e.g. a session missing
-   from the ledger) — but do not editorialize beyond what the rows say.
+   from the ledger), but do not editorialize beyond what the rows say.
    Prompt text is already secret-redacted at capture; never attempt to
    un-redact or infer redacted content.

@@ -2,7 +2,7 @@
 
 ## Replay on restart
 
-On restart, `replayGatePasses` (`src/ledger.ts`) walks the shared journal
+On restart, `replayGatePasses` (`src/state/ledger.ts`) walks the shared journal
 generations newest-first (`turnstile.jsonl`, then `.1`, `.2`, … while the
 file exists), then every `sessions/` file family's generations the same
 way. The directory read is guarded: any failure replays the shared file
@@ -22,7 +22,9 @@ read with the full `replayTailLines` window, but the slice keeps the last
 window overall: with a hot shared journal plus many session sinks, a quiet
 session's entire contribution can fall outside the kept tail, so its boot
 gate restore silently fails toward strict (the same eviction spirit as
-journal rotation). The merge also bounds boot memory, not just boot I/O:
+journal rotation).
+
+The merge also bounds boot memory, not just boot I/O:
 all read lines are held at once, O((1 + number of session-sink families) ×
 `replayTailLines`) lines in the worst case (a bound, not a steady-state
 cost). Per-file reads stay tail-capped with an early stop: the walk ends
@@ -40,7 +42,9 @@ check (alphanumeric plus `.`, `_`, `-`, length 1–64) and its kind fields
 pass their shape guards: verdict marker ≤ 512 chars, ensemble count an
 integer in `[0, REVIEW_ENSEMBLE_SIZE]` (higher integers clamp, others
 drop). Each dropped line journals one replay-drop `suppressed` entry
-([entry-type catalog](entry-types.md)). An unreadable generation file (a directory in its place, a
+([entry-type catalog](entry-types.md)).
+
+An unreadable generation file (a directory in its place, a
 permission failure) folds nothing from its lines: it journals one
 message-free `{ts, type:"replay", error:true}` entry on the shared
 `turnstile.jsonl` (bounded by the generation count) and the walk continues
@@ -85,7 +89,9 @@ line is silent there rather than journaled). Suspension folds last-wins
 like the ledger's `foldSuspended` (an OFF marks, an ON clears, a
 `refused:true` refusal, an `event:"would-block"` audit, and an unknown
 action fold nothing) and surfaces per session as the `suspended` JSON
-field and the table's SUS column. When the journal holds observe-mode
+field and the table's SUS column.
+
+When the journal holds observe-mode
 entries, the report header adds the folded period line
 (`observe: <phase> <observed>/<observeSessions> sessions, <wouldBlocks>
 would-blocks`); journals without them render byte-identically. When the
@@ -101,16 +107,27 @@ journals without them render byte-identically as well.
 half of that view: the same tail window and shape checks, folded to one
 task and projected key by key into `turnstile-evidence/v1`: derived
 counts, canonical marker lines, and two shas (a one-way task handle, and
-`sha256` of the task's last journaled line). The window is scoped to the
+`sha256` of the task's last journaled line).
+
+The window is scoped to the
 task's session tree (its per-session sink, the child sinks its
 `child-edge` rows name, and the shared file filtered to those sessions),
 so another session's journal activity can neither enter the artifact nor
 refresh its freshness signal, and a quiet session's rows cannot be evicted
-by a hot shared tail. `latest` selection still scans the global tail; a
-child-keyed last line (a `child-edge` row) resolves to the parent session
-whose tree the window reads, because the fold rows (gate/verdict/plan) are
-parent-keyed. An
-explicit `--task` reads only that session's tree. Nothing is filtered out
+by a hot shared tail.
+
+`latest` selection is scoped to the emitting session:
+when the host provides the caller's session id in `OPENCODE_SESSION_ID`,
+`latest` resolves within that session's own journal tree (a child-keyed
+emitter resolves to its parent, because the fold rows (gate/verdict/plan)
+are parent-keyed) and a session with no journaled rows emits the `noTask`
+document rather than another session's task. Without that variable (a human
+terminal, a host that does not set it) `latest` scans the global tail as
+before; a child-keyed last line resolves to the parent session whose tree
+the window reads. An
+explicit `--task` reads only that session's tree.
+
+Nothing is filtered out
 of a larger object: the document is built from whitelisted keys, so a
 journal field cannot leak into a public artifact by oversight. It adds no
 entry type and changes no replay rule; an artifact write (`--out`) appends
@@ -118,4 +135,26 @@ one unchained `evidence` `event:"emit"` row to the task's journal sink, so
 a re-emit is visible in the audit trail and carries the emit timestamp
 into the committed artifact's `emittedAt` field, and mirrors the artifact
 to `sessions/<parentID>/evidence.json` beside the sink (best-effort,
-fail-open).
+fail-open). The document also carries `nearMisses`, the count of journaled
+`marker`/`near-miss` detection rows inside the task window, rendered as a
+`· near-misses N` extra only when non-zero.
+
+## Badge staleness
+
+The PR posting job compares the committed evidence's newest journaled
+timestamp (the plan/verdict, tests, or emit-time event; every artifact write
+journals an `event:"emit"` row that lands in the artifact as `emittedAt`)
+with the latest commit that could have changed code, found by walking back
+from the PR head to the first commit touching anything outside
+`.turnstile/`. Badge staleness therefore means exactly one thing: a code
+commit landed and nobody has re-emitted since; the normal re-emit → commit →
+push cycle is never flagged, on merge commits and mixed commits included.
+The emitter scopes its read to the task's session tree (see above), so
+another agent's journal activity on the same machine cannot refresh the
+badge's freshness signal.
+
+One workflow detail: validation runs on the pull request itself, while the
+comment posts from a trusted `pull_request_target` run; GitHub asks a
+maintainer to approve that run for a first-time contributor's fork PR, so an
+outside contributor's first badge can sit pending. The alternative is a job
+that executes contributor code holding a write token.
