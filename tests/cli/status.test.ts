@@ -65,6 +65,15 @@ interface StatusJSON {
   sessions: Record<string, StatusSession>
 }
 
+/**
+ * Parses a status `--json` stdout into its envelope `data` payload.
+ * @param stdout The raw status `--json` stdout.
+ * @returns The parsed status document.
+ */
+function parseStatus(stdout: string): StatusJSON {
+  return (JSON.parse(stdout) as { data: StatusJSON }).data
+}
+
 /** Creates a fresh temp metrics dir, returned so the test can remove it. */
 function metricsDir(): string {
   return mkdtempSync(join(tmpdir(), "turnstile-status-test-"))
@@ -247,7 +256,7 @@ test("flag restoration matches ledger.ts replay: trailing FAIL wins and enforce 
     writeJournal(dir, "turnstile.jsonl", TRAILING_FAIL)
     const res = runStatus(dir, ["--json"])
     assert.equal(code(res), 0)
-    const obj = JSON.parse(res.stdout) as StatusJSON
+    const obj = parseStatus(res.stdout)
     assertReplayParity(obj, journalPath)
     // enforce unverified PASS is skipped; flag unverified PASS flips; trailing
     // FAIL overrides it → gate is red. No plan entry exists, so no plan approval.
@@ -273,7 +282,7 @@ test("reads the .1 generation and current file, with replay-tail window parity",
     writeJournal(dir, "turnstile.jsonl", GEN0)
     const res = runStatus(dir, ["--json"])
     assert.equal(code(res), 0)
-    const obj = JSON.parse(res.stdout) as StatusJSON
+    const obj = parseStatus(res.stdout)
     // The journal files are reported oldest-first.
     assert.deepEqual(obj.files, ["turnstile.jsonl.1", "turnstile.jsonl"])
     assertReplayParity(obj, journalPath)
@@ -311,7 +320,7 @@ test("walks back through all retained generations, oldest-first, until the tail 
     ])
     const res = runStatus(dir, ["--json"])
     assert.equal(code(res), 0)
-    const obj = JSON.parse(res.stdout) as StatusJSON
+    const obj = parseStatus(res.stdout)
     // The journal files are reported oldest-first, spanning three generations.
     assert.deepEqual(obj.files, ["turnstile.jsonl.2", "turnstile.jsonl.1", "turnstile.jsonl"])
     assertReplayParity(obj, journalPath)
@@ -341,7 +350,7 @@ test("honors a config-file replayTailLines even when the metrics-dir env is set"
       encoding: "utf8",
     })
     assert.equal(code(res), 0)
-    const obj = JSON.parse(res.stdout) as StatusJSON
+    const obj = parseStatus(res.stdout)
     assert.equal(
       oSession(obj, "sp-tail").waivers.length,
       3,
@@ -370,7 +379,7 @@ test("falls back to the default 2000-line tail when the env is set and no config
       encoding: "utf8",
     })
     assert.equal(code(res), 0)
-    const obj = JSON.parse(res.stdout) as StatusJSON
+    const obj = parseStatus(res.stdout)
     assert.equal(oSession(obj, "sp-tail").waivers.length, 8, "default tail reads all eight entries")
   } finally {
     rmSync(dir, { recursive: true, force: true })
@@ -392,7 +401,7 @@ test("honors a configured replayTailLines from the config file when the env is u
       encoding: "utf8",
     })
     assert.equal(code(res), 0)
-    const obj = JSON.parse(res.stdout) as StatusJSON
+    const obj = parseStatus(res.stdout)
     assert.equal(
       oSession(obj, "sp-tail").waivers.length,
       3,
@@ -418,7 +427,7 @@ test("an invalid config replayTailLines falls back silently to the default tail"
       encoding: "utf8",
     })
     assert.equal(code(res), 0)
-    const obj = JSON.parse(res.stdout) as StatusJSON
+    const obj = parseStatus(res.stdout)
     assert.equal(oSession(obj, "sp-tail").waivers.length, 8, "invalid tail falls back to default")
   } finally {
     rmSync(dir, { recursive: true, force: true })
@@ -464,7 +473,7 @@ test("verifying kinds restore green: plain PASS, flag unverified PASS, and legac
     ])
     const res = runStatus(dir, ["--json"])
     assert.equal(code(res), 0)
-    const obj = JSON.parse(res.stdout) as StatusJSON
+    const obj = parseStatus(res.stdout)
     assertReplayParity(obj, journalPath)
     assert.equal(oSession(obj, "sp-plain").hasGatePass, true)
     assert.equal(
@@ -510,7 +519,7 @@ test("plan approval state: session-prompt approval restores plan gate and is sur
     ])
     const res = runStatus(dir, ["--json"])
     assert.equal(code(res), 0)
-    const obj = JSON.parse(res.stdout) as StatusJSON
+    const obj = parseStatus(res.stdout)
     assertReplayParity(obj, journalPath)
     const pa = oSession(obj, "sp-prompt").planApproval
     assert.equal(
@@ -591,7 +600,7 @@ test("counts: dispatch, block, and permission asks + once/always/reject decision
     ])
     const res = runStatus(dir, ["--json"])
     assert.equal(code(res), 0)
-    const obj = JSON.parse(res.stdout) as StatusJSON
+    const obj = parseStatus(res.stdout)
     const s = oSession(obj, "sp-c")
     assert.equal(s.dispatches, 3)
     assert.equal(s.blocks, 2)
@@ -634,7 +643,7 @@ test("last markers carry the marker text and timestamp", () => {
     ])
     const res = runStatus(dir, ["--json"])
     assert.equal(code(res), 0)
-    const obj = JSON.parse(res.stdout) as StatusJSON
+    const obj = parseStatus(res.stdout)
     const s = oSession(obj, "sp-m")
     assert.equal(
       s.lastGate.marker,
@@ -672,7 +681,7 @@ test("waiver events carry their channel", () => {
     ])
     const res = runStatus(dir, ["--json"])
     assert.equal(code(res), 0)
-    const obj = JSON.parse(res.stdout) as StatusJSON
+    const obj = parseStatus(res.stdout)
     const s = oSession(obj, "sp-w")
     assert.equal(s.waivers.length, 2)
     assert.ok(s.waivers.every((w) => w.channel === "prompt"))
@@ -694,7 +703,7 @@ test("--json output is valid JSON with the expected top-level and per-session ke
     ])
     const res = runStatus(dir, ["--json"])
     assert.equal(code(res), 0)
-    const obj = JSON.parse(res.stdout) as StatusJSON
+    const obj = parseStatus(res.stdout)
     for (const key of ["journal", "files", "noJournal", "sessions"]) {
       assert.ok(key in obj, `top-level key ${String(key)}`)
     }
@@ -718,7 +727,7 @@ test("absent journal file exits 0 with a 'no journal yet' note (table and json)"
 
     const json = runStatus(dir, ["--json"])
     assert.equal(code(json), 0)
-    const obj = JSON.parse(json.stdout) as StatusJSON
+    const obj = parseStatus(json.stdout)
     assert.equal(obj.noJournal, true)
     assert.deepEqual(obj.sessions, {})
   } finally {
@@ -754,7 +763,7 @@ test("malformed journal lines are skipped, valid sessions still aggregate", () =
     writeFileSync(journalPath, readFileSync(journalPath, "utf8") + garbage.join("\n") + "\n")
     const res = runStatus(dir, ["--json"])
     assert.equal(code(res), 0)
-    const obj = JSON.parse(res.stdout) as StatusJSON
+    const obj = parseStatus(res.stdout)
     // The malformed lines did not create phantom sessions.
     assert.deepEqual(Object.keys(obj.sessions), ["sp-mal"])
     assert.equal(oSession(obj, "sp-mal").hasGatePass, true)
@@ -789,7 +798,7 @@ test("status subcommand is routed from the CLI router", () => {
       },
     )
     assert.equal(code(cli), 0)
-    const obj = JSON.parse(cli.stdout) as StatusJSON
+    const obj = parseStatus(cli.stdout)
     assert.equal(obj.noJournal, true)
   } finally {
     rmSync(dir, { recursive: true, force: true })
@@ -865,7 +874,7 @@ test("observe-mode entries fold last-wins into the header line and leave the jso
     assert.equal(out[1], "observe: enforce 3/2 sessions, 1 would-blocks")
     const json = runStatusWithConfig(dir, cfgPath, ["--json"])
     assert.equal(code(json), 0)
-    const obj = JSON.parse(json.stdout) as StatusJSON
+    const obj = parseStatus(json.stdout)
     assert.ok(!("observe" in obj), "the json shape carries no observe state")
     assertReplayParity(obj, journalPath)
   } finally {
@@ -959,7 +968,7 @@ test("plan-rekey rows render the re-key advisory line and leave the json shape u
     // The json shape carries no rekey state (table-only advisory).
     const json = runStatus(dir, ["--json"])
     assert.equal(code(json), 0)
-    const obj = JSON.parse(json.stdout) as StatusJSON
+    const obj = parseStatus(json.stdout)
     assert.ok(!("rekeys" in obj), "the json shape carries no rekey state")
     assertReplayParity(obj, join(dir, "turnstile.jsonl"))
   } finally {
@@ -1090,7 +1099,7 @@ test("suspended entries fold last-wins into the suspension flag and SUS column",
     ])
     const res = runStatus(dir, ["--json"])
     assert.equal(code(res), 0)
-    const obj = JSON.parse(res.stdout) as StatusJSON
+    const obj = parseStatus(res.stdout)
     assertReplayParity(obj, journalPath)
     assert.equal(oSession(obj, "sp-sus").suspended, false, "the later ON clears the suspension")
     assert.equal(oSession(obj, "sp-sus2").suspended, true, "the OFF suspends")
@@ -1157,7 +1166,7 @@ test("status counts suppressed marker rows per session, skips replay drops, and 
     ])
     const res = runStatus(dir, ["--json"])
     assert.equal(code(res), 0)
-    const obj = JSON.parse(res.stdout) as StatusJSON
+    const obj = parseStatus(res.stdout)
     assertReplayParity(obj, journalPath)
     assert.equal(
       oSession(obj, "sp-sup").suppressedMarkers,
@@ -1184,7 +1193,7 @@ test("status counts suppressed marker rows per session, skips replay drops, and 
       assert.equal(code(cleanRes), 0)
       assert.doesNotMatch(cleanRes.stdout, /suppressed marker attempts/)
       const cleanJson = runStatus(clean, ["--json"])
-      const cleanObj = JSON.parse(cleanJson.stdout) as StatusJSON
+      const cleanObj = parseStatus(cleanJson.stdout)
       assert.equal(oSession(cleanObj, "sp-clean").suppressedMarkers, 0, "zero default")
     } finally {
       rmSync(clean, { recursive: true, force: true })
@@ -1212,7 +1221,7 @@ test("status summarizes journaled blocks by reason", () => {
     ])
     const result = runStatus(dir, ["--json"])
     assert.equal(code(result), 0)
-    assert.deepEqual(JSON.parse(result.stdout).blockedReasons, {
+    assert.deepEqual(JSON.parse(result.stdout).data.blockedReasons, {
       "read-limit": 1,
       "round-limit": 2,
       unspecified: 2,
@@ -1243,7 +1252,7 @@ test("status counts journaled near misses by UTC day without exposing marker tex
     ])
     const result = runStatus(dir, ["--json"])
     assert.equal(code(result), 0)
-    assert.deepEqual(JSON.parse(result.stdout).markerNearMisses, {
+    assert.deepEqual(JSON.parse(result.stdout).data.markerNearMisses, {
       total: 3,
       byDay: { "2026-11-26": 1, "2026-11-27": 2 },
     })
@@ -1273,7 +1282,7 @@ test("status counts distinct plan and reviewer waiver events", () => {
     ])
     const result = runStatus(dir, ["--json"])
     assert.equal(code(result), 0)
-    const status = JSON.parse(result.stdout)
+    const status = JSON.parse(result.stdout).data
     assert.deepEqual(status.waiverCounts, { plan: 1, reviewer: 2 })
     assert.equal(oSession(status, "p1").waivers.length, 1)
     assert.equal(oSession(status, "p2").waivers.length, 2)
@@ -1380,9 +1389,11 @@ test("status --check-updates reports a newer version from the registry stub", as
       TURNSTILE_UPDATE_URL: stub.url,
     })
     assert.equal(res2.status, 0)
-    const parsed = JSON.parse(res2.stdout) as { update: { checked: boolean; latest: string } }
-    assert.equal(parsed.update.checked, true)
-    assert.equal(parsed.update.latest, "9.9.9")
+    const parsed = JSON.parse(res2.stdout) as {
+      data: { update: { checked: boolean; latest: string } }
+    }
+    assert.equal(parsed.data.update.checked, true)
+    assert.equal(parsed.data.update.latest, "9.9.9")
     assert.equal(stub.hits.count, 1)
   } finally {
     await stub.close()
@@ -1401,9 +1412,11 @@ test("status --check-updates with a fresh cache never touches the network", asyn
       TURNSTILE_UPDATE_URL: stub.url,
     })
     assert.equal(res.status, 0)
-    const parsed = JSON.parse(res.stdout) as { update: { checked: boolean; latest: string } }
-    assert.equal(parsed.update.checked, true)
-    assert.equal(parsed.update.latest, "9.9.9")
+    const parsed = JSON.parse(res.stdout) as {
+      data: { update: { checked: boolean; latest: string } }
+    }
+    assert.equal(parsed.data.update.checked, true)
+    assert.equal(parsed.data.update.latest, "9.9.9")
     assert.equal(stub.hits.count, 0)
   } finally {
     await stub.close()
@@ -1431,9 +1444,11 @@ test("status --check-updates on a registry error reports checked with no cache w
       TURNSTILE_UPDATE_URL: stub.url,
     })
     assert.equal(res.status, 0)
-    const parsed = JSON.parse(res.stdout) as { update: { checked: boolean; error?: string } }
-    assert.equal(parsed.update.checked, true)
-    assert.ok(parsed.update.error)
+    const parsed = JSON.parse(res.stdout) as {
+      data: { update: { checked: boolean; error?: string } }
+    }
+    assert.equal(parsed.data.update.checked, true)
+    assert.ok(parsed.data.update.error)
     assert.equal(existsSync(join(dir, "update-check.json")), false)
   } finally {
     await stub.close()
@@ -1471,8 +1486,8 @@ test("status output without --check-updates stays byte-identical (no update bloc
   try {
     const res = runStatus(dir, ["--json"])
     assert.equal(code(res), 0)
-    const parsed = JSON.parse(res.stdout) as Record<string, unknown>
-    assert.equal("update" in parsed, false)
+    const parsed = (JSON.parse(res.stdout) as { data: Record<string, unknown> }).data
+    assert.equal(parsed.update, null)
     const table = runStatus(dir, [])
     assert.doesNotMatch(table.stdout, /update:/)
   } finally {
@@ -1487,7 +1502,7 @@ test("status reports the autoaccept advisory in JSON and table modes when the ho
     writeFileSync(cliConfig, `${JSON.stringify({ session: { permissions: "autoaccept" } })}\n`)
     const json = runStatus(dir, ["--json"], { TURNSTILE_CLI_CONFIG: cliConfig })
     assert.equal(code(json), 0)
-    const parsed = JSON.parse(json.stdout) as Record<string, unknown>
+    const parsed = (JSON.parse(json.stdout) as { data: Record<string, unknown> }).data
     const advisories = parsed.advisories as string[]
     assert.ok(Array.isArray(advisories) && advisories.length === 1, "one advisory entry")
     assert.match(advisories[0] as string, /autoaccept/)
@@ -1506,8 +1521,8 @@ test("status omits the autoaccept advisory when the host config does not set it"
     writeFileSync(cliConfig, `${JSON.stringify({ session: { permissions: "ask" } })}\n`)
     const json = runStatus(dir, ["--json"], { TURNSTILE_CLI_CONFIG: cliConfig })
     assert.equal(code(json), 0)
-    const parsed = JSON.parse(json.stdout) as Record<string, unknown>
-    assert.equal("advisories" in parsed, false)
+    const parsed = (JSON.parse(json.stdout) as { data: Record<string, unknown> }).data
+    assert.deepEqual(parsed.advisories, [])
     const table = runStatus(dir, [], { TURNSTILE_CLI_CONFIG: cliConfig })
     assert.doesNotMatch(table.stdout, /advisory:/)
   } finally {
@@ -1522,12 +1537,12 @@ test("status omits the autoaccept advisory when the host config is missing or ma
     writeFileSync(cliConfig, "{not json")
     const malformed = runStatus(dir, ["--json"], { TURNSTILE_CLI_CONFIG: cliConfig })
     assert.equal(code(malformed), 0)
-    assert.equal("advisories" in JSON.parse(malformed.stdout), false)
+    assert.deepEqual(JSON.parse(malformed.stdout).data.advisories, [])
     const missing = runStatus(dir, ["--json"], {
       TURNSTILE_CLI_CONFIG: join(dir, "absent.json"),
     })
     assert.equal(code(missing), 0)
-    assert.equal("advisories" in JSON.parse(missing.stdout), false)
+    assert.deepEqual(JSON.parse(missing.stdout).data.advisories, [])
   } finally {
     rmSync(dir, { recursive: true, force: true })
   }
@@ -1551,7 +1566,7 @@ interface SuspensionJSON {
  * @returns The parsed suspension block.
  */
 function suspensionOf(stdout: string): SuspensionJSON {
-  const obj = JSON.parse(stdout) as StatusJSON & { suspension?: SuspensionJSON }
+  const obj = (JSON.parse(stdout) as { data: StatusJSON & { suspension?: SuspensionJSON } }).data
   const s = obj.suspension
   if (s === undefined) throw new Error("suspension block absent from status output")
   return s

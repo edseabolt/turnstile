@@ -50,6 +50,7 @@ import {
   verifyFamilies,
   verifySessionFamilies,
 } from "./chain-read.mjs"
+import { emitJson, emitJsonError, runWithRuntimeGuard } from "./envelope.mjs"
 
 const USAGE = `Usage: opencode-turnstile prov [sessionID] [--json] [--tail <n>]
        opencode-turnstile prov --verify
@@ -257,15 +258,17 @@ function buildRows(entries) {
 
 /**
  * Emits the output: the raw rows as JSON, or the rendered ledger lines.
- * Empty output prints nothing (exit 0 either way).
+ * Empty output prints nothing in the human path (exit 0); under `--json` it
+ * emits an envelope with an empty `rows` array so stdout stays one JSON
+ * document.
  * @param {Record<string, unknown>[]} entries The parsed prov entries, oldest-first.
  * @param {boolean} json Whether `--json` was requested.
  * @returns {void}
  */
 function emit(entries, json) {
-  if (entries.length === 0) return
+  if (entries.length === 0 && !json) return
   if (json) {
-    process.stdout.write(`${JSON.stringify(entries, null, 2)}\n`)
+    emitJson("prov", { rows: entries })
   } else {
     const rows = buildRows(entries)
     process.stdout.write(`${rows.map((r) => `${r.ts}  ${r.text}`).join("\n")}\n`)
@@ -281,7 +284,7 @@ function emit(entries, json) {
  *     The walked files with the prov entries, or the exit code to return
  *     when the session ID is malformed (2).
  */
-function resolveAndRead(args) {
+function resolveAndRead(args, json) {
   const { metricsDir, tailLines } = resolveConfig(process.env, args.tail)
   if (args.sessionID !== "") {
     let sessionID
@@ -289,6 +292,7 @@ function resolveAndRead(args) {
       sessionID = requireSessionShape(args.sessionID)
     } catch (e) {
       const msg = e instanceof Error ? e.message : String(e)
+      if (json) emitJsonError("prov", "usage", msg)
       process.stderr.write(`${msg}\n`)
       return 2
     }
@@ -349,15 +353,29 @@ function reportUnanchored(weakest, verdicts) {
 
 /**
  * Runs the `--verify` check: folds every journal family, then verifies the
- * collected epoch refs against the configured anchor sinks. Read-only.
+ * collected epoch refs against the configured anchor sinks. Read-only. The
+ * human path prints the historical prose lines; `--json` emits the same
+ * verdicts as one envelope document.
+ * @param {{ json: boolean }} args The parsed args.
  * @returns {Promise<number>} The exit code: 0 ok, 1 broken/unanchored.
  */
-async function runVerify() {
+async function runVerify(args) {
   const { metricsDir } = resolveConfig(process.env, null)
   const report = verifyFamilies(metricsDir, maxGenerationsOf(process.env))
-  const broken = report.families.find((f) => f.verdict.status === "broken")
-  if (broken) {
-    process.stdout.write(`chain broken at ${broken.verdict.detail}\n`)
+  const brokenFamily = report.families.find((f) => f.verdict.status === "broken")
+  if (brokenFamily) {
+    const broken = { detail: brokenFamily.verdict.detail }
+    if (args.json) {
+      emitJson("prov", {
+        chain: { status: "broken", rows: report.rows, epochs: report.refs.length },
+        broken,
+        unanchored: [],
+        absentAnchored: [],
+        anchoredBy: null,
+      })
+    } else {
+      process.stdout.write(`chain broken at ${broken.detail}\n`)
+    }
     return 1
   }
   const { sinks, warnings } = await resolveAnchorSinks(anchorSelectionOf(process.env), {
@@ -376,20 +394,43 @@ async function runVerify() {
     )
   }
   const { verdicts, weakest } = await verifyAnchors(sinks, report.refs)
-  if (reportUnanchored(weakest, verdicts) === 1) return 1
+  const unanchored = weakest
+    .filter((w) => w.domain === null)
+    .map((w) => {
+      const v = verdicts.find((x) => x.ref === w.ref && x.verdict.status !== "ok")
+      return {
+        ref: `${w.ref.source}#${w.ref.epoch}`,
+        detail: v ? v.verdict.detail : "not anchored by any configured sink",
+      }
+    })
   const absent = absentAnchoredRefs(metricsDir, report.refs)
-  if (absent.length > 0) {
-    for (const d of absent) process.stdout.write(`${d}\n`)
-    return 1
-  }
   const domains = [...new Set(weakest.map((w) => w.domain))].join("+")
-  const ids = [...new Set(verdicts.filter((v) => v.verdict.status === "ok").map((v) => v.sink))]
-  const anchored =
-    report.refs.length === 0 ? "nothing to anchor" : `anchored by ${domains} [${ids.join(", ")}]`
-  process.stdout.write(
-    `chain ok (${report.rows} rows, ${report.refs.length} epochs) · ${anchored}\n`,
-  )
-  return 0
+  const sinkIds = [...new Set(verdicts.filter((v) => v.verdict.status === "ok").map((v) => v.sink))]
+  if (args.json) {
+    emitJson("prov", {
+      chain: { status: "ok", rows: report.rows, epochs: report.refs.length },
+      broken: null,
+      unanchored,
+      absentAnchored: absent,
+      anchoredBy: report.refs.length === 0 ? null : { domains, sinks: sinkIds },
+    })
+  } else {
+    if (reportUnanchored(weakest, verdicts) === 1) return 1
+    if (absent.length > 0) {
+      for (const d of absent) process.stdout.write(`${d}\n`)
+      return 1
+    }
+    const anchored =
+      report.refs.length === 0
+        ? "nothing to anchor"
+        : `anchored by ${domains} [${sinkIds.join(", ")}]`
+    process.stdout.write(
+      `chain ok (${report.rows} rows, ${report.refs.length} epochs) · ${anchored}\n`,
+    )
+    return 0
+  }
+  if (unanchored.length > 0) return 1
+  return absent.length > 0 ? 1 : 0
 }
 
 /**
@@ -404,6 +445,7 @@ function main(argv) {
     args = parseArgs(argv)
   } catch (e) {
     const msg = e instanceof Error ? e.message : String(e)
+    if (argv.includes("--json")) emitJsonError("prov", "usage", msg)
     process.stderr.write(`${msg}\n`)
     process.stderr.write(
       "usage: opencode-turnstile prov [sessionID] [--json] [--tail <n>] [--verify] [--verify --session <id>]\n",
@@ -415,8 +457,8 @@ function main(argv) {
     return 0
   }
   if (args.verify && args.session !== "") return runVerifyScoped(args)
-  if (args.verify) return runVerify()
-  const read = resolveAndRead(args)
+  if (args.verify) return runVerify(args)
+  const read = resolveAndRead(args, args.json)
   if (typeof read === "number") return read
   emit(read.entries, args.json)
   return 0
@@ -718,9 +760,7 @@ function emitBrokenScoped(sessionID, broken) {
  */
 function emitScoped(args, sessionID, report, facts, anchoredRefs, broken, verdicts, weakest) {
   if (args.json) {
-    process.stdout.write(
-      `${JSON.stringify(buildScopedJson(sessionID, report, facts, anchoredRefs, broken), null, 2)}\n`,
-    )
+    emitJson("prov", buildScopedJson(sessionID, report, facts, anchoredRefs, broken))
   } else if (broken !== null) {
     emitBrokenScoped(sessionID, broken)
   } else {
@@ -771,6 +811,7 @@ async function runVerifyScoped(args) {
     sessionID = requireSessionShape(args.session)
   } catch (e) {
     const msg = e instanceof Error ? e.message : String(e)
+    if (args.json) emitJsonError("prov", "usage", msg)
     process.stderr.write(`${msg}\n`)
     return 2
   }
@@ -840,4 +881,10 @@ function scopedRowLine(r, leafLists, facts, anchoredRefs) {
   return `${rendered}  ${rowTag} epoch=${r.epoch} merkle=${merkle} anchored=${anchored}`
 }
 
-process.exit((await main(process.argv.slice(2))) ?? 0)
+process.exit(
+  (await runWithRuntimeGuard(
+    "prov",
+    () => process.argv.includes("--json"),
+    () => main(process.argv.slice(2)),
+  )) ?? 0,
+)

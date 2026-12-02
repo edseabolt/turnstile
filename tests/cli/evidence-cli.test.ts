@@ -44,6 +44,15 @@ const evidenceScript = join(repoRoot, "scripts", "evidence.mjs")
 /** A journaled entry; fields are deliberately loose (typed `any`). */
 type Entry = Record<string, any>
 
+/**
+ * Parses an evidence `--format json` stdout into its envelope `data` payload.
+ * @param stdout The raw evidence stdout.
+ * @returns The parsed evidence document.
+ */
+function parseEvidence(stdout: string): EvidenceDoc {
+  return (JSON.parse(stdout) as { data: EvidenceDoc }).data
+}
+
 /** The `--format json` document shape the tests key off. */
 interface EvidenceDoc {
   schema: string
@@ -177,7 +186,7 @@ test("evidence: an absent journal emits a noJournal document and exits 0", () =>
   try {
     const res = runEvidence(dir, ["--format", "json"])
     assert.equal(code(res), 0)
-    const obj = JSON.parse(res.stdout) as EvidenceDoc
+    const obj = parseEvidence(res.stdout)
     assert.equal(obj.noJournal, true)
     assert.equal(obj.task, null)
     assert.equal(obj.schema, "turnstile-evidence/v1")
@@ -201,7 +210,7 @@ test("evidence: --task <id> folds only that session's entries", () => {
     ])
     const res = runEvidence(dir, ["--task", "sp-a", "--format", "json"])
     assert.equal(code(res), 0)
-    const obj = JSON.parse(res.stdout) as EvidenceDoc
+    const obj = parseEvidence(res.stdout)
     assert.equal(obj.dispatches, 1, "only sp-a's single dispatch counts")
     assert.match(obj.task ?? "", /^t-[0-9a-f]{8}$/)
   } finally {
@@ -248,7 +257,7 @@ test("evidence: --task latest picks the session owning the greatest-ts line, not
     ])
     const res = runEvidence(dir, ["--format", "json"])
     assert.equal(code(res), 0)
-    const obj = JSON.parse(res.stdout) as EvidenceDoc
+    const obj = parseEvidence(res.stdout)
     assert.equal(obj.task, taskHandle("sp-latest"), "the greatest-ts line's session wins")
     assert.match(obj.task ?? "", /^t-[0-9a-f]{8}$/)
   } finally {
@@ -273,7 +282,7 @@ test("evidence: latest is scoped to the emitting session's own task", () => {
     ])
     const res = runEvidence(dir, ["--format", "json"], { session: "sp-a" })
     assert.equal(code(res), 0)
-    const obj = JSON.parse(res.stdout) as EvidenceDoc
+    const obj = parseEvidence(res.stdout)
     assert.equal(obj.task, taskHandle("sp-a"), "the emitter's own task wins, not sp-b's")
   } finally {
     rmSync(dir, { recursive: true, force: true })
@@ -288,7 +297,7 @@ test("evidence: an emitter with no journaled rows emits noTask", () => {
     writeJournal(dir, "turnstile.jsonl", [...greenTask("sp-b")])
     const res = runEvidence(dir, ["--format", "json"], { session: "sp-a" })
     assert.equal(code(res), 0)
-    const obj = JSON.parse(res.stdout) as EvidenceDoc
+    const obj = parseEvidence(res.stdout)
     assert.equal(obj.noTask, true)
   } finally {
     rmSync(dir, { recursive: true, force: true })
@@ -336,7 +345,7 @@ test("evidence: a noTask emit with --out leaves an existing artifact byte-unchan
     const res = runEvidence(dir, ["--task", "latest", "--out", out], { session: "sp-quiet" })
     assert.equal(code(res), 0, `stderr: ${res.stderr}`)
     assert.equal(readFileSync(out, "utf8"), before, "the artifact file is byte-unchanged")
-    const obj = JSON.parse(res.stdout) as EvidenceDoc
+    const obj = parseEvidence(res.stdout)
     assert.equal(obj.noTask, true, "stdout still carries the noTask signal")
     assert.equal(obj.task, null)
   } finally {
@@ -359,7 +368,7 @@ test("evidence: a global-tail noTask emit with --out leaves an existing artifact
     const res = runEvidence(dir, ["--task", "latest", "--out", out])
     assert.equal(code(res), 0, `stderr: ${res.stderr}`)
     assert.equal(readFileSync(out, "utf8"), before, "the artifact file is byte-unchanged")
-    const obj = JSON.parse(res.stdout) as EvidenceDoc
+    const obj = parseEvidence(res.stdout)
     assert.equal(obj.noTask, true, "stdout still carries the noTask signal")
     assert.equal(obj.task, null)
   } finally {
@@ -379,7 +388,7 @@ test("evidence: a noJournal emit with --out leaves an existing artifact byte-unc
     const res = runEvidence(dir, ["--task", "latest", "--out", out])
     assert.equal(code(res), 0, `stderr: ${res.stderr}`)
     assert.equal(readFileSync(out, "utf8"), before, "the artifact file is byte-unchanged")
-    const obj = JSON.parse(res.stdout) as EvidenceDoc
+    const obj = parseEvidence(res.stdout)
     assert.equal(obj.noJournal, true, "stdout still carries the noJournal signal")
     assert.equal(obj.task, null)
     assert.equal(existsSync(join(dir, "evidence.md")), false, "no sibling mirror is written")
@@ -400,7 +409,7 @@ test("evidence: a child-keyed emitter resolves to its parent", () => {
     ])
     const res = runEvidence(dir, ["--format", "json"], { session: "sp-child" })
     assert.equal(code(res), 0)
-    const obj = JSON.parse(res.stdout) as EvidenceDoc
+    const obj = parseEvidence(res.stdout)
     assert.equal(obj.task, taskHandle("sp-parent"))
   } finally {
     rmSync(dir, { recursive: true, force: true })
@@ -423,7 +432,7 @@ test("evidence: an ill-shaped session id falls back to the global scan", () => {
     ])
     const res = runEvidence(dir, ["--format", "json"], { session: "bad\nsession" })
     assert.equal(code(res), 0)
-    const obj = JSON.parse(res.stdout) as EvidenceDoc
+    const obj = parseEvidence(res.stdout)
     assert.equal(obj.task, taskHandle("sp-b"), "the global greatest-ts owner wins")
   } finally {
     rmSync(dir, { recursive: true, force: true })
@@ -438,7 +447,7 @@ test("evidence: an explicit --task wins over the emitter scope", () => {
     writeJournal(dir, "turnstile.jsonl", [...greenTask("sp-a"), ...greenTask("sp-b")])
     const res = runEvidence(dir, ["--task", "sp-b", "--format", "json"], { session: "sp-a" })
     assert.equal(code(res), 0)
-    const obj = JSON.parse(res.stdout) as EvidenceDoc
+    const obj = parseEvidence(res.stdout)
     assert.equal(obj.task, taskHandle("sp-b"))
   } finally {
     rmSync(dir, { recursive: true, force: true })
@@ -456,7 +465,7 @@ test("evidence: a shape-invalid last line is skipped so the next valid owner win
     ])
     const res = runEvidence(dir, ["--format", "json"])
     assert.equal(code(res), 0)
-    const obj = JSON.parse(res.stdout) as EvidenceDoc
+    const obj = parseEvidence(res.stdout)
     assert.equal(obj.task, taskHandle("sp-valid"))
   } finally {
     rmSync(dir, { recursive: true, force: true })
@@ -480,7 +489,7 @@ test("evidence: a canonical marker is emitted verbatim; free text is dropped to 
         marker: "GATE: PASS tests=904 passed=904 failed=0",
       }),
     ])
-    const good = JSON.parse(runEvidence(dir, ["--format", "json"]).stdout) as EvidenceDoc
+    const good = parseEvidence(runEvidence(dir, ["--format", "json"]).stdout)
     assert.equal(good.tests.marker, "GATE: PASS tests=904 passed=904 failed=0")
 
     writeJournal(dir, "turnstile.jsonl", [
@@ -494,7 +503,7 @@ test("evidence: a canonical marker is emitted verbatim; free text is dropped to 
         marker: "GATE: PASS everything, trust me",
       }),
     ])
-    const bad = JSON.parse(runEvidence(dir, ["--format", "json"]).stdout) as EvidenceDoc
+    const bad = parseEvidence(runEvidence(dir, ["--format", "json"]).stdout)
     assert.equal(bad.tests.marker, null)
   } finally {
     rmSync(dir, { recursive: true, force: true })
@@ -519,7 +528,7 @@ test("evidence: an unverified enforce-mode PASS reports red", () => {
         marker: "GATE: PASS tests=1 passed=1 failed=0",
       }),
     ])
-    const obj = JSON.parse(runEvidence(dir, ["--format", "json"]).stdout) as EvidenceDoc
+    const obj = parseEvidence(runEvidence(dir, ["--format", "json"]).stdout)
     assert.equal(obj.tests.verified, false)
     assert.equal(obj.tests.result, "PASS")
     assert.equal(obj.green, false)
@@ -546,7 +555,7 @@ test("evidence: an unverified flag-mode PASS reports green", () => {
         marker: "GATE: PASS tests=1 passed=1 failed=0",
       }),
     ])
-    const obj = JSON.parse(runEvidence(dir, ["--format", "json"]).stdout) as EvidenceDoc
+    const obj = parseEvidence(runEvidence(dir, ["--format", "json"]).stdout)
     assert.equal(obj.tests.verified, false)
     assert.equal(obj.green, true)
   } finally {
@@ -578,7 +587,7 @@ test("evidence: a trailing GATE: FAIL keeps the gate red (last-wins)", () => {
         marker: "GATE: FAIL tests=1 passed=0 failed=1",
       }),
     ])
-    const obj = JSON.parse(runEvidence(dir, ["--format", "json"]).stdout) as EvidenceDoc
+    const obj = parseEvidence(runEvidence(dir, ["--format", "json"]).stdout)
     assert.equal(obj.tests.result, "FAIL")
     assert.equal(obj.green, false)
   } finally {
@@ -600,7 +609,7 @@ test("evidence: a plan BLOCK reports red; a STALE plan sets the stale flag", () 
         source: "task-result",
       }),
     ])
-    const block = JSON.parse(runEvidence(dir, ["--format", "json"]).stdout) as EvidenceDoc
+    const block = parseEvidence(runEvidence(dir, ["--format", "json"]).stdout)
     assert.equal(block.plan.verdict, "BLOCK")
     assert.equal(block.green, false)
 
@@ -612,7 +621,7 @@ test("evidence: a plan BLOCK reports red; a STALE plan sets the stale flag", () 
         reason: "signature-mismatch",
       }),
     ])
-    const stale = JSON.parse(runEvidence(dir, ["--format", "json"]).stdout) as EvidenceDoc
+    const stale = parseEvidence(runEvidence(dir, ["--format", "json"]).stdout)
     assert.equal(stale.plan.stale, true)
     assert.equal(stale.green, false)
   } finally {
@@ -630,13 +639,13 @@ test("evidence: exit-0 evidence entries count into exitZeroRuns", () => {
       line(2, { type: "evidence", sessionID: "sp-e", event: "observed", exit: 0 }),
       line(3, { type: "evidence", sessionID: "sp-e", event: "observed", exit: 0 }),
     ])
-    const obj = JSON.parse(runEvidence(dir, ["--format", "json"]).stdout) as EvidenceDoc
+    const obj = parseEvidence(runEvidence(dir, ["--format", "json"]).stdout)
     assert.equal(obj.tests.exitZeroRuns, 3)
 
     writeJournal(dir, "turnstile.jsonl", [
       line(1, { type: "evidence", sessionID: "sp-e2", event: "observed", exit: 1 }),
     ])
-    const none = JSON.parse(runEvidence(dir, ["--format", "json"]).stdout) as EvidenceDoc
+    const none = parseEvidence(runEvidence(dir, ["--format", "json"]).stdout)
     assert.equal(none.tests.exitZeroRuns, 0)
   } finally {
     rmSync(dir, { recursive: true, force: true })
@@ -678,7 +687,7 @@ test("evidence: the reviewer bar is the ensemble size, not the dispatch cap", ()
       encoding: "utf8",
     })
     assert.equal(code(res), 0)
-    const obj = JSON.parse(res.stdout) as EvidenceDoc
+    const obj = parseEvidence(res.stdout)
     assert.equal(obj.review.expected, 2, "the bar is the ensemble size under enforce")
     assert.equal(obj.review.approves, 2, "running counts fold last-wins, never summed")
     assert.equal(obj.green, true, "a fully-credited ensemble is green despite the raised cap")
@@ -718,7 +727,7 @@ test("evidence: advise mode sets the bar at one reviewer APPROVE", () => {
       encoding: "utf8",
     })
     assert.equal(code(res), 0)
-    const obj = JSON.parse(res.stdout) as EvidenceDoc
+    const obj = parseEvidence(res.stdout)
     assert.equal(obj.review.expected, 1)
     assert.equal(obj.review.approves, 1)
     assert.equal(obj.green, true)
@@ -754,7 +763,7 @@ test("evidence: a refusal stamp keeps the ensemble red; a human release clears i
         marker: "GATE: PASS tests=1 passed=1 failed=0",
       }),
     ])
-    const refused = JSON.parse(runEvidence(dir, ["--format", "json"]).stdout) as EvidenceDoc
+    const refused = parseEvidence(runEvidence(dir, ["--format", "json"]).stdout)
     assert.equal(refused.review.approves, 1)
     assert.equal(refused.green, false, "a refused credit is not a satisfied ensemble")
     writeJournal(dir, "turnstile.jsonl", [
@@ -782,7 +791,7 @@ test("evidence: a refusal stamp keeps the ensemble red; a human release clears i
         marker: "GATE: PASS tests=1 passed=1 failed=0",
       }),
     ])
-    const released = JSON.parse(runEvidence(dir, ["--format", "json"]).stdout) as EvidenceDoc
+    const released = parseEvidence(runEvidence(dir, ["--format", "json"]).stdout)
     assert.equal(released.review.approves, 2, "the human release satisfies the bar")
     assert.equal(released.green, true, "a human release outranks the mechanical ensemble")
   } finally {
@@ -816,7 +825,7 @@ test("evidence: a later plain entry un-stamps a refusal at the full count", () =
         marker: "GATE: PASS tests=1 passed=1 failed=0",
       }),
     ])
-    const obj = JSON.parse(runEvidence(dir, ["--format", "json"]).stdout) as EvidenceDoc
+    const obj = parseEvidence(runEvidence(dir, ["--format", "json"]).stdout)
     assert.equal(obj.review.approves, 2)
     assert.equal(obj.review.expected, 2)
     assert.equal(obj.green, true, "the un-stamped full count credits the ensemble")
@@ -836,7 +845,7 @@ test("evidence: the dispatch counter excludes blocked attempts", () => {
       line(3, { type: "dispatch", sessionID: "sp-d", agent: "test-runner" }),
       line(4, { type: "blocked", sessionID: "sp-d", agent: "executor", reason: "round-limit" }),
     ])
-    const obj = JSON.parse(runEvidence(dir, ["--format", "json"]).stdout) as EvidenceDoc
+    const obj = parseEvidence(runEvidence(dir, ["--format", "json"]).stdout)
     assert.equal(obj.dispatches, 2)
     assert.equal(obj.blocks, 1)
   } finally {
@@ -861,7 +870,7 @@ test("evidence: a waived gate surfaces in the count and the markdown", () => {
         waiver: "<present>",
       }),
     ])
-    const doc = JSON.parse(runEvidence(dir, ["--format", "json"]).stdout) as EvidenceDoc
+    const doc = parseEvidence(runEvidence(dir, ["--format", "json"]).stdout)
     assert.equal(doc.waivers, 1)
     const md = runEvidence(dir, ["--format", "markdown"]).stdout
     assert.match(md, /· waivers 1/)
@@ -887,7 +896,7 @@ test("evidence: near-miss detection rows count once; surfaced rows do not double
         count: 1,
       }),
     ])
-    const doc = JSON.parse(runEvidence(dir, ["--format", "json"]).stdout) as EvidenceDoc
+    const doc = parseEvidence(runEvidence(dir, ["--format", "json"]).stdout)
     assert.equal(doc.nearMisses, 1)
     const md = runEvidence(dir, ["--format", "markdown"]).stdout
     assert.match(md, /· near-misses 1/)
@@ -902,7 +911,7 @@ test("evidence: zero near-misses renders no extra and a degraded doc carries 0",
   const dir = metricsDir()
   try {
     writeJournal(dir, "turnstile.jsonl", greenTask("sp-nm0"))
-    const doc = JSON.parse(runEvidence(dir, ["--format", "json"]).stdout) as EvidenceDoc
+    const doc = parseEvidence(runEvidence(dir, ["--format", "json"]).stdout)
     assert.equal(doc.nearMisses, 0)
     const md = runEvidence(dir, ["--format", "markdown"]).stdout
     assert.doesNotMatch(md, /near-misses/)
@@ -910,7 +919,7 @@ test("evidence: zero near-misses renders no extra and a degraded doc carries 0",
       join(dir, "turnstile.jsonl"),
       JSON.stringify({ ts: new Date(1).toISOString(), type: "gate", result: "PASS" }) + "\n",
     )
-    const empty = JSON.parse(runEvidence(dir, ["--format", "json"]).stdout) as EvidenceDoc
+    const empty = parseEvidence(runEvidence(dir, ["--format", "json"]).stdout)
     assert.equal(empty.noTask, true)
     assert.equal(empty.nearMisses, 0)
   } finally {
@@ -960,9 +969,7 @@ test("evidence: a task window without a gate marker emits a document --validate 
         source: "task-result",
       }),
     ])
-    const obj = JSON.parse(
-      runEvidence(dir, ["--task", "sp-ng", "--format", "json"]).stdout,
-    ) as EvidenceDoc
+    const obj = parseEvidence(runEvidence(dir, ["--task", "sp-ng", "--format", "json"]).stdout)
     assert.equal(obj.tests.result, null, "no gate folds to the null result")
     assert.equal(obj.tests.at, "", "no gate folds to the empty ts")
     const out = join(dir, "e.json")
@@ -1119,7 +1126,7 @@ test("evidence: no session identifier or journaled free text is emitted", () => 
     assert.ok(!out.includes("ses_CHILDSECRET"), "raw child id absent")
     assert.ok(!out.includes("topsecret"), "command text absent")
     assert.ok(!out.includes("do the thing"), "dispatch description absent")
-    const doc = JSON.parse(out) as EvidenceDoc
+    const doc = parseEvidence(out)
     assert.deepEqual(collectForbiddenKeys(doc), [], "no forbidden key at any depth")
   } finally {
     rmSync(dir, { recursive: true, force: true })
@@ -1132,21 +1139,15 @@ test("evidence: the journal head sha is stable and changes with the journal", ()
   const dir = metricsDir()
   try {
     writeJournal(dir, "turnstile.jsonl", greenTask("sp-head"))
-    const a = JSON.parse(
-      runEvidence(dir, ["--task", "sp-head", "--format", "json"]).stdout,
-    ) as EvidenceDoc
+    const a = parseEvidence(runEvidence(dir, ["--task", "sp-head", "--format", "json"]).stdout)
     assert.match(a.journal.head ?? "", /^sha256:[0-9a-f]{12}$/)
-    const b = JSON.parse(
-      runEvidence(dir, ["--task", "sp-head", "--format", "json"]).stdout,
-    ) as EvidenceDoc
+    const b = parseEvidence(runEvidence(dir, ["--task", "sp-head", "--format", "json"]).stdout)
     assert.equal(b.journal.head, a.journal.head, "same tail, same head")
     writeJournal(dir, "turnstile.jsonl", [
       ...greenTask("sp-head"),
       line(9, { type: "dispatch", sessionID: "sp-head", agent: "executor" }),
     ])
-    const c = JSON.parse(
-      runEvidence(dir, ["--task", "sp-head", "--format", "json"]).stdout,
-    ) as EvidenceDoc
+    const c = parseEvidence(runEvidence(dir, ["--task", "sp-head", "--format", "json"]).stdout)
     assert.notEqual(c.journal.head, a.journal.head, "a new line changes the head")
   } finally {
     rmSync(dir, { recursive: true, force: true })
@@ -1159,9 +1160,7 @@ test("evidence: a rotated-only journal still folds and names the generation", ()
   const dir = metricsDir()
   try {
     writeJournal(dir, "turnstile.jsonl.1", greenTask("sp-rot"))
-    const obj = JSON.parse(
-      runEvidence(dir, ["--task", "sp-rot", "--format", "json"]).stdout,
-    ) as EvidenceDoc
+    const obj = parseEvidence(runEvidence(dir, ["--task", "sp-rot", "--format", "json"]).stdout)
     assert.deepEqual(obj.journal.files, ["turnstile.jsonl.1"])
     assert.equal(obj.green, true)
   } finally {
@@ -1239,7 +1238,7 @@ test("evidence: the replay-tail bound limits the folded window", () => {
       },
     )
     assert.equal(code(res), 0)
-    const obj = JSON.parse(res.stdout) as EvidenceDoc
+    const obj = parseEvidence(res.stdout)
     assert.equal(obj.journal.lines, 2, "only the tail is read")
     assert.equal(obj.tests.result, "PASS", "the out-of-tail FAIL is not felt")
   } finally {
@@ -1275,7 +1274,7 @@ test("evidence: malformed and hostile lines are skipped or degraded", () => {
     writeFileSync(p, readFileSync(p, "utf8") + "{not json\n42\n")
     const res = runEvidence(dir, ["--task", "sp-h", "--format", "json"])
     assert.equal(code(res), 0)
-    const obj = JSON.parse(res.stdout) as EvidenceDoc
+    const obj = parseEvidence(res.stdout)
     assert.equal(obj.task, taskHandle("sp-h"), "no phantom task minted")
     assert.equal(obj.tests.marker, null, "oversized marker degrades to null")
   } finally {
@@ -1457,7 +1456,7 @@ test("evidence: the evidence subcommand is routed from the CLI router", () => {
       },
     )
     assert.equal(code(cli), 0)
-    const obj = JSON.parse(cli.stdout) as EvidenceDoc
+    const obj = parseEvidence(cli.stdout)
     assert.equal(obj.noJournal, true)
     assert.equal(obj.schema, "turnstile-evidence/v1")
   } finally {
@@ -1484,7 +1483,7 @@ test("evidence: a hostile journaled mode/verified degrades to null, not leaked",
       }),
     ])
     const out = runEvidence(dir, ["--task", "sp-leak", "--format", "json"]).stdout
-    const obj = JSON.parse(out) as EvidenceDoc
+    const obj = parseEvidence(out)
     assert.equal(obj.tests.verified, null, "string verified degrades to null")
     assert.equal(obj.tests.mode, null, "path-shaped mode degrades to null")
     assert.equal(obj.tests.result, "PASS", "the gate result is preserved")
@@ -1690,7 +1689,7 @@ test("evidence: task documents carry emittedAt; degraded docs carry an empty one
       join(dir, "turnstile.jsonl"),
       JSON.stringify({ ts: new Date(1).toISOString(), type: "gate", result: "PASS" }) + "\n",
     )
-    const empty = JSON.parse(runEvidence(dir, ["--format", "json"]).stdout) as EvidenceDoc
+    const empty = parseEvidence(runEvidence(dir, ["--format", "json"]).stdout)
     assert.equal(empty.noTask, true)
     assert.equal(empty.emittedAt, "")
   } finally {
@@ -1804,9 +1803,7 @@ test("evidence: an explicit task scopes files and lines to its session tree", ()
       ...greenTask("sp-b"),
       line(100, { type: "dispatch", sessionID: "sp-b", agent: "executor" }),
     ])
-    const obj = JSON.parse(
-      runEvidence(dir, ["--task", "sp-a", "--format", "json"]).stdout,
-    ) as EvidenceDoc
+    const obj = parseEvidence(runEvidence(dir, ["--task", "sp-a", "--format", "json"]).stdout)
     assert.equal(obj.green, true, "the fold is sp-a's green task")
     assert.equal(obj.dispatches, 1)
     assert.ok(
@@ -1847,7 +1844,7 @@ test("evidence: a quiet session's rows are not evicted by a hot shared tail", ()
       },
     )
     assert.equal(code(res), 0)
-    const obj = JSON.parse(res.stdout) as EvidenceDoc
+    const obj = parseEvidence(res.stdout)
     assert.equal(obj.green, true, "the quiet session's full task is folded")
     assert.equal(obj.journal.lines, greenTask("sp-quiet").length, "the scoped window")
   } finally {
@@ -1872,9 +1869,7 @@ test("evidence: child-edge rows pull child sinks into the session tree", () => {
     writeJournal(dir, "turnstile.jsonl", [
       line(9, { type: "child-edge", sessionID: "sp-child", parent: "sp-parent" }),
     ])
-    const obj = JSON.parse(
-      runEvidence(dir, ["--task", "sp-parent", "--format", "json"]).stdout,
-    ) as EvidenceDoc
+    const obj = parseEvidence(runEvidence(dir, ["--task", "sp-parent", "--format", "json"]).stdout)
     assert.ok(
       obj.journal.files.some((f) => f.startsWith("sp-child")),
       "the child sink is reported",
@@ -1903,7 +1898,7 @@ test("evidence: --task latest resolves a child-keyed last line to the parent ses
     ])
     const res = runEvidence(dir, ["--format", "json"])
     assert.equal(code(res), 0)
-    const obj = JSON.parse(res.stdout) as EvidenceDoc
+    const obj = parseEvidence(res.stdout)
     assert.equal(obj.task, taskHandle("sp-par"), "the parent session is the task")
     assert.match(obj.plan.at, /^\d{4}-\d{2}-\d{2}T/, "plan.at carries the parent's verdict ts")
     assert.equal(obj.tests.result, "PASS", "the parent's gate row is folded")
@@ -2006,7 +2001,7 @@ test("evidence: generatedAt is the emit wall-clock, not the epoch", () => {
   const dir = metricsDir()
   try {
     writeJournal(dir, "turnstile.jsonl", greenTask("sp-gen"))
-    const doc = JSON.parse(runEvidence(dir, ["--format", "json"]).stdout) as EvidenceDoc
+    const doc = parseEvidence(runEvidence(dir, ["--format", "json"]).stdout)
     const at = Date.parse(doc.generatedAt)
     assert.ok(!Number.isNaN(at), "generatedAt parses as ISO-8601")
     assert.ok(Math.abs(Date.now() - at) < 60_000, "within a minute of the run")
@@ -2023,7 +2018,7 @@ test("evidence: the noJournal document also carries a real generatedAt", () => {
   try {
     const res = runEvidence(dir, ["--format", "json"])
     assert.equal(code(res), 0)
-    const obj = JSON.parse(res.stdout) as EvidenceDoc
+    const obj = parseEvidence(res.stdout)
     assert.equal(obj.noJournal, true)
     const at = Date.parse(obj.generatedAt)
     assert.ok(!Number.isNaN(at), "generatedAt parses as ISO-8601")

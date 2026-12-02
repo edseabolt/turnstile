@@ -744,7 +744,7 @@ test("counts plan-gate waiver rows and renders their channel and waiver text", (
     assert.match(r.stdout, /plan {2}WAIVED {2}prompt \(user said so\)/)
     assert.match(r.stdout, /1 waivers/)
     const j = runLog(dir, ["ses1", "--json"])
-    assert.equal(JSON.parse(j.stdout).summary.waivers, 1)
+    assert.equal(JSON.parse(j.stdout).data.summary.waivers, 1)
   } finally {
     rmSync(dir, { recursive: true, force: true })
   }
@@ -943,12 +943,12 @@ test("--json emits machine-readable entries and summary for the same fixture", (
     const r = runLog(dir, ["ses1", "--json"])
     assert.equal(code(r), 0)
     const doc = JSON.parse(r.stdout)
-    assert.equal(doc.session, "ses1")
-    assert.equal(doc.entries.length, 3)
-    assert.equal(doc.summary.blocks["no-plan-verdict"], 1)
-    assert.equal(doc.summary.dispatches, 1)
-    assert.equal(doc.summary.finalGate, "PASS")
-    assert.equal(doc.summary.creditedApproval, "no")
+    assert.equal(doc.data.session, "ses1")
+    assert.equal(doc.data.entries.length, 3)
+    assert.equal(doc.data.summary.blocks["no-plan-verdict"], 1)
+    assert.equal(doc.data.summary.dispatches, 1)
+    assert.equal(doc.data.summary.finalGate, "PASS")
+    assert.equal(doc.data.summary.creditedApproval, "no")
   } finally {
     rmSync(dir, { recursive: true, force: true })
   }
@@ -1078,7 +1078,7 @@ test("omits the tokens summary line when the journal has no token rows", () => {
     assert.equal(code(r), 0)
     assert.equal(/tokens:/i.test(r.stdout), false)
     const json = JSON.parse(runLog(dir, ["ses1", "--json"]).stdout)
-    assert.equal("tokens" in json.summary, false)
+    assert.equal("tokens" in json.data.summary, false)
   } finally {
     rmSync(dir, { recursive: true, force: true })
   }
@@ -1102,12 +1102,12 @@ test("--json passes token-usage rows through and adds tokens to the summary", ()
     const r = runLog(dir, ["ses1", "--json"])
     assert.equal(code(r), 0)
     const doc = JSON.parse(r.stdout)
-    assert.equal(doc.entries.length, 1)
-    assert.equal(doc.entries[0].type, "token-usage")
-    assert.equal(doc.entries[0].event, "session-rollup")
-    assert.equal(doc.entries[0].tokens.input, 30)
-    assert.equal(doc.summary.tokens.input, 30)
-    assert.equal(doc.summary.tokens.cost, 0.03)
+    assert.equal(doc.data.entries.length, 1)
+    assert.equal(doc.data.entries[0].type, "token-usage")
+    assert.equal(doc.data.entries[0].event, "session-rollup")
+    assert.equal(doc.data.entries[0].tokens.input, 30)
+    assert.equal(doc.data.summary.tokens.input, 30)
+    assert.equal(doc.data.summary.tokens.cost, 0.03)
   } finally {
     rmSync(dir, { recursive: true, force: true })
   }

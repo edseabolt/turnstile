@@ -164,7 +164,7 @@ test("scoped verify reports per-row inclusion facts and exits 0", () => {
     seedAnchorsAll(dir, refs)
     const r = runProv(dir, ["--verify", "--session", "ses1", "--json"])
     assert.equal(code(r), 0, `stderr: ${r.stderr}`)
-    const j = JSON.parse(r.stdout)
+    const j = JSON.parse(r.stdout).data
     assert.equal(j.session, "ses1")
     assert.equal(j.chain.status, "ok")
     assert.equal(j.broken, null)
@@ -217,7 +217,7 @@ test("a mutated prov row is localized to row and epoch", () => {
     writeFileSync(file, lines.join("\n") + "\n")
     const r = runProv(dir, ["--verify", "--session", "ses1", "--json"])
     assert.equal(code(r), 1)
-    const j = JSON.parse(r.stdout)
+    const j = JSON.parse(r.stdout).data
     assert.equal(j.chain.status, "broken")
     assert.equal(j.broken.prov.type, "prov:stated")
     assert.equal(j.broken.prov.index, 1)
@@ -261,7 +261,7 @@ test("an anchored ref whose root differs from the commit yields merkleOk false",
     appendAnchor(dir, "ses1", refs.ses1[0]!, "forged-root")
     const r = runProv(dir, ["--verify", "--session", "ses1", "--json"])
     assert.equal(code(r), 1)
-    const j = JSON.parse(r.stdout)
+    const j = JSON.parse(r.stdout).data
     const sesRow = j.rows.find((x: Entry) => x.source === "ses1")
     assert.equal(sesRow.anchored, false)
     assert.equal(sesRow.merkleOk, false)
@@ -288,7 +288,7 @@ test("open-window prov rows report unanchored without flipping the exit code", (
     writeFileSync(file, `${JSON.stringify({ ...payload, seq: 0, prevHash: "", hash })}\n`)
     const r = runProv(dir, ["--verify", "--session", "ses1", "--json"])
     assert.equal(code(r), 0, `stderr: ${r.stderr}`)
-    const j = JSON.parse(r.stdout)
+    const j = JSON.parse(r.stdout).data
     assert.equal(j.rows.length, 2)
     const open = j.rows.find((x: Entry) => x.source === "ses1")!
     assert.equal(open.epoch, null)
@@ -375,7 +375,7 @@ test("pruned-window rows report null proofs and the committed epoch count", () =
     appendAnchor(dir, "ses1", { epoch: 1, root: root1, head: head1 })
     const r = runProv(dir, ["--verify", "--session", "ses1", "--json"])
     assert.equal(code(r), 0, `stderr: ${r.stderr}`)
-    const j = JSON.parse(r.stdout)
+    const j = JSON.parse(r.stdout).data
     assert.equal(j.chain.status, "ok")
     assert.equal(j.rows.length, 7)
     const pruned = j.rows.filter((x: Entry) => x.epoch === 0)
@@ -416,7 +416,7 @@ test("scoped verify exits 0 with empty rows for an unknown session", () => {
   try {
     const r = runProv(dir, ["--verify", "--session", "sesX", "--json"])
     assert.equal(code(r), 0, `stderr: ${r.stderr}`)
-    const j = JSON.parse(r.stdout)
+    const j = JSON.parse(r.stdout).data
     assert.equal(j.session, "sesX")
     assert.deepEqual(j.rows, [])
     assert.equal(j.chain.status, "ok")

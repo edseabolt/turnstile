@@ -129,7 +129,7 @@ test("prefers the session rollup over per-message rows for the same session", ()
     ])
     const r = runStatus(dir, ["--json"])
     assert.equal(code(r), 0)
-    const json = JSON.parse(r.stdout)
+    const json = JSON.parse(r.stdout).data
     assert.equal(json.tokenUsage.byParent[PARENT].input, 250)
     assert.equal(json.tokenUsage.byParent[PARENT].cost, 0.25)
     assert.equal(json.tokenUsage.total.input, 250)
@@ -147,7 +147,7 @@ test("sums per-message rows when a session has no rollup", () => {
     ])
     const r = runStatus(dir, ["--json"])
     assert.equal(code(r), 0)
-    const json = JSON.parse(r.stdout)
+    const json = JSON.parse(r.stdout).data
     assert.equal(json.tokenUsage.byParent[PARENT].input, 150)
     assert.equal(json.tokenUsage.byParent[PARENT].output, 15)
     assert.equal(json.tokenUsage.byParent[PARENT].cost, 0.03)
@@ -164,7 +164,7 @@ test("aggregates a parent and its children under one parentID, in both modes", (
       msgRow("seschild1", PARENT, { input: 100 }, 0.01),
       rollupRow("seschild2", PARENT, { input: 30 }, 0.003),
     ])
-    const json = JSON.parse(runStatus(dir, ["--json"]).stdout)
+    const json = JSON.parse(runStatus(dir, ["--json"]).stdout).data
     const parents = Object.keys(json.tokenUsage.byParent)
     assert.deepEqual(parents, [PARENT])
     assert.equal(json.tokenUsage.byParent[PARENT].sessions, 3)
@@ -182,7 +182,7 @@ test("groups a row without a parentID under its own sessionID", () => {
   const dir = metricsDir()
   try {
     writeJournal(dir, "turnstile.jsonl", [msgRow("sesown", "", { input: 7 })])
-    const json = JSON.parse(runStatus(dir, ["--json"]).stdout)
+    const json = JSON.parse(runStatus(dir, ["--json"]).stdout).data
     assert.equal(json.tokenUsage.byParent.sesown.input, 7)
     assert.equal(json.tokenUsage.byParent.sesown.sessions, 1)
   } finally {
@@ -199,7 +199,7 @@ test("counts a cross-sink duplicate row once", () => {
     // changed mid-session); identity is the full line, so it counts once.
     writeJournal(dir, "turnstile.jsonl", [row])
     writeJournal(dir, join("sessions", `${PARENT}.jsonl`), [row])
-    const json = JSON.parse(runStatus(dir, ["--json"]).stdout)
+    const json = JSON.parse(runStatus(dir, ["--json"]).stdout).data
     assert.equal(json.tokenUsage.total.input, 42)
   } finally {
     rmSync(dir, { recursive: true, force: true })
@@ -220,8 +220,8 @@ test("omits the rollup when the journal has no token rows", () => {
     ])
     const r = runStatus(dir, ["--json"])
     assert.equal(code(r), 0)
-    const json = JSON.parse(r.stdout)
-    assert.equal("tokenUsage" in json, false)
+    const json = JSON.parse(r.stdout).data
+    assert.equal(json.tokenUsage, null)
     assert.equal(/tokens:/i.test(runStatus(dir).stdout), false)
   } finally {
     rmSync(dir, { recursive: true, force: true })
@@ -240,7 +240,7 @@ test("renders zeros for a token row with missing token fields", () => {
         tokens: {},
       },
     ])
-    const json = JSON.parse(runStatus(dir, ["--json"]).stdout)
+    const json = JSON.parse(runStatus(dir, ["--json"]).stdout).data
     assert.equal(json.tokenUsage.total.input, 0)
     assert.equal(json.tokenUsage.total.cost, 0)
     assert.match(
@@ -270,7 +270,7 @@ test("reads rotated generations and gzip archives", () => {
       .map((l) => JSON.stringify(l))
       .join("\n")
     writeFileSync(join(dir, "archive", "turnstile.jsonl.gz"), gzipSync(archived))
-    const json = JSON.parse(runStatus(dir, ["--json"]).stdout)
+    const json = JSON.parse(runStatus(dir, ["--json"]).stdout).data
     assert.equal(json.tokenUsage.total.input, 30)
   } finally {
     rmSync(dir, { recursive: true, force: true })
@@ -296,7 +296,7 @@ test("attributes token totals per stage via child-edge agent, parent fallback", 
       msgRow("seschild1", PARENT, { input: 1200, output: 340 }, 0.045),
       msgRow(PARENT, PARENT, { input: 800, output: 120 }, 0.021),
     ])
-    const json = JSON.parse(runStatus(dir, ["--json"]).stdout)
+    const json = JSON.parse(runStatus(dir, ["--json"]).stdout).data
     assert.equal(json.tokenUsage.byStage.executor.input, 1200)
     assert.equal(json.tokenUsage.byStage.executor.sessions, 1)
     assert.equal(json.tokenUsage.byStage.parent.input, 800)
@@ -319,7 +319,7 @@ test("a session whose child-edge rotated out attributes to parent", () => {
   const dir = metricsDir()
   try {
     writeJournal(dir, "turnstile.jsonl", [msgRow("seslost", PARENT, { input: 5 })])
-    const json = JSON.parse(runStatus(dir, ["--json"]).stdout)
+    const json = JSON.parse(runStatus(dir, ["--json"]).stdout).data
     assert.equal(json.tokenUsage.byStage.parent.input, 5)
     assert.equal("executor" in json.tokenUsage.byStage, false)
   } finally {

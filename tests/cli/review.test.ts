@@ -393,7 +393,7 @@ test("--json emits the machine-readable bundle with all sections", () => {
     writeSessionJournal(dir, "ses1", fullFixture())
     const r = runReview(dir, ["ses1", "--plans-dir", plansDir, "--json"])
     assert.equal(code(r), 0)
-    const doc = JSON.parse(r.stdout)
+    const doc = JSON.parse(r.stdout).data
     assert.equal(doc.schema, "turnstile-review/v1")
     assert.equal(doc.task, "ses1")
     assert.equal(doc.plan.verdict, "APPROVE")

@@ -108,13 +108,13 @@ test("stats --json: folds match the shared fold outputs", () => {
     const r = runStats(dir, ["--json"])
     assert.equal(code(r), 0)
     const doc = JSON.parse(r.stdout)
-    assert.deepEqual(doc.blockedReasons, { "secret-write": 1, unspecified: 1 })
-    assert.deepEqual(doc.waiverBreakdown.byGate, { plan: 1, reviewer: 2 })
-    assert.deepEqual(doc.waiverBreakdown.byWorktree, { "wt-a": 2, "(none)": 1 })
-    assert.equal(doc.waiverBreakdown.total, 3)
-    assert.equal(doc.nearMisses.total, 2)
-    assert.deepEqual(doc.nearMisses.byDay, { "2026-03-01": 1, "2026-03-02": 1 })
-    assert.equal(doc.tokenUsage.byParent.p1.cost, 0.25)
+    assert.deepEqual(doc.data.blockedReasons, { "secret-write": 1, unspecified: 1 })
+    assert.deepEqual(doc.data.waiverBreakdown.byGate, { plan: 1, reviewer: 2 })
+    assert.deepEqual(doc.data.waiverBreakdown.byWorktree, { "wt-a": 2, "(none)": 1 })
+    assert.equal(doc.data.waiverBreakdown.total, 3)
+    assert.equal(doc.data.nearMisses.total, 2)
+    assert.deepEqual(doc.data.nearMisses.byDay, { "2026-03-01": 1, "2026-03-02": 1 })
+    assert.equal(doc.data.tokenUsage.byParent.p1.cost, 0.25)
   } finally {
     rmSync(dir, { recursive: true, force: true })
   }
@@ -151,7 +151,7 @@ test("stats: a hostile fp (non-string or over bound) degrades to (none)", () => 
     const r = runStats(dir, ["--json"])
     assert.equal(code(r), 0)
     const doc = JSON.parse(r.stdout)
-    assert.deepEqual(doc.waiverBreakdown.byWorktree, { "(none)": 2 })
+    assert.deepEqual(doc.data.waiverBreakdown.byWorktree, { "(none)": 2 })
   } finally {
     rmSync(dir, { recursive: true, force: true })
   }

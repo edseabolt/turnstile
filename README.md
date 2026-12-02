@@ -327,6 +327,25 @@ touched).
     opencode-turnstile review --plans-dir <path>   # plan-file directory
                                                    # (default .opencode/plans)
 
+### JSON output contract
+
+Every read-only subcommand (`status`, `stats`, `log`, `ps`, `prov`,
+`prov-views`, `review`, `evidence`) prints one JSON document with `--json`:
+
+```json
+{ "schema": 1, "generatedAt": "<ISO-8601>", "command": "<name>", "data": { ... } }
+```
+
+`schema` is the contract version: keys are added only; a rename or removal
+bumps `schema`. Timestamps are ISO-8601 strings. Empty collections are `[]`
+or `{}`, never `null` or missing. With `--json`, stdout is exactly one JSON
+document; notices go to stderr, and errors print
+`{ "schema": 1, "generatedAt": "...", "command": "<name>", "error": { "code": "<usage|journal-read|internal>", "message": "..." } }`
+with a nonzero exit (2 for usage errors, 1 otherwise). The `evidence`
+exception: `--out` writes the bare artifact (its own
+`turnstile-evidence/v1` schema), and only stdout output carries the
+envelope.
+
 ## Markers
 
 Subagents must emit these as the first line of their output. These examples

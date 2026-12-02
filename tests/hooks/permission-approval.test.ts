@@ -1986,12 +1986,16 @@ test("status-inert: the three permission sub-kinds leave the PERM counters untou
       encoding: "utf8",
     })
     assert.equal(code(res), 0, "status.mjs exits 0")
-    const obj = JSON.parse(res.stdout) as {
-      sessions: Record<
-        string,
-        { permissionAsks: number; permissionDecisions: Record<string, number> }
-      >
-    }
+    const obj = (
+      JSON.parse(res.stdout) as {
+        data: {
+          sessions: Record<
+            string,
+            { permissionAsks: number; permissionDecisions: Record<string, number> }
+          >
+        }
+      }
+    ).data
     const s = obj.sessions["s-inert"]
     assert.ok(s, "the s-inert session is present in the status output")
     assert.equal(s.permissionAsks, 0, "no sub-kind counts as a PERM ask")

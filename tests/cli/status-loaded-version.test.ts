@@ -121,7 +121,7 @@ test("warns when the loaded plugin is older than the installed one", () => {
     const res = runStatus(dir)
     assert.equal(code(res), 0)
     assert.match(res.stdout, /loaded plugin: .* RESTART OPENCODE \(installed: /)
-    const json = JSON.parse(runStatus(dir, ["--json"]).stdout)
+    const json = JSON.parse(runStatus(dir, ["--json"]).stdout).data
     assert.equal(json.pluginLoad.stale, true)
     assert.equal(json.pluginLoad.loadedVersion, decPatch(v))
     assert.equal(json.pluginLoad.installedVersion, v)
@@ -140,7 +140,7 @@ test("reports the loaded plugin as current when versions match", () => {
     assert.equal(code(res), 0)
     assert.match(res.stdout, new RegExp(`loaded plugin: ${v} \\(current\\)`))
     assert.doesNotMatch(res.stdout, /RESTART OPENCODE/)
-    const json = JSON.parse(runStatus(dir, ["--json"]).stdout)
+    const json = JSON.parse(runStatus(dir, ["--json"]).stdout).data
     assert.equal(json.pluginLoad.stale, false)
     assert.equal(json.pluginLoad.loadedVersion, v)
   } finally {
@@ -159,7 +159,7 @@ test("reports a newer loaded plugin as current", () => {
     const res = runStatus(dir)
     assert.equal(code(res), 0)
     assert.match(res.stdout, new RegExp(`loaded plugin: ${newer} \\(current\\)`))
-    const json = JSON.parse(runStatus(dir, ["--json"]).stdout)
+    const json = JSON.parse(runStatus(dir, ["--json"]).stdout).data
     assert.equal(json.pluginLoad.stale, false)
   } finally {
     rmSync(dir, { recursive: true, force: true })
@@ -173,8 +173,8 @@ test("omits the loaded-plugin line and pluginLoad key without a setup row", () =
     const res = runStatus(dir)
     assert.equal(code(res), 0)
     assert.doesNotMatch(res.stdout, /loaded plugin:/)
-    const json = JSON.parse(runStatus(dir, ["--json"]).stdout)
-    assert.equal("pluginLoad" in json, false)
+    const json = JSON.parse(runStatus(dir, ["--json"]).stdout).data
+    assert.equal(json.pluginLoad, null)
   } finally {
     rmSync(dir, { recursive: true, force: true })
   }
@@ -190,8 +190,8 @@ test("treats an unparseable loaded version as unknown and omits the report", () 
     const res = runStatus(dir)
     assert.equal(code(res), 0)
     assert.doesNotMatch(res.stdout, /loaded plugin:/)
-    const json = JSON.parse(runStatus(dir, ["--json"]).stdout)
-    assert.equal("pluginLoad" in json, false)
+    const json = JSON.parse(runStatus(dir, ["--json"]).stdout).data
+    assert.equal(json.pluginLoad, null)
   } finally {
     rmSync(dir, { recursive: true, force: true })
   }
@@ -210,7 +210,7 @@ test("uses the newest setup row when several exist", () => {
     assert.equal(code(res), 0)
     assert.match(res.stdout, new RegExp(`loaded plugin: ${v} \\(current\\)`))
     assert.doesNotMatch(res.stdout, /RESTART OPENCODE/)
-    const json = JSON.parse(runStatus(dir, ["--json"]).stdout)
+    const json = JSON.parse(runStatus(dir, ["--json"]).stdout).data
     assert.equal(json.pluginLoad.loadedVersion, v)
     assert.equal(json.pluginLoad.loadedAt, "2026-01-01T10:02:00Z")
   } finally {
@@ -223,7 +223,7 @@ test("pluginLoad carries exactly the documented keys", () => {
   try {
     const v = installedPkgVersion()
     writeJournal(dir, "turnstile.jsonl", [setupRow("2026-01-01T10:00:00Z", v)])
-    const json = JSON.parse(runStatus(dir, ["--json"]).stdout)
+    const json = JSON.parse(runStatus(dir, ["--json"]).stdout).data
     assert.deepEqual(Object.keys(json.pluginLoad).sort(), [
       "installedVersion",
       "loadedAt",
@@ -245,7 +245,7 @@ test("pluginLoad carries exactly the documented keys", () => {
 function runStatusWithMalformedInstalled(dir: string, args: string[] = []) {
   const pkgRoot = join(dir, "pkg")
   mkdirSync(join(pkgRoot, "scripts"), { recursive: true })
-  for (const f of ["status.mjs", "journal-read.mjs"]) {
+  for (const f of ["status.mjs", "journal-read.mjs", "envelope.mjs"]) {
     copyFileSync(join(repoRoot, "scripts", f), join(pkgRoot, "scripts", f))
   }
   writeFileSync(join(pkgRoot, "package.json"), JSON.stringify({ version: "not-a-version" }))
@@ -266,8 +266,8 @@ test("omits the report when the installed version is not parseable semver", () =
     const res = runStatusWithMalformedInstalled(dir)
     assert.equal(code(res), 0)
     assert.doesNotMatch(res.stdout, /loaded plugin:/)
-    const json = JSON.parse(runStatusWithMalformedInstalled(dir, ["--json"]).stdout)
-    assert.equal("pluginLoad" in json, false)
+    const json = JSON.parse(runStatusWithMalformedInstalled(dir, ["--json"]).stdout).data
+    assert.equal(json.pluginLoad, null)
   } finally {
     rmSync(dir, { recursive: true, force: true })
   }
@@ -280,8 +280,8 @@ test("an empty journal directory reports nothing and exits 0", () => {
     const res = runStatus(dir)
     assert.equal(code(res), 0)
     assert.doesNotMatch(res.stdout, /loaded plugin:/)
-    const json = JSON.parse(runStatus(dir, ["--json"]).stdout)
-    assert.equal("pluginLoad" in json, false)
+    const json = JSON.parse(runStatus(dir, ["--json"]).stdout).data
+    assert.equal(json.pluginLoad, null)
   } finally {
     rmSync(dir, { recursive: true, force: true })
   }

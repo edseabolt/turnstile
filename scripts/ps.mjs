@@ -33,6 +33,7 @@ import {
   tsKey,
 } from "./journal-read.mjs"
 import * as path from "node:path"
+import { emitJson, emitJsonError, runWithRuntimeGuard } from "./envelope.mjs"
 
 const USAGE = `Usage: opencode-turnstile ps [sessionID] [--json]
 
@@ -165,6 +166,7 @@ function main(argv) {
     args = parsePsArgs(argv)
   } catch (e) {
     const msg = e instanceof Error ? e.message : String(e)
+    if (argv.includes("--json")) emitJsonError("ps", "usage", msg)
     process.stderr.write(`${msg}\n`)
     process.stderr.write("usage: opencode-turnstile ps [sessionID] [--json]\n")
     return 2
@@ -180,11 +182,16 @@ function main(argv) {
       sessionID = resolveSessionID(args.sessionID, metricsDir, tailLines)
     } catch (e) {
       const msg = e instanceof Error ? e.message : String(e)
+      if (args.json) emitJsonError("ps", "usage", msg)
       process.stderr.write(`${msg}\n`)
       return 2
     }
     if (sessionID === "") {
-      process.stdout.write(`No turnstile journal yet at ${metricsDir} — nothing to report.\n`)
+      if (args.json) {
+        emitJson("ps", { sessionID: "", children: [], waitingOn: null, gate: null })
+      } else {
+        process.stdout.write(`No turnstile journal yet at ${metricsDir} — nothing to report.\n`)
+      }
       return 0
     }
     const entries = readSessionEntries(metricsDir, sessionID, tailLines)
@@ -192,15 +199,25 @@ function main(argv) {
     const waitingOn = parentWaitState(entries)
     const gate = finalGateState(entries)
     if (args.json) {
-      process.stdout.write(`${JSON.stringify({ sessionID, children, waitingOn, gate }, null, 2)}\n`)
+      emitJson("ps", { sessionID, children, waitingOn, gate })
     } else {
       process.stdout.write(`${renderPs(sessionID, children, waitingOn, gate)}\n`)
     }
   } catch (e) {
     const msg = e instanceof Error ? e.message : String(e)
     process.stderr.write(`ps: journal unavailable (${msg})\n`)
+    if (argv.includes("--json")) {
+      emitJsonError("ps", "journal-read", msg)
+      return 1
+    }
   }
   return 0
 }
 
-process.exit(main(process.argv.slice(2)) ?? 0)
+process.exit(
+  runWithRuntimeGuard(
+    "ps",
+    () => process.argv.includes("--json"),
+    () => main(process.argv.slice(2)),
+  ) ?? 0,
+)

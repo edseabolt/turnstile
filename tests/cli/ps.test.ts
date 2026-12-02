@@ -19,7 +19,7 @@
 import { test } from "node:test"
 import assert from "node:assert/strict"
 import { spawnSync } from "node:child_process"
-import { mkdirSync, mkdtempSync, rmSync, utimesSync, writeFileSync } from "node:fs"
+import { chmodSync, mkdirSync, mkdtempSync, rmSync, utimesSync, writeFileSync } from "node:fs"
 import { tmpdir } from "node:os"
 import { dirname, join } from "node:path"
 import { fileURLToPath } from "node:url"
@@ -208,15 +208,21 @@ test("--json emits the sessionID, children, waitingOn, and gate shape", () => {
     const r = runPs(dir, ["ses1", "--json"])
     assert.equal(code(r), 0)
     const doc = JSON.parse(r.stdout)
-    assert.equal(doc.sessionID, "ses1")
-    assert.equal(doc.children.length, 1)
-    assert.equal(doc.children[0].agent, "executor")
-    assert.equal(doc.children[0].round, 1)
-    assert.equal(doc.children[0].state, "running")
-    assert.equal(typeof doc.children[0].ageSeconds, "number")
-    assert.equal(typeof doc.children[0].lastDispatchTs, "number")
-    assert.match(doc.waitingOn, /test gate failing/)
-    assert.equal(doc.gate, "FAIL")
+    assert.equal(doc.schema, 1)
+    assert.equal(doc.command, "ps")
+    assert.equal(doc.data.sessionID, "ses1")
+    assert.equal(doc.data.children.length, 1)
+    assert.equal(doc.data.children[0].agent, "executor")
+    assert.equal(doc.data.children[0].round, 1)
+    assert.equal(doc.data.children[0].state, "running")
+    assert.equal(typeof doc.data.children[0].ageSeconds, "number")
+    assert.match(
+      doc.data.children[0].lastDispatchTs,
+      /^\d{4}-\d{2}-\d{2}T/,
+      "lastDispatchTs is an ISO-8601 string, not epoch-ms",
+    )
+    assert.match(doc.data.waitingOn, /test gate failing/)
+    assert.equal(doc.data.gate, "FAIL")
   } finally {
     rmSync(dir, { recursive: true, force: true })
   }
@@ -255,6 +261,27 @@ test("a malformed session id exits 2 with a message", () => {
   }
 })
 
+test("a --json runtime read error emits the journal-read envelope and exits 1", () => {
+  const dir = metricsDir()
+  try {
+    mkdirSync(join(dir, "sessions"), { recursive: true })
+    const sink = join(dir, "sessions", "ses1.jsonl")
+    writeFileSync(sink, "")
+    chmodSync(sink, 0o000)
+    const r = runPs(dir, ["ses1", "--json"])
+    assert.equal(code(r), 1, `stderr: ${r.stderr}`)
+    const doc = JSON.parse(r.stdout)
+    assert.equal(doc.schema, 1)
+    assert.equal(doc.command, "ps")
+    assert.equal(doc.error.code, "journal-read")
+    assert.equal(typeof doc.error.message, "string")
+    assert.equal(doc.data, null)
+  } finally {
+    chmodSync(join(dir, "sessions", "ses1.jsonl"), 0o644)
+    rmSync(dir, { recursive: true, force: true })
+  }
+})
+
 test("child-edge rows are last-wins per child (a re-registered child's latest agent wins)", () => {
   const dir = metricsDir()
   try {
@@ -286,8 +313,8 @@ test("child-edge rows are last-wins per child (a re-registered child's latest ag
     // The dispatch fold drives the rendered rows; the child-edge fold keeps
     // one entry per child with the latest agent (exercised via the shared
     // helper's contract: no duplicate children surface).
-    assert.equal(doc.children.length, 1)
-    assert.equal(doc.children[0].agent, "executor")
+    assert.equal(doc.data.children.length, 1)
+    assert.equal(doc.data.children[0].agent, "executor")
   } finally {
     rmSync(dir, { recursive: true, force: true })
   }
