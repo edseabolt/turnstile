@@ -14,10 +14,11 @@
 
 ## What this repo is
 
-OpenCode v2 promise-plugin: `turnstile.ts` is the thin entry point the host
-loads; behavior lives in focused modules under `src/`, one boundary per
-directory. The authoritative module map (every file + responsibility) is
-`docs/modules.md`; do not hand-copy it here.
+OpenCode v2 promise-plugin: `opencode/turnstile.ts` is the thin entry point
+the host loads; behavior lives in focused modules under `src/`, one boundary
+per directory (`src/adapter/` holds the host-free gate core and the OpenCode
+vendor adapter). The authoritative module map (every file + responsibility)
+is `docs/modules.md`; do not hand-copy it here.
 
 The plugin mechanically enforces an agent pipeline (planner → plan-reviewer →
 executor → test-runner → reviewer). The orchestrator policy is injected
@@ -55,7 +56,7 @@ any manifest work (see the README).
 Verification tooling: ESLint + typescript-eslint (lint), Prettier
 (format), `tsc` strict (typecheck), and `scripts/check-markers.mjs` (marker
 drift). `npm test` enforces 100% line, branch, and function coverage over
-`src/` + `turnstile.ts` via node:test's built-in V8 coverage thresholds
+`src/` + `opencode/turnstile.ts` via node:test's built-in V8 coverage thresholds
 (100 for lines, branches, and functions) with `--experimental-test-isolation=none`. That is fully
 deterministic on a green suite: a red branch report is a real
 never-executed decision, never a merge artifact. The installer scripts
@@ -97,7 +98,7 @@ function exceeds it, break it down by the concerns inside it; extraction is
 not optional past the ceiling. A function that needs a comment to explain its
 structure is already too big. (In this repo, behavior already splits one
 concern per file under `src/`; keep new logic in the boundary that owns it,
-not in `turnstile.ts`, which stays a thin entry point.)
+not in `opencode/turnstile.ts`, which stays a thin entry point.)
 
 ### DRY (don't repeat yourself)
 
@@ -148,7 +149,7 @@ behavior. All tests should have docstrings too. (The gate state machine in `src/
 the critical path; the harness is `node:test` with
 `--experimental-strip-types --experimental-test-isolation=none`, wired into `npm run ci`.
 Coverage is enforced at 100% lines, branches, and functions over `src/` +
-`turnstile.ts` by the same command: a coverage extension is not needed, the
+`opencode/turnstile.ts` by the same command: a coverage extension is not needed, the
 Node test runner's built-in thresholds gate it, and with `--experimental-test-isolation=none`
 a green suite is deterministic: a red branch report is a real
 never-executed decision, never a merge artifact. `bin/` and `scripts/` sit
@@ -166,7 +167,7 @@ the deliberate `BLOCKED by turnstile:` enforcement messages.)
 Write comments only when necessary. Code should be self-explanatory through
 clear naming and structure. Comments should explain "why" not "what".
 (All functions carry Google-standard JSDoc with fully typed parameters and
-returns; the doc comment atop `turnstile.ts` is a contract-level summary
+returns; the doc comment atop `opencode/turnstile.ts` is a contract-level summary
 pointing at `docs/architecture.md` (the entry-point index into the
 section files under `docs/architecture/`), the authoritative detailed
 reference.)
@@ -209,7 +210,7 @@ stated feature; devDependencies are tooling only.)
   assuming a logic bug.
 - `docs/architecture.md` is the entry point to the authoritative reference
   for enforced contracts (the section files live under `docs/architecture/`);
-  the doc comment atop `turnstile.ts` is a contract-level summary that points
+  the doc comment atop `opencode/turnstile.ts` is a contract-level summary that points
   at it, and its module list must track `src/`.
 
 ## Enforcement behavior (easy to regress)

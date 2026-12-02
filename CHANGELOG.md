@@ -8,6 +8,24 @@ version section.
 
 ## [Unreleased]
 
+### Changed
+
+- **Breaking**: the plugin entry point moved from `turnstile.ts` at the repo
+  root to `opencode/turnstile.ts`; the package `files` list, the coverage
+  glob, the installer manifest, and the marker-drift check all track the new
+  path. Existing symlink installs dangle until you re-run
+  `npx opencode-turnstile init` (or `npm run init` from a clone), which now
+  detects and repairs the dangling link (#173).
+
+### Added
+
+- Host-free gate core behind a harness-neutral envelope: `src/adapter/core.ts`
+  turns a `HarnessEvent` (typed `sessionReason`, `toolName`,
+  `toolOutputFidelity`) into a `GateVerdict` by routing to the existing
+  enforcement boundaries, and `src/adapter/opencode-adapter.ts` maps the
+  OpenCode v2 hook payloads onto it. Behavior-preserving: the differential
+  harness reports zero drift against the pre-extraction code (#173).
+
 ## [0.19.0] - 2026-12-02
 
 ### Added

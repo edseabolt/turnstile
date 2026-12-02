@@ -537,7 +537,7 @@ tools remain unguarded. The full threat model:
   deliberate `BLOCKED by turnstile:` ones.
 - `docs/architecture.md` (with the section files under `docs/architecture/`)
   is the authoritative reference for enforced contracts; the doc comment atop
-  `turnstile.ts` summarizes it. CI keeps the marker examples in this README
+  `opencode/turnstile.ts` summarizes it. CI keeps the marker examples in this README
   in sync with the parser regexes.
 - Host API is the OpenCode v2 promise-plugin shape
   (`{ tool.hook, session.hook, permission.hook, event.subscribe }`, with the
