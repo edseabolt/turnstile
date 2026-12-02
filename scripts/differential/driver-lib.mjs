@@ -32,8 +32,7 @@ export async function importFrom(treeRoot, spec) {
  */
 function isModuleNotFound(e) {
   return Boolean(
-    e &&
-      (e.code === "ERR_MODULE_NOT_FOUND" || String(e.message).includes("Cannot find module")),
+    e && (e.code === "ERR_MODULE_NOT_FOUND" || String(e.message).includes("Cannot find module")),
   )
 }
 
@@ -54,7 +53,9 @@ export async function importPlugin(treeRoot) {
       if (!isModuleNotFound(e)) throw e
     }
   }
-  throw new Error(`no plugin entry point in ${treeRoot} (probed opencode/turnstile.ts, turnstile.ts)`)
+  throw new Error(
+    `no plugin entry point in ${treeRoot} (probed opencode/turnstile.ts, turnstile.ts)`,
+  )
 }
 
 /**
