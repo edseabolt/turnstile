@@ -8,6 +8,77 @@ version section.
 
 ## [Unreleased]
 
+## [0.19.0] - 2026-12-02
+
+### Added
+
+- Executor question pause: a `QUESTION:` marker lets the executor pause the
+  pipeline for a clarifying answer, with answer capture, a configurable
+  timeout (`questionTimeoutMinutes`, `questionTimeoutAction`), and cancel
+  (`questionCancelMarker`); question rows join the journal with replay fold
+  and open capture on the delivery side (#424, #425, #426, #427, #428, #429).
+- Configurable secret patterns plus a write-time exfiltration guard (#431).
+- Project-local config layer: `.opencode/turnstile.json` walks up from the
+  project directory with a bounded walk (#432).
+- Config-gated per-task token/cost budget enforced at the dispatch boundary
+  (#435).
+- Reviewer-ensemble diversity: an optional `reviewEnsembleDiversity` config
+  dispatches a second reviewer from a config-driven reviewer set (#436, #437).
+- Reviewer `VERDICT: APPROVE` credit is grounded in journaled verification
+  facts instead of bare marker text (#441, #444).
+- `GATE: PASS` is corroborated with test-overlap evidence: test-file patterns
+  compile once and the overlap window keys on hit vs touch timestamps (#448,
+  #449, #450).
+- Loop guard suspends agents stuck in tool-call or gate/verdict loops (#451,
+  #452, #453).
+- Built-in CI/CD config protected class: a default-on bash guard for
+  CI/CD-protected paths with opt-out (#456).
+- `opencode-turnstile ps`: a live pipeline view of running tasks (#454).
+- `opencode-turnstile review`: a per-task review bundle surface, wrapped by
+  the new `turnstile-review` skill (#457, #458, #460).
+- Status surfaces blocked event counts by reason, applied waivers by gate,
+  journaled marker near misses, and suppressed marker attempts (#422, #434,
+  #438, #439).
+- Evidence rollups count near-miss events (#442).
+- Gate posture: a one-line live gate posture is surfaced after each
+  gate-state transition (#462).
+- Stats rollups and structured tool-loop block reasons (#463).
+- Journal rows record producer identity (model/host) on gate and verdict rows
+  (#460).
+- The requirements agent may write its spec under `.opencode/requirements`
+  (#447).
+
+### Fixed
+
+- Evidence CLI: `--task latest` scopes to the emitting session, a no-task
+  window emits a validator-clean document, degraded `--out` emits route
+  through the stdout-only path, wall-clock `generatedAt` replaces the epoch,
+  and an empty `plan.at` is allowed when no plan verdict was journaled (#453,
+  #462, #463).
+- Tool policy: heredoc redirects into CI/CD-protected paths are blocked, and
+  heredoc body lines no longer trip the guard on innocent content (#456).
+- Gate: child evidence merges into the parent bucket on promotion, and
+  root-level files match leading `**/` globs (#448).
+- Config: the project-config walk-up is bounded (#432).
+- Loop guard: suspension row naming and guard edges tightened (#452).
+- Agents: the Trigger crossed lead line is required, and the decomposition
+  count self-check is forced in the planner with a reviewer recount (#456).
+
+### Changed
+
+- Source layout: 73 flat `src/` modules moved into ten thematic sub-folders
+  and all tests reorganized into thematic sub-folders; import specifiers,
+  eslint, and the marker check updated to match.
+- Documentation: a deep audit repaired stale `src/` paths, attributions, and
+  JSDoc style across the repo, and prose was reflowed to plain language
+  (ISO 24495-1) with an em-dash sweep.
+- Host compatibility: opencode 2.4.3 added to the tested list (range
+  unchanged: ≥ 2.0.22, < 3.0.0).
+
+### Dependencies
+
+- `typescript-eslint` dev dependency bumped (#433).
+
 ## [v0.18.0] - 2026-11-25
 
 ### Added
@@ -768,7 +839,8 @@ inherit the dispatching session's model, and per-agent pins live in
   bundled agent definitions ship with the author's local `model:`
   frontmatter, so set your own before dispatching.
 
-[Unreleased]: https://github.com/edseabolt/turnstile/compare/v0.18.0...HEAD
+[Unreleased]: https://github.com/edseabolt/turnstile/compare/v0.19.0...HEAD
+[0.19.0]: https://github.com/edseabolt/turnstile/compare/v0.18.0...v0.19.0
 [v0.18.0]: https://github.com/edseabolt/turnstile/compare/v0.17.0...v0.18.0
 [v0.17.0]: https://github.com/edseabolt/turnstile/compare/v0.16.0...v0.17.0
 [v0.16.0]: https://github.com/edseabolt/turnstile/compare/v0.15.0...v0.16.0
