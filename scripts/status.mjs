@@ -44,6 +44,7 @@ import {
   buildTokenUsage,
   fmtSession,
 } from "./journal-read.mjs"
+import { emitJson, emitJsonError } from "./envelope.mjs"
 
 const USAGE = `Usage: opencode-turnstile status [--json] [--check-updates]
 
@@ -921,6 +922,31 @@ function pluginLoadDoc(row) {
 }
 
 /**
+ * Builds the `--json` document with a stable key set: every key is always
+ * present, with `[]`/`{}` empties for collections and `null` for absent
+ * single objects (the envelope contract in scripts/envelope.mjs).
+ * @param {Record<string, unknown>} base The base document (journal, files,
+ *     noJournal, suspension, sessions).
+ * @param {{ tokenUsage: object | null, markerNearMisses: { total: number },
+ *     blockedReasons: Array<[string, number]>, pluginLoad: object | null,
+ *     waiverCounts: object | null, update: object | null, advisory: string }}
+ *     parts The conditional aggregates.
+ * @returns {Record<string, unknown>} The stable-key JSON document.
+ */
+function statusJsonDoc(base, parts) {
+  return {
+    ...base,
+    tokenUsage: parts.tokenUsage,
+    markerNearMisses: parts.markerNearMisses,
+    blockedReasons: Object.fromEntries(parts.blockedReasons),
+    pluginLoad: parts.pluginLoad,
+    waiverCounts: parts.waiverCounts,
+    update: parts.update,
+    advisories: parts.advisory === "" ? [] : [parts.advisory],
+  }
+}
+
+/**
  * Entry point. Parses args, resolves the journal, aggregates, and prints.
  * @param {string[]} argv Arguments after the `status` subcommand.
  * @returns {Promise<number>} The process exit code.
@@ -931,6 +957,7 @@ async function main(argv) {
     flags = parseArgs(argv)
   } catch (e) {
     const msg = e instanceof Error ? e.message : String(e)
+    if (argv.includes("--json")) emitJsonError("status", "usage", msg)
     process.stderr.write(`${msg}\n`)
     process.stderr.write("usage: opencode-turnstile status [--json] [--check-updates]\n")
     return 2
@@ -963,9 +990,18 @@ async function main(argv) {
     if (flags.json) {
       const update = flags.checkUpdates
         ? await resolveUpdateCheck(process.env, metricsDir)
-        : undefined
-      process.stdout.write(
-        `${JSON.stringify({ ...base, ...(update ? { update } : {}), ...(advisory ? { advisories: [advisory] } : {}) }, null, 2)}\n`,
+        : null
+      emitJson(
+        "status",
+        statusJsonDoc(base, {
+          tokenUsage: null,
+          markerNearMisses: { total: 0, byDay: {} },
+          blockedReasons: [],
+          pluginLoad: null,
+          waiverCounts: null,
+          update,
+          advisory,
+        }),
       )
     } else {
       let text = `No turnstile journal yet at ${journalPath} — nothing to report.\n`
@@ -993,25 +1029,21 @@ async function main(argv) {
   const tokenUsage =
     tokenRows.length > 0 ? buildTokenUsage(tokenRows, agentBySessionOf(lines)) : null
 
-  const update = flags.checkUpdates ? await resolveUpdateCheck(process.env, metricsDir) : undefined
+  const update = flags.checkUpdates ? await resolveUpdateCheck(process.env, metricsDir) : null
   const setupRow = newestSetupRow(lines)
   const pluginLoad = pluginLoadDoc(setupRow)
   if (flags.json) {
-    process.stdout.write(
-      `${JSON.stringify(
-        {
-          ...base,
-          ...(tokenUsage ? { tokenUsage } : {}),
-          ...(markerNearMisses.total ? { markerNearMisses } : {}),
-          ...(blockedReasons.length ? { blockedReasons: Object.fromEntries(blockedReasons) } : {}),
-          ...(pluginLoad ? { pluginLoad } : {}),
-          ...(waiverCounts ? { waiverCounts } : {}),
-          ...(update ? { update } : {}),
-          ...(advisory ? { advisories: [advisory] } : {}),
-        },
-        null,
-        2,
-      )}\n`,
+    emitJson(
+      "status",
+      statusJsonDoc(base, {
+        tokenUsage,
+        markerNearMisses,
+        blockedReasons,
+        pluginLoad,
+        waiverCounts,
+        update,
+        advisory,
+      }),
     )
   } else {
     let table = renderTable(
