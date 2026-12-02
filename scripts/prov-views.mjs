@@ -33,6 +33,7 @@ import {
   requireSessionShape,
   resolveConfig,
 } from "./journal-read.mjs"
+import { emitJson, emitJsonError } from "./envelope.mjs"
 
 const USAGE = `Usage: opencode-turnstile prov-views [sessionID] [--json] [--tail <n>]
 
@@ -387,7 +388,8 @@ function jsonDocument(rows, drift, producer) {
 
 /**
  * Emits the output: the JSON document or the human summary. An empty ledger
- * prints nothing (exit 0, prov parity).
+ * prints nothing in the human path (exit 0, prov parity); under `--json` it
+ * emits an envelope with zero-value data so stdout stays one JSON document.
  * @param {Record<string, unknown>[]} entries Parsed ledger entries, oldest-first.
  * @param {Record<string, unknown>[]} rows The origin-labelled view rows.
  * @param {Record<string, unknown>} drift The drift document.
@@ -397,9 +399,9 @@ function jsonDocument(rows, drift, producer) {
  * @returns {void}
  */
 function emit(entries, rows, drift, producer, sessions, json) {
-  if (entries.length === 0) return
+  if (entries.length === 0 && !json) return
   if (json) {
-    process.stdout.write(`${JSON.stringify(jsonDocument(rows, drift, producer), null, 2)}\n`)
+    emitJson("prov-views", jsonDocument(rows, drift, producer))
   } else {
     process.stdout.write(`${renderHuman(entries, rows, drift, producer, sessions)}\n`)
   }
@@ -413,7 +415,7 @@ function emit(entries, rows, drift, producer, sessions, json) {
  * @returns {{ entries: Record<string, unknown>[] } | number} The prov
  *     entries, or the exit code when the session ID is malformed (2).
  */
-function resolveAndRead(args) {
+function resolveAndRead(args, json) {
   const { metricsDir, tailLines } = resolveConfig(process.env, args.tail)
   if (args.sessionID !== "") {
     let sessionID
@@ -421,6 +423,7 @@ function resolveAndRead(args) {
       sessionID = requireSessionShape(args.sessionID)
     } catch (e) {
       const msg = e instanceof Error ? e.message : String(e)
+      if (json) emitJsonError("prov-views", "usage", msg)
       process.stderr.write(`${msg}\n`)
       return 2
     }
@@ -443,6 +446,7 @@ function main(argv) {
     args = parseArgs(argv)
   } catch (e) {
     const msg = e instanceof Error ? e.message : String(e)
+    if (argv.includes("--json")) emitJsonError("prov-views", "usage", msg)
     process.stderr.write(`${msg}\n`)
     process.stderr.write("usage: opencode-turnstile prov-views [sessionID] [--json] [--tail <n>]\n")
     return 2
@@ -451,7 +455,7 @@ function main(argv) {
     process.stdout.write(`${USAGE}\n`)
     return 0
   }
-  const read = resolveAndRead(args)
+  const read = resolveAndRead(args, args.json)
   if (typeof read === "number") return read
   const markers = markersOf(process.env)
   const rows = viewRows(read.entries, markers)

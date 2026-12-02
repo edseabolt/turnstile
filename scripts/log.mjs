@@ -38,6 +38,7 @@ import {
   tsKey,
 } from "./journal-read.mjs"
 import * as path from "node:path"
+import { emitJson, emitJsonError } from "./envelope.mjs"
 
 const USAGE = `Usage: opencode-turnstile log [sessionID] [--json] [--tail <n>]
 
@@ -574,9 +575,7 @@ function jsonDocument(sessionID, files, entries, reviewerAgent) {
  */
 function emit(sessionID, files, entries, json, reviewerAgent) {
   if (json) {
-    process.stdout.write(
-      `${JSON.stringify(jsonDocument(sessionID, files, entries, reviewerAgent), null, 2)}\n`,
-    )
+    emitJson("log", jsonDocument(sessionID, files, entries, reviewerAgent))
   } else {
     const rows = buildTimeline(entries)
     process.stdout.write(
@@ -588,24 +587,31 @@ function emit(sessionID, files, entries, json, reviewerAgent) {
 /**
  * Resolves the session and reads its journal lines (the resolve-and-read
  * step of `main`). A malformed explicit session ID writes the error to
- * stderr; an unresolvable session writes the no-journal note to stdout.
+ * stderr (plus a JSON error envelope when `--json` is set); an unresolvable
+ * session writes the no-journal note to stdout, or an empty envelope under
+ * `--json`.
  * @param {{ sessionID: string, tail: number | null }} args The parsed args.
+ * @param {boolean} json Whether `--json` was requested.
  * @returns {{ sessionID: string, files: string[], entries: Record<string, unknown>[], reviewerAgent: string } | number}
  *     The resolved session with its journal lines, or the exit code to
  *     return when nothing can be reported (2 for a malformed session ID,
  *     0 for the no-journal note).
  */
-function resolveAndRead(args) {
+function resolveAndRead(args, json) {
   const { metricsDir, tailLines, reviewerAgent } = resolveConfig(process.env, args.tail)
   let sessionID
   try {
     sessionID = resolveSessionID(args.sessionID, metricsDir, tailLines)
   } catch (e) {
     const msg = e instanceof Error ? e.message : String(e)
+    if (json) emitJsonError("log", "usage", msg)
     process.stderr.write(`${msg}\n`)
     return 2
   }
   if (sessionID === "") {
+    if (json) {
+      return { sessionID: "", files: [], entries: [], reviewerAgent }
+    }
     process.stdout.write(`No turnstile journal yet at ${metricsDir} — nothing to report.\n`)
     return 0
   }
@@ -625,6 +631,7 @@ function main(argv) {
     args = parseArgs(argv)
   } catch (e) {
     const msg = e instanceof Error ? e.message : String(e)
+    if (argv.includes("--json")) emitJsonError("log", "usage", msg)
     process.stderr.write(`${msg}\n`)
     process.stderr.write("usage: opencode-turnstile log [sessionID] [--json] [--tail <n>]\n")
     return 2
@@ -633,7 +640,7 @@ function main(argv) {
     process.stdout.write(`${USAGE}\n`)
     return 0
   }
-  const read = resolveAndRead(args)
+  const read = resolveAndRead(args, args.json)
   if (typeof read === "number") return read
   emit(read.sessionID, read.files, read.entries, args.json, read.reviewerAgent)
   return 0

@@ -141,7 +141,7 @@ test("classifies stated rows by origin and computes the noise rate", () => {
     ])
     const r = runViews(dir, ["--json"])
     assert.equal(code(r), 0)
-    const out = JSON.parse(r.stdout)
+    const out = JSON.parse(r.stdout).data
     assert.equal(out.origins.instruction, 1)
     assert.equal(out.origins.chatter, 1)
     assert.equal(out.origins["waiver-carried"], 2)
@@ -168,7 +168,7 @@ test("long text containing an ack word is an instruction, not chatter", () => {
       },
     ])
     const r = runViews(dir, ["--json"])
-    const out = JSON.parse(r.stdout)
+    const out = JSON.parse(r.stdout).data
     assert.equal(out.origins.instruction, 1)
     assert.equal(out.origins.chatter, undefined)
   } finally {
@@ -200,7 +200,7 @@ test("a config file can override the waiver marker", () => {
     ])
     const cfg = writeConfig(dir, { waiverMarker: "MY WAIVER:" })
     const r = runViews(dir, ["--json"], { TURNSTILE_CONFIG: cfg })
-    const out = JSON.parse(r.stdout)
+    const out = JSON.parse(r.stdout).data
     assert.equal(out.origins["waiver-carried"], 1)
     assert.equal(out.origins.instruction, 1)
   } finally {
@@ -217,7 +217,7 @@ test("the noise rate is 0 when no stated rows exist", () => {
       { ts: "2026-01-01T10:00:05Z", type: "prov:denied", sessionID: "ses1", kind: "plan" },
     ])
     const r = runViews(dir, ["--json"])
-    const out = JSON.parse(r.stdout)
+    const out = JSON.parse(r.stdout).data
     assert.equal(out.noiseRate.stated, 0)
     assert.equal(out.noiseRate.rate, 0)
   } finally {
@@ -275,7 +275,7 @@ test("drift aggregates overrides by tool with distinct children and paths", () =
       },
     ])
     const r = runViews(dir, ["--json"])
-    const out = JSON.parse(r.stdout)
+    const out = JSON.parse(r.stdout).data
     assert.deepEqual(out.drift.overrideTools, { write: 1, edit: 2 })
     assert.deepEqual(out.drift.children, ["c1", "c2"])
     assert.deepEqual(out.drift.paths, ["/r/a.ts", "/r/b.ts"])
@@ -304,7 +304,7 @@ test("drift buckets per UTC day and breaks down across sessions", () => {
       { ts: "2026-01-01T11:00:15Z", type: "prov:denied", sessionID: "ses2", kind: "plan" },
     ])
     const r = runViews(dir, ["--json"])
-    const out = JSON.parse(r.stdout)
+    const out = JSON.parse(r.stdout).data
     assert.deepEqual(out.drift.timeline, [
       { day: "2026-01-01", denied: 2, overrides: 0 },
       { day: "2026-01-02", denied: 0, overrides: 1 },
@@ -334,7 +334,7 @@ test("--json carries a read-time sha256 hash on stated rows only", () => {
       { ts: "2026-01-01T10:00:10Z", type: "prov:denied", sessionID: "ses1", kind: "plan" },
     ])
     const r = runViews(dir, ["--json"])
-    const out = JSON.parse(r.stdout)
+    const out = JSON.parse(r.stdout).data
     assert.equal(out.rows[0]!.hash, createHash("sha256").update("ship it").digest("hex"))
     assert.equal(out.rows[0]!.origin, "chatter")
     assert.equal(out.rows[1]!.hash, undefined)
@@ -362,7 +362,7 @@ test("--tail bounds the row walk", () => {
     }
     writeSessionJournal(dir, "ses1", rows)
     const r = runViews(dir, ["--json", "--tail", "2"])
-    const out = JSON.parse(r.stdout)
+    const out = JSON.parse(r.stdout).data
     assert.equal(out.rows.length, 2)
     assert.match(out.rows[0]!.text, /prompt 3/)
   } finally {
@@ -383,7 +383,7 @@ test("a sessionID argument filters both sinks", () => {
       { ts: "2026-01-01T10:00:15Z", type: "prov:stated", sessionID: "ses2", text: "theirs" },
     ])
     const r = runViews(dir, ["ses1", "--json"])
-    const out = JSON.parse(r.stdout)
+    const out = JSON.parse(r.stdout).data
     assert.equal(out.rows.length, 2)
     assert.ok(out.rows.every((row: Entry) => row.sessionID === "ses1"))
   } finally {
@@ -419,7 +419,7 @@ test("rotated generations are read and ts-ordered", () => {
       1,
     )
     const r = runViews(dir, ["--json"])
-    const out = JSON.parse(r.stdout)
+    const out = JSON.parse(r.stdout).data
     assert.equal(out.rows.length, 2)
     assert.match(out.rows[0]!.text, /older/)
     assert.match(out.rows[1]!.text, /newest/)
@@ -442,7 +442,7 @@ test("a prov row present in both sinks is derived once", () => {
     writeSessionJournal(dir, "ses1", [row])
     writeSharedJournal(dir, [row])
     const r = runViews(dir, ["--json"])
-    const out = JSON.parse(r.stdout)
+    const out = JSON.parse(r.stdout).data
     assert.equal(out.rows.length, 1)
     assert.equal(out.noiseRate.stated, 1)
   } finally {
@@ -515,7 +515,7 @@ test("producer rows group per model with counts, hosts, and last-seen", () => {
       },
     ])
     const r = runViews(dir, ["--json"])
-    const out = JSON.parse(r.stdout)
+    const out = JSON.parse(r.stdout).data
     assert.deepEqual(out.producer.m1, {
       rows: { gatePass: 1, verdictApprove: 1 },
       hosts: ["lab01", "lab02"],
