@@ -224,6 +224,31 @@ test("formatSessionSummary omits the token segment for null and zero totals", ()
   assert.equal(formatSessionSummary(counts, "/m/t.jsonl", zeroTotals()), twoArg)
 })
 
+/** A non-zero denominator (input + cacheRead) appends the integer cache-hit
+ *  percent inside the token segment. */
+test("formatSessionSummary appends the cache-hit percent when denominator non-zero", () => {
+  const t = { ...zeroTotals(), input: 100, cacheRead: 420, cost: 0.01 }
+  const line = formatSessionSummary(
+    { verified: 0, blockedDispatches: 0, waivers: 0, loopsSuspended: 0 },
+    "/m/t.jsonl",
+    t,
+  )
+  assert.match(line, / · 100 in\/0 out tok · 81% cache-hit · \$0\.0100 · journal/)
+})
+
+/** A zero denominator (input + cacheRead) omits the cache-hit percent while
+ *  the rest of the token segment is unchanged. */
+test("formatSessionSummary omits the cache-hit percent when denominator zero", () => {
+  const t = { ...zeroTotals(), input: 100, output: 5, cost: 0.01 }
+  const line = formatSessionSummary(
+    { verified: 0, blockedDispatches: 0, waivers: 0, loopsSuspended: 0 },
+    "/m/t.jsonl",
+    t,
+  )
+  assert.doesNotMatch(line, /cache-hit/)
+  assert.match(line, / · 100 in\/5 out tok · \$0\.0100 · journal/)
+})
+
 /** `sessionTokenTotals` folds matching token-usage rows and returns null
  *  when nothing matches or everything is zero. */
 test("sessionTokenTotals folds matching rows and returns null otherwise", () => {

@@ -1,5 +1,6 @@
 {
   "schema": "turnstile-evidence/v1",
+<<<<<<< HEAD
   "generatedAt": "2026-12-02T22:42:18.645Z",
   "noJournal": false,
   "noTask": false,
@@ -10,13 +11,30 @@
     "verdict": "APPROVE",
     "marker": "VERDICT: APPROVE crit=0 high=0 med=0 low=2",
     "at": "2026-12-02T22:40:01.496Z",
+=======
+  "generatedAt": "2026-12-02T18:53:05.612Z",
+  "noJournal": false,
+  "noTask": false,
+  "task": "t-19a975d5",
+  "green": true,
+  "emittedAt": "2026-12-02T18:53:05.578Z",
+  "plan": {
+    "verdict": "APPROVE",
+    "marker": "VERDICT: APPROVE crit=0 high=0 med=0 low=0",
+    "at": "2026-12-02T18:34:10.147Z",
+>>>>>>> origin/dev
     "source": "subagent-synthetic",
     "stale": false
   },
   "tests": {
     "result": "PASS",
+<<<<<<< HEAD
     "marker": "GATE: PASS tests=2399 passed=2399 failed=0",
     "at": "2026-12-02T21:52:26.654Z",
+=======
+    "marker": "GATE: PASS tests=2381 passed=2381 failed=0",
+    "at": "2026-12-02T18:22:17.149Z",
+>>>>>>> origin/dev
     "verified": true,
     "mode": "enforce",
     "exitZeroRuns": 1
@@ -26,6 +44,7 @@
     "expected": 2
   },
   "waivers": 0,
+<<<<<<< HEAD
   "blocks": 4,
   "dispatches": 14,
   "nearMisses": 0,
@@ -48,5 +67,23 @@
     ],
     "lines": 1094,
     "head": "sha256:07ba454a49d9"
+=======
+  "blocks": 1,
+  "dispatches": 6,
+  "nearMisses": 0,
+  "journal": {
+    "files": [
+      "ses_dc8233d8affeJgnCnSADxEOWuD.jsonl",
+      "ses_dc8217626ffeM2Zj5zNR5bdqfQ.jsonl",
+      "ses_dc815c7afffe6DUuP9LaxFKiRU.jsonl",
+      "ses_dc8120344ffexOdrh41Nvibqnq.jsonl",
+      "ses_dc806708affev6VW1g2wHPdSl9.jsonl",
+      "ses_dc8013d0effeCgzD5jwtr5BoVE.jsonl",
+      "ses_dc8013d0dffeG96zYWRYYOSTii.jsonl",
+      "turnstile.jsonl"
+    ],
+    "lines": 264,
+    "head": "sha256:4075a337d6e5"
+>>>>>>> origin/dev
   }
 }

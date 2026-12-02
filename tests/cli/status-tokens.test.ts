@@ -326,3 +326,36 @@ test("a session whose child-edge rotated out attributes to parent", () => {
     rmSync(dir, { recursive: true, force: true })
   }
 })
+
+test("table and json surface the cache-hit rate", () => {
+  const dir = metricsDir()
+  try {
+    writeJournal(dir, "turnstile.jsonl", [
+      msgRow(PARENT, PARENT, { input: 100, cacheRead: 420 }, 0.1),
+    ])
+    const table = runStatus(dir).stdout
+    assert.match(
+      table,
+      /tokens: total {2}in 100 out 0 reason 0 cacheR 420 cacheW 0 cacheHit 80\.8% {2}\$0\.1000/,
+    )
+    const json = JSON.parse(runStatus(dir, ["--json"]).stdout).data
+    assert.equal(json.tokenUsage.total.cacheHitRate, 420 / 520)
+    assert.equal(json.tokenUsage.byParent[PARENT].cacheHitRate, 420 / 520)
+  } finally {
+    rmSync(dir, { recursive: true, force: true })
+  }
+})
+
+test("lines without cache activity omit the cache-hit segment and json rate is null", () => {
+  const dir = metricsDir()
+  try {
+    writeJournal(dir, "turnstile.jsonl", [msgRow(PARENT, PARENT, { input: 100 }, 0.1)])
+    const table = runStatus(dir).stdout
+    assert.doesNotMatch(table, /cacheHit/)
+    const json = JSON.parse(runStatus(dir, ["--json"]).stdout).data
+    assert.equal(json.tokenUsage.total.cacheHitRate, null)
+    assert.equal(json.tokenUsage.byParent[PARENT].cacheHitRate, null)
+  } finally {
+    rmSync(dir, { recursive: true, force: true })
+  }
+})
