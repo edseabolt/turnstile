@@ -50,6 +50,7 @@ import {
   verifyFamilies,
   verifySessionFamilies,
 } from "./chain-read.mjs"
+import { emitJson, emitJsonError } from "./envelope.mjs"
 
 const USAGE = `Usage: opencode-turnstile prov [sessionID] [--json] [--tail <n>]
        opencode-turnstile prov --verify
@@ -257,15 +258,17 @@ function buildRows(entries) {
 
 /**
  * Emits the output: the raw rows as JSON, or the rendered ledger lines.
- * Empty output prints nothing (exit 0 either way).
+ * Empty output prints nothing in the human path (exit 0); under `--json` it
+ * emits an envelope with an empty `rows` array so stdout stays one JSON
+ * document.
  * @param {Record<string, unknown>[]} entries The parsed prov entries, oldest-first.
  * @param {boolean} json Whether `--json` was requested.
  * @returns {void}
  */
 function emit(entries, json) {
-  if (entries.length === 0) return
+  if (entries.length === 0 && !json) return
   if (json) {
-    process.stdout.write(`${JSON.stringify(entries, null, 2)}\n`)
+    emitJson("prov", { rows: entries })
   } else {
     const rows = buildRows(entries)
     process.stdout.write(`${rows.map((r) => `${r.ts}  ${r.text}`).join("\n")}\n`)
@@ -281,7 +284,7 @@ function emit(entries, json) {
  *     The walked files with the prov entries, or the exit code to return
  *     when the session ID is malformed (2).
  */
-function resolveAndRead(args) {
+function resolveAndRead(args, json) {
   const { metricsDir, tailLines } = resolveConfig(process.env, args.tail)
   if (args.sessionID !== "") {
     let sessionID
@@ -289,6 +292,7 @@ function resolveAndRead(args) {
       sessionID = requireSessionShape(args.sessionID)
     } catch (e) {
       const msg = e instanceof Error ? e.message : String(e)
+      if (json) emitJsonError("prov", "usage", msg)
       process.stderr.write(`${msg}\n`)
       return 2
     }
@@ -404,6 +408,7 @@ function main(argv) {
     args = parseArgs(argv)
   } catch (e) {
     const msg = e instanceof Error ? e.message : String(e)
+    if (argv.includes("--json")) emitJsonError("prov", "usage", msg)
     process.stderr.write(`${msg}\n`)
     process.stderr.write(
       "usage: opencode-turnstile prov [sessionID] [--json] [--tail <n>] [--verify] [--verify --session <id>]\n",
@@ -416,7 +421,7 @@ function main(argv) {
   }
   if (args.verify && args.session !== "") return runVerifyScoped(args)
   if (args.verify) return runVerify()
-  const read = resolveAndRead(args)
+  const read = resolveAndRead(args, args.json)
   if (typeof read === "number") return read
   emit(read.entries, args.json)
   return 0
@@ -718,9 +723,7 @@ function emitBrokenScoped(sessionID, broken) {
  */
 function emitScoped(args, sessionID, report, facts, anchoredRefs, broken, verdicts, weakest) {
   if (args.json) {
-    process.stdout.write(
-      `${JSON.stringify(buildScopedJson(sessionID, report, facts, anchoredRefs, broken), null, 2)}\n`,
-    )
+    emitJson("prov", buildScopedJson(sessionID, report, facts, anchoredRefs, broken))
   } else if (broken !== null) {
     emitBrokenScoped(sessionID, broken)
   } else {
@@ -771,6 +774,7 @@ async function runVerifyScoped(args) {
     sessionID = requireSessionShape(args.session)
   } catch (e) {
     const msg = e instanceof Error ? e.message : String(e)
+    if (args.json) emitJsonError("prov", "usage", msg)
     process.stderr.write(`${msg}\n`)
     return 2
   }

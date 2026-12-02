@@ -240,7 +240,7 @@ test("--json prints the raw rows with types preserved", () => {
     ])
     const r = runProv(dir, ["ses1", "--json"])
     assert.equal(code(r), 0)
-    const rows = JSON.parse(r.stdout) as Entry[]
+    const rows = (JSON.parse(r.stdout) as { data: { rows: Entry[] } }).data.rows
     assert.equal(rows.length, 3)
     assert.equal(rows[0]!.type, "prov:stated")
     assert.equal(rows[0]!.text, "ship it")
