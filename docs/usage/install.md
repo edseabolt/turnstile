@@ -408,9 +408,11 @@ prints the verdict JSON (a block is exit 2).
 
 The relative command path resolves only when the project directory is the
 turnstile checkout itself. If your project is not the checkout, rewrite each
-command to an absolute path into the checkout. A wrong path fails open
-silently: the missing shim makes the hooks degrade to allow, with no error
-surfaced, so enforcement is quietly absent.
+command to an absolute path into the checkout. A wrong path makes each hook
+exit non-zero without blocking: `node` reports "Cannot find module" and exits
+1, and Claude Code treats the error as non-blocking, so the failure surfaces
+only as an easy-to-miss transient hook error in the verbose transcript.
+Enforcement is quietly absent during normal work.
 
 Route 2 installs hooks only. To get the eight pipeline agent definitions,
 copy or link `agents/*.md` into your project's `.claude/agents/` (Route 1
