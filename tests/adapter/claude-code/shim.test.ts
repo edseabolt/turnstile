@@ -103,6 +103,49 @@ describe("agent_type short-circuit", () => {
     assert.deepEqual(verdict, { action: "allow" })
     assert.deepEqual(deps.rows, [])
   })
+
+  test("PreToolUse reads the dispatch target from tool_input.subagent_type", async () => {
+    const deps = makeFakeDeps()
+    const verdict = await runHook(
+      {
+        hook_event_name: "PreToolUse",
+        tool_name: "Task",
+        tool_input: { subagent_type: "nobody", prompt: "go" },
+      },
+      deps,
+    )
+    assert.deepEqual(verdict, { action: "allow" })
+    assert.deepEqual(deps.rows, [{ type: "unmatched-agent-type", agentType: "nobody" }])
+  })
+
+  test("PreToolUse falls back to top-level agent_type when tool_input carries none", async () => {
+    const deps = makeFakeDeps()
+    const verdict = await runHook(
+      {
+        hook_event_name: "PreToolUse",
+        tool_name: "Task",
+        tool_input: { prompt: "go" },
+        agent_type: "nobody",
+      },
+      deps,
+    )
+    assert.deepEqual(verdict, { action: "allow" })
+    assert.deepEqual(deps.rows, [{ type: "unmatched-agent-type", agentType: "nobody" }])
+  })
+
+  test("a matched tool_input.subagent_type allows without journaling", async () => {
+    const deps = makeFakeDeps()
+    const verdict = await runHook(
+      {
+        hook_event_name: "PreToolUse",
+        tool_name: "Task",
+        tool_input: { subagent_type: [...CONFIGURED_AGENT_NAMES][0] },
+      },
+      deps,
+    )
+    assert.deepEqual(verdict, { action: "allow" })
+    assert.deepEqual(deps.rows, [])
+  })
 })
 
 describe("payload translation", () => {

@@ -353,10 +353,34 @@ describe("transcript final-assistant-message parser", () => {
   test("an empty transcript yields null", () => {
     assert.equal(finalAssistantMessage(""), null)
   })
+
+  test("a final tool_use-only assistant message yields null, never the earlier assistant text", () => {
+    const lines = [
+      JSON.stringify({ message: { role: "assistant", content: `early\n${GATE_PASS}` } }),
+      JSON.stringify({
+        message: {
+          role: "assistant",
+          content: [{ type: "tool_use", id: "t1", name: "Bash", input: {} }],
+        },
+      }),
+    ]
+    // The transcript ends on an assistant line with no renderable text: the
+    // scan must stop there and return null (re-prompt), never fall back to
+    // the earlier assistant message carrying the marker.
+    assert.equal(finalAssistantMessage(lines.join("\n")), null)
+  })
+
+  test("CRLF line endings are tolerated: JSON.parse accepts the trailing \\r", () => {
+    const lines = [
+      JSON.stringify({ message: { role: "user", content: "hi" } }),
+      JSON.stringify({ message: { role: "assistant", content: `final\n${GATE_PASS}` } }),
+    ]
+    assert.equal(finalAssistantMessage(lines.join("\r\n")), `final\n${GATE_PASS}`)
+  })
 })
 
 describe("CLI block mapping", () => {
-  test("a deliberate block prints the deny verdict JSON and exits 2", async () => {
+  test("a deliberate block prints CC-shaped blocking JSON, mirrors the reason on stderr, and exits 2", async () => {
     const block = new BlockError("BLOCKED by turnstile: test block", "plan-gate")
     const deps = {
       journalTelemetry(): void {
@@ -374,13 +398,22 @@ describe("CLI block mapping", () => {
         cb()
       },
     })
-    const code = await runCliLive({ input, output }, deps)
-    assert.equal(code, 2)
-    assert.deepEqual(JSON.parse(chunks.join("")), {
-      action: "block",
-      message: "BLOCKED by turnstile: test block",
-      gate: "plan-gate",
+    const errChunks: string[] = []
+    const error = new Writable({
+      write(chunk: unknown, _enc: unknown, cb: () => void): void {
+        errChunks.push(String(chunk))
+        cb()
+      },
     })
+    const code = await runCliLive({ input, output, error }, deps)
+    assert.equal(code, 2)
+    // The reason must ride the fields CC reads on stdout (`decision`/`reason`)
+    // and also reach stderr, the channel CC surfaces for exit 2.
+    assert.deepEqual(JSON.parse(chunks.join("")), {
+      decision: "block",
+      reason: "BLOCKED by turnstile: test block",
+    })
+    assert.match(errChunks.join(""), /^BLOCKED by turnstile: test block\n$/)
   })
 
   test("an internal error fails open: allow JSON and exit 0", async () => {
