@@ -49,3 +49,14 @@ sinks -> anchors: "session-state sink appends"
 jsonl -> verify: "fold families across\ngenerations, re-derive roots"
 anchors -> verify: "verify refs against sinks"
 verify -> sinks: "session idle: anchorAsync\n(session-end) publishes first,\nthen the verify runs"
+ccwriters: "CC adapter writers\n(shim + profile + state cycle)"
+
+ccsinks: "claude-code/\nsessions/<sessionKey>.jsonl\n(header line: epoch, fingerprint,\nlastAppliedEventId, lastSequence)\n+ telemetry.jsonl (rotation-bounded,\noutside the replay tail)\n+ sessions/<sessionKey>.jsonl.pidlock" {
+  shape: cylinder
+}
+
+ccreplay: "CC state cycle\nlocked read-replay-modify-write,\neventId dedup (idempotent apply),\nlastSequence max-scan"
+
+ccwriters -> ccsinks
+ccsinks -> ccreplay
+ccreplay -> ccsinks: "snapshot header rewrite\nin-lock"

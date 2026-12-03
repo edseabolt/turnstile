@@ -18,6 +18,12 @@ entry: "opencode/turnstile.ts\n{ id:'turnstile', server, setup }\nthin factory �
 adapter: "src/adapter/ — host-facing seam" {
   adaptercore: "core.ts\nhost-free gate core: HarnessEvent in\n(typed sessionReason, toolName,\ntoolOutputFidelity), GateVerdict out —\nroutes to the hook bodies, no host API"
   adapteropen: "opencode-adapter.ts\nOpenCode vendor adapter: v2 hook payloads\n↔ HarnessEvent/GateVerdict, fail-open tail"
+  ccshim: "claude-code/shim.ts\nCC payload translation + agent_type\nshort-circuit, telemetry row shapes"
+  ccprofile: "claude-code/profile.ts\ntwo-gate profile: plan gate + review\ngate, verdict applier (invalid-verdict\nrows journaled fail-open)"
+  ccjournal: "claude-code/cc-journal.ts\nper-sessionKey sinks + rotation-bounded\ntelemetry sink (shared rotation primitives)"
+  ccstate: "claude-code/state-cycle.ts\nsnapshot header + locked\nread-replay-modify-write cycle,\nlastSequence allocation (max-scan)"
+  ccidentity: "claude-code/identity.ts\nsessionKey derivation, epoch,\ntranscript fingerprint, pending\ncontinuations"
+  cclock: "claude-code/lock-acquire.ts +\nlock-pidfile.ts\nunified pidfile protocol\n(linux/darwin/win32), budgeted retry,\nfail-open telemetry rows"
 }
 
 core: "src/ — one concern per boundary" {
@@ -110,7 +116,24 @@ persist: "~/.local/share/opencode/metrics/" {
   trace: "gate-events.log\ntrace, only when trace:true" {
     shape: cylinder
   }
+  ccsinks: "claude-code/sessions/<sessionKey>.jsonl\n+ telemetry.jsonl + .pidlock" {
+    shape: cylinder
+  }
 }
+
+ccentry: "claude-code/bin/turnstile-hook.ts\nstdin payload in, verdict JSON out\n(hooks.json registers PreToolUse /\nSubagentStop / Stop)"
+
+ccentry -> adapter.ccshim
+adapter.ccshim -> adapter.ccprofile
+adapter.ccprofile -> adapter.ccstate
+adapter.ccshim -> adapter.ccidentity
+adapter.ccstate -> adapter.ccjournal
+adapter.ccstate -> adapter.cclock
+adapter.ccprofile -> core.markers: "canonical regexes"
+adapter.ccprofile -> core.plansscan: "shared plans-dir scan"
+adapter.ccjournal -> core.journalsinks: "rotation primitives"
+adapter.ccstate -> persist.ccsinks
+adapter.ccjournal -> persist.ccsinks
 
 host.session-hook -> entry
 host.tool-hook -> entry

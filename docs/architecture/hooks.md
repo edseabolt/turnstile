@@ -332,3 +332,27 @@ budget of 5 restarts; the disablement journals once, then
 completes without abort) re-subscribes for free and never spends the
 budget, its stream-ended telemetry journaling once per stop rather than
 once per close (an aborted exit stays silent).
+
+## Claude Code hook surfaces
+
+Turnstile also runs on Claude Code through a command-hook shim instead of a
+promise plugin. Registration is declarative: `claude-code/hooks/hooks.json`
+binds the gate-relevant surfaces only (`PreToolUse` on `Task` and the write
+tools, `SubagentStop`, `Stop`) to `claude-code/bin/turnstile-hook.ts`, a thin
+CLI that reads one payload from stdin, enforces it, and prints the verdict
+JSON. A block maps to Claude Code's deny contract: exit 2, the blocking JSON
+(`{"decision":"block","reason":…}`) on stdout, and the reason on stderr. Any
+internal error fails open (allow, exit 0); only a deliberate
+`BLOCKED by turnstile:` block denies.
+
+The shim (`src/adapter/claude-code/shim.ts`) translates the payload into the
+same host-free `HarnessEvent` envelope the OpenCode adapter uses, so the
+enforcement behavior is adapter-independent. An `agent_type` outside the
+configured pipeline names journals an `unmatched-agent-type` telemetry row
+and allows before any lock or state load. The two-gate profile
+(`src/adapter/claude-code/profile.ts`) enforces the plan gate on Agent/Task
+dispatches and the review gate on child results and stops; both are described
+in [gates](gates.md#claude-code-two-gate-profile). The wall-clock ceiling for
+one hook invocation is the shim budget (`TURNSTILE_SHIM_BUDGET_MS`, default
+5000 ms, capped at 60000), which bounds the state lock's retry loop; the
+stop-continuation cap is `TURNSTILE_CC_STOP_CONTINUATION_CAP` (default 8).

@@ -1,0 +1,352 @@
+#!/usr/bin/env node
+/**
+ * Live Claude Code probe suite: drives the real shim CLI (`claude-code/bin/
+ * turnstile-hook.ts`) as a subprocess, the way the Claude Code host invokes
+ * it, and asserts the observable enforcement contract against the payload
+ * shapes measured on the pinned CLI line (2.1.334). The suite is
+ * model-independent: enforcement machinery is asserted, never model content.
+ *
+ * Contracts:
+ * - Version pin: before any probe runs, the installed `claude` CLI version
+ *   is resolved and must match the pinned version; the pinned payload shapes
+ *   are only meaningful against the CLI line they were measured on. A
+ *   mismatch fails the run (a drift guard, not a waiver).
+ * - Skip-when-unavailable: when the `claude` CLI is absent the whole suite
+ *   reports `PROBE: SKIPPED` and exits 0, so local runs and CI jobs without
+ *   the CLI stay green. CI attempts the probe first and treats the skip as
+ *   the expected no-CLI outcome.
+ * - `--dry-run` discovers the suite and exercises the skip path without
+ *   spawning anything: it prints the probe list and exits 0.
+ *
+ * CLI: `node --experimental-strip-types scripts/probe/run.mjs [--dry-run]`
+ * Summary markers: `PROBE: PASS probes=<n>`, `PROBE: FAIL probes=<n>
+ * failed=<k>`, `PROBE: SKIPPED reason=…`. Exit 0 on pass or skip.
+ */
+
+import { spawnSync } from "node:child_process"
+import * as fs from "node:fs"
+import * as os from "node:os"
+import * as path from "node:path"
+import { fileURLToPath, pathToFileURL } from "node:url"
+
+const REPO_ROOT = path.resolve(path.dirname(fileURLToPath(import.meta.url)), "..", "..")
+const SHIM_ENTRY = path.join(REPO_ROOT, "claude-code", "bin", "turnstile-hook.ts")
+
+/** The Claude Code CLI version whose measured payload shapes the probes assert. */
+export const PINNED_CLI_VERSION = "2.1.334"
+
+/**
+ * Parses the runner's CLI arguments.
+ * @param {string[]} argv Raw `process.argv` tail.
+ * @returns {{dryRun: boolean}} Parsed options.
+ */
+export function parseArgs(argv) {
+  const opts = { dryRun: false }
+  for (const arg of argv) {
+    if (arg === "--dry-run") opts.dryRun = true
+    else fail(`unknown argument: ${arg}`)
+  }
+  return opts
+}
+
+/** Prints a usage error to stderr and exits 2. @param {string} message The error. */
+function fail(message) {
+  console.error(`probe: ${message}`)
+  process.exit(2)
+}
+
+/**
+ * Extracts the semantic version from `claude --version` output (shapes like
+ * `2.1.334 (Claude Code)`).
+ * @param {string} output The CLI's version output.
+ * @returns {string} The first `x.y.z` token, or "" when none is present.
+ */
+export function cliVersionOf(output) {
+  const match = /\d+\.\d+\.\d+/.exec(output)
+  return match === null ? "" : match[0]
+}
+
+/**
+ * Decides whether resolved CLI output carries the pinned version.
+ * @param {string} output The CLI's version output.
+ * @returns {boolean} Whether the pinned version was found.
+ */
+export function versionMatches(output) {
+  return cliVersionOf(output) === PINNED_CLI_VERSION
+}
+
+/**
+ * Resolves the installed `claude` CLI and its version.
+ * @param {typeof spawnSync} spawn The spawn function (injected for tests).
+ * @returns {{available: boolean, version: string}} Resolution result; the
+ *   version is the raw CLI output when available, "" otherwise.
+ */
+export function resolveClaudeCli(spawn = spawnSync) {
+  const res = spawn("claude", ["--version"], { encoding: "utf8" })
+  if (res.error !== undefined || res.status !== 0) return { available: false, version: "" }
+  return { available: true, version: String(res.stdout ?? "") }
+}
+
+/**
+ * Spawns the real shim CLI with the given stdin text under a scratch HOME
+ * (so telemetry and state land in the scratch dir, never the user's).
+ * `TURNSTILE_*` variables and `NODE_OPTIONS` are stripped from the child
+ * environment so the invoking shell cannot leak configuration in.
+ * @param {string} stdinText The payload text piped to the shim's stdin.
+ * @param {string} scratchDir The scratch directory used as HOME/USERPROFILE.
+ * @param {string} [entry] The shim entry path (defaults to the repo's).
+ * @returns {{code: number, stdout: string, stderr: string}} Spawn result.
+ */
+export function runShim(stdinText, scratchDir, entry = SHIM_ENTRY) {
+  // Strip the invoking shell's turnstile configuration and Node runtime
+  // overrides so the child sees only the scratch-HOME isolation, the same
+  // way the Claude Code host would invoke the shim.
+  const env = {}
+  for (const [key, value] of Object.entries(process.env)) {
+    if (!key.startsWith("TURNSTILE_") && key !== "NODE_OPTIONS") env[key] = value
+  }
+  env.HOME = scratchDir
+  env.USERPROFILE = scratchDir
+  const res = spawnSync(process.execPath, ["--experimental-strip-types", entry], {
+    input: stdinText,
+    encoding: "utf8",
+    timeout: 30000,
+    env,
+  })
+  return {
+    code: res.status ?? -1,
+    stdout: String(res.stdout ?? ""),
+    stderr: String(res.stderr ?? ""),
+  }
+}
+
+/** The pinned PreToolUse payload: a pipeline dispatch of the Task tool. */
+const PRE_TOOL_USE_PAYLOAD = JSON.stringify({
+  hook_event_name: "PreToolUse",
+  session_id: "probe-session",
+  transcript_path: "/tmp/probe-transcript.jsonl",
+  tool_name: "Task",
+  tool_input: { subagent_type: "executor", prompt: "probe dispatch" },
+})
+
+/** The pinned stop payload naming an agent type no pipeline run configures. */
+const UNMATCHED_STOP_PAYLOAD = JSON.stringify({
+  hook_event_name: "Stop",
+  session_id: "probe-session",
+  agent_type: "nobody",
+})
+
+/**
+ * Reads the scratch telemetry sink's rows.
+ * @param {string} scratchDir The scratch directory used as HOME.
+ * @returns {Array<object>} The parsed telemetry rows (empty when absent).
+ */
+function telemetryRows(scratchDir) {
+  const file = path.join(
+    scratchDir,
+    ".local",
+    "share",
+    "opencode",
+    "metrics",
+    "claude-code",
+    "telemetry.jsonl",
+  )
+  if (!fs.existsSync(file)) return []
+  return fs
+    .readFileSync(file, "utf8")
+    .split("\n")
+    .filter((line) => line.trim() !== "")
+    .map((line) => JSON.parse(line))
+}
+
+/**
+ * Probe: a matched PreToolUse dispatch allows with exit 0 and the verdict
+ * JSON on stdout (the allow path of the CC contract).
+ * @param {{scratchDir: string}} ctx The probe context.
+ * @returns {{ok: boolean, detail: string}} Outcome.
+ */
+function probeAllowExitZero(ctx) {
+  const res = runShim(PRE_TOOL_USE_PAYLOAD, ctx.scratchDir)
+  const ok = res.code === 0 && res.stdout.trim() === JSON.stringify({ action: "allow" })
+  return { ok, detail: `exit=${res.code} stdout=${res.stdout.trim()}` }
+}
+
+/**
+ * Probe: an unmatched `agent_type` fails open with exit 0 and journals the
+ * `unmatched-agent-type` telemetry row (the short-circuit contract).
+ * @param {{scratchDir: string}} ctx The probe context.
+ * @returns {{ok: boolean, detail: string}} Outcome.
+ */
+function probeUnmatchedAgentType(ctx) {
+  const res = runShim(UNMATCHED_STOP_PAYLOAD, ctx.scratchDir)
+  const rows = telemetryRows(ctx.scratchDir).filter(
+    (row) => row.type === "unmatched-agent-type" && row.agentType === "nobody",
+  )
+  const ok =
+    res.code === 0 && res.stdout.trim() === JSON.stringify({ action: "allow" }) && rows.length >= 1
+  return { ok, detail: `exit=${res.code} rows=${JSON.stringify(rows)}` }
+}
+
+/**
+ * Probe: unparseable stdin fails open with exit 0 and an allow verdict (the
+ * fail-open tail at the CLI boundary).
+ * @param {{scratchDir: string}} ctx The probe context.
+ * @returns {{ok: boolean, detail: string}} Outcome.
+ */
+function probeMalformedFailOpen(ctx) {
+  const res = runShim("this is not json", ctx.scratchDir)
+  const ok = res.code === 0 && res.stdout.trim() === JSON.stringify({ action: "allow" })
+  return { ok, detail: `exit=${res.code} stdout=${res.stdout.trim()}` }
+}
+
+/**
+ * Writes the block-path driver: a script that runs the real CLI body with a
+ * deps stub whose telemetry sink throws the deliberate block error, the same
+ * mechanism the profile gates use to surface a block.
+ * @param {string} scratchDir The scratch directory to write the driver into.
+ * @returns {string} The driver's path.
+ */
+function writeBlockDriver(scratchDir) {
+  const driver = path.join(scratchDir, "block-driver.mjs")
+  const body = `
+import { runCliLive } from ${JSON.stringify(pathToFileURL(SHIM_ENTRY).href)}
+import { BlockError } from ${JSON.stringify(
+    pathToFileURL(path.join(REPO_ROOT, "src", "gates", "gates.ts")).href,
+  )}
+const block = new BlockError("BLOCKED by turnstile: probe block", "plan-gate")
+const deps = { journalTelemetry() { throw block } }
+process.exitCode = await runCliLive(undefined, deps)
+`
+  fs.writeFileSync(driver, body)
+  return driver
+}
+
+/**
+ * Probe: a deliberate block reaches the child at exit 2 with the blocking
+ * JSON (`decision`/`reason`) on stdout and the same reason on stderr, the
+ * channel the CC host surfaces for exit 2.
+ * @param {{scratchDir: string}} ctx The probe context.
+ * @returns {{ok: boolean, detail: string}} Outcome.
+ */
+function probeBlockReasonExitTwo(ctx) {
+  const driver = writeBlockDriver(ctx.scratchDir)
+  // The unmatched-agent short-circuit is the payload path that reaches the
+  // telemetry sink, so it is the path whose deliberate block propagates.
+  const res = runShim(UNMATCHED_STOP_PAYLOAD, ctx.scratchDir, driver)
+  const reason = "BLOCKED by turnstile: probe block"
+  let verdict = {}
+  try {
+    verdict = JSON.parse(res.stdout)
+  } catch {
+    // Left empty: the assertion below reports the unparseable stdout.
+  }
+  const ok =
+    res.code === 2 &&
+    verdict.decision === "block" &&
+    verdict.reason === reason &&
+    // Containment, not equality: Node's type-stripping warning can share
+    // stderr with the reason, so only the reason itself is asserted.
+    res.stderr.includes(reason)
+  return { ok, detail: `exit=${res.code} stdout=${res.stdout.trim()} stderr=${res.stderr.trim()}` }
+}
+
+/** The probe suite, in run order. */
+export const PROBES = [
+  {
+    name: "allow-exit-zero",
+    description: "matched PreToolUse dispatch allows with exit 0",
+    run: probeAllowExitZero,
+  },
+  {
+    name: "unmatched-agent-type",
+    description: "unmatched agent_type fails open and journals the telemetry row",
+    run: probeUnmatchedAgentType,
+  },
+  {
+    name: "malformed-fail-open",
+    description: "unparseable stdin fails open with exit 0",
+    run: probeMalformedFailOpen,
+  },
+  {
+    name: "block-reason-exit-two",
+    description: "a deliberate block reaches the child at exit 2 (stdout JSON + stderr reason)",
+    run: probeBlockReasonExitTwo,
+  },
+]
+
+/**
+ * Runs the suite live: version pin first, then every probe in a scratch dir.
+ * @param {{dryRun: boolean}} opts Parsed options.
+ * @param {typeof spawnSync} spawn The spawn function (injected for tests).
+ * @returns {number} The process exit code.
+ */
+export function runProbeSuite(opts, spawn = spawnSync) {
+  const cli = resolveClaudeCli(spawn)
+  if (!cli.available) {
+    console.log("PROBE: SKIPPED reason=claude-cli-unavailable")
+    return 0
+  }
+  if (!versionMatches(cli.version)) {
+    console.log(
+      `PROBE: FAIL probes=0 failed=0 reason=version-pin-mismatch pinned=${PINNED_CLI_VERSION} found=${cliVersionOf(cli.version) || "unparseable"}`,
+    )
+    return 1
+  }
+  return runProbesInScratch()
+}
+
+/**
+ * Runs every probe against a fresh scratch HOME and reports the summary.
+ * @returns {number} The process exit code (0 all pass, 1 any fail).
+ */
+function runProbesInScratch() {
+  const scratchDir = fs.mkdtempSync(path.join(os.tmpdir(), "turnstile-probe-"))
+  try {
+    const results = PROBES.map((probe) => {
+      const outcome = probe.run({ scratchDir })
+      console.log(`probe ${probe.name}: ${outcome.ok ? "ok" : `FAIL (${outcome.detail})`}`)
+      return outcome.ok
+    })
+    const failed = results.filter((ok) => !ok).length
+    console.log(
+      failed === 0
+        ? `PROBE: PASS probes=${PROBES.length}`
+        : `PROBE: FAIL probes=${PROBES.length} failed=${failed}`,
+    )
+    return failed === 0 ? 0 : 1
+  } finally {
+    fs.rmSync(scratchDir, { recursive: true, force: true })
+  }
+}
+
+/**
+ * Dry-run: discovers the suite and exercises the skip path without spawning
+ * any probe process.
+ * @returns {number} The process exit code (always 0).
+ */
+export function runDryRun() {
+  console.log(`probe suite (pinned claude CLI ${PINNED_CLI_VERSION}):`)
+  for (const probe of PROBES) console.log(`  - ${probe.name}: ${probe.description}`)
+  console.log("skip contract: no claude CLI on PATH reports PROBE: SKIPPED and exits 0")
+  console.log(`PROBE: PASS probes=${PROBES.length} mode=dry-run`)
+  return 0
+}
+
+/**
+ * The runner body: dispatches on the dry-run flag.
+ * @param {string[]} argv Raw `process.argv` tail.
+ * @param {typeof spawnSync} spawn The spawn function (injected for tests).
+ * @returns {number} The process exit code.
+ */
+export function main(argv, spawn = spawnSync) {
+  const opts = parseArgs(argv)
+  return opts.dryRun ? runDryRun() : runProbeSuite(opts, spawn)
+}
+
+/**
+ * Runs the CLI only when this module is the process entry point; importing
+ * the module (as the tests do) is side-effect free.
+ */
+if (process.argv[1] !== undefined && pathToFileURL(process.argv[1]).href === import.meta.url) {
+  process.exitCode = main(process.argv.slice(2))
+}

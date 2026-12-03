@@ -30,10 +30,26 @@ export async function importFrom(treeRoot, spec) {
  * @param {unknown} e The thrown error.
  * @returns {boolean} True when the module was not found.
  */
-function isModuleNotFound(e) {
+export function isModuleNotFound(e) {
   return Boolean(
     e && (e.code === "ERR_MODULE_NOT_FOUND" || String(e.message).includes("Cannot find module")),
   )
+}
+
+/**
+ * Imports one repo-relative module from a tree root, mapping absence to null
+ * so a tree can lack an adapter surface without failing the scenario.
+ * @param {string} treeRoot The tree root directory.
+ * @param {string} spec The repo-relative specifier.
+ * @returns {Promise<unknown|null>} The module namespace, or null when absent.
+ */
+export async function probeModule(treeRoot, spec) {
+  try {
+    return await importFrom(treeRoot, spec)
+  } catch (e) {
+    if (isModuleNotFound(e)) return null
+    throw e
+  }
 }
 
 /**

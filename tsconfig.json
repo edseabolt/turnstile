@@ -13,5 +13,5 @@
     "noEmit": true,
     "allowImportingTsExtensions": true
   },
-  "include": ["opencode/turnstile.ts", "src/**/*.ts", "tests/**/*.ts"]
+  "include": ["opencode/turnstile.ts", "src/**/*.ts", "claude-code/**/*.ts", "tests/**/*.ts"]
 }

@@ -1,0 +1,113 @@
+{
+  "steps": [
+    {
+      "name": "pretooluse bash dispatch allows",
+      "adapter": "claude-code",
+      "payload": {
+        "hook_event_name": "PreToolUse",
+        "tool_name": "Bash",
+        "session_id": "s1",
+        "tool_input": {
+          "command": "ls"
+        }
+      },
+      "event": {
+        "kind": "tool",
+        "phase": "before",
+        "toolName": "Bash",
+        "toolOutputFidelity": "absent",
+        "payload": {
+          "tool": "bash",
+          "sessionID": "s1",
+          "input": {
+            "command": "ls"
+          }
+        }
+      },
+      "verdict": {
+        "action": "allow"
+      }
+    },
+    {
+      "name": "pretooluse reviewer dispatch blocks",
+      "adapter": "claude-code",
+      "payload": {
+        "hook_event_name": "PreToolUse",
+        "tool_name": "Task",
+        "session_id": "s1",
+        "tool_input": {
+          "subagent_type": "reviewer",
+          "prompt": "go"
+        }
+      },
+      "event": {
+        "kind": "tool",
+        "phase": "before",
+        "toolName": "Task",
+        "toolOutputFidelity": "absent",
+        "payload": {
+          "tool": "task",
+          "sessionID": "s1",
+          "input": {
+            "subagent_type": "reviewer",
+            "prompt": "go",
+            "agent": "reviewer"
+          }
+        }
+      },
+      "verdict": {
+        "action": "block",
+        "message": "BLOCKED by turnstile: no reviewer dispatch before the test gate is green. Run the test-runner subagent first; dispatch reviewer only after its first line is `GATE: PASS tests=<n> passed=<n> failed=<n>`, or obtain an explicit user waiver (a user prompt this task must contain the literal marker 'USER WAIVER:' followed by the user's words)."
+      }
+    },
+    {
+      "name": "subagent stop gate marker allows",
+      "adapter": "claude-code",
+      "payload": {
+        "hook_event_name": "SubagentStop",
+        "session_id": "c1",
+        "agent_type": "executor",
+        "output": "GATE: PASS tests=3 passed=3 failed=0"
+      },
+      "event": {
+        "kind": "tool",
+        "phase": "after",
+        "toolName": "Agent",
+        "toolOutputFidelity": "full",
+        "payload": {
+          "tool": "agent",
+          "sessionID": "c1",
+          "input": {},
+          "result": {
+            "output": "GATE: PASS tests=3 passed=3 failed=0"
+          }
+        }
+      },
+      "verdict": {
+        "action": "allow"
+      }
+    },
+    {
+      "name": "stop without output allows",
+      "adapter": "claude-code",
+      "payload": {
+        "hook_event_name": "Stop",
+        "session_id": "s1"
+      },
+      "event": {
+        "kind": "tool",
+        "phase": "after",
+        "toolName": "",
+        "toolOutputFidelity": "truncated",
+        "payload": {
+          "tool": "",
+          "sessionID": "s1",
+          "input": {}
+        }
+      },
+      "verdict": {
+        "action": "allow"
+      }
+    }
+  ]
+}
