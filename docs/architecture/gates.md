@@ -351,9 +351,12 @@ behavior byte-identical to the no-overlap path. The evidence rides the
 On Claude Code the adapter runs a two-gate minimal profile
 (`src/adapter/claude-code/profile.ts`) instead of the full gate set:
 
-- **Plan gate.** A `PreToolUse` dispatch of `Agent`/`Task` is denied while a
-  plan in the scanned plans dir carries a `## Decomposition` block and no
-  approval covers it. The scan reuses the shared plans-dir scan boundary
+- **Plan gate.** A `PreToolUse` dispatch of `Agent`/`Task` targeting the
+  **executor** is denied while a plan in the scanned plans dir carries a
+  `## Decomposition` block and no approval covers it. The scoping mirrors
+  the OpenCode dispatch guard's executor branch: the plan-reviewer dispatch
+  that earns the approval, and every other pipeline stage, dispatch freely
+  while the gate is red. The scan reuses the shared plans-dir scan boundary
   (`src/gates/plans-scan.ts`); the marker regexes are imported from
   `src/markers/markers.ts`, never duplicated. An unreadable plans dir fails
   open (journaled).
@@ -377,3 +380,19 @@ with the session and an edited plan is caught by the next dispatch's fresh
 scan of the same name only when approval is re-earned. The trade-off is
 accepted: no cross-restart approval durability in exchange for no sidecar
 state in a host turnstile does not own.
+
+Wiring: the profile gates run inside the state cycle
+(`src/adapter/claude-code/enforce.ts`). Each hook payload is one locked
+read-replay-modify-write cycle over the per-`sessionKey` sink: the replayed
+rows rebuild the session's gate state (the approved plan name from verdict
+rows, the stop-continuation counter max-wins), the gate runs against that
+state, and the rows the gate earned persist before the verdict returns. A
+verdict approval captures the sole decomposed plan's name at approval time
+(zero or multiple decomposed plans keep the approval unnamed, so the plan
+gate stays red rather than guessing). The transcript fallback channel is
+surface-scoped: a child result reads only `agent_transcript_path`, a Stop
+only `transcript_path`, so a parent-side marker cannot false-PASS a child's
+review. Every failure path (null session key, unusable sink path,
+uncreatable sink directory, a lock not held within the shim budget) fails
+open to an allow, with the lock and cycle seams journaling their own
+telemetry rows.

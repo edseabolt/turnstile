@@ -95,9 +95,13 @@ export function resolveClaudeCli(spawn = spawnSync) {
  * @param {string} stdinText The payload text piped to the shim's stdin.
  * @param {string} scratchDir The scratch directory used as HOME/USERPROFILE.
  * @param {string} [entry] The shim entry path (defaults to the repo's).
- * @returns {{code: number, stdout: string, stderr: string}} Spawn result.
+ * @param {{projectDir?: string, timeoutMs?: number}} [opts] Overrides: the
+ *   project dir the shim resolves its plans dir under (defaults to the
+ *   scratch dir), and a spawn timeout whose expiry SIGKILLs the child
+ *   (crash-injection for the replay probe; default no timeout).
+ * @returns {{code: number, stdout: string, stderr: string, killed: boolean}} Spawn result.
  */
-export function runShim(stdinText, scratchDir, entry = SHIM_ENTRY) {
+export function runShim(stdinText, scratchDir, entry = SHIM_ENTRY, opts = {}) {
   // Strip the invoking shell's turnstile configuration and Node runtime
   // overrides so the child sees only the scratch-HOME isolation, the same
   // way the Claude Code host would invoke the shim.
@@ -107,16 +111,21 @@ export function runShim(stdinText, scratchDir, entry = SHIM_ENTRY) {
   }
   env.HOME = scratchDir
   env.USERPROFILE = scratchDir
+  // Pin the project dir so the plan gate scans the probe's own plans dir,
+  // never the invoking repo's.
+  env.CLAUDE_PROJECT_DIR = opts.projectDir ?? scratchDir
   const res = spawnSync(process.execPath, ["--experimental-strip-types", entry], {
     input: stdinText,
     encoding: "utf8",
-    timeout: 30000,
+    timeout: opts.timeoutMs,
+    killSignal: "SIGKILL",
     env,
   })
   return {
     code: res.status ?? -1,
     stdout: String(res.stdout ?? ""),
     stderr: String(res.stderr ?? ""),
+    killed: res.signal === "SIGKILL",
   }
 }
 
@@ -134,6 +143,14 @@ const UNMATCHED_STOP_PAYLOAD = JSON.stringify({
   hook_event_name: "Stop",
   session_id: "probe-session",
   agent_type: "nobody",
+})
+
+/** The pinned child-result payload: the plan-reviewer approving the plan. */
+const CHILD_VERDICT_PAYLOAD = JSON.stringify({
+  hook_event_name: "SubagentStop",
+  session_id: "probe-session",
+  agent_type: "plan-reviewer",
+  tool_response: "VERDICT: APPROVE crit=0 high=0 med=0 low=0",
 })
 
 /**
@@ -250,6 +267,43 @@ function probeBlockReasonExitTwo(ctx) {
   return { ok, detail: `exit=${res.code} stdout=${res.stdout.trim()} stderr=${res.stderr.trim()}` }
 }
 
+/**
+ * Probe: gate state survives a SIGKILL. In a scratch project whose plan
+ * carries a Decomposition block, a Task dispatch blocks; the plan-reviewer's
+ * child result earns the approval; a shim is SIGKILLed mid-flight; and a
+ * fresh shim invocation replays the persisted verdict row and allows the
+ * same dispatch that blocked before.
+ * @param {{scratchDir: string}} ctx The probe context.
+ * @returns {{ok: boolean, detail: string}} Outcome.
+ */
+function probeSigkillReplay(ctx) {
+  const projectDir = path.join(ctx.scratchDir, "proj")
+  fs.mkdirSync(path.join(projectDir, ".opencode", "plans"), { recursive: true })
+  fs.writeFileSync(path.join(projectDir, ".opencode", "plans", "plan-a.md"), "## Decomposition\n")
+  const run = (stdinText, opts = {}) =>
+    runShim(stdinText, ctx.scratchDir, SHIM_ENTRY, { projectDir, ...opts })
+  // 1. The dispatch blocks while the decomposed plan lacks approval.
+  const blocked = run(PRE_TOOL_USE_PAYLOAD)
+  // 2. The plan-reviewer's child result earns the approval verdict credit.
+  const approved = run(CHILD_VERDICT_PAYLOAD)
+  // 3. A shim is SIGKILLed mid-flight (crash injection; its outcome is
+  //    irrelevant, the persisted sink is what the next invocation reads).
+  run(UNMATCHED_STOP_PAYLOAD, { timeoutMs: 50 })
+  // 4. A fresh invocation replays the approval and allows the dispatch.
+  const allowed = run(PRE_TOOL_USE_PAYLOAD)
+  const ok =
+    blocked.code === 2 &&
+    blocked.stdout.includes("no plan approval") &&
+    approved.code === 0 &&
+    approved.stdout.trim() === JSON.stringify({ action: "allow" }) &&
+    allowed.code === 0 &&
+    allowed.stdout.trim() === JSON.stringify({ action: "allow" })
+  return {
+    ok,
+    detail: `blocked=${blocked.code}/${blocked.stdout.trim()} approved=${approved.code} allowed=${allowed.code}/${allowed.stdout.trim()}`,
+  }
+}
+
 /** The probe suite, in run order. */
 export const PROBES = [
   {
@@ -271,6 +325,11 @@ export const PROBES = [
     name: "block-reason-exit-two",
     description: "a deliberate block reaches the child at exit 2 (stdout JSON + stderr reason)",
     run: probeBlockReasonExitTwo,
+  },
+  {
+    name: "sigkill-replay-allow",
+    description: "gate state persisted before a SIGKILL restores in a fresh shim invocation",
+    run: probeSigkillReplay,
   },
 ]
 

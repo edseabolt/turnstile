@@ -56,9 +56,9 @@ function dispatchEvent(toolName: string): HarnessEvent {
   return { kind: "tool", phase: "before", toolName, toolOutputFidelity: "absent", payload: {} }
 }
 
-/** Plan-gate deps with no approval recorded. */
-function planDeps(plansDir: string, approvedPlan = ""): PlanGateDeps {
-  return { plansDir, approvedPlan, journalTelemetry: () => {} }
+/** Plan-gate deps with no approval recorded, dispatching the executor. */
+function planDeps(plansDir: string, approvedPlan = "", targetAgent = "executor"): PlanGateDeps {
+  return { plansDir, approvedPlan, targetAgent, journalTelemetry: () => {} }
 }
 
 /** Review-gate deps recording credits and counting continuations. */
@@ -128,6 +128,19 @@ describe("plan gate", () => {
     const plansDir = makePlansDir("# Plan\n\nNo decomposition here.\n")
     const verdict = planGate(dispatchEvent("Agent"), planDeps(plansDir))
     assert.deepEqual(verdict, { action: "allow" })
+  })
+
+  test("allows a plan-reviewer dispatch while the gate is red (executor-scoped)", () => {
+    const plansDir = makePlansDir("## Decomposition\n")
+    const verdict = planGate(dispatchEvent("Task"), planDeps(plansDir, "", "plan-reviewer"))
+    assert.deepEqual(verdict, { action: "allow" })
+  })
+
+  test("allows a dispatch with no named target agent", () => {
+    const plansDir = makePlansDir("## Decomposition\n")
+    assert.deepEqual(planGate(dispatchEvent("Task"), planDeps(plansDir, "", "")), {
+      action: "allow",
+    })
   })
 
   test("allows non-dispatch tools and after-phase events", () => {
