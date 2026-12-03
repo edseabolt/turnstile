@@ -42,10 +42,12 @@ harness would add another generated set.
 Empirical check against the pinned CLI (2.1.334): a plugin directory
 whose `agents/` is a symlink to the repository's `agents/` loads all 8
 agents via `claude --plugin-dir … plugin details turnstile` (Agents (8),
-Hooks (3)), and the probe suite shows Claude Code tolerates the extra
-OpenCode frontmatter keys (`mode`, `permissions`) on subagent files. The
-`plugin details` observation is discovery-level evidence; the D2 probe
-suite is the runtime frontmatter-tolerance guard.
+Hooks (3)), and the pinned-CLI run shows Claude Code tolerates the extra
+OpenCode frontmatter keys (`mode`, `permissions`) on subagent files.
+Frontmatter tolerance is verified only by that manual pinned-CLI check:
+no automated test reads the templates as Claude Code would, so a change
+that breaks CC agent loading (for example a template losing its
+`description` field) would not be caught by CI.
 
 Amended decision: `claude-code/agents` is a committed relative symlink to
 `../agents`. There is one copy of each agent definition
@@ -53,4 +55,12 @@ Amended decision: `claude-code/agents` is a committed relative symlink to
 ship raw to Claude Code users, naming the config key and its default;
 this is the same tradeoff the OpenCode install already accepted, and a
 known limitation: a Windows clone with `core.symlinks=false` materializes
-the symlink as a plain text file.
+the symlink as a plain text file (Claude Code then loads 0 agents,
+silently; contributors on such clones need `core.symlinks=true` to run
+the test suite, whose symlink-shape test fails loudly otherwise).
+
+Migration note: clones made while the generated mirrors were landed
+(between the original Phase C landing and this amendment) may hold
+untracked files under `claude-code/agents/`; git refuses the
+directory-to-symlink checkout while any remain. Delete the directory
+before pulling.

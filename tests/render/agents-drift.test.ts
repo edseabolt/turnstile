@@ -76,3 +76,23 @@ test("every installer agent name has a template in agents/", () => {
     assert.ok(stems.includes(name), `installer agent "${name}" has no agents/${name}.md template`)
   }
 })
+
+test("every agent template stem is a configured or installer agent name", () => {
+  // Reverse direction of the installer pin: a template whose stem no
+  // harness configures (CC's CONFIGURED_AGENT_NAMES, the installer's
+  // AGENT_NAMES) would be dead weight, and deleting a configured template
+  // (e.g. reviewer2) must fail here, not surface only as telemetry rows.
+  const shim = readFileSync(join(root, "src", "adapter", "claude-code", "shim.ts"), "utf8")
+  const configured = new Set([...shim.matchAll(/"([a-z0-9-]+)"/g)].map((m) => m[1] as string))
+  const install = readFileSync(join(root, "scripts", "install.mjs"), "utf8")
+  const list = /const AGENT_NAMES = \[([^\]]+)\]/.exec(install)?.[1] ?? ""
+  for (const name of [...list.matchAll(/"([^"]+)"/g)].map((m) => m[1] as string)) {
+    configured.add(name)
+  }
+  for (const stem of agentStems(agentsDir)) {
+    assert.ok(
+      configured.has(stem),
+      `agents/${stem}.md is not a configured agent name in the shim or installer`,
+    )
+  }
+})
