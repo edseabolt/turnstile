@@ -475,19 +475,29 @@ export function mergeConfig(
 }
 
 /**
- * Journals a config warning to the env-resolved metrics directory. Used
- * only for problems detected before the real journaler exists, so the
- * sink honors the caller's injected env (tests stay off the user journal).
- * The injected TURNSTILE_METRICS_DIR is honored only when absolute,
- * mirroring the default-metrics-dir contract: a relative or empty value
- * falls through to the absolute default directory.
+ * Journals a config warning to the metrics directory the resolved config
+ * carries when it is absolute, else to the env-resolved directory. Used
+ * only for problems detected before the real journaler exists, so the sink
+ * follows the same directory the journaler will use and tests injecting a
+ * temp `metricsDir` stay off the user journal. The injected
+ * TURNSTILE_METRICS_DIR is honored only when absolute, mirroring the
+ * default-metrics-dir contract: a relative or empty value falls through to
+ * the absolute default directory.
  * @param error The warning/error text.
  * @param env Environment providing TURNSTILE_METRICS_DIR / XDG_DATA_HOME.
+ * @param resolvedMetricsDir The resolved config's metrics dir, preferred
+ *     when absolute (a relative value keeps the env/default fallback so a
+ *     relative-metricsDir warning itself lands in the default directory).
  */
-function journalConfigError(error: string, env: Record<string, string | undefined>): void {
+export function journalConfigError(
+  error: string,
+  env: Record<string, string | undefined>,
+  resolvedMetricsDir?: string,
+): void {
   const abs = (v: string | undefined): string | undefined =>
     v !== undefined && path.isAbsolute(v) ? v : undefined
   const metricsDir =
+    abs(resolvedMetricsDir) ??
     abs(env[ENV_KEYS.metricsDir]) ??
     abs(process.env[ENV_KEYS.metricsDir]) ??
     defaultMetricsDir({ ...process.env, ...env })
@@ -669,8 +679,9 @@ function deriveBareOutput(agents: TurnstileConfig["agents"]): void {
  * Resolves the full layered configuration: defaults ⊕ config file ⊕ project
  * file ⊕ env ⊕ injected overrides. The project file is `.opencode/turnstile.json`,
  * found by walking up from `projectDir` to the repository root. Config-file
- * and validation problems are journaled to the default metrics directory and
- * returned as warnings, never thrown.
+ * and validation problems are journaled to the resolved config's metrics
+ * directory when absolute, else the env-resolved default, and returned as
+ * warnings, never thrown.
  * @param env Environment providing XDG_DATA_HOME, TURNSTILE_* variables.
  * @param overrides Final-layer overrides (injected options; tests).
  * @param projectDir Directory the project-layer walk-up starts from
@@ -704,7 +715,16 @@ export function loadConfig(
   resolveReviewers(resolved.agents)
   for (const warning of warnings) {
     if (!warning.startsWith("config file") && !warning.startsWith("project config file"))
-      journalConfigError(warning, env)
+      journalConfigError(
+        warning,
+        env,
+        // Forward the resolved dir only when an explicit source (config
+        // file, env layer, or injected override) set it: a caller passing a
+        // partial env object (tests) resolves the bare HOME default here,
+        // and forwarding it would bypass the merged-env fallback that keeps
+        // those sinks in the caller's XDG sandbox.
+        resolved.metricsDir === defaults.metricsDir ? undefined : resolved.metricsDir,
+      )
   }
   return { config: resolved, warnings }
 }

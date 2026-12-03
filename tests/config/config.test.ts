@@ -35,6 +35,7 @@ const {
   ENV_KEYS,
   PROJECT_CONFIG_RELPATH,
   loadConfig,
+  journalConfigError,
   mergeConfig,
   validateResolved,
   formatConfigWarnings,
@@ -52,6 +53,21 @@ const { GATE_RE, VERDICT_RE, CANONICAL_GATE_MARKER, CANONICAL_VERDICT_MARKER } =
  */
 const journalFile = () =>
   path.join(process.env[ENV_KEYS.metricsDir] ?? defaultMetricsDir(process.env), "turnstile.jsonl")
+
+/** A fresh temp metrics directory for sink-isolation assertions. */
+const tmpMetricsDir = (): string => fs.mkdtempSync(path.join(os.tmpdir(), "turnstile-sink-"))
+
+/** Reads the JSONL journal of a metrics directory (empty when absent). */
+const journalEntries = (metricsDir: string): Array<Record<string, any>> => {
+  const p = path.join(metricsDir, "turnstile.jsonl")
+  if (!fs.existsSync(p)) return []
+  return fs
+    .readFileSync(p, "utf8")
+    .trim()
+    .split("\n")
+    .filter((l) => l !== "")
+    .map((l) => JSON.parse(l) as Record<string, any>)
+}
 
 /** Verifies every default value matches the historical constants exactly. */
 test("defaultConfig reproduces the historical constants", () => {
@@ -1455,6 +1471,41 @@ test("loadConfig never warns the ensemble invariant in advise mode", () => {
     { reviewEnsemble: "advise", maxReviewerRounds: 1 },
   )
   assert.ok(!warnings.some((w) => w.includes("reviewEnsemble enforce needs")))
+})
+
+/**
+ * The config-warning sink follows the resolved config's absolute metrics
+ * dir: a loadConfig call injecting a temp metricsDir journals its warnings
+ * there, never into the env-resolved (user) journal.
+ */
+test("loadConfig journals config warnings into the injected metricsDir", () => {
+  const metricsDir = tmpMetricsDir()
+  const file = path.join(xdgTmp, "rev-ensemble-sink.json")
+  fs.writeFileSync(file, "{}")
+  const { warnings } = loadConfig(
+    { [ENV_KEYS.config]: file },
+    { metricsDir, reviewEnsemble: "enforce", maxReviewerRounds: 1 },
+  )
+  assert.ok(warnings.length > 0)
+  const rows = journalEntries(metricsDir).filter((e) => e.type === "error")
+  assert.ok(rows.some((e) => String(e.error).includes("reviewEnsemble enforce needs")))
+})
+
+/**
+ * The sink prefers an absolute resolved metrics dir over the env key, and a
+ * relative resolved value falls through to the env key (absolute), so a
+ * relative-metricsDir warning itself lands in the env-resolved directory.
+ */
+test("journalConfigError: absolute resolved dir wins; relative falls back to env", () => {
+  const absDir = tmpMetricsDir()
+  const relDir = tmpMetricsDir()
+  const env = { [ENV_KEYS.metricsDir]: absDir }
+  journalConfigError("sink: absolute resolved wins", env, absDir)
+  journalConfigError("sink: relative falls back to env", env, "relative/dir")
+  const absRows = journalEntries(absDir).map((e) => String(e.error))
+  assert.ok(absRows.includes("sink: absolute resolved wins"))
+  assert.ok(absRows.includes("sink: relative falls back to env"))
+  assert.equal(journalEntries(relDir).length, 0)
 })
 
 /** mergeConfig skips any non-object patch (array, string, number, null) with
