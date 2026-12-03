@@ -598,7 +598,10 @@ Code adapter: it drives the real shim CLI as a subprocess and asserts the
 enforcement contract (allow with exit 0, the unmatched-agent-type telemetry
 row, fail-open on unparseable input, and a deliberate block reaching the
 child at exit 2 with the `decision`/`reason` JSON on stdout and the reason
-on stderr). The suite is version-pinned: it first checks the installed
+on stderr). The block probe exercises that CLI exit-2/JSON/stderr mapping
+with an injected `BlockError` at the deps seam; end-to-end gating through a
+real dispatch is untested until the profile gates wire into the shim. The
+suite is version-pinned: it first checks the installed
 `claude` CLI against the pinned version (2.1.334), because the payload
 shapes it asserts were measured on that line. A version mismatch fails the
 run; a missing CLI reports `PROBE: SKIPPED` and exits 0, so local runs and
