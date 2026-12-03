@@ -406,6 +406,16 @@ write tools, `SubagentStop`, and `Stop`; each invokes
 `claude-code/bin/turnstile-hook.ts`, which reads one payload from stdin and
 prints the verdict JSON (a block is exit 2).
 
+The relative command path resolves only when the project directory is the
+turnstile checkout itself. If your project is not the checkout, rewrite each
+command to an absolute path into the checkout. A wrong path fails open
+silently: the missing shim makes the hooks degrade to allow, with no error
+surfaced, so enforcement is quietly absent.
+
+Route 2 installs hooks only. To get the eight pipeline agent definitions,
+copy or link `agents/*.md` into your project's `.claude/agents/` (Route 1
+gets them through the `claude-code/agents` symlink).
+
 State lives under `~/.local/share/opencode/metrics/claude-code/`. Two
 environment variables tune the adapter: `TURNSTILE_SHIM_BUDGET_MS` (the
 wall-clock ceiling for one hook invocation, default 5000 ms) and
@@ -423,3 +433,7 @@ After installing on either route, run the probe suite as a smoke check:
 ```sh
 node --experimental-strip-types scripts/probe/run.mjs
 ```
+
+The probe suite is pinned to CLI 2.1.334: a version mismatch fails the probe
+run. That is a drift guard, not an install defect (see the header of
+`scripts/probe/run.mjs`).
