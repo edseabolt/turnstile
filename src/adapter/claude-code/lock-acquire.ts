@@ -3,7 +3,11 @@
  * pidfile protocol (Linux, macOS, Windows) with a shim-budgeted retry loop.
  * An unsupported platform fails open without running the critical section.
  * A budget overrun also fails open and journals a `lock-overrun` telemetry
- * row through the injected callback. Fail-open by contract: the lock never
+ * row through the injected callback. A create failure that is not contention
+ * (a non-`EEXIST` errno, e.g. a filesystem without hardlink support) means
+ * the protocol itself cannot work: the loop is skipped and a distinct
+ * `lock-unavailable` row is journaled instead of retrying a doomed create.
+ * Fail-open by contract: the lock never
  * throws; only the critical section's own errors propagate, after release.
  */
 
@@ -22,6 +26,13 @@ export interface LockUnsupportedRow {
   type: "lock-unsupported"
   /** The platform the shim ran on. */
   platform: string
+}
+
+/** Telemetry row recorded when the lock protocol cannot work at all. */
+export interface LockUnavailableRow {
+  type: "lock-unavailable"
+  /** The non-`EEXIST` errno reported by the failed create. */
+  code: string
 }
 
 /** The platforms the pidfile protocol supports. */
@@ -45,6 +56,10 @@ export interface CcLockOptions {
   onOverrun?: (row: LockOverrunRow) => void
   /** Called once when the platform has no lock protocol. */
   onUnsupported?: (row: LockUnsupportedRow) => void
+  /** Called once when the create fails with a non-`EEXIST` errno. */
+  onUnavailable?: (row: LockUnavailableRow) => void
+  /** Overrides the retry sleep (tests inject a throwing sleep). */
+  sleepFn?: (ms: number) => void
 }
 
 /**
@@ -53,7 +68,7 @@ export interface CcLockOptions {
  * parks the thread via `Atomics.wait` instead of a timer.
  * @param ms The milliseconds to wait.
  */
-function sleep(ms: number): void {
+function defaultSleep(ms: number): void {
   Atomics.wait(new Int32Array(new SharedArrayBuffer(4)), 0, 0, ms)
 }
 
@@ -73,7 +88,9 @@ export function ccPidlockPath(file: string): string {
  * `process.platform`: the pidfile protocol on Linux, macOS, and Windows;
  * any other platform fails open without running `fn`. A contended lock is
  * retried until the budget is spent, then fails open with an overrun
- * notification. An exception from `fn` propagates after release.
+ * notification. A non-contention create failure (protocol unavailable) fails
+ * open immediately with an unavailable notification, without retrying. An
+ * exception from `fn` propagates after release.
  * @param file The guarded sink file path.
  * @param opts The lock options (budget, platform, deps, telemetry seams).
  * @param fn The critical-section body.
@@ -88,6 +105,7 @@ export function withCcLock(file: string, opts: CcLockOptions, fn: () => void): P
   const deps = opts.deps ?? realPidfileLockDeps()
   const budgetMs = opts.budgetMs ?? DEFAULT_CC_LOCK_BUDGET_MS
   const deadline = Date.now() + budgetMs
+  const sleep = opts.sleepFn ?? defaultSleep
   for (;;) {
     const res = acquirePidfileLock(ccPidlockPath(file), deps)
     if (res.held) {
@@ -98,10 +116,21 @@ export function withCcLock(file: string, opts: CcLockOptions, fn: () => void): P
       }
       return res
     }
+    if (res.unavailable) {
+      opts.onUnavailable?.({ type: "lock-unavailable", code: res.code ?? "unknown" })
+      return res
+    }
     if (Date.now() >= deadline) {
       opts.onOverrun?.({ type: "lock-overrun", budgetMs })
       return { held: false, stoleStale: false }
     }
-    sleep(RETRY_BACKOFF_MS)
+    try {
+      sleep(RETRY_BACKOFF_MS)
+    } catch {
+      // the sleep must never escape the lock (e.g. Atomics.wait disallowed):
+      // degrade to the same fail-open overrun path
+      opts.onOverrun?.({ type: "lock-overrun", budgetMs })
+      return { held: false, stoleStale: false }
+    }
   }
 }

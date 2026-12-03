@@ -42,6 +42,10 @@ export interface PidfileLockResult {
   held: boolean
   /** True when a dead or unparseable holder was stolen to acquire. */
   stoleStale: boolean
+  /** True when the create failed with a non-`EEXIST` errno (protocol unavailable). */
+  unavailable?: boolean
+  /** The errno code of the failed create (set with `unavailable`). */
+  code?: string
 }
 
 /**
@@ -128,26 +132,47 @@ function parseHolderPid(text: string | null): number | null {
 }
 
 /**
+ * Creates the pidfile once, classifying the outcome: success, contention
+ * (`EEXIST`), or an unavailable protocol (any other errno, e.g. `ENOSYS` on
+ * filesystems without hardlink support).
+ * @param file The pidfile path.
+ * @param deps The lock deps.
+ * @returns The outcome, or `"exists"` when the pidfile already exists.
+ */
+function createOrClassify(
+  file: string,
+  deps: PidfileLockDeps,
+  stoleStale: boolean,
+): PidfileLockResult | "exists" {
+  try {
+    deps.fs.createExcl(file, JSON.stringify({ pid: deps.pid }))
+    return { held: true, stoleStale }
+  } catch (e) {
+    const code = (e as NodeJS.ErrnoException).code
+    if (code === "EEXIST") return "exists"
+    return { held: false, stoleStale: false, unavailable: true, code }
+  }
+}
+
+/**
  * Makes one acquisition attempt: create the pidfile atomically; on `EEXIST`
  * steal a dead or unparseable holder once (unlink, one create retry). A live
- * holder is never stolen. Unexpected errors (a non-EEXIST create failure, an
- * unstealable stale file) throw to the caller's fail-open catch.
+ * holder is never stolen. A non-`EEXIST` create failure is reported as
+ * `unavailable` (the protocol itself does not work here); other unexpected
+ * errors (an unstealable stale file) throw to the caller's fail-open catch.
  * @param file The pidfile path.
  * @param deps The lock deps.
  * @returns The attempt outcome.
  */
 function attemptAcquire(file: string, deps: PidfileLockDeps): PidfileLockResult {
-  try {
-    deps.fs.createExcl(file, JSON.stringify({ pid: deps.pid }))
-    return { held: true, stoleStale: false }
-  } catch (e) {
-    if ((e as NodeJS.ErrnoException).code !== "EEXIST") throw e
-  }
+  const first = createOrClassify(file, deps, false)
+  if (first !== "exists") return first
   const holder = parseHolderPid(deps.fs.readText(file))
   if (holder !== null && deps.pidAlive(holder)) return { held: false, stoleStale: false }
   deps.fs.unlink(file)
-  deps.fs.createExcl(file, JSON.stringify({ pid: deps.pid }))
-  return { held: true, stoleStale: true }
+  const second = createOrClassify(file, deps, true)
+  if (second !== "exists") return second
+  return { held: false, stoleStale: false }
 }
 
 /**

@@ -21,6 +21,7 @@ import type { PidfileFs, PidfileLockDeps } from "../../../src/adapter/claude-cod
 import { ccPidlockPath, withCcLock } from "../../../src/adapter/claude-code/lock-acquire.ts"
 import type {
   LockOverrunRow,
+  LockUnavailableRow,
   LockUnsupportedRow,
 } from "../../../src/adapter/claude-code/lock-acquire.ts"
 import { isAliveErrno } from "../../../src/adapter/claude-code/lock-pidfile.ts"
@@ -143,7 +144,12 @@ describe("pidfile acquisition", () => {
       },
     }
     const res = acquirePidfileLock("lock", { fs: broken, pidAlive: () => false, pid: 1 })
-    assert.deepEqual(res, { held: false, stoleStale: false })
+    assert.deepEqual(res, {
+      held: false,
+      stoleStale: false,
+      unavailable: true,
+      code: "EACCES",
+    })
   })
 
   test("a steal that loses the re-create race fails open", () => {
@@ -312,9 +318,106 @@ describe("budgeted acquire", () => {
     assert.deepEqual(rows, [{ type: "lock-overrun", budgetMs: 0 }])
   })
 
+  test("a non-EEXIST create failure is unavailable: no retry, body skipped", () => {
+    const broken: PidfileFs = {
+      createExcl(): void {
+        const e = new Error("no links") as NodeJS.ErrnoException
+        e.code = "ENOSYS"
+        throw e
+      },
+      readText(): string | null {
+        return null
+      },
+      unlink(): void {},
+    }
+    let calls = 0
+    const counting: PidfileFs = {
+      ...broken,
+      createExcl(file: string, content: string): void {
+        calls++
+        broken.createExcl(file, content)
+      },
+    }
+    const unavailable: LockUnavailableRow[] = []
+    let ran = false
+    const res = withCcLock(
+      "sink.jsonl",
+      {
+        budgetMs: 5000,
+        deps: { fs: counting, pidAlive: () => true, pid: 7 },
+        onUnavailable: (row) => unavailable.push(row),
+      },
+      () => {
+        ran = true
+      },
+    )
+    assert.deepEqual(res, {
+      held: false,
+      stoleStale: false,
+      unavailable: true,
+      code: "ENOSYS",
+    })
+    assert.equal(calls, 1) // one doomed create, no retry loop
+    assert.equal(ran, false)
+    assert.deepEqual(unavailable, [{ type: "lock-unavailable", code: "ENOSYS" }])
+  })
+
+  test("a throwing sleep degrades to the overrun path instead of escaping", () => {
+    const fs = makeFakeFs()
+    fs.createExcl("sink.jsonl.pidlock", JSON.stringify({ pid: 5 }))
+    const rows: LockOverrunRow[] = []
+    let ran = false
+    const res = withCcLock(
+      "sink.jsonl",
+      {
+        budgetMs: 500,
+        deps: { fs, pidAlive: (p) => p === 5, pid: 7 },
+        onOverrun: (row) => rows.push(row),
+        sleepFn: () => {
+          throw new Error("atomics disallowed")
+        },
+      },
+      () => {
+        ran = true
+      },
+    )
+    assert.deepEqual(res, { held: false, stoleStale: false })
+    assert.equal(ran, false)
+    assert.deepEqual(rows, [{ type: "lock-overrun", budgetMs: 500 }])
+  })
+
+  test("a codeless create failure reports an unknown errno without a callback", () => {
+    const broken: PidfileFs = {
+      createExcl(): void {
+        throw new Error("no errno")
+      },
+      readText(): string | null {
+        return null
+      },
+      unlink(): void {},
+    }
+    const rows: LockUnavailableRow[] = []
+    const res = withCcLock(
+      "sink.jsonl",
+      {
+        budgetMs: 5000,
+        deps: { fs: broken, pidAlive: () => true, pid: 7 },
+        onUnavailable: (row) => rows.push(row),
+      },
+      () => {},
+    )
+    assert.deepEqual(res, {
+      held: false,
+      stoleStale: false,
+      unavailable: true,
+      code: undefined,
+    })
+    assert.deepEqual(rows, [{ type: "lock-unavailable", code: "unknown" }])
+  })
+
   test("a lock freed mid-budget is acquired on retry", () => {
     const fs = makeFakeFs()
-    fs.createExcl("lock", JSON.stringify({ pid: DEAD_PID }))
+    fs.createExcl("sink.jsonl.pidlock", JSON.stringify({ pid: DEAD_PID }))
     let calls = 0
     const freeing: PidfileFs = {
       ...fs,
