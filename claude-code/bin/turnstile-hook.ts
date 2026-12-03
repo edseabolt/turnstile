@@ -163,21 +163,33 @@ export async function cliVerdict(raw: string, deps: ShimDeps): Promise<GateVerdi
 }
 
 /**
- * The live CLI body: reads stdin, resolves the verdict, prints the verdict
- * JSON, and returns the process exit code (2 for a block, the CC
- * convention; 0 otherwise, including the fail-open allow).
+ * The live CLI body: reads stdin, resolves the verdict, and prints it. On a
+ * block the CC contract applies: exit 2, the blocking JSON on stdout shaped
+ * as `{"decision":"block","reason":<message>}` (the fields CC reads), and
+ * the message on stderr (the channel CC surfaces for exit 2). The allow
+ * path is unchanged: the verdict JSON on stdout, exit 0 (including the
+ * fail-open allow).
  * @param io The streams to read and write (defaults to the process's).
  * @param deps The shim deps to enforce with (defaults to the inline sink).
  * @returns The exit code the caller should apply.
  */
 export async function runCliLive(
-  io: { input: Readable; output: Writable } = { input: process.stdin, output: process.stdout },
+  io: {
+    input: Readable
+    output: Writable
+    error?: Writable
+  } = { input: process.stdin, output: process.stdout, error: process.stderr },
   deps: ShimDeps = defaultDeps(telemetryDir()),
 ): Promise<number> {
   const raw = await readStdin(io.input)
   const verdict = await cliVerdict(raw, deps)
+  if (verdict.action === "block") {
+    writeStdout(JSON.stringify({ decision: "block", reason: verdict.message }), io.output)
+    writeStdout(`${verdict.message}\n`, io.error ?? process.stderr)
+    return 2
+  }
   writeStdout(JSON.stringify(verdict), io.output)
-  return verdict.action === "block" ? 2 : 0
+  return 0
 }
 
 /**

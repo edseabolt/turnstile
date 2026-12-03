@@ -23,7 +23,13 @@ export interface ClaudeCodePayload {
   hook_event_name?: unknown
   /** The tool being dispatched (PreToolUse only). */
   tool_name?: unknown
-  /** The subagent type a dispatch targets, when the payload carries one. */
+  /** The tool's input object (PreToolUse only; carries `subagent_type`). */
+  tool_input?: unknown
+  /**
+   * The subagent type a stop/start surface names at the top level. On
+   * PreToolUse the dispatch target lives in `tool_input.subagent_type`
+   * instead; see {@link agentTypeOf}.
+   */
   agent_type?: unknown
   [key: string]: unknown
 }
@@ -133,6 +139,25 @@ export function translatePayload(payload: ClaudeCodePayload): HarnessEvent | nul
 }
 
 /**
+ * Resolves the payload's agent type: on PreToolUse the dispatch target is
+ * `tool_input.subagent_type` (the Task tool's input field); the stop and
+ * start surfaces carry it at the top level as `agent_type`, which stays the
+ * fallback for any surface. A non-string value is absent.
+ * @param payload The host payload (lenient at the wire).
+ * @returns The agent type, or undefined when the payload carries none.
+ */
+function agentTypeOf(payload: ClaudeCodePayload): string | undefined {
+  if (payload.hook_event_name === "PreToolUse") {
+    const input = payload.tool_input
+    if (typeof input === "object" && input !== null) {
+      const target = (input as { subagent_type?: unknown }).subagent_type
+      if (typeof target === "string") return target
+    }
+  }
+  return typeof payload.agent_type === "string" ? payload.agent_type : undefined
+}
+
+/**
  * Enforces one payload: the `agent_type` short-circuit first (before any lock
  * or state load), then translation. The skeleton stops after translation: the
  * profile gates are not wired in yet, so every translated payload allows.
@@ -141,7 +166,7 @@ export function translatePayload(payload: ClaudeCodePayload): HarnessEvent | nul
  * @returns The enforcement verdict.
  */
 function enforcePayload(payload: ClaudeCodePayload, deps: ShimDeps): GateVerdict {
-  const agentType = typeof payload.agent_type === "string" ? payload.agent_type : undefined
+  const agentType = agentTypeOf(payload)
   if (agentType !== undefined && !CONFIGURED_AGENT_NAMES.has(agentType)) {
     deps.journalTelemetry({ type: "unmatched-agent-type", agentType })
     return ALLOW

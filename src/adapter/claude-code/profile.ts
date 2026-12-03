@@ -88,6 +88,11 @@ export function planGate(event: HarnessEvent, deps: PlanGateDeps): GateVerdict {
 /**
  * The plan-gate decision body: scan, then approve-or-block. Split from
  * {@link planGate} so the fail-open tail stays the only try/catch.
+ *
+ * Note: this block message paraphrases the OpenCode plan gate's block prose
+ * (`src/gates/plan-gate-enforce.ts`, `blockPlanGate`), a second source of the
+ * same wording; extracting a shared message builder is deferred to the wiring
+ * chunk.
  * @param deps The plan-gate deps.
  * @returns The allow verdict, or throws the deliberate block.
  * @throws BlockError when a decomposed plan lacks approval (always).
@@ -281,28 +286,33 @@ function repromptBlock(reason: string): GateVerdict {
  * contents: the last line whose `message.role` is `assistant`, with its
  * `content` rendered (a string as-is; an array as its text blocks joined).
  * Only the final assistant message is returned, so a marker in an earlier
- * message can never be credited. Malformed lines are skipped; a transcript
- * with no assistant message yields null.
+ * message can never be credited: a final assistant message with no
+ * renderable text (for example a tool_use-only turn) yields null rather
+ * than falling back to an earlier assistant message. Malformed lines are
+ * skipped; a transcript with no assistant message yields null.
  * @param transcriptJsonl The transcript file contents (JSONL).
  * @returns The final assistant message text, or null when none.
  */
 export function finalAssistantMessage(transcriptJsonl: string): string | null {
-  let last: string | null = null
+  let last: { text: string | null } | null = null
   for (const line of transcriptJsonl.split("\n")) {
     if (line.trim() === "") continue
-    const text = assistantTextOf(line)
-    if (text !== null) last = text
+    const parsed = assistantTextOf(line)
+    if (parsed !== null) last = parsed
   }
-  return last
+  return last === null ? null : last.text
 }
 
 /**
- * Parses one transcript line into an assistant message's text, or null
- * when the line is not JSON, not an object, or not an assistant message.
+ * Parses one transcript line into the assistant-message shape, or null when
+ * the line is not JSON, not an object, or not an assistant message. The
+ * rendered text is null when the assistant message carries no renderable
+ * content; "not an assistant line" and "assistant with no text" stay
+ * distinct so the caller can stop its scan at the last assistant line.
  * @param line The transcript line to parse.
- * @returns The message text, or null.
+ * @returns The message shape (`{text}`), or null when not an assistant line.
  */
-function assistantTextOf(line: string): string | null {
+function assistantTextOf(line: string): { text: string | null } | null {
   try {
     const v: unknown = JSON.parse(line)
     if (typeof v !== "object" || v === null) return null
@@ -310,7 +320,7 @@ function assistantTextOf(line: string): string | null {
     if (typeof message !== "object" || message === null) return null
     const m = message as { role?: unknown; content?: unknown }
     if (m.role !== "assistant") return null
-    return contentText(m.content)
+    return { text: contentText(m.content) }
   } catch {
     return null
   }
