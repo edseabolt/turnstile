@@ -21,6 +21,11 @@ export type CcLifecycleSource = "clear" | "fork"
  * A pending continuation: armed by a stop that was re-prompted, resolved by
  * a later stop from the same child in the same session. A null `childKey`
  * marks a stop the payload could not attribute to a child.
+ *
+ * Pending continuations are caller-held in-process state: a record must be
+ * epoch-scoped (a continuation armed in one identity epoch must never
+ * resolve in a later one) and persisted by the wiring chunk, which owns the
+ * durable store this list rides in.
  */
 export interface CcPendingContinuation {
   /** The child identity (the child transcript path), or null when unattributed. */
@@ -116,6 +121,12 @@ export function transcriptFingerprint(transcriptPath: string, stat: TranscriptSt
  * differs from the snapshot header's forces a full re-replay (the transcript
  * was rewritten, so the recorded cursor points into a history that no
  * longer exists). No header (first load) is not a reset.
+ *
+ * The reset must also fire on an epoch bump without a transcript rewrite
+ * (the fingerprint is unchanged, because the fingerprint is path plus size
+ * plus mtime): the wiring passes the bumped epoch's reset through this same
+ * decision, so rows from the old epoch never replay into the new one.
+ *
  * @param header The loaded snapshot header, or `null` on first load.
  * @param fingerprint The current transcript fingerprint.
  * @returns True when the cursor must reset to the empty eventId.

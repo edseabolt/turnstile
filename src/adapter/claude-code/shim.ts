@@ -46,8 +46,27 @@ export interface ShimErrorRow {
   error: string
 }
 
+/**
+ * Telemetry row recorded when the review gate leaves the direct payload
+ * capture and reads the transcript channel instead (oversized, multi-message,
+ * or no usable payload output).
+ */
+export interface CaptureFallbackRow {
+  type: "capture-fallback"
+  /** Why the direct capture was not used. */
+  reason: string
+}
+
+/** Telemetry row recorded when a verdict row fails validation at the applier. */
+export interface InvalidVerdictRow {
+  type: "invalid-verdict"
+  /** The rejected row (or its preview), kept for diagnosis only. */
+  marker: string
+}
+
 /** Every telemetry row the shim can journal. */
-export type ShimTelemetryRow = UnmatchedAgentTypeRow | ShimErrorRow
+export type ShimTelemetryRow =
+  UnmatchedAgentTypeRow | ShimErrorRow | CaptureFallbackRow | InvalidVerdictRow
 
 /**
  * Host-facing seams the shim depends on. Injected so tests observe journaling
