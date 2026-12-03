@@ -1410,9 +1410,11 @@ test("configDigest flips on escalation overrides", () => {
   assert.notEqual(configDigest(base), configDigest({ ...base, escalation: "ask" }))
 })
 
-/** Enforce mode plus maxReviewerRounds: 1 warns that a second reviewer
- *  dispatch will be capped; the resolved count is left as configured. */
-test("loadConfig warns when enforce reviewEnsemble needs maxReviewerRounds >= 2", () => {
+/** Enforce mode plus maxReviewerRounds: 1 is clamped to 2 with a warning
+ *  naming the original value: below 2 the second required reviewer dispatch
+ *  is capped away, the ensemble never completes, and the landing gate stays
+ *  red no matter what the reviewers say. */
+test("loadConfig clamps maxReviewerRounds to 2 under enforce and warns", () => {
   const file = path.join(xdgTmp, "rev-ensemble.json")
   fs.writeFileSync(file, "{}")
   const { config, warnings } = loadConfig(
@@ -1420,12 +1422,12 @@ test("loadConfig warns when enforce reviewEnsemble needs maxReviewerRounds >= 2"
     { reviewEnsemble: "enforce", maxReviewerRounds: 1 },
   )
   assert.equal(config.reviewEnsemble, "enforce")
-  assert.equal(config.maxReviewerRounds, 1)
+  assert.equal(config.maxReviewerRounds, 2)
   assert.equal(
     warnings.some(
       (w) =>
         w ===
-        "config: reviewEnsemble enforce needs maxReviewerRounds >= 2 (got 1); a second reviewer dispatch will be capped, escalate to the user",
+        "config: reviewEnsemble enforce needs maxReviewerRounds >= 2 (got 1); clamping maxReviewerRounds to 2",
     ),
     true,
   )
