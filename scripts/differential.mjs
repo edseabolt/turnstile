@@ -11,7 +11,8 @@
  * Execution rule per scenario: pure-function scenarios (`config`, `markers`)
  * run in-process — Node's module cache is keyed by resolved path, so both
  * trees' `src/*.ts` load independently without a process boundary. Stateful
- * scenarios (`replay`, `dispatch`, `journal`, `prov` — journalers, ledgers,
+ * scenarios (`replay`, `dispatch`, `journal`, `prov`, `envelope`,
+ * `token-usage` — journalers, ledgers,
  * host hooks) run one subprocess per tree via
  * `node --experimental-strip-types scripts/differential/driver-<name>.mjs <tree>`.
  *
@@ -35,7 +36,16 @@ import { fileURLToPath, pathToFileURL } from "node:url"
 const REPO_ROOT = path.resolve(path.dirname(fileURLToPath(import.meta.url)), "..")
 const DRIVERS_DIR = path.join(REPO_ROOT, "scripts", "differential")
 const DEFAULT_REF = "d8f5f9e"
-const SCENARIO_NAMES = ["config", "markers", "replay", "dispatch", "journal", "prov", "token-usage"]
+const SCENARIO_NAMES = [
+  "config",
+  "markers",
+  "replay",
+  "dispatch",
+  "journal",
+  "prov",
+  "envelope",
+  "token-usage",
+]
 /** Scenarios driven in-process (pure functions only); the rest subprocess. */
 const INPROCESS_SCENARIOS = new Set(["config", "markers"])
 const WORKTREE_PREFIX = "turnstile-diff-ref-"
