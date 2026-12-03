@@ -1,0 +1,157 @@
+{
+  "steps": [
+    {
+      "name": "tool before read allows",
+      "adapter": "opencode",
+      "payload": {
+        "surface": "tool",
+        "phase": "before",
+        "payload": {
+          "tool": "read",
+          "sessionID": "p1"
+        }
+      },
+      "event": {
+        "kind": "tool",
+        "phase": "before",
+        "toolName": "read",
+        "toolOutputFidelity": "absent",
+        "payload": {
+          "tool": "read",
+          "sessionID": "p1"
+        }
+      },
+      "verdict": {
+        "action": "allow"
+      }
+    },
+    {
+      "name": "tool before reviewer dispatch blocks",
+      "adapter": "opencode",
+      "payload": {
+        "surface": "tool",
+        "phase": "before",
+        "payload": {
+          "tool": "task",
+          "sessionID": "p1",
+          "input": {
+            "agent": "reviewer",
+            "prompt": "go"
+          }
+        }
+      },
+      "event": {
+        "kind": "tool",
+        "phase": "before",
+        "toolName": "task",
+        "toolOutputFidelity": "absent",
+        "payload": {
+          "tool": "task",
+          "sessionID": "p1",
+          "input": {
+            "agent": "reviewer",
+            "prompt": "go"
+          }
+        }
+      },
+      "verdict": {
+        "action": "block",
+        "message": "BLOCKED by turnstile: no reviewer dispatch before the test gate is green. Run the test-runner subagent first; dispatch reviewer only after its first line is `GATE: PASS tests=<n> passed=<n> failed=<n>`, or obtain an explicit user waiver (a user prompt this task must contain the literal marker 'USER WAIVER:' followed by the user's words)."
+      }
+    },
+    {
+      "name": "tool after read allows",
+      "adapter": "opencode",
+      "payload": {
+        "surface": "tool",
+        "phase": "after",
+        "payload": {
+          "tool": "read",
+          "sessionID": "p1",
+          "result": {
+            "output": "text"
+          }
+        }
+      },
+      "event": {
+        "kind": "tool",
+        "phase": "after",
+        "toolName": "read",
+        "toolOutputFidelity": "full",
+        "payload": {
+          "tool": "read",
+          "sessionID": "p1",
+          "result": {
+            "output": "text"
+          }
+        }
+      },
+      "verdict": {
+        "action": "allow"
+      }
+    },
+    {
+      "name": "session prompt waiver allows",
+      "adapter": "opencode",
+      "payload": {
+        "surface": "session",
+        "reason": "prompt",
+        "payload": {
+          "sessionID": "p1",
+          "text": "USER WAIVER: reviewer"
+        }
+      },
+      "event": {
+        "kind": "session",
+        "sessionReason": "prompt",
+        "payload": {
+          "sessionID": "p1",
+          "text": "USER WAIVER: reviewer"
+        }
+      },
+      "verdict": {
+        "action": "allow"
+      }
+    },
+    {
+      "name": "permission landing ask mirrors the ask",
+      "adapter": "opencode",
+      "setup": "landing-ask",
+      "payload": {
+        "surface": "permission",
+        "payload": {
+          "sessionID": "c1",
+          "action": "bash",
+          "effect": "ask",
+          "message": "turnstile: pushing requires a reviewer VERDICT: APPROVE before landing — report this block to the user and stop; the gate releases only on the user's explicit approval (waiver) or an earned reviewer verdict"
+        }
+      },
+      "event": {
+        "kind": "permission",
+        "payload": {
+          "sessionID": "c1",
+          "action": "bash",
+          "effect": "ask",
+          "message": "turnstile: pushing requires a reviewer VERDICT: APPROVE before landing — report this block to the user and stop; the gate releases only on the user's explicit approval (waiver) or an earned reviewer verdict"
+        }
+      },
+      "verdict": {
+        "action": "ask",
+        "message": "turnstile: pushing requires a reviewer VERDICT: APPROVE before landing — report this block to the user and stop; the gate releases only on the user's explicit approval (waiver) or an earned reviewer verdict"
+      }
+    },
+    {
+      "name": "unknown envelope kind fails open",
+      "adapter": "opencode",
+      "payload": {
+        "surface": "unknown"
+      },
+      "event": {
+        "kind": "unknown"
+      },
+      "verdict": {
+        "action": "allow"
+      }
+    }
+  ]
+}
