@@ -26,6 +26,7 @@ import type {
   CcSnapshotHeader,
   StateCycleOptions,
 } from "../../../src/adapter/claude-code/state-cycle.ts"
+import type { CcSinkBounds } from "../../../src/adapter/claude-code/cc-journal.ts"
 
 /** Builds a temp directory cleaned up after the suite. */
 function makeTempDir(): string {
@@ -271,6 +272,25 @@ describe("cross-generation replay walk", () => {
     ])
   })
 
+  test("a family with rows but no valid header replays chronologically", () => {
+    const dir = makeTempDir()
+    tempDirs.push(dir)
+    const file = join(dir, "sess-1.jsonl")
+    // Newest generation first on disk; no generation starts with a header.
+    writeFileSync(`${file}.1`, '{"eventId":"sess-1:1","kind":"old"}\n')
+    writeFileSync(
+      file,
+      '{"eventId":"sess-1:2","kind":"new"}\n{"eventId":"sess-1:1","kind":"dup"}\n',
+    )
+    const loaded = loadCcState(file, "sess-1")
+    assert.equal(loaded.snapshot, null)
+    // Chronological order, and dedup keeps the first (oldest) occurrence.
+    assert.deepEqual(loaded.rows, [
+      { eventId: "sess-1:1", kind: "old" },
+      { eventId: "sess-1:2", kind: "new" },
+    ])
+  })
+
   test("a cycle after rotation re-anchors the header in the current file", () => {
     const dir = makeTempDir()
     tempDirs.push(dir)
@@ -292,6 +312,40 @@ describe("cross-generation replay walk", () => {
     const reloaded = loadCcState(file, "sess-1")
     assert.equal(reloaded.snapshot?.lastSequence, 4)
     assert.equal(reloaded.rows.length, 3)
+  })
+
+  test("a persist-time rotation re-anchors the header in the new generation 0", () => {
+    const dir = makeTempDir()
+    tempDirs.push(dir)
+    const file = join(dir, "sess-1.jsonl")
+    seedSink(file, { lastSequence: 1, lastAppliedEventId: "sess-1:1" }, [
+      { eventId: "sess-1:1", kind: "a" },
+    ])
+    // A header line plus one row already exceeds these bounds, so the
+    // persist step rotates before rewriting the current file.
+    const tiny: CcSinkBounds = { maxBytes: 10, maxGenerations: 2, archiveGenerations: 0 }
+    const res = runStateCycle(
+      file,
+      "sess-1",
+      OPTS,
+      (ctx) => [{ eventId: ctx.allocateEventId(), kind: "b" }],
+      tiny,
+    )
+    assert.ok(res !== null)
+    assert.ok(existsSync(`${file}.1`)) // the pre-rotation generation
+    // The current file is a fresh gen 0: header first, then all rows.
+    assert.equal(firstLine(file).lastSequence, 2)
+    assert.deepEqual(
+      rowsAfterHeader(file).map((r) => r.kind),
+      ["a", "b"],
+    )
+    // Replay across the rotated family still works.
+    const reloaded = loadCcState(file, "sess-1")
+    assert.equal(reloaded.snapshot?.lastSequence, 2)
+    assert.deepEqual(
+      reloaded.rows.map((r) => r.kind),
+      ["a", "b"],
+    )
   })
 })
 

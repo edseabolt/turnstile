@@ -253,6 +253,13 @@ describe("CLI plumbing", () => {
     assert.deepEqual(deps.rows, [])
   })
 
+  test("hookVerdict allows hostile JSON payloads (null, array)", async () => {
+    const nullDeps = makeFakeDeps()
+    assert.deepEqual(await hookVerdict("null", nullDeps), { action: "allow" })
+    const arrDeps = makeFakeDeps()
+    assert.deepEqual(await hookVerdict("[]", arrDeps), { action: "allow" })
+  })
+
   test("hookVerdict routes parsed JSON through the shim", async () => {
     const deps = makeFakeDeps()
     assert.deepEqual(await hookVerdict(JSON.stringify({ hook_event_name: "Stop" }), deps), {
