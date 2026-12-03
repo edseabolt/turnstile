@@ -416,6 +416,50 @@ describe("CLI block mapping", () => {
     assert.match(errChunks.join(""), /^BLOCKED by turnstile: test block\n$/)
   })
 
+  test("a block with no error stream falls back to process.stderr and exits 2", async () => {
+    const block = new BlockError("BLOCKED by turnstile: test block", "plan-gate")
+    const deps = {
+      journalTelemetry(): void {
+        throw block
+      },
+    }
+    const input = new PassThrough()
+    input.end(
+      JSON.stringify({ hook_event_name: "PreToolUse", tool_name: "Agent", agent_type: "nobody" }),
+    )
+    const chunks: string[] = []
+    const output = new Writable({
+      write(chunk: unknown, _enc: unknown, cb: () => void): void {
+        chunks.push(String(chunk))
+        cb()
+      },
+    })
+    const errChunks: string[] = []
+    const originalStderr = process.stderr
+    const stderr = new Writable({
+      write(chunk: unknown, _enc: unknown, cb: () => void): void {
+        errChunks.push(String(chunk))
+        cb()
+      },
+    })
+    Object.defineProperty(process, "stderr", { value: stderr, configurable: true })
+    try {
+      const code = await runCliLive({ input, output }, deps)
+      assert.equal(code, 2)
+      assert.deepEqual(JSON.parse(chunks.join("")), {
+        decision: "block",
+        reason: "BLOCKED by turnstile: test block",
+      })
+      assert.match(errChunks.join(""), /^BLOCKED by turnstile: test block\n$/)
+    } finally {
+      Object.defineProperty(process, "stderr", {
+        value: originalStderr,
+        writable: true,
+        configurable: true,
+      })
+    }
+  })
+
   test("an internal error fails open: allow JSON and exit 0", async () => {
     const deps = {
       journalTelemetry(): void {
