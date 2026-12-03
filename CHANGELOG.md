@@ -15,12 +15,15 @@ version section.
   distribute via `--plugin-dir` from a checkout; a marketplace is deferred
   with a recorded revisit trigger. `claude-code/` is now a valid plugin
   directory (`.claude-plugin/plugin.json`) (#173).
-- Per-harness agent templating: `agents/*.md` carry `{{key|default}}`
-  placeholders (inline defaults drift-guarded against `defaultConfig()`), a
-  pure renderer lives at `src/render/` (`template.ts`, `harness.ts`,
-  `render.ts`), and `npm run render:agents` generates the Claude Code agent
-  definitions checked in at `claude-code/agents/` (byte-identity
-  drift-guarded; validated by `check-markers`) (#173).
+- Single-copy agent templates: `agents/*.md` carry `{{key|default}}`
+  placeholders (inline defaults drift-guarded against `defaultConfig()`)
+  and are the one copy of the agent definitions; `claude-code/agents` is a
+  committed relative symlink to `../agents`, so the Claude Code plugin
+  consumes the raw templates with no render step. The per-harness renderer
+  (`src/render/harness.ts`, `src/render/render.ts`,
+  `npm run render:agents`) and the generated mirrors were removed;
+  `src/render/template.ts` keeps only the placeholder parser for the drift
+  guard (#173).
 
 ### Fixed
 

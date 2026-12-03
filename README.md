@@ -595,9 +595,9 @@ Environment variables:
 
 The adapter is also a valid Claude Code plugin directory:
 `claude-code/.claude-plugin/plugin.json` names the plugin, `hooks/` carries
-the hook wiring, and `claude-code/agents/` holds the pipeline agent
-definitions rendered for Claude Code (regenerate with `npm run
-render:agents` after editing a template in `agents/`). Load it from a
+the hook wiring, and `claude-code/agents` is a symlink to the repository's
+`agents/`, so both harnesses consume the same agent definitions; edit a
+template in `agents/` and both see the change. Load it from a
 checkout with `--plugin-dir <path>/claude-code`. Distribution is a local
 plugin directory, not a marketplace; the decision and its revisit trigger
 are recorded in
