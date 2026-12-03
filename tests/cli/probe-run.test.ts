@@ -20,6 +20,7 @@ import {
   parseArgs,
   PROBES,
   resolveClaudeCli,
+  runShim,
   versionMatches,
   // @ts-expect-error TS7016: scripts/probe/run.mjs is untyped JS; tests import
   // its pure exports and drive the CLI as a subprocess.
@@ -162,5 +163,47 @@ describe("live suite", () => {
     })) as unknown as typeof spawnSync
     const code = main([], spawn)
     assert.equal(code, 0)
+  })
+
+  test("the block probe asserts the stderr reason by containment", () => {
+    const scratchDir = fs.mkdtempSync(path.join(os.tmpdir(), "turnstile-probe-block-"))
+    try {
+      const blockProbe = PROBES.find(
+        (probe: { name: string }) => probe.name === "block-reason-exit-two",
+      )
+      const outcome = blockProbe.run({ scratchDir })
+      assert.equal(outcome.ok, true, outcome.detail)
+    } finally {
+      fs.rmSync(scratchDir, { recursive: true, force: true })
+    }
+  })
+
+  test("runShim strips TURNSTILE_* variables and NODE_OPTIONS from the child env", () => {
+    const scratchDir = fs.mkdtempSync(path.join(os.tmpdir(), "turnstile-probe-env-"))
+    const entry = path.join(scratchDir, "print-env.mjs")
+    fs.writeFileSync(
+      entry,
+      `const env = {}; for (const [k, v] of Object.entries(process.env)) env[k] = v; console.log(JSON.stringify(env))`,
+    )
+    const hostile = { TURNSTILE_CC_STOP_CONTINUATION_CAP: "999", TURNSTILE_SHIM_BUDGET_MS: "1" }
+    const saved = { ...process.env }
+    Object.assign(process.env, hostile)
+    process.env.NODE_OPTIONS = "--inspect"
+    try {
+      const res = runShim("", scratchDir, entry)
+      assert.equal(res.code, 0, res.stderr)
+      const childEnv = JSON.parse(res.stdout)
+      for (const key of Object.keys(childEnv)) {
+        assert.match(key, /^(?!TURNSTILE_)(?!NODE_OPTIONS$)/, `leaked env key: ${key}`)
+      }
+      assert.equal(childEnv.HOME, scratchDir)
+      assert.equal(childEnv.USERPROFILE, scratchDir)
+    } finally {
+      for (const key of Object.keys(process.env)) {
+        if (!(key in saved)) delete process.env[key]
+      }
+      Object.assign(process.env, saved)
+      fs.rmSync(scratchDir, { recursive: true, force: true })
+    }
   })
 })
