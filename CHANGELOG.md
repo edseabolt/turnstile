@@ -15,6 +15,12 @@ version section.
   distribute via `--plugin-dir` from a checkout; a marketplace is deferred
   with a recorded revisit trigger. `claude-code/` is now a valid plugin
   directory (`.claude-plugin/plugin.json`) (#173).
+- Per-harness agent templating: `agents/*.md` carry `{{key|default}}`
+  placeholders (inline defaults drift-guarded against `defaultConfig()`), a
+  pure renderer lives at `src/render/` (`template.ts`, `harness.ts`,
+  `render.ts`), and `npm run render:agents` generates the Claude Code agent
+  definitions checked in at `claude-code/agents/` (byte-identity
+  drift-guarded; validated by `check-markers`) (#173).
 
 ### Fixed
 
