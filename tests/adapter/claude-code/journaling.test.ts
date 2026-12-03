@@ -182,6 +182,23 @@ describe("verdict applier", () => {
     )
   })
 
+  test("a row serializing to undefined previews as the string form and fails open", () => {
+    const deps = applierDeps()
+    assert.equal(applyVerdictRow(undefined, deps), false)
+    assert.equal(
+      applyVerdictRow(() => {}, deps),
+      false,
+    )
+    assert.equal(deps.rows.length, 2)
+    assert.equal(deps.rows[0]!.type, "invalid-verdict")
+    assert.equal(deps.rows[0]!.type === "invalid-verdict" ? deps.rows[0]!.marker : "", "undefined")
+    assert.equal(deps.rows[1]!.type, "invalid-verdict")
+    // Delivery continues: the next valid row still applies.
+    const marker = "VERDICT: APPROVE crit=0 high=0 med=0 low=0"
+    assert.equal(applyVerdictRow({ marker }, deps), true)
+    assert.deepEqual(deps.credits, [{ kind: "verdict", marker }])
+  })
+
   test("an unserializable row journals the error row and fails open", () => {
     const deps = applierDeps()
     const circular: Record<string, unknown> = {}
