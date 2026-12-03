@@ -212,6 +212,17 @@ describe("shim budget", () => {
     assert.equal(resolveShimBudgetMs({ TURNSTILE_SHIM_BUDGET_MS: "0" }), SHIM_BUDGET_MS)
     assert.equal(resolveShimBudgetMs({ TURNSTILE_SHIM_BUDGET_MS: "-3" }), SHIM_BUDGET_MS)
   })
+
+  test("only plain decimal digits are accepted, within the range bound", () => {
+    const fallback = { TURNSTILE_SHIM_BUDGET_MS: "" } as const
+    assert.equal(resolveShimBudgetMs({ TURNSTILE_SHIM_BUDGET_MS: "0x10" }), SHIM_BUDGET_MS)
+    assert.equal(resolveShimBudgetMs({ TURNSTILE_SHIM_BUDGET_MS: "1e3" }), SHIM_BUDGET_MS)
+    assert.equal(resolveShimBudgetMs({ TURNSTILE_SHIM_BUDGET_MS: " 500 " }), SHIM_BUDGET_MS)
+    assert.equal(resolveShimBudgetMs({ TURNSTILE_SHIM_BUDGET_MS: "99999999" }), SHIM_BUDGET_MS)
+    assert.equal(resolveShimBudgetMs({ TURNSTILE_SHIM_BUDGET_MS: "60001" }), SHIM_BUDGET_MS)
+    assert.equal(resolveShimBudgetMs({ TURNSTILE_SHIM_BUDGET_MS: "60000" }), 60000)
+    assert.equal(resolveShimBudgetMs({ ...fallback }), SHIM_BUDGET_MS)
+  })
 })
 
 describe("CLI plumbing", () => {

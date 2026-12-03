@@ -457,10 +457,10 @@ describe("lastSequence allocation", () => {
     const dir = makeTempDir()
     tempDirs.push(dir)
     const file = join(dir, "sess-1.jsonl")
-    mkdirSync(`${file}.lock`)
-    assert.equal(allocateEventId(file, "sess-1"), null)
+    writeFileSync(`${file}.pidlock`, JSON.stringify({ pid: process.pid }))
+    assert.equal(allocateEventId(file, "sess-1", { budgetMs: 0 }), null)
     assert.equal(
-      runStateCycle(file, "sess-1", OPTS, () => []),
+      runStateCycle(file, "sess-1", OPTS, () => [], undefined, { budgetMs: 0 }),
       null,
     )
   })

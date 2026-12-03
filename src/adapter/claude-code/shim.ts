@@ -6,9 +6,8 @@
  * journals an `unmatched-agent-type` telemetry row through the injected deps
  * and allows. The fail-open tail follows the adapter contract: internal errors
  * are journaled and the tool proceeds; only a deliberate
- * `BLOCKED by turnstile:` error propagates. The locked state cycle and the
- * two-gate profile land in later chunks; until then every translated payload
- * allows.
+ * `BLOCKED by turnstile:` error propagates. The two-gate profile is not
+ * wired into the shim yet; until it is, every translated payload allows.
  */
 
 import { BlockError } from "../../gates/gates.ts"
@@ -46,8 +45,8 @@ export type ShimTelemetryRow = UnmatchedAgentTypeRow | ShimErrorRow
 
 /**
  * Host-facing seams the shim depends on. Injected so tests observe journaling
- * without touching the filesystem; the locked state cycle and profile gates
- * extend this interface in later chunks.
+ * without touching the filesystem; the profile gates extend this interface as
+ * enforcement grows.
  */
 export interface ShimDeps {
   /** Appends one telemetry row to the session's journal sink. */
@@ -136,8 +135,7 @@ export function translatePayload(payload: ClaudeCodePayload): HarnessEvent | nul
 /**
  * Enforces one payload: the `agent_type` short-circuit first (before any lock
  * or state load), then translation. The skeleton stops after translation: the
- * state cycle and profile gates arrive in later chunks, so every translated
- * payload allows.
+ * profile gates are not wired in yet, so every translated payload allows.
  * @param payload The host payload (lenient at the wire).
  * @param deps The injected host-facing seams.
  * @returns The enforcement verdict.
