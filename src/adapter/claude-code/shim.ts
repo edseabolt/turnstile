@@ -6,8 +6,10 @@
  * journals an `unmatched-agent-type` telemetry row through the injected deps
  * and allows. The fail-open tail follows the adapter contract: internal errors
  * are journaled and the tool proceeds; only a deliberate
- * `BLOCKED by turnstile:` error propagates. The two-gate profile is not
- * wired into the shim yet; until it is, every translated payload allows.
+ * `BLOCKED by turnstile:` error propagates. The two-gate profile is wired in
+ * by `enforce.ts` (`runHookWithState`), which reuses this module's
+ * translation and short-circuit; this module's entry stays the
+ * translation-only path for callers without state seams.
  */
 
 import { BlockError } from "../../gates/gates.ts"
@@ -165,7 +167,7 @@ export function translatePayload(payload: ClaudeCodePayload): HarnessEvent | nul
  * @param payload The host payload (lenient at the wire).
  * @returns The agent type, or undefined when the payload carries none.
  */
-function agentTypeOf(payload: ClaudeCodePayload): string | undefined {
+export function agentTypeOf(payload: ClaudeCodePayload): string | undefined {
   if (payload.hook_event_name === "PreToolUse") {
     const input = payload.tool_input
     if (typeof input === "object" && input !== null) {
@@ -177,19 +179,36 @@ function agentTypeOf(payload: ClaudeCodePayload): string | undefined {
 }
 
 /**
- * Enforces one payload: the `agent_type` short-circuit first (before any lock
- * or state load), then translation. The skeleton stops after translation: the
- * profile gates are not wired in yet, so every translated payload allows.
+ * The agent-type short-circuit, shared by every enforcement path: an
+ * `agent_type` matching no configured name is not a pipeline child, so the
+ * payload journals the telemetry row and allows before any lock or state
+ * load. Exported so the state-backed enforcement path reuses the exact
+ * decision and row shape instead of duplicating it.
  * @param payload The host payload (lenient at the wire).
  * @param deps The injected host-facing seams.
- * @returns The enforcement verdict.
+ * @returns The allow verdict when short-circuited, null otherwise.
  */
-function enforcePayload(payload: ClaudeCodePayload, deps: ShimDeps): GateVerdict {
+export function shortCircuit(payload: ClaudeCodePayload, deps: ShimDeps): GateVerdict | null {
   const agentType = agentTypeOf(payload)
   if (agentType !== undefined && !CONFIGURED_AGENT_NAMES.has(agentType)) {
     deps.journalTelemetry({ type: "unmatched-agent-type", agentType })
     return ALLOW
   }
+  return null
+}
+
+/**
+ * Enforces one payload: the `agent_type` short-circuit first (before any lock
+ * or state load), then translation. This entry is the translation-only path:
+ * callers without state seams (and the contract tests) get translate-and-
+ * allow; the state-backed two-gate profile lives in `enforce.ts`.
+ * @param payload The host payload (lenient at the wire).
+ * @param deps The injected host-facing seams.
+ * @returns The enforcement verdict.
+ */
+function enforcePayload(payload: ClaudeCodePayload, deps: ShimDeps): GateVerdict {
+  const shorted = shortCircuit(payload, deps)
+  if (shorted !== null) return shorted
   if (translatePayload(payload) === null) {
     deps.journalTelemetry({
       type: "error",

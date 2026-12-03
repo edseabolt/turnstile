@@ -65,6 +65,24 @@ export interface PlanGateDeps {
 const plansScan = createPlansScanCache({ plansDir: "." } as TurnstileConfig)
 
 /**
+ * Resolves the plan name a verdict approval captures: the sole decomposed
+ * plan in the current scan. Zero or multiple decomposed plans yield ""
+ * (the approval stays unnamed), so the plan gate stays red rather than
+ * guessing which plan the reviewer approved. An unreadable plans dir also
+ * yields "" (the scan's own fail-open contract).
+ * @param plansDir The plans directory to scan.
+ * @returns The sole decomposed plan name, or "".
+ */
+export function soleDecomposedPlan(plansDir: string): string {
+  try {
+    const scan = plansScan.get(plansDir)
+    return scan.decomp.size === 1 ? [...scan.decomp][0]! : ""
+  } catch {
+    return ""
+  }
+}
+
+/**
  * The plan gate: denies an Agent/task dispatch while a plan in the scanned
  * plans dir carries a `## Decomposition` block and no approval covers it.
  * A dispatch of any other tool, an after-phase event, or a plans dir with

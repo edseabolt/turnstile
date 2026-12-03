@@ -13,14 +13,23 @@ import { pathToFileURL } from "node:url"
 import type { Readable, Writable } from "node:stream"
 import { ALLOW } from "../../src/adapter/core.ts"
 import { BlockError } from "../../src/gates/gates.ts"
-import { appendCcTelemetryRow } from "../../src/adapter/claude-code/cc-journal.ts"
+import {
+  appendCcTelemetryRow,
+  ccSessionSinkPath,
+} from "../../src/adapter/claude-code/cc-journal.ts"
 import type { CcSinkBounds } from "../../src/adapter/claude-code/cc-journal.ts"
 import { runHook } from "../../src/adapter/claude-code/shim.ts"
-import type {
-  ClaudeCodePayload,
-  ShimDeps,
-  ShimTelemetryRow,
-} from "../../src/adapter/claude-code/shim.ts"
+import type { ClaudeCodePayload, ShimDeps } from "../../src/adapter/claude-code/shim.ts"
+import {
+  finalAssistantMessage,
+  resolveStopContinuationCap,
+} from "../../src/adapter/claude-code/profile.ts"
+import {
+  readTranscript,
+  runHookWithState,
+  statTranscript,
+  type EnforceDeps,
+} from "../../src/adapter/claude-code/enforce.ts"
 import type { GateVerdict } from "../../src/adapter/core.ts"
 
 /**
@@ -102,33 +111,75 @@ export function telemetryDir(): string {
  * (`<dir>/telemetry.jsonl`), rotation-bounded by the shared Claude Code sink
  * policy (5 MB, 5 generations, gzip archive parity). Fail-open by contract:
  * a telemetry write failure is swallowed so the host tool call is never
- * blocked by journaling.
+ * blocked by journaling. The row is the sink's `unknown` shape: the shim's
+ * rows and the lock protocol's rows share one rotation-bounded file.
  * @param row The telemetry row to append.
  * @param dir The telemetry directory to append under.
  * @param bounds The rotation bounds (defaults to the shared policy).
  */
-export function appendTelemetryRow(
-  row: ShimTelemetryRow,
-  dir: string,
-  bounds?: CcSinkBounds,
-): void {
+export function appendTelemetryRow(row: unknown, dir: string, bounds?: CcSinkBounds): void {
   appendCcTelemetryRow(dir, row, bounds)
 }
 
 /**
- * Builds the production deps: telemetry rows append to the inline sink.
+ * Builds the production deps: telemetry rows append to the inline sink, and
+ * the state-backed enforcement seams resolve against the same metrics root
+ * (the per-session sink), the project's plans dir, and the environment's
+ * cap and budget.
  * @param dir The telemetry directory to append under.
- * @returns The shim deps backed by the filesystem.
+ * @returns The enforcement deps backed by the filesystem.
  */
-export function defaultDeps(dir: string): ShimDeps {
-  return { journalTelemetry: (row: ShimTelemetryRow) => appendTelemetryRow(row, dir) }
+export function defaultDeps(dir: string): EnforceDeps {
+  return {
+    journalTelemetry: (row) => appendTelemetryRow(row, dir),
+    sinkPath: (sessionKey) => ccSessionSinkPath(dir, sessionKey),
+    plansDir: resolvePlansDir(),
+    stopContinuationCap: resolveStopContinuationCap(process.env),
+    readFinalAssistantMessage: readFinalAssistant,
+    transcriptStat: statTranscript,
+    lockBudgetMs: resolveShimBudgetMs(process.env),
+  }
+}
+
+/**
+ * Resolves the plans directory the plan gate scans: `.opencode/plans` under
+ * the project directory the CC host names (`CLAUDE_PROJECT_DIR`), falling
+ * back to the process working directory when the host does not set it.
+ * @returns The absolute plans directory.
+ */
+export function resolvePlansDir(): string {
+  return join(process.env.CLAUDE_PROJECT_DIR ?? process.cwd(), ".opencode", "plans")
+}
+
+/**
+ * Reads a transcript file and extracts its final assistant message's text:
+ * the file read and the parser are separate fail-open steps (an unreadable
+ * file yields null before the parser runs).
+ * @param transcriptPath The transcript file path.
+ * @returns The final assistant message text, or null.
+ */
+function readFinalAssistant(transcriptPath: string): string | null {
+  const contents = readTranscript(transcriptPath)
+  return contents === null ? null : finalAssistantMessage(contents)
+}
+
+/**
+ * Decides whether deps carry the state-backed enforcement seams: the
+ * production deps do; the plain shim deps (tests, contract probes) do not.
+ * @param deps The deps to inspect.
+ * @returns Whether the deps are enforcement deps.
+ */
+function isEnforceDeps(deps: ShimDeps): deps is ShimDeps & EnforceDeps {
+  return "sinkPath" in deps
 }
 
 /**
  * Enforces one raw stdin payload: parses the JSON (unparseable input allows,
- * fail-open) and routes it through the shim.
+ * fail-open) and routes it through the shim — the state-backed two-gate path
+ * when the deps carry the enforcement seams, the translation-only path
+ * otherwise.
  * @param raw The raw stdin text.
- * @param deps The shim deps to enforce with.
+ * @param deps The deps to enforce with.
  * @returns The enforcement verdict.
  */
 export async function hookVerdict(raw: string, deps: ShimDeps): Promise<GateVerdict> {
@@ -138,7 +189,7 @@ export async function hookVerdict(raw: string, deps: ShimDeps): Promise<GateVerd
   } catch {
     return ALLOW
   }
-  return runHook(payload, deps)
+  return isEnforceDeps(deps) ? runHookWithState(payload, deps) : runHook(payload, deps)
 }
 
 /**

@@ -107,6 +107,9 @@ export function runShim(stdinText, scratchDir, entry = SHIM_ENTRY) {
   }
   env.HOME = scratchDir
   env.USERPROFILE = scratchDir
+  // Pin the project dir to the scratch dir so the plan gate scans the
+  // scratch project's plans dir, never the invoking repo's.
+  env.CLAUDE_PROJECT_DIR = scratchDir
   const res = spawnSync(process.execPath, ["--experimental-strip-types", entry], {
     input: stdinText,
     encoding: "utf8",

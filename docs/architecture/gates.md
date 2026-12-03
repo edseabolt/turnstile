@@ -377,3 +377,19 @@ with the session and an edited plan is caught by the next dispatch's fresh
 scan of the same name only when approval is re-earned. The trade-off is
 accepted: no cross-restart approval durability in exchange for no sidecar
 state in a host turnstile does not own.
+
+Wiring: the profile gates run inside the state cycle
+(`src/adapter/claude-code/enforce.ts`). Each hook payload is one locked
+read-replay-modify-write cycle over the per-`sessionKey` sink: the replayed
+rows rebuild the session's gate state (the approved plan name from verdict
+rows, the stop-continuation counter max-wins), the gate runs against that
+state, and the rows the gate earned persist before the verdict returns. A
+verdict approval captures the sole decomposed plan's name at approval time
+(zero or multiple decomposed plans keep the approval unnamed, so the plan
+gate stays red rather than guessing). The transcript fallback channel is
+surface-scoped: a child result reads only `agent_transcript_path`, a Stop
+only `transcript_path`, so a parent-side marker cannot false-PASS a child's
+review. Every failure path (null session key, unusable sink path,
+uncreatable sink directory, a lock not held within the shim budget) fails
+open to an allow, with the lock and cycle seams journaling their own
+telemetry rows.
