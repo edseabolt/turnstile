@@ -13,9 +13,20 @@ jobs:
   ci:
     runs-on: ubuntu-26.04
     steps:
+      # Full history: the differential harness materializes a reference
+      # worktree at the pinned DEFAULT_REF commit, which a shallow clone
+      # cannot resolve.
       - uses: actions/checkout@v7
+        with:
+          fetch-depth: 0
       - uses: actions/setup-node@v7
         with:
           node-version: 22
       - run: npm ci
       - run: npm run ci:host
+      # D3 — differential characterization (all scenarios, including
+      # `envelope`) against the pinned default ref.
+      - run: npm run test:differential
+      # D2 — live Claude Code probe suite. Skips green when the `claude` CLI
+      # is unavailable on the runner; fails on probe failure or version drift.
+      - run: npm run test:probe

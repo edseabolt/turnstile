@@ -35,7 +35,11 @@ import { fileURLToPath, pathToFileURL } from "node:url"
 
 const REPO_ROOT = path.resolve(path.dirname(fileURLToPath(import.meta.url)), "..")
 const DRIVERS_DIR = path.join(REPO_ROOT, "scripts", "differential")
-const DEFAULT_REF = "d8f5f9e"
+// Re-point after a deliberate behavior change: the default ref is the commit
+// that introduced the most recent deliberate change, so unintentional drift
+// after it fails the run (see docs/usage/differential-characterization.md,
+// "Drift-tolerance rules").
+const DEFAULT_REF = "69e68c454c547d160a936024c1407136b6ba44eb"
 const SCENARIO_NAMES = [
   "config",
   "markers",
