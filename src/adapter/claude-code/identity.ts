@@ -24,8 +24,8 @@ export type CcLifecycleSource = "clear" | "fork"
  *
  * Pending continuations are caller-held in-process state: a record must be
  * epoch-scoped (a continuation armed in one identity epoch must never
- * resolve in a later one) and persisted by the wiring chunk, which owns the
- * durable store this list rides in.
+ * resolve in a later one) and persisted by the session wiring, which owns
+ * the durable store this list rides in.
  */
 export interface CcPendingContinuation {
   /** The child identity (the child transcript path), or null when unattributed. */

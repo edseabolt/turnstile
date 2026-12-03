@@ -52,7 +52,7 @@ export interface PlanGateDeps {
   plansDir: string
   /** The approved plan file name, or "" when no approval is recorded. */
   approvedPlan: string
-  /** Appends one telemetry row to the session's journal sink. */
+  /** Appends one telemetry row to the family-wide telemetry sink (telemetry.jsonl). */
   journalTelemetry(row: ShimTelemetryRow): void
 }
 
@@ -140,7 +140,7 @@ export interface ReviewGateDeps {
   bumpStopContinuations(): number
   /** The resolved stop-continuation cap. */
   stopContinuationCap: number
-  /** Appends one telemetry row to the session's journal sink. */
+  /** Appends one telemetry row to the family-wide telemetry sink (telemetry.jsonl). */
   journalTelemetry(row: ShimTelemetryRow): void
 }
 
@@ -301,7 +301,7 @@ function repromptBlock(reason: string): GateVerdict {
 export interface VerdictApplierDeps {
   /** Records earned credit for one marker. */
   recordCredit(kind: "gate" | "verdict", marker: string): void
-  /** Appends one telemetry row to the session's journal sink. */
+  /** Appends one telemetry row to the family-wide telemetry sink (telemetry.jsonl). */
   journalTelemetry(row: ShimTelemetryRow): void
 }
 

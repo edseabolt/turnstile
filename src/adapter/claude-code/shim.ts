@@ -74,7 +74,7 @@ export type ShimTelemetryRow =
  * enforcement grows.
  */
 export interface ShimDeps {
-  /** Appends one telemetry row to the session's journal sink. */
+  /** Appends one telemetry row to the family-wide telemetry sink (telemetry.jsonl). */
   journalTelemetry(row: ShimTelemetryRow): void
 }
 
