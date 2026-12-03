@@ -46,6 +46,11 @@ eventloop: "event.subscribe stream loop (hooks-events.ts,\nthrow-only 5-restart 
   errors: "session.error → telemetry"
 }
 
+cc: "Claude Code command hooks\n(claude-code/hooks/hooks.json →\nbin/turnstile-hook.ts: stdin payload in,\nverdict JSON out; block = exit 2 deny)" {
+  ccpre: "PreToolUse (Task + write tools)\n→ shim: agent_type short-circuit →\nplan gate (decomposed plan without\napproval denies; fail-open on an\nunreadable plans dir)"
+  ccstop: "SubagentStop / Stop → review gate:\n30 KB band capture, transcript\nfinal-assistant-message fallback\n(capture-fallback row), marker credit,\nstop-continuation cap (default 8)"
+}
+
 session.prompt -> admit
 session.generate -> clamp
 session.context -> inject
@@ -62,3 +67,5 @@ eventloop.inbox -> admit: "same admission path"
 permission.plan-arm -> admit: "reply 'always' → PLAN APPROVED state"
 permission.landing-arm -> tool.before-bash: "consume pendingOnceGrant.landing"
 permission.handson-arm -> tool.before-write: "consume pendingOnceGrant.handsOn\n(one edit)"
+
+cc.ccpre -> cc.ccstop: "same shim, same\nHarnessEvent envelope"

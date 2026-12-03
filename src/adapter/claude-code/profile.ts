@@ -186,6 +186,7 @@ function captureText(capture: ReviewCapture, deps: ReviewGateDeps): string | nul
   }
   const transcriptPath = typeof capture.transcriptPath === "string" ? capture.transcriptPath : ""
   if (transcriptPath === "") return null
+  deps.journalTelemetry({ type: "capture-fallback", reason: captureFallbackReason(texts) })
   try {
     return deps.readFinalAssistantMessage(transcriptPath)
   } catch (e) {
@@ -195,6 +196,18 @@ function captureText(capture: ReviewCapture, deps: ReviewGateDeps): string | nul
     })
     return null
   }
+}
+
+/**
+ * Names why the direct payload capture was not used (the capture-fallback
+ * telemetry row's reason field).
+ * @param texts The normalized payload messages.
+ * @returns The fallback reason.
+ */
+function captureFallbackReason(texts: string[]): string {
+  if (texts.length === 0) return "no payload output"
+  if (texts.length === 1) return "oversized payload output"
+  return "multi-message payload output"
 }
 
 /**
@@ -278,6 +291,77 @@ function repromptBlock(reason: string): GateVerdict {
       `BLOCKED by turnstile: ${reason}. Restate the required marker as the first ` +
       "line of your reply (`GATE: PASS tests=<n> passed=<n> failed=<n>` or " +
       "`VERDICT: APPROVE crit=<n> high=<n> med=<n> low=<n>`).",
+  }
+}
+
+/**
+ * The deps the verdict applier reads: narrower than {@link ReviewGateDeps},
+ * so replay paths can apply verdict rows without the capture seams.
+ */
+export interface VerdictApplierDeps {
+  /** Records earned credit for one marker. */
+  recordCredit(kind: "gate" | "verdict", marker: string): void
+  /** Appends one telemetry row to the session's journal sink. */
+  journalTelemetry(row: ShimTelemetryRow): void
+}
+
+/** The largest invalid-verdict preview kept in a telemetry row, in chars. */
+const INVALID_VERDICT_PREVIEW_CHARS = 200
+
+/**
+ * Renders one candidate verdict row for the invalid-verdict telemetry row:
+ * a string as-is, anything else as its JSON form. A serialization failure
+ * (a circular row) is caught by the applier's fail-open tail.
+ * @param row The rejected row.
+ * @returns The preview text.
+ */
+function verdictRowPreview(row: unknown): string {
+  if (typeof row === "string") return row
+  return JSON.stringify(row) ?? String(row)
+}
+
+/**
+ * The checked verdict-apply body: a row carrying a string `marker` that
+ * matches the canonical verdict regex is valid (credit recorded for APPROVE;
+ * a BLOCK row is valid but earns no credit here); anything else is a
+ * malformed verdict row, journaled `invalid-verdict` and dropped.
+ * @param row The candidate verdict row (lenient at the wire).
+ * @param deps The applier deps.
+ * @returns Whether the row was a valid verdict.
+ */
+function applyVerdictRowChecked(row: unknown, deps: VerdictApplierDeps): boolean {
+  const marker = (row as { marker?: unknown } | null)?.marker
+  if (typeof marker === "string" && marker.match(VERDICT_RE) !== null) {
+    if (verdictResultOf(marker) === "APPROVE") deps.recordCredit("verdict", marker)
+    return true
+  }
+  deps.journalTelemetry({
+    type: "invalid-verdict",
+    marker: verdictRowPreview(row).slice(0, INVALID_VERDICT_PREVIEW_CHARS),
+  })
+  return false
+}
+
+/**
+ * The adapter's verdict applier: applies one candidate verdict row (a
+ * replayed sink row or a captured marker carrier) with fail-open delivery.
+ * A malformed verdict row is recorded (`invalid-verdict`, or `error` when
+ * even the recording fails) and dropped, never thrown; delivery continues
+ * with the next row.
+ * @param row The candidate verdict row (lenient at the wire).
+ * @param deps The applier deps.
+ * @returns Whether the row was a valid verdict.
+ */
+export function applyVerdictRow(row: unknown, deps: VerdictApplierDeps): boolean {
+  try {
+    return applyVerdictRowChecked(row, deps)
+  } catch (e) {
+    try {
+      deps.journalTelemetry({ type: "error", error: `claude-code verdict applier: ${String(e)}` })
+    } catch {
+      // fail-open delivery: a dead sink never breaks the applier
+    }
+    return false
   }
 }
 

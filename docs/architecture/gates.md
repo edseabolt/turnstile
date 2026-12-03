@@ -345,3 +345,35 @@ behavior byte-identical to the no-overlap path. The evidence rides the
 | `engaged`                                                                                    | engagement capture (`PLAN APPROVED:` prompt, `plan-ref`/`dispatch` classified prompt); an actual planner dispatch; replay (last-wins `engagement` row)                                                                                                        | task retire (`markTaskComplete`); `TURNSTILE OFF:` clear; a no-credit scope-changing prompt reset (journaled `continuation-drop`); restart-sticky otherwise (carried through `mergeAfterReplay`)            | arms the reactive gates (dormant-until-engaged); display in the compaction snapshot (`- engaged: yes/no`)                                     |
 | `planReviewPending`                                                                          | an admitted planner dispatch while `planUserReview` is on (journaled `plan-review` `pause` row); replay (last-wins `plan-review` row)                                                                                                                         | the `planReviewAcceptMarker` capture; the `planReviewRejectMarker` capture (which also retires the task); restart-sticky otherwise (carried through `carryStickyFlags`/`mergeAfterReplay`)                  | plan-reviewer dispatch (the user plan-review pause; only while `planUserReview` is on)                                                        |
 | `questionPending` / `questionOpenedAt`                                                       | a first-sight authoritative `QUESTION:` on an executor delivery (journaled `question` `open` row; `questionOpenedAt` = open time); replay (last-wins `question` row, clock from the row `ts`)                                                                 | the answer dispatch (after a block); the `questionCancelMarker` capture; a `resume` timeout; restart-sticky otherwise (carried through `carryStickyFlags`/`mergeAfterReplay`)                               | every pipeline dispatch (the executor question pause; the first dispatch after the open blocks, the next one is the answer)                   |
+
+### Claude Code two-gate profile
+
+On Claude Code the adapter runs a two-gate minimal profile
+(`src/adapter/claude-code/profile.ts`) instead of the full gate set:
+
+- **Plan gate.** A `PreToolUse` dispatch of `Agent`/`Task` is denied while a
+  plan in the scanned plans dir carries a `## Decomposition` block and no
+  approval covers it. The scan reuses the shared plans-dir scan boundary
+  (`src/gates/plans-scan.ts`); the marker regexes are imported from
+  `src/markers/markers.ts`, never duplicated. An unreadable plans dir fails
+  open (journaled).
+- **Review gate.** A child result or stop capture is parsed for
+  `GATE: PASS` / `VERDICT: APPROVE` markers. A single message within the
+  30 KB band is parsed directly; otherwise the gate falls back to the
+  transcript's final assistant message (journaled `capture-fallback`, never
+  the whole transcript, so a marker in an earlier message cannot false-PASS).
+  A stop without a marker consumes a stop continuation (re-prompt block);
+  past the cap (`TURNSTILE_CC_STOP_CONTINUATION_CAP`, default 8) the block is
+  terminal, so a session can never continue silently. Neither channel
+  readable is a re-prompt block regardless of surface.
+
+Design decision: CC plan approval is **name-based and session-scoped**. The
+approved record is the plan file's name, captured by the review gate's
+verdict credit and held in the session's own state; there is no content
+fingerprint. This is deliberately narrower than the OpenCode adapter's
+durable-key-stale scheme (spec-region hash plus a project-scoped sidecar):
+a CC session is a single process-scoped conversation, so the approval dies
+with the session and an edited plan is caught by the next dispatch's fresh
+scan of the same name only when approval is re-earned. The trade-off is
+accepted: no cross-restart approval durability in exchange for no sidecar
+state in a host turnstile does not own.

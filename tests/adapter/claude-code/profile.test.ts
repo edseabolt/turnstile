@@ -206,9 +206,11 @@ describe("review gate capture sizing", () => {
     const verdict = reviewGate(capture, deps)
     assert.equal(verdict.action, "block")
     if (verdict.action === "block") assert.match(verdict.message, /Restate the required marker/)
-    assert.equal(deps.rows.length, 1)
+    // The fallback decision journals first, then the failed read.
+    assert.equal(deps.rows.length, 2)
+    assert.equal(deps.rows[0]!.type, "capture-fallback")
     assert.match(
-      deps.rows[0]!.type === "error" ? deps.rows[0]!.error : "",
+      deps.rows[1]!.type === "error" ? deps.rows[1]!.error : "",
       /transcript read failed/,
     )
   })
