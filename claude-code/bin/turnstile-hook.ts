@@ -9,6 +9,7 @@
 
 import { homedir } from "node:os"
 import { join } from "node:path"
+import { realpathSync } from "node:fs"
 import { pathToFileURL } from "node:url"
 import type { Readable, Writable } from "node:stream"
 import { ALLOW } from "../../src/adapter/core.ts"
@@ -65,13 +66,22 @@ export function resolveShimBudgetMs(env: NodeJS.ProcessEnv): number {
 /**
  * Decides whether this module is the process entry point (the CLI guard):
  * true only when the process was launched with this file as its main script,
- * so tests can import the module without triggering the CLI path.
+ * so tests can import the module without triggering the CLI path. Both
+ * sides are resolved to their real paths first, so an invocation through a
+ * symlink (an installed plugin dir, a project-local link into the repo)
+ * still matches the resolved module URL instead of silently skipping the
+ * CLI body.
  * @param entryUrl The module's own `import.meta.url`.
  * @param argv1 The process entry script path, or `undefined` when absent.
  * @returns Whether the module is running as the CLI.
  */
 export function isDirectInvocation(entryUrl: string, argv1: string | undefined): boolean {
-  return argv1 !== undefined && pathToFileURL(argv1).href === entryUrl
+  if (argv1 === undefined) return false
+  try {
+    return pathToFileURL(realpathSync(argv1)).href === entryUrl
+  } catch {
+    return pathToFileURL(argv1).href === entryUrl
+  }
 }
 
 /**

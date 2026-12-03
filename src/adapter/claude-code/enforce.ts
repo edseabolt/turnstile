@@ -96,6 +96,19 @@ interface CcSessionState {
 }
 
 /**
+ * Reads the dispatch's target subagent type: the PreToolUse Task payload's
+ * `tool_input.subagent_type`, or "" when the payload names none.
+ * @param payload The host payload (lenient at the wire).
+ * @returns The target subagent type, or "".
+ */
+function subagentTypeOf(payload: ClaudeCodePayload): string {
+  const input = payload.tool_input
+  if (typeof input !== "object" || input === null) return ""
+  const target = (input as { subagent_type?: unknown }).subagent_type
+  return typeof target === "string" ? target : ""
+}
+
+/**
  * Extracts the review capture a stop-family payload carries: the child
  * output channel, the transcript fallback channel, and whether the surface
  * is a Stop (vs a child result). The transcript channel is surface-scoped: a
@@ -157,6 +170,7 @@ function enforceEvent(
     return planGate(event, {
       plansDir: deps.plansDir,
       approvedPlan: state.approvedPlan,
+      targetAgent: subagentTypeOf(payload),
       journalTelemetry: deps.journalTelemetry,
     })
   }

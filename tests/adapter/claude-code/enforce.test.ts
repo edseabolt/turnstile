@@ -118,6 +118,30 @@ describe("enforcement wiring: plan gate", () => {
     if (verdict.action === "block") assert.equal(verdict.gate, "plan-gate")
   })
 
+  test("allows a plan-reviewer dispatch while the gate is red (executor-scoped)", () => {
+    const { deps } = makeDeps({ plansDir: makePlansDir("## Decomposition\n") })
+    const payload = {
+      hook_event_name: "PreToolUse",
+      session_id: "sess-1",
+      tool_name: "Task",
+      tool_input: { subagent_type: "plan-reviewer", prompt: "review the plan" },
+    }
+    assert.deepEqual(runHookWithState(payload, deps), { action: "allow" })
+  })
+
+  test("allows a dispatch whose tool_input names no subagent type", () => {
+    const { deps } = makeDeps({ plansDir: makePlansDir("## Decomposition\n") })
+    const noField = {
+      hook_event_name: "PreToolUse",
+      session_id: "sess-1",
+      tool_name: "Task",
+      tool_input: { prompt: "p" },
+    }
+    const nonObject = { hook_event_name: "PreToolUse", session_id: "sess-1", tool_name: "Task" }
+    assert.deepEqual(runHookWithState(noField, deps), { action: "allow" })
+    assert.deepEqual(runHookWithState(nonObject, deps), { action: "allow" })
+  })
+
   test("allows the dispatch when no plan carries a Decomposition block", () => {
     const { deps } = makeDeps({ plansDir: makePlansDir("# Plan\nnothing here\n") })
     assert.deepEqual(runHookWithState(taskPayload(), deps), { action: "allow" })

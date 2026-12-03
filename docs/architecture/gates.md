@@ -351,9 +351,12 @@ behavior byte-identical to the no-overlap path. The evidence rides the
 On Claude Code the adapter runs a two-gate minimal profile
 (`src/adapter/claude-code/profile.ts`) instead of the full gate set:
 
-- **Plan gate.** A `PreToolUse` dispatch of `Agent`/`Task` is denied while a
-  plan in the scanned plans dir carries a `## Decomposition` block and no
-  approval covers it. The scan reuses the shared plans-dir scan boundary
+- **Plan gate.** A `PreToolUse` dispatch of `Agent`/`Task` targeting the
+  **executor** is denied while a plan in the scanned plans dir carries a
+  `## Decomposition` block and no approval covers it. The scoping mirrors
+  the OpenCode dispatch guard's executor branch: the plan-reviewer dispatch
+  that earns the approval, and every other pipeline stage, dispatch freely
+  while the gate is red. The scan reuses the shared plans-dir scan boundary
   (`src/gates/plans-scan.ts`); the marker regexes are imported from
   `src/markers/markers.ts`, never duplicated. An unreadable plans dir fails
   open (journaled).

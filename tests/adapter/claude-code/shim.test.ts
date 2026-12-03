@@ -7,7 +7,7 @@
 
 import assert from "node:assert/strict"
 import { PassThrough, Readable, Writable } from "node:stream"
-import { mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs"
+import { mkdtempSync, readFileSync, rmSync, symlinkSync, writeFileSync } from "node:fs"
 import { tmpdir } from "node:os"
 import { join, resolve } from "node:path"
 import { dirname } from "node:path"
@@ -279,6 +279,19 @@ describe("CLI plumbing", () => {
     assert.equal(isDirectInvocation(url, undefined), false)
     assert.equal(isDirectInvocation(url, "/other/entry.ts"), false)
     assert.equal(isDirectInvocation(url, fileURLToPath(url)), true)
+  })
+
+  test("direct invocation matches through a symlink to the entry script", () => {
+    const realPath = resolve(
+      dirname(fileURLToPath(import.meta.url)),
+      "../../../claude-code/bin/turnstile-hook.ts",
+    )
+    const url = pathToFileURL(realPath).href
+    const dir = mkdtempSync(join(tmpdir(), "turnstile-cc-symlink-"))
+    tempDirs.push(dir)
+    const link = join(dir, "turnstile-hook.ts")
+    symlinkSync(realPath, link)
+    assert.equal(isDirectInvocation(url, link), true)
   })
 
   test("readStdin drains string and buffer chunks as UTF-8", async () => {

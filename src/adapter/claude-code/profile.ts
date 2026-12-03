@@ -52,6 +52,8 @@ export interface PlanGateDeps {
   plansDir: string
   /** The approved plan file name, or "" when no approval is recorded. */
   approvedPlan: string
+  /** The dispatch's target subagent type ("" when the payload names none). */
+  targetAgent: string
   /** Appends one telemetry row to the family-wide telemetry sink (telemetry.jsonl). */
   journalTelemetry(row: ShimTelemetryRow): void
 }
@@ -83,10 +85,14 @@ export function soleDecomposedPlan(plansDir: string): string {
 }
 
 /**
- * The plan gate: denies an Agent/task dispatch while a plan in the scanned
+ * The plan gate: denies an executor dispatch while a plan in the scanned
  * plans dir carries a `## Decomposition` block and no approval covers it.
- * A dispatch of any other tool, an after-phase event, or a plans dir with
- * no decomposed plan allows. An unreadable plans dir fails open (journaled).
+ * The gate is executor-scoped, mirroring the OpenCode dispatch guard (the
+ * plan-approval and decomposition gates run only on the executor branch):
+ * the plan-reviewer dispatch that earns the approval, and every other
+ * pipeline stage, dispatch freely. A dispatch of any other tool, an
+ * after-phase event, or a plans dir with no decomposed plan allows. An
+ * unreadable plans dir fails open (journaled).
  * @param event The harness event to enforce.
  * @param deps The plan-gate deps.
  * @returns The enforcement verdict.
@@ -116,6 +122,11 @@ export function planGate(event: HarnessEvent, deps: PlanGateDeps): GateVerdict {
  * @throws BlockError when a decomposed plan lacks approval (always).
  */
 function planGateDecision(deps: PlanGateDeps): GateVerdict {
+  // Executor-scoped: the plan-reviewer (and any other stage) must be
+  // dispatchable while the gate is red, or the approval could never be
+  // earned — the same scoping as the OpenCode dispatch guard's executor
+  // branch.
+  if (deps.targetAgent !== "executor") return ALLOW
   const scan: PlansScan = plansScan.get(deps.plansDir)
   if (scan.decomp.size === 0) return ALLOW
   if (deps.approvedPlan !== "" && scan.names.includes(deps.approvedPlan)) return ALLOW
