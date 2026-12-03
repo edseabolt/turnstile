@@ -228,17 +228,30 @@ export function loadCcState(file: string, sessionKey: string): CcLoadedState {
   const perGen = sinkGenerationsNewestFirst(file, CC_MAX_GENERATIONS).map((gen) =>
     readCompleteLines(gen),
   )
-  const idx = perGen.findIndex(
-    (lines) => parseCcSnapshotHeader(lines[0] ?? "", sessionKey) !== null,
-  )
-  if (idx === -1) return { snapshot: null, rows: dedupByEventId(parseRows(perGen.flat())) }
-  const headerGen = perGen[idx] ?? []
-  const snapshot = parseCcSnapshotHeader(headerGen[0] ?? "", sessionKey) as CcSnapshotHeader
+  let snapshot: CcSnapshotHeader | null = null
+  let headerGen: string[] = []
+  let headerIdx = 0
+  let i = 0
+  for (const lines of perGen) {
+    const header = parseCcSnapshotHeader(lines[0] ?? "", sessionKey)
+    if (header !== null) {
+      snapshot = header
+      headerGen = lines
+      headerIdx = i
+      break
+    }
+    i++
+  }
+  if (snapshot === null) {
+    // No valid header anywhere: replay every row. The generations are walked
+    // newest-first, so reverse before flattening to keep rows chronological.
+    return { snapshot: null, rows: dedupByEventId(parseRows(perGen.slice().reverse().flat())) }
+  }
   // Chronological order: the header generation's post-header rows are the
   // oldest applied rows; each newer generation follows, newest-last.
   const rows = [
     ...parseRows(headerGen.slice(1)),
-    ...parseRows(perGen.slice(0, idx).reverse().flat()),
+    ...parseRows(perGen.slice(0, headerIdx).reverse().flat()),
   ]
   return { snapshot, rows: dedupByEventId(rows) }
 }
@@ -331,14 +344,15 @@ function persistCcSnapshot(
  * Runs one locked read-replay-modify-write cycle against a sink: loads the
  * state, hands the modify step the replayed rows and an in-lock event-id
  * allocator, then persists the updated header and rows. The lock is the
- * shared `withFileLock` mkdir mutex (the chunk-3 per-platform lock swaps in
- * at this call site). Fail-open: when the lock cannot be held, the cycle is
- * skipped and `null` is returned.
+ * shared `withFileLock` mkdir mutex (the per-platform Claude Code lock swaps
+ * in at this call site when it lands). Fail-open: when the lock cannot be
+ * held, the cycle is skipped and `null` is returned.
  * @param file The current sink file path.
  * @param sessionKey The session key.
  * @param opts The identity overrides to stamp onto the header.
  * @param apply The modify step: receives the cycle context, returns the new
  *     rows to append.
+ * @param bounds The rotation bounds (defaults to the shared policy).
  * @returns The cycle result, or `null` when the lock was not held.
  */
 export function runStateCycle(
@@ -346,10 +360,11 @@ export function runStateCycle(
   sessionKey: string,
   opts: StateCycleOptions,
   apply: (ctx: CycleContext) => CcRow[],
+  bounds: CcSinkBounds = CC_SINK_BOUNDS,
 ): StateCycleResult | null {
   let result: StateCycleResult | null = null
   const lock = withFileLock(file, {}, () => {
-    result = cycleLocked(file, sessionKey, opts, apply)
+    result = cycleLocked(file, sessionKey, opts, apply, bounds)
   })
   return lock.held ? result : null
 }
@@ -360,6 +375,7 @@ export function runStateCycle(
  * @param sessionKey The session key.
  * @param opts The identity overrides to stamp onto the header.
  * @param apply The modify step.
+ * @param bounds The rotation bounds.
  * @returns The cycle result.
  */
 function cycleLocked(
@@ -367,6 +383,7 @@ function cycleLocked(
   sessionKey: string,
   opts: StateCycleOptions,
   apply: (ctx: CycleContext) => CcRow[],
+  bounds: CcSinkBounds,
 ): StateCycleResult {
   const loaded = loadCcState(file, sessionKey)
   const seeded = loaded.snapshot ?? freshCcSnapshot(sessionKey, opts, maxScanSequence(loaded.rows))
@@ -390,7 +407,7 @@ function cycleLocked(
     journalByteOffset: 0,
     capabilitiesDigest: opts.capabilitiesDigest ?? seeded.capabilitiesDigest,
   }
-  persistCcSnapshot(file, header, allRows, CC_SINK_BOUNDS)
+  persistCcSnapshot(file, header, allRows, bounds)
   return { snapshot: header, rows: allRows, newRows }
 }
 

@@ -12,6 +12,7 @@ import * as fs from "node:fs"
 import * as path from "node:path"
 
 import { REPLAY_SESSION_RE, appendLine, rotateIfLarge } from "../../journal/journal-sinks.ts"
+import { withFileLock } from "../../journal/lockfile.ts"
 
 /** Rotation threshold per Claude Code sink file, in bytes (5 MB). */
 export const CC_MAX_BYTES = 5 * 1024 * 1024
@@ -53,7 +54,10 @@ export function ccSessionSinkPath(metricsDir: string, sessionKey: string): strin
 
 /**
  * Appends one JSON row to a sink file, rotating first under the given
- * policy. Fail-open: a failed append is swallowed.
+ * policy. The rotate-then-append pair runs under the shared `withFileLock`
+ * mkdir mutex (a single attempt, `timeoutMs: 0`) so a concurrent rotation
+ * rename cannot race the append; a contended lock skips the row (telemetry
+ * is lossy-tolerable). Fail-open: a failed append is swallowed.
  * @param file The sink file path.
  * @param row The row to append (serialized as one JSON line).
  * @param bounds The rotation bounds (defaults to the shared policy).
@@ -64,8 +68,13 @@ export function appendCcRow(
   bounds: CcSinkBounds = CC_SINK_BOUNDS,
 ): void {
   try {
-    rotateIfLarge(file, bounds.maxBytes, bounds.maxGenerations, bounds.archiveGenerations)
-    appendLine(file, JSON.stringify(row))
+    // The lock's mkdir needs the parent directory to exist; appendLine's
+    // ensure happens inside the critical section, too late for the lock.
+    fs.mkdirSync(path.dirname(file), { recursive: true })
+    withFileLock(file, { timeoutMs: 0 }, () => {
+      rotateIfLarge(file, bounds.maxBytes, bounds.maxGenerations, bounds.archiveGenerations)
+      appendLine(file, JSON.stringify(row))
+    })
   } catch {
     // journaling must never break the host tool call
   }
