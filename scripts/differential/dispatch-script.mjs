@@ -87,15 +87,16 @@ export async function runDispatchScript(treeRoot) {
     const h = makeFakeHost()
     const setup = plugin(h.host, {
       env: isolatedEnv(metricsDir),
-      config: { metricsDir, alwaysEnforce: true, maxReviewerRounds: 1 },
+      config: { metricsDir, alwaysEnforce: true, maxReviewerRounds: 2 },
     })
     const dispose = await setup(h.host)
     const steps = {}
     steps["step1-no-gate-pass"] = await attempt(h, "reviewer", "review it")
     await prompt(h, "USER WAIVER: reviewer")
     steps["step2-waived-reviewer"] = await attempt(h, "reviewer", "review it")
-    steps["step3-waiver-allowance-spent"] = await attempt(h, "reviewer", "review it")
-    steps["step4-executor-plan-gate"] = await attempt(h, "executor", "implement chunk-1")
+    steps["step3-waived-reviewer-2"] = await attempt(h, "reviewer", "review it")
+    steps["step4-waiver-allowance-spent"] = await attempt(h, "reviewer", "review it")
+    steps["step5-executor-plan-gate"] = await attempt(h, "executor", "implement chunk-1")
     dispose()
     return { ok: true, steps, entries: readJournal(metricsDir) }
   } finally {

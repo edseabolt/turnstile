@@ -1249,6 +1249,50 @@ test("evaluate: an approved landing gate releases without forcing the ask", asyn
 })
 
 /**
+ * A covered user waiver leaves the landing arm inert without consuming the
+ * latch: with the pending-landing-ask latch armed and an unscoped waiver
+ * seeded by a prompt, the bash evaluate returns without forcing the ask and
+ * journals no forced-ask consume row (the waiver also releases the guard, so
+ * the next push admits instead of re-arming).
+ */
+test("evaluate: a covered waiver leaves the landing arm inert", async () => {
+  const { h, metricsDir, restore } = await bootLanding()
+  try {
+    // First push: no approval, first block under enforce → throws.
+    await assert.rejects(
+      () =>
+        callTool(h, "execute.before", {
+          tool: "bash",
+          sessionID: "p1",
+          input: { command: "git push origin main" },
+        }),
+      (e: unknown) => e instanceof BlockError,
+    )
+    // Repeat push: arms the pending-landing-ask latch (escalate).
+    await callTool(h, "execute.before", {
+      tool: "bash",
+      sessionID: "p1",
+      input: { command: "git push origin main" },
+    })
+    // Seed an unscoped waiver (covers the landing gate's reviewer family).
+    await callSession(h, "prompt", { sessionID: "p1", text: "USER WAIVER: ship it" })
+    // The evaluate is inert: no forced ask off the armed latch.
+    const event: Record<string, any> = { sessionID: "p1", action: "bash" }
+    await callPermission(h, "evaluate", event)
+    assert.equal(event.effect, undefined)
+    assert.equal(
+      journalEntries(metricsDir).filter(
+        (l) => l.type === "permission" && l.reason === "landing" && l.event === "forced",
+      ).length,
+      0,
+      "no forced-ask consume row while the waiver is live",
+    )
+  } finally {
+    restore()
+  }
+})
+
+/**
  * Latch expiry: a pending-landing-ask arm older than the TTL is dropped, so a
  * late `permission.evaluate` does not force the ask (fail-toward-strict: the
  * gate re-blocks). Mirrors the awaiting-plan-ask expiry test, using a frozen

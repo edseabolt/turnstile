@@ -26,7 +26,7 @@ import type { PlanImpact } from "../gates/plan-scope.ts"
 import { classifyBashWrite } from "../tool-policy/bash-write.ts"
 import { isScratchTarget } from "../tool-policy/scratch.ts"
 import { isEmptyDiffPush } from "../tool-policy/empty-diff.ts"
-import { BlockError, waiverCovers } from "../gates/gates-common.ts"
+import { BlockError, reviewerWaiverCovers, waiverCovers } from "../gates/gates-common.ts"
 import { isPushLanding } from "../tool-policy/tool-policy.ts"
 import { planImpactAdvisory } from "../policy/policy.ts"
 import { resolvePlansDir } from "../gates/plans-scan.ts"
@@ -608,6 +608,10 @@ function bashWriteGateHandles(
  * project directory (lazily resolved at probe time) and is consulted by
  * guardLanding only under `gitGates.emptyDiffExempt`; a false result or a
  * probe failure falls through to the gate: fail-toward-strict.
+ * `hasWaiver` reads the live user waiver through the shared reviewer-gate
+ * coverage decision (`reviewerWaiverCovers` over the effective reviewer
+ * set), so a covered waiver releases the landing gate exactly where the
+ * reviewer dispatch gate would admit it.
  * @param st The bash-write-guard state.
  * @param s The parent's gate-state bucket.
  * @param parent The parent session (the latch's key).
@@ -623,6 +627,7 @@ function landingGateHandles(
   return {
     hasApproval: () => s.hasReviewApprove,
     hasCreditedApproval: () => st.ledger.hasCreditedApproval(parent),
+    hasWaiver: () => reviewerWaiverCovers(s, st.config.agents),
     priorBlocks: () => s.landingBlocks,
     recordBlock: () => {
       s.landingBlocks += 1

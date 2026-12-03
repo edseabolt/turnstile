@@ -11,7 +11,7 @@
 
 import { asSessionID, PLAN_ASK_MESSAGE_PREFIX } from "./delivery.ts"
 import type { TurnstileContext } from "./hooks-core.ts"
-import { waiverCovers } from "../gates/gates-common.ts"
+import { reviewerWaiverCovers, waiverCovers } from "../gates/gates-common.ts"
 import { HANDSON_REQUIREMENT, LANDING_REQUIREMENT } from "../tool-policy/tool-policy.ts"
 import type { PermissionEvaluateEvent } from "../util/types.ts"
 
@@ -129,7 +129,10 @@ function consumeEscalationLatch(
  * the guard on a repeat attempt in BOTH `escalation` modes: the ask-first
  * ladder arms the latch and the block-throw is only the no-human fallback)
  * forces an ask for the landing requirement and consumes the
- * latch; a hasReviewApprove state or an unarmed latch returns inert.
+ * latch; a hasReviewApprove state, a covered user waiver, or an unarmed
+ * latch returns inert (the waiver coverage is the shared reviewer-gate
+ * family decision, so a waiver that admits the reviewer dispatch also
+ * leaves this arm inert without consuming the latch).
  * Candidate detection lives in `isPushLanding` (used by the guard); the arm
  * consults the latch rather than re-reading the command from the
  * (host-shape-uncertain) permission event: the guard is the single source
@@ -160,7 +163,8 @@ function evaluateLandingArm(
     ctx.lastLandingEscalateAt.delete(parent)
     return
   }
-  if (ctx.ledger.state(parent).hasReviewApprove) return
+  const st = ctx.ledger.state(parent)
+  if (st.hasReviewApprove || reviewerWaiverCovers(st, ctx.config.agents)) return
   if (!ctx.hasLiveLandingAsk(parent)) return
   consumeEscalationLatch(
     ctx,

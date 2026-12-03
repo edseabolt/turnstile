@@ -348,16 +348,21 @@ function pathWarnings(config: TurnstileConfig): string[] {
 }
 
 /**
- * Warns when the `enforce` ensemble is mechanically unsatisfiable: with
- * maxReviewerRounds < 2 the second required reviewer dispatch is capped away.
- * Warns (does not clamp: clamping upward would violate the user's cap
- * intent); the human escalation path is the escape.
- * @param config The resolved config to check.
- * @returns The ensemble warning, or undefined when satisfiable.
+ * Clamps `maxReviewerRounds` up to 2 when `reviewEnsemble: "enforce"` makes
+ * the configured cap mechanically unsatisfiable: with a cap below 2 the
+ * second required reviewer dispatch is capped away, the ensemble never
+ * completes, and the landing gate stays red no matter what the reviewers
+ * say. Mutates `config` in place (the clamp pattern of `readBudgetWarning`);
+ * the warning names the original value so the user's cap intent stays
+ * visible in the journal.
+ * @param config The resolved config to correct in place.
+ * @returns The clamp warning, or undefined when the ensemble is satisfiable.
  */
 function ensembleWarning(config: TurnstileConfig): string | undefined {
   if (config.reviewEnsemble !== "enforce" || config.maxReviewerRounds >= 2) return undefined
-  return `config: reviewEnsemble enforce needs maxReviewerRounds >= 2 (got ${config.maxReviewerRounds}); a second reviewer dispatch will be capped, escalate to the user`
+  const rounds = config.maxReviewerRounds
+  config.maxReviewerRounds = 2
+  return `config: reviewEnsemble enforce needs maxReviewerRounds >= 2 (got ${rounds}); clamping maxReviewerRounds to 2`
 }
 
 /**
