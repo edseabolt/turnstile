@@ -25,27 +25,31 @@ import type { GateVerdict } from "../../src/adapter/core.ts"
 /**
  * The default shim budget in milliseconds: the wall-clock ceiling the shim
  * enforces on its own lock acquisition (the host enforces no timeout for
- * PreToolUse command hooks). The budget is consumed by the lock boundary
- * that lands in a later chunk; the resolution is wired now so the override
- * contract is fixed.
+ * PreToolUse command hooks). The budget bounds the lock boundary's retry
+ * loop; an overrun fails open with a journaled `lock-overrun` telemetry row.
  */
 export const SHIM_BUDGET_MS = 5000
 
-/** The env var overriding `SHIM_BUDGET_MS` (integer milliseconds). */
+/** The highest shim budget the env override may set, in milliseconds. */
+export const SHIM_BUDGET_MAX_MS = 60000
+
+/** The env var overriding `SHIM_BUDGET_MS` (decimal milliseconds). */
 export const SHIM_BUDGET_ENV_VAR = "TURNSTILE_SHIM_BUDGET_MS"
 
 /**
- * Resolves the shim budget from the environment: an integer greater than
- * zero wins; an absent, malformed, or non-positive value falls back to the
- * default.
+ * Resolves the shim budget from the environment: only plain decimal digits
+ * (`/^\d+$/`) within `(0, SHIM_BUDGET_MAX_MS]` are accepted; an absent,
+ * malformed, zero, or out-of-range value falls back to the default. The
+ * strict shape rejects hex (`0x10`), exponent (`1e3`), and huge values the
+ * loose `Number` parse would otherwise accept.
  * @param env The process environment (lenient at the wire).
  * @returns The budget in milliseconds.
  */
 export function resolveShimBudgetMs(env: NodeJS.ProcessEnv): number {
   const raw = env[SHIM_BUDGET_ENV_VAR]
-  if (raw === undefined) return SHIM_BUDGET_MS
+  if (raw === undefined || !/^\d+$/.test(raw)) return SHIM_BUDGET_MS
   const parsed = Number(raw)
-  return Number.isInteger(parsed) && parsed > 0 ? parsed : SHIM_BUDGET_MS
+  return parsed > 0 && parsed <= SHIM_BUDGET_MAX_MS ? parsed : SHIM_BUDGET_MS
 }
 
 /**

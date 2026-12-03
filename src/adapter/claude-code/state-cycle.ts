@@ -1,9 +1,9 @@
 /**
  * @fileoverview Claude Code per-`sessionKey` state cycle: the snapshot header
  * persisted as a sink file's first line, the locked read-replay-modify-write
- * cycle, and the `lastSequence` event-id allocation. The lock is the shared
- * `withFileLock` mkdir mutex until the per-platform Claude Code lock lands;
- * the lock call inside `runStateCycle` is the single swap point. Replay
+ * cycle, and the `lastSequence` event-id allocation. The lock is the
+ * Claude Code pidfile lock (`lock-acquire.ts`), budget-bounded and fail-open.
+ * Replay
  * walks the sink family newest-first, ignores a torn tail, dedups rows by
  * eventId within the replay scope, and seeds the sequence counter by a
  * max-scan over all sink rows on first load — never from row count.
@@ -15,7 +15,8 @@ import * as fs from "node:fs"
 import * as path from "node:path"
 
 import { rotateIfLarge } from "../../journal/journal-sinks.ts"
-import { withFileLock } from "../../journal/lockfile.ts"
+import { withCcLock } from "./lock-acquire.ts"
+import type { CcLockOptions } from "./lock-acquire.ts"
 import {
   CC_MAX_GENERATIONS,
   CC_SINK_BOUNDS,
@@ -344,15 +345,15 @@ function persistCcSnapshot(
  * Runs one locked read-replay-modify-write cycle against a sink: loads the
  * state, hands the modify step the replayed rows and an in-lock event-id
  * allocator, then persists the updated header and rows. The lock is the
- * shared `withFileLock` mkdir mutex (the per-platform Claude Code lock swaps
- * in at this call site when it lands). Fail-open: when the lock cannot be
- * held, the cycle is skipped and `null` is returned.
+ * Claude Code pidfile lock, budget-bounded and fail-open. Fail-open: when
+ * the lock cannot be held, the cycle is skipped and `null` is returned.
  * @param file The current sink file path.
  * @param sessionKey The session key.
  * @param opts The identity overrides to stamp onto the header.
  * @param apply The modify step: receives the cycle context, returns the new
  *     rows to append.
  * @param bounds The rotation bounds (defaults to the shared policy).
+ * @param lock The lock tuning (budget, platform, deps, telemetry seams).
  * @returns The cycle result, or `null` when the lock was not held.
  */
 export function runStateCycle(
@@ -361,12 +362,13 @@ export function runStateCycle(
   opts: StateCycleOptions,
   apply: (ctx: CycleContext) => CcRow[],
   bounds: CcSinkBounds = CC_SINK_BOUNDS,
+  lock: CcLockOptions = {},
 ): StateCycleResult | null {
   let result: StateCycleResult | null = null
-  const lock = withFileLock(file, {}, () => {
+  const lockResult = withCcLock(file, lock, () => {
     result = cycleLocked(file, sessionKey, opts, apply, bounds)
   })
-  return lock.held ? result : null
+  return lockResult.held ? result : null
 }
 
 /**
@@ -418,14 +420,26 @@ function cycleLocked(
  * when no row carries it yet, so a pruned sink still allocates monotonically.
  * @param file The current sink file path.
  * @param sessionKey The session key.
+ * @param lock The lock tuning (budget, platform, deps, telemetry seams).
  * @returns The allocated id, or `null` when the lock was not held.
  */
-export function allocateEventId(file: string, sessionKey: string): AllocatedEventId | null {
+export function allocateEventId(
+  file: string,
+  sessionKey: string,
+  lock: CcLockOptions = {},
+): AllocatedEventId | null {
   let out: AllocatedEventId | null = null
-  const result = runStateCycle(file, sessionKey, {}, (ctx) => {
-    const eventId = ctx.allocateEventId()
-    out = { eventId, occurrence: parseOccurrence(eventId) }
-    return []
-  })
+  const result = runStateCycle(
+    file,
+    sessionKey,
+    {},
+    (ctx) => {
+      const eventId = ctx.allocateEventId()
+      out = { eventId, occurrence: parseOccurrence(eventId) }
+      return []
+    },
+    CC_SINK_BOUNDS,
+    lock,
+  )
   return result === null ? null : out
 }
