@@ -591,6 +591,29 @@ Environment variables:
 - `TURNSTILE_CC_STOP_CONTINUATION_CAP`: how many marker-less stops a
   session may re-prompt through before the block is terminal (default 8).
 
+### Live probe suite
+
+`scripts/probe/run.mjs` is a model-independent probe suite for the Claude
+Code adapter: it drives the real shim CLI as a subprocess and asserts the
+enforcement contract (allow with exit 0, the unmatched-agent-type telemetry
+row, fail-open on unparseable input, and a deliberate block reaching the
+child at exit 2 with the `decision`/`reason` JSON on stdout and the reason
+on stderr). The suite is version-pinned: it first checks the installed
+`claude` CLI against the pinned version (2.1.334), because the payload
+shapes it asserts were measured on that line. A version mismatch fails the
+run; a missing CLI reports `PROBE: SKIPPED` and exits 0, so local runs and
+CI jobs without the CLI stay green.
+
+```sh
+node --experimental-strip-types scripts/probe/run.mjs            # live run
+node --experimental-strip-types scripts/probe/run.mjs --dry-run  # list the suite, no probes
+```
+
+CI wiring: run the probe as a first, optional stage of the Claude Code
+adapter's CI job. The skip contract makes the stage green when the CLI is
+unavailable; the version pin makes it red when the CLI drifts from the
+measured line, which is the signal to re-measure the payload shapes.
+
 ## More documentation
 
 - [`docs/architecture.md`](docs/architecture.md): the architecture
