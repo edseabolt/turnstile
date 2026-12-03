@@ -24,7 +24,7 @@ import {
 import { worktreeFingerprint } from "../../src/state/fingerprint.ts"
 import { createLedger } from "../../src/state/ledger.ts"
 import { newState } from "../../src/state/state.ts"
-import { turnstile } from "../../turnstile.ts"
+import { turnstile } from "../../opencode/turnstile.ts"
 import {
   callSession,
   callTool,

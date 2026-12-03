@@ -13,7 +13,12 @@ host: "OpenCode host\n(v2 promise-plugin API)" {
   app-version: "app.version"
 }
 
-entry: "turnstile.ts\n{ id:'turnstile', server, setup }\nthin factory — contracts in doc comment"
+entry: "opencode/turnstile.ts\n{ id:'turnstile', server, setup }\nthin factory — contracts in doc comment"
+
+adapter: "src/adapter/ — host-facing seam" {
+  adaptercore: "core.ts\nhost-free gate core: HarnessEvent in\n(typed sessionReason, toolName,\ntoolOutputFidelity), GateVerdict out —\nroutes to the hook bodies, no host API"
+  adapteropen: "opencode-adapter.ts\nOpenCode vendor adapter: v2 hook payloads\n↔ HarnessEvent/GateVerdict, fail-open tail"
+}
 
 core: "src/ — one concern per boundary" {
   setup: "setup.ts\nwiring only: hook registration, heartbeat,\nlifecycle/disposal"
@@ -111,7 +116,9 @@ host.session-hook -> entry
 host.tool-hook -> entry
 host.event-sub -> entry
 host.perm-hook -> entry
-entry -> core.setup
+entry -> adapter.adapteropen
+adapter.adapteropen -> adapter.adaptercore
+adapter.adaptercore -> core.setup
 host -> core.setup: "app.version"
 core.setup -> core.hostcompat
 core.setup -> core.hookscore

@@ -14,7 +14,7 @@ import * as fs from "node:fs"
 import * as path from "node:path"
 
 import { defaultConfig } from "../../src/config/config.ts"
-import { turnstile } from "../../turnstile.ts"
+import { turnstile } from "../../opencode/turnstile.ts"
 import {
   callPermission,
   callTool,

@@ -15,7 +15,7 @@ import * as fs from "node:fs"
 import * as path from "node:path"
 import { createHash } from "node:crypto"
 
-import { turnstile } from "../../turnstile.ts"
+import { turnstile } from "../../opencode/turnstile.ts"
 import { createGates, type Gates } from "../../src/gates/gates.ts"
 import { defaultConfig } from "../../src/config/config.ts"
 import { createJournaler } from "../../src/journal/journal.ts"

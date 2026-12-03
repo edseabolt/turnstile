@@ -17,7 +17,7 @@ import { test } from "node:test"
 import assert from "node:assert/strict"
 import * as path from "node:path"
 
-import { turnstile } from "../../turnstile.ts"
+import { turnstile } from "../../opencode/turnstile.ts"
 import { createHooksCore } from "../../src/hooks/hooks-core.ts"
 import { createLedger } from "../../src/state/ledger.ts"
 import type { TurnstileContext } from "../../src/hooks/hooks-core.ts"

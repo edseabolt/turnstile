@@ -9,7 +9,7 @@ import * as fs from "node:fs"
 import * as path from "node:path"
 
 import { rotateIfLarge } from "../../src/journal/journal.ts"
-import turnstileModule, { turnstile } from "../../turnstile.ts"
+import turnstileModule, { turnstile } from "../../opencode/turnstile.ts"
 import { tmpDir } from "../support/helpers.ts"
 
 /** The default export must have exactly the keys id, server, setup, with id "turnstile". */

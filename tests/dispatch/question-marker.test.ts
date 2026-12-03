@@ -22,7 +22,7 @@ import { formatGateSnapshot } from "../../src/state/state.ts"
 import { orchestratorPolicyFor } from "../../src/policy/policy.ts"
 import { newState } from "../../src/state/state-carry.ts"
 import type { TurnstileConfig } from "../../src/util/types.ts"
-import { turnstile } from "../../turnstile.ts"
+import { turnstile } from "../../opencode/turnstile.ts"
 import {
   callSession,
   callTool,

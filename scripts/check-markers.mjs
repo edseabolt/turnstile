@@ -7,9 +7,9 @@ import { fileURLToPath } from "node:url"
 
 const root = join(dirname(fileURLToPath(import.meta.url)), "..")
 // The marker regex literals live in src/markers/markers.ts (the marker boundary);
-// turnstile.ts stays in the list defensively so an older single-file layout
-// (regexes declared in the entry point) would still guard.
-const ts = ["turnstile.ts", "src/markers/markers.ts"]
+// opencode/turnstile.ts stays in the list defensively so an older single-file
+// layout (regexes declared in the entry point) would still guard.
+const ts = ["opencode/turnstile.ts", "src/markers/markers.ts"]
   .map((f) => readFileSync(join(root, f), "utf8"))
   .join("\n")
 const readme = readFileSync(join(root, "README.md"), "utf8")
@@ -21,7 +21,8 @@ const evidence = readFileSync(join(root, "scripts", "evidence.mjs"), "utf8")
 
 function extractRegex(name) {
   const m = ts.match(new RegExp(`const ${name} = /(.+)/([a-z]*)`))
-  if (!m) throw new Error(`could not find ${name} in turnstile.ts or src/markers/markers.ts`)
+  if (!m)
+    throw new Error(`could not find ${name} in opencode/turnstile.ts or src/markers/markers.ts`)
   // strip the g flag: RegExp.test is stateful with /g (lastIndex advances)
   return new RegExp(m[1], m[2].replace(/g/g, ""))
 }

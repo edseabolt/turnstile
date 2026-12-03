@@ -31,7 +31,10 @@ Three ideas explain the whole plugin:
 This document is the entry point to the architecture reference. The module
 map (one boundary per file under `src/`, dependencies one way, no cycles)
 lives in [modules.md](modules.md), with the
-[d01-modules diagram](images/d01-modules.svg).
+[d01-modules diagram](images/d01-modules.svg). The host-facing seam is the
+`src/adapter/` boundary: a host-free gate core (`HarnessEvent` in,
+`GateVerdict` out) plus the OpenCode vendor adapter that maps the v2 hook
+payloads onto it; the entry point the host loads is `opencode/turnstile.ts`.
 
 ## Contents
 

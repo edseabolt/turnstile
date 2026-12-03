@@ -25,6 +25,40 @@ export async function importFrom(treeRoot, spec) {
 }
 
 /**
+ * Whether an import failure means the module is absent from the tree (as
+ * opposed to a real load error that must propagate).
+ * @param {unknown} e The thrown error.
+ * @returns {boolean} True when the module was not found.
+ */
+function isModuleNotFound(e) {
+  return Boolean(
+    e && (e.code === "ERR_MODULE_NOT_FOUND" || String(e.message).includes("Cannot find module")),
+  )
+}
+
+/**
+ * Imports the plugin entry point from a tree root, probing both layouts:
+ * `opencode/turnstile.ts` (the post-move layout) first, then `turnstile.ts`
+ * (the pre-move root layout, still present in older refs). Fails loudly when
+ * neither exists: a tree missing the entry point is a harness error, not a
+ * skippable scenario.
+ * @param {string} treeRoot The tree root directory.
+ * @returns {Promise<unknown>} The module namespace.
+ */
+export async function importPlugin(treeRoot) {
+  for (const spec of ["opencode/turnstile.ts", "turnstile.ts"]) {
+    try {
+      return await importFrom(treeRoot, spec)
+    } catch (e) {
+      if (!isModuleNotFound(e)) throw e
+    }
+  }
+  throw new Error(
+    `no plugin entry point in ${treeRoot} (probed opencode/turnstile.ts, turnstile.ts)`,
+  )
+}
+
+/**
  * Probes the modules a scenario needs, mapping `ERR_MODULE_NOT_FOUND` to a
  * structured skip so the harness can report `SKIPPED (absent in ref)`.
  * @param {string} treeRoot The tree root directory.
@@ -38,13 +72,10 @@ export async function probeModules(treeRoot, specs) {
     try {
       modules[spec] = await importFrom(treeRoot, spec)
     } catch (e) {
-      if (
-        e &&
-        (e.code === "ERR_MODULE_NOT_FOUND" || String(e.message).includes("Cannot find module"))
-      ) {
-        return { ok: false, code: "ERR_MODULE_NOT_FOUND", module: spec }
+      if (!isModuleNotFound(e)) {
+        throw e
       }
-      throw e
+      return { ok: false, code: "ERR_MODULE_NOT_FOUND", module: spec }
     }
   }
   return { ok: true, modules }
