@@ -116,15 +116,6 @@ persist: "~/.local/share/opencode/metrics/" {
   trace: "gate-events.log\ntrace, only when trace:true" {
     shape: cylinder
   }
-}
-
-persist: "~/.local/share/opencode/metrics/" {
-  jsonl: "turnstile.jsonl\naudit trail, always-on" {
-    shape: cylinder
-  }
-  trace: "gate-events.log\ntrace, only when trace:true" {
-    shape: cylinder
-  }
   ccsinks: "claude-code/sessions/<sessionKey>.jsonl\n+ telemetry.jsonl + .pidlock" {
     shape: cylinder
   }
