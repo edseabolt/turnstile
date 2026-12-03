@@ -266,19 +266,6 @@ instructed to honor it over the default (see the frontmatter comment in
 update your agent definitions' write permission (planner) accordingly; a
 copy-mode user edits their installed copies, a fork edits `agents/*.md`.
 
-### Claude Code adapter (`--plugin-dir`)
-
-The Claude Code adapter installs without the OpenCode flow: point Claude
-Code at the repository's plugin directory
-(`claude --plugin-dir <checkout>/claude-code`). The directory carries the
-hook wiring (`hooks/hooks.json`), the plugin manifest
-(`.claude-plugin/plugin.json`), and `claude-code/agents` as a symlink to
-the repository's `agents/`, so both harnesses consume the same agent
-definitions; edit a template in `agents/` and both see the change. The
-distribution decision (local plugin directory, marketplace deferred) is
-recorded in
-[../adr/0001-cc-plugin-distribution.md](../adr/0001-cc-plugin-distribution.md).
-
 ### Updating
 
 Symlink mode: because everything is linked into the checkout, updating is
@@ -374,3 +361,81 @@ table) is picked up automatically because the value always comes from the
 CLI, never from the skill text. All eleven skills forward
 any options you name to the CLI verbatim and surface usage errors instead
 of retrying.
+
+---
+
+## Installing on Claude Code
+
+The Claude Code adapter installs without the OpenCode flow. Two routes;
+pick one.
+
+### Route 1: plugin directory (recommended)
+
+Clone this repository and point Claude Code at the plugin directory:
+
+```sh
+claude --plugin-dir <checkout>/claude-code
+```
+
+The directory carries the hook wiring (`hooks/hooks.json`), the plugin
+manifest (`.claude-plugin/plugin.json`), and `claude-code/agents` as a
+symlink to the repository's `agents/`, so both harnesses consume the same
+agent definitions; edit a template in `agents/` and both see the change.
+
+Verify the load:
+
+```sh
+claude --plugin-dir <checkout>/claude-code plugin details turnstile
+```
+
+Expect `Agents (8), Hooks (3)`. That output is pinned to CLI 2.1.334 (the
+version the empirical check in
+[ADR 0001](../adr/0001-cc-plugin-distribution.md) ran against); a different
+CLI version may format it differently.
+
+Windows caveat: on a clone with `core.symlinks=false` the
+`claude-code/agents` symlink materializes as a plain text file and Claude
+Code loads 0 agents, silently. Contributors on such clones need
+`core.symlinks=true` (see the ADR amendment).
+
+### Route 2: settings merge
+
+Copy the hook block from `claude-code/hooks/hooks.json` into your project's
+`.claude/settings.json`. The surfaces are `PreToolUse` on `Task` and the
+write tools, `SubagentStop`, and `Stop`; each invokes
+`claude-code/bin/turnstile-hook.ts`, which reads one payload from stdin and
+prints the verdict JSON (a block is exit 2).
+
+The relative command path resolves only when the project directory is the
+turnstile checkout itself. If your project is not the checkout, rewrite each
+command to an absolute path into the checkout. A wrong path makes each hook
+exit non-zero without blocking: `node` reports "Cannot find module" and exits
+1, and Claude Code treats the error as non-blocking, so the failure surfaces
+only as an easy-to-miss transient hook error in the verbose transcript.
+Enforcement is quietly absent during normal work.
+
+Route 2 installs hooks only. To get the eight pipeline agent definitions,
+copy or link `agents/*.md` into your project's `.claude/agents/` (Route 1
+gets them through the `claude-code/agents` symlink).
+
+State lives under `~/.local/share/opencode/metrics/claude-code/`. Two
+environment variables tune the adapter: `TURNSTILE_SHIM_BUDGET_MS` (the
+wall-clock ceiling for one hook invocation, default 5000 ms) and
+`TURNSTILE_CC_STOP_CONTINUATION_CAP` (default 8).
+
+### Scope and smoke check
+
+The `init`/`check` installer is OpenCode-only by design; it never writes to
+`~/.claude`. Claude Code installation is checkout-based; see
+[ADR 0001](../adr/0001-cc-plugin-distribution.md) for the distribution
+decision and its revisit trigger.
+
+After installing on either route, run the probe suite as a smoke check:
+
+```sh
+node --experimental-strip-types scripts/probe/run.mjs
+```
+
+The probe suite is pinned to CLI 2.1.334: a version mismatch fails the probe
+run. That is a drift guard, not an install defect (see the header of
+`scripts/probe/run.mjs`).

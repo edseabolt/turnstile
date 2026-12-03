@@ -1,0 +1,24 @@
+flow: {
+  shape: sequence_diagram
+  cc: "Claude Code\n(hook surfaces)"
+  entry: "claude-code/bin/turnstile-hook.ts\n(stdin payload in, verdict JSON out,\nblock = exit 2)"
+  shim: "src/adapter/claude-code/shim.ts\n(payload → HarnessEvent translation,\nagent_type short-circuit)"
+  enforce: "src/adapter/claude-code/enforce.ts\n(locked state cycle)"
+  profile: "src/adapter/claude-code/profile.ts\n(two-gate profile)"
+  sinks: "Per-sessionKey sinks\n(cc-journal.ts / state-cycle.ts)" {
+    shape: cylinder
+  }
+
+  cc -> entry: "PreToolUse (Task / write tools),\nSubagentStop, Stop"
+  entry -> shim: "spawn with shim budget\n(TURNSTILE_SHIM_BUDGET_MS)"
+  shim -> shim: "agent_type outside the pipeline:\njournal unmatched-agent-type, allow\n(before any lock or state load)"
+  shim -> enforce: "HarnessEvent in"
+  enforce -> sinks: "locked read-replay-modify-write\nover the session's sink"
+  enforce -> profile: "replayed gate state"
+  profile -> profile: "plan gate: deny an executor dispatch\nwhile a decomposed plan lacks approval"
+  profile -> profile: "review gate: marker capture\n(30 KB band, transcript fallback),\nstop-continuation cap\n(TURNSTILE_CC_STOP_CONTINUATION_CAP)"
+  profile -> enforce: "GateVerdict out"
+  enforce -> sinks: "earned rows persist\nbefore the verdict returns"
+  enforce -> shim: "verdict"
+  shim -> cc: "verdict JSON; block = exit 2\n({\"decision\":\"block\",\"reason\":…});\ninternal error fails open (exit 0)"
+}

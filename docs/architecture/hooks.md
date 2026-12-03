@@ -356,3 +356,5 @@ in [gates](gates.md#claude-code-two-gate-profile). The wall-clock ceiling for
 one hook invocation is the shim budget (`TURNSTILE_SHIM_BUDGET_MS`, default
 5000 ms, capped at 60000), which bounds the state lock's retry loop; the
 stop-continuation cap is `TURNSTILE_CC_STOP_CONTINUATION_CAP` (default 8).
+The end-to-end CC sequence is diagrammed in
+[d06](../images/d06-cc-task-flow.svg).

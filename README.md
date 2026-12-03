@@ -12,7 +12,8 @@ Turnstile is an [OpenCode](https://opencode.ai) v2 plugin that runs your work
 through an enforced pipeline: planner → plan-reviewer → executor →
 test-runner → reviewer. Like its namesake, an agent can't proceed until each
 stage pays the toll: a plan, an approval, a green test run. The journal is
-the receipt.
+the receipt. The same gates also run on Claude Code through command hooks;
+see [Claude Code adapter](#claude-code-adapter).
 
 ![turnstile runs the ensemble end to end: planner → plan-reviewer → executor → test-runner → reviewer, with blocked dispatches (red) until VERDICT: APPROVE and verified GATE: PASS evidence flip each gate green, and every decision lands in turnstile.jsonl](docs/images/demo.svg)
 
