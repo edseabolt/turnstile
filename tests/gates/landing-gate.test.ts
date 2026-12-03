@@ -89,7 +89,8 @@ function allows(fn: () => void): void {
  * Builds a `LandingGateCapability` fake that records call counts and can be
  * armed to throw from one method (to exercise the guard's fail-open path).
  * `prior` seeds `priorBlocks()`; `approval` seeds `hasApproval()`; `credited`
- * seeds `hasCreditedApproval()`; `emptyDiff` seeds `isEmptyDiff()`.
+ * seeds `hasCreditedApproval()`; `waiver` seeds `hasWaiver()`; `emptyDiff`
+ * seeds `isEmptyDiff()`.
  * @param opts Capability configuration.
  * @returns The capability and its observable call log.
  */
@@ -97,6 +98,7 @@ function recordingCapability(opts?: {
   prior?: number
   approval?: boolean
   credited?: boolean
+  waiver?: boolean
   emptyDiff?: boolean
   escalateReturns?: boolean
   throwIn?: keyof LandingGateCapability
@@ -117,6 +119,10 @@ function recordingCapability(opts?: {
     hasCreditedApproval: () => {
       if (throwAt === "hasCreditedApproval") throw new Error("hasCreditedApproval boom")
       return opts?.credited ?? false
+    },
+    hasWaiver: () => {
+      if (throwAt === "hasWaiver") throw new Error("hasWaiver boom")
+      return opts?.waiver ?? false
     },
     priorBlocks: () => {
       if (throwAt === "priorBlocks") throw new Error("priorBlocks boom")
@@ -256,6 +262,54 @@ test("guardLanding: approval releases the gate", () => {
   assert.deepEqual(landingBlocks(entries), [], "approval emits no block")
   assert.equal(log.recordBlock, 0)
   assert.equal(log.emptyDiff, 0, "the exemption clause sits after the approval release")
+})
+
+/**
+ * A live user waiver whose scope covers the landing gate releases the push:
+ * one `exempt:"waiver"` tool row, no block, and the empty-diff probe is
+ * never consulted (the waiver arm sits before the exemption probe).
+ */
+test("guardLanding: a covered user waiver releases the push and journals the waiver row", () => {
+  const { policy, entries } = makePolicy()
+  const { gate, log } = recordingCapability({ waiver: true })
+  allows(() => policy.guardLanding("bash", "git push origin main", "s1", gate))
+  const ex = entries.find((e) => e.exempt === "waiver")
+  assert.ok(ex, "the waiver release is journaled")
+  assert.equal(ex.type, "tool")
+  assert.equal(ex.tool, "bash")
+  assert.equal(ex.landing, true)
+  assert.equal(ex.sessionID, "s1")
+  assert.deepEqual(landingBlocks(entries), [], "a covered waiver records no block")
+  assert.equal(log.recordBlock, 0)
+  assert.equal(log.emptyDiff, 0, "the waiver arm sits before the exemption probe")
+})
+
+/**
+ * An out-of-scope waiver is not a release signal: the capability reports
+ * `hasWaiver: false` and the ladder is unchanged (first block, one row).
+ */
+test("guardLanding: an out-of-scope waiver does not release the gate", () => {
+  const { policy, entries } = makePolicy()
+  const { gate, log } = recordingCapability({ waiver: false })
+  blocks(() => policy.guardLanding("bash", "git push origin main", "s1", gate))
+  assert.equal(
+    entries.find((e) => e.exempt === "waiver"),
+    undefined,
+    "no waiver release row",
+  )
+  assert.equal(landingBlocks(entries).length, 1, "the first block still fires")
+  assert.equal(log.recordBlock, 1)
+})
+
+/** A `hasWaiver` capability error fails open: journaled, never thrown. */
+test("guardLanding: a hasWaiver capability error fails open", () => {
+  const { policy, entries } = makePolicy()
+  const { gate } = recordingCapability({ throwIn: "hasWaiver" })
+  allows(() => policy.guardLanding("bash", "git push origin main", "s1", gate))
+  const errs = entries.filter(
+    (e) => e.type === "error" && /tool policy guard/.test(String(e.error)),
+  )
+  assert.equal(errs.length, 1)
 })
 
 /**

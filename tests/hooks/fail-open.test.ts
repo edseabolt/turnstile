@@ -450,6 +450,7 @@ test("git-side guards journal their internal failure when the sink throws", () =
   const stub = {
     hasApproval: (): boolean => false,
     hasCreditedApproval: (): boolean => false,
+    hasWaiver: (): boolean => false,
     priorBlocks: (): number => 0,
     recordBlock: (): void => {},
     escalate: (): boolean => true,

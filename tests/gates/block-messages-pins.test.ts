@@ -216,17 +216,22 @@ test("the reviewer round-limit refusal pins its full text with the scoped-waiver
   const { h, dispose } = await boot()
   try {
     await callSession(h, "prompt", { sessionID: "p1", text: "USER WAIVER: reviewer" })
-    await callTool(h, "execute.before", {
-      tool: "task",
-      sessionID: "p1",
-      input: { agent: "reviewer", prompt: "review it" },
-    })
+    // The enforce-ensemble clamp raises the configured cap of 1 to 2 at
+    // load, so the scoped-waiver allowance is 2: the first two waiver-
+    // unblocked dispatches are admitted and the refusal fires on the third.
+    for (const prompt of ["review it", "review it again"]) {
+      await callTool(h, "execute.before", {
+        tool: "task",
+        sessionID: "p1",
+        input: { agent: "reviewer", prompt },
+      })
+    }
     assert.equal(
       await reviewerBlock(h),
-      "BLOCKED by turnstile: reviewer round limit (1) reached — the pipeline is looping. " +
+      "BLOCKED by turnstile: reviewer round limit (2) reached — the pipeline is looping. " +
         "STOP: do not re-dispatch the reviewer. Escalate the open findings to the user " +
         "and wait for new instructions (a new task resets the cap). " +
-        "The scoped waiver's allowance of 1 waiver-unblocked dispatches is exhausted; " +
+        "The scoped waiver's allowance of 2 waiver-unblocked dispatches is exhausted; " +
         "obtain a new waiver or escalate to the user.",
     )
   } finally {
