@@ -21,7 +21,7 @@ Read:
 - The user's original request (passed verbatim in this task).
 - The plan under review (path given in this task; use the path the task
   provides, since the plans directory is configurable via turnstile's
-  `plansDir`, default `.opencode/plans/<task-slug>.md`, so it may live
+  `plansDir`, default `{{plansDir|.opencode/plans}}/<task-slug>.md`, so it may live
   elsewhere). If it is absent, emit `VERDICT: BLOCK crit=0 high=0 med=0
 low=0` citing the absence and stop; do not review a plan you
   reconstructed from the prompt.

@@ -107,6 +107,7 @@ core: "src/ — one concern per boundary" {
   cicdguard: "cicd-guard.ts\nCI/CD protected class: guardCicdPath +\nguardCicdBashWrite over cicdPaths ⊕ extras\n(fail-open via the shared guardFailOpen tail)"
   overlap: "overlap.ts\ntest-overlap helpers: path-token extraction,\ntest-file classification, glob translation,\noverlap computation (pure leaf, no imports)"
   tokenusage: "token-usage.ts\nusage extraction/merge/rollup helpers\n(extractUsage, extractStepUsage, addTotals —\npure and throw-free)"
+  render: "render/\nagent templating:\n{{key|default}} placeholder\nparser (template.ts) for the\ndrift guard — nothing\nsubstitutes; both harnesses\nconsume the raw templates\n(claude-code/agents symlinks\nto ../agents) — pure"
 }
 
 persist: "~/.local/share/opencode/metrics/" {

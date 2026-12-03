@@ -2,7 +2,7 @@
 description: Analyzes requirements, explores the repository, designs implementation approaches by evaluating tradeoffs, and creates implementation plans without modifying source code
 mode: subagent
 # The edit allow below is turnstile's shipped default (plansDir
-# .opencode/plans). If a user reconfigures plansDir, the plugin's runtime
+# {{plansDir|.opencode/plans}}). If a user reconfigures plansDir, the plugin's runtime
 # planner-write guard enforces the configured directory mechanically (a
 # write outside it is blocked with a `BLOCKED by turnstile:` error naming
 # the configured path). Update this allow to match a customized plansDir so
@@ -25,7 +25,7 @@ once engaged.
 You MUST NOT modify application source code. You may write exactly one
 file: the plan. Write it to the plans directory the dispatch prompt
 specifies, provided that path lies under turnstile's configured
-`plansDir` (default `.opencode/plans/`; the injected orchestrator policy
+`plansDir` (default `{{plansDir|.opencode/plans}}/`; the injected orchestrator policy
 names the configured directory). If the dispatch prompt names a location
 outside the configured plans directory, do NOT follow it: write to
 `<configured plansDir>/<task-slug>.md` instead and say so in your final

@@ -591,6 +591,18 @@ Environment variables:
 - `TURNSTILE_CC_STOP_CONTINUATION_CAP`: how many marker-less stops a
   session may re-prompt through before the block is terminal (default 8).
 
+### Plugin directory and agents
+
+The adapter is also a valid Claude Code plugin directory:
+`claude-code/.claude-plugin/plugin.json` names the plugin, `hooks/` carries
+the hook wiring, and `claude-code/agents` is a symlink to the repository's
+`agents/`, so both harnesses consume the same agent definitions; edit a
+template in `agents/` and both see the change. Load it from a
+checkout with `--plugin-dir <path>/claude-code`. Distribution is a local
+plugin directory, not a marketplace; the decision and its revisit trigger
+are recorded in
+[docs/adr/0001-cc-plugin-distribution.md](docs/adr/0001-cc-plugin-distribution.md).
+
 ### Live probe suite
 
 `scripts/probe/run.mjs` is a model-independent probe suite for the Claude

@@ -8,6 +8,23 @@ version section.
 
 ## [Unreleased]
 
+### Added
+
+- Claude Code plugin distribution decision recorded as
+  [docs/adr/0001-cc-plugin-distribution.md](docs/adr/0001-cc-plugin-distribution.md):
+  distribute via `--plugin-dir` from a checkout; a marketplace is deferred
+  with a recorded revisit trigger. `claude-code/` is now a valid plugin
+  directory (`.claude-plugin/plugin.json`) (#173).
+- Single-copy agent templates: `agents/*.md` carry `{{key|default}}`
+  placeholders (inline defaults drift-guarded against `defaultConfig()`)
+  and are the one copy of the agent definitions; `claude-code/agents` is a
+  committed relative symlink to `../agents`, so the Claude Code plugin
+  consumes the raw templates with no render step. The per-harness renderer
+  (`src/render/harness.ts`, `src/render/render.ts`,
+  `npm run render:agents`) and the generated mirrors were removed;
+  `src/render/template.ts` keeps only the placeholder parser for the drift
+  guard (#173).
+
 ### Fixed
 
 - Copy-mode installs left an orphaned `~/.config/opencode/plugins/src`

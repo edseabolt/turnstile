@@ -117,22 +117,26 @@ for (const line of lines) {
 // agents/*.md are the prompt-side half of the marker contract.
 // Templates spell the numeric fields <n>; they must parse once the
 // placeholder stands in for digits. QUESTION templates carry free text and
-// are validated against questionRe only.
-const agentsDir = join(root, "agents")
+// are validated against questionRe only. The Claude Code plugin consumes the
+// same physical files through the claude-code/agents → ../agents symlink, so
+// validating agents/ covers both harnesses.
+const agentTemplateDirs = [[join(root, "agents"), "agents"]]
 let agentTemplates = 0
-for (const f of readdirSync(agentsDir).filter((f) => f.endsWith(".md"))) {
-  const text = readFileSync(join(agentsDir, f), "utf8")
-  for (const m of text.matchAll(/`((?:GATE|VERDICT|QUESTION): [^\n`]*)`/g)) {
-    const line = m[1].replaceAll("<n>", "1")
-    const re = line.startsWith("GATE")
-      ? gateRe
-      : line.startsWith("VERDICT")
-        ? verdictRe
-        : questionRe
-    agentTemplates++
-    if (!re.test(line)) {
-      console.error(`check-markers: agent marker template not accepted by parser: ${f}: ${line}`)
-      failed++
+for (const [dir] of agentTemplateDirs) {
+  for (const f of readdirSync(dir).filter((f) => f.endsWith(".md"))) {
+    const text = readFileSync(join(dir, f), "utf8")
+    for (const m of text.matchAll(/`((?:GATE|VERDICT|QUESTION): [^\n`]*)`/g)) {
+      const line = m[1].replaceAll("<n>", "1")
+      const re = line.startsWith("GATE")
+        ? gateRe
+        : line.startsWith("VERDICT")
+          ? verdictRe
+          : questionRe
+      agentTemplates++
+      if (!re.test(line)) {
+        console.error(`check-markers: agent marker template not accepted by parser: ${f}: ${line}`)
+        failed++
+      }
     }
   }
 }

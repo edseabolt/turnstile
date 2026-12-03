@@ -1,0 +1,98 @@
+/**
+ * @fileoverview Agent-template drift guards. Guard 1: every
+ * `{{key|default}}` inline default in `agents/*.md` equals the
+ * `defaultConfig()` value for that key, so `src/config/config.ts` stays the
+ * single source for defaults and a config-default change fails here until
+ * the templates are re-defaulted. Also guards the single-copy layout:
+ * `claude-code/agents` must stay a symlink to `../agents` (no generated
+ * copies), and every installer agent name must have a template in `agents/`.
+ */
+
+import { test } from "node:test"
+import assert from "node:assert/strict"
+import { lstatSync, readdirSync, readFileSync, readlinkSync } from "node:fs"
+import { dirname, join } from "node:path"
+import { fileURLToPath } from "node:url"
+
+import { defaultConfig } from "../../src/config/config.ts"
+import { extractPlaceholders } from "../../src/render/template.ts"
+
+const root = join(dirname(fileURLToPath(import.meta.url)), "..", "..")
+const agentsDir = join(root, "agents")
+const ccAgentsPath = join(root, "claude-code", "agents")
+
+/** Reads every agent template, keyed by file stem. */
+function readTemplates(): Record<string, string> {
+  return Object.fromEntries(
+    readdirSync(agentsDir)
+      .filter((f) => f.endsWith(".md"))
+      .map((f) => [f.replace(/\.md$/, ""), readFileSync(join(agentsDir, f), "utf8")]),
+  )
+}
+
+/** Lists the agent template stems in directory (readdir) order. */
+function agentStems(dir: string): string[] {
+  return readdirSync(dir)
+    .filter((f) => f.endsWith(".md"))
+    .map((f) => f.replace(/\.md$/, ""))
+}
+
+test("inline template defaults match defaultConfig()", () => {
+  const defaults = defaultConfig() as unknown as Record<string, unknown>
+  for (const [name, text] of Object.entries(readTemplates())) {
+    for (const ph of extractPlaceholders(text)) {
+      assert.ok(ph.key in defaults, `template ${name}: unknown config key "${ph.key}"`)
+      assert.equal(
+        ph.defaultValue,
+        defaults[ph.key],
+        `template ${name}: inline default for "${ph.key}" drifted from defaultConfig()`,
+      )
+    }
+  }
+})
+
+test("every agent template carries at least the documented placeholder set", () => {
+  // The templating requirement is load-bearing: if a future edit drops the
+  // last placeholder, this fails and forces a conscious decision.
+  const templates = readTemplates()
+  assert.ok("planner" in templates)
+  assert.ok(extractPlaceholders(templates["planner"]).length >= 1)
+})
+
+test("claude-code/agents is a symlink to ../agents", () => {
+  const st = lstatSync(ccAgentsPath)
+  assert.ok(st.isSymbolicLink(), "claude-code/agents must be a symlink, not copies")
+  assert.equal(readlinkSync(ccAgentsPath), "../agents")
+})
+
+test("every installer agent name has a template in agents/", () => {
+  const install = readFileSync(join(root, "scripts", "install.mjs"), "utf8")
+  const match = /const AGENT_NAMES = \[([^\]]+)\]/.exec(install)
+  assert.ok(match, "AGENT_NAMES not found in scripts/install.mjs")
+  const list = match[1] ?? ""
+  const installerOrder = [...list.matchAll(/"([^"]+)"/g)].map((m) => m[1] as string)
+  const stems = agentStems(agentsDir)
+  for (const name of installerOrder) {
+    assert.ok(stems.includes(name), `installer agent "${name}" has no agents/${name}.md template`)
+  }
+})
+
+test("every agent template stem is a configured or installer agent name", () => {
+  // Reverse direction of the installer pin: a template whose stem no
+  // harness configures (CC's CONFIGURED_AGENT_NAMES, the installer's
+  // AGENT_NAMES) would be dead weight, and deleting a configured template
+  // (e.g. reviewer2) must fail here, not surface only as telemetry rows.
+  const shim = readFileSync(join(root, "src", "adapter", "claude-code", "shim.ts"), "utf8")
+  const configured = new Set([...shim.matchAll(/"([a-z0-9-]+)"/g)].map((m) => m[1] as string))
+  const install = readFileSync(join(root, "scripts", "install.mjs"), "utf8")
+  const list = /const AGENT_NAMES = \[([^\]]+)\]/.exec(install)?.[1] ?? ""
+  for (const name of [...list.matchAll(/"([^"]+)"/g)].map((m) => m[1] as string)) {
+    configured.add(name)
+  }
+  for (const stem of agentStems(agentsDir)) {
+    assert.ok(
+      configured.has(stem),
+      `agents/${stem}.md is not a configured agent name in the shim or installer`,
+    )
+  }
+})
