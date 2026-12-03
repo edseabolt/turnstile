@@ -1,0 +1,421 @@
+/**
+ * @fileoverview Tests for the Claude Code two-gate minimal profile: the
+ * plan gate (deny/allow around a decomposed plan's approval, fail-open on
+ * an unreadable plans dir), the review gate (size-banded capture, transcript
+ * fallback to the final assistant message, re-prompt on unreadable
+ * channels, stop-continuation cap and exhaustion), the cap's env resolution,
+ * the transcript parser, and the CLI's block-to-deny mapping.
+ */
+
+import assert from "node:assert/strict"
+import { mkdtempSync, rmSync, writeFileSync, mkdirSync } from "node:fs"
+import { tmpdir } from "node:os"
+import { join } from "node:path"
+import { PassThrough, Writable } from "node:stream"
+import { after, describe, test } from "node:test"
+import { BlockError } from "../../../src/gates/gates.ts"
+import {
+  CC_CAPTURE_MAX_BYTES,
+  STOP_CONTINUATION_CAP_DEFAULT,
+  finalAssistantMessage,
+  planGate,
+  resolveStopContinuationCap,
+  reviewGate,
+} from "../../../src/adapter/claude-code/profile.ts"
+import type {
+  PlanGateDeps,
+  ReviewCapture,
+  ReviewGateDeps,
+} from "../../../src/adapter/claude-code/profile.ts"
+import type { HarnessEvent } from "../../../src/adapter/core.ts"
+import type { ShimTelemetryRow } from "../../../src/adapter/claude-code/shim.ts"
+import { runCliLive } from "../../../claude-code/bin/turnstile-hook.ts"
+
+const tempDirs: string[] = []
+after(() => {
+  for (const dir of tempDirs) rmSync(dir, { recursive: true, force: true })
+})
+
+/** Builds a temp directory cleaned up after the suite. */
+function makeTempDir(): string {
+  const dir = mkdtempSync(join(tmpdir(), "turnstile-cc-profile-"))
+  tempDirs.push(dir)
+  return dir
+}
+
+/** Creates a plans dir holding one plan file with the given body. */
+function makePlansDir(planBody: string): string {
+  const dir = join(makeTempDir(), "plans")
+  mkdirSync(dir)
+  writeFileSync(join(dir, "plan-a.md"), planBody)
+  return dir
+}
+
+/** A dispatch event for the given tool name (before phase). */
+function dispatchEvent(toolName: string): HarnessEvent {
+  return { kind: "tool", phase: "before", toolName, toolOutputFidelity: "absent", payload: {} }
+}
+
+/** Plan-gate deps with no approval recorded. */
+function planDeps(plansDir: string, approvedPlan = ""): PlanGateDeps {
+  return { plansDir, approvedPlan, journalTelemetry: () => {} }
+}
+
+/** Review-gate deps recording credits and counting continuations. */
+function reviewDeps(overrides: Partial<ReviewGateDeps> = {}): ReviewGateDeps & {
+  credits: Array<{ kind: string; marker: string }>
+  continuations: number
+  rows: ShimTelemetryRow[]
+} {
+  const state = {
+    credits: [] as Array<{ kind: string; marker: string }>,
+    continuations: 0,
+    rows: [] as ShimTelemetryRow[],
+  }
+  return {
+    get credits(): Array<{ kind: string; marker: string }> {
+      return state.credits
+    },
+    get continuations(): number {
+      return state.continuations
+    },
+    get rows(): ShimTelemetryRow[] {
+      return state.rows
+    },
+    readFinalAssistantMessage: () => null,
+    recordCredit(kind, marker) {
+      state.credits.push({ kind, marker })
+    },
+    bumpStopContinuations() {
+      state.continuations += 1
+      return state.continuations
+    },
+    stopContinuationCap: STOP_CONTINUATION_CAP_DEFAULT,
+    journalTelemetry(row) {
+      state.rows.push(row)
+    },
+    ...overrides,
+  }
+}
+
+const GATE_PASS = "GATE: PASS tests=3 passed=3 failed=0"
+const VERDICT_APPROVE = "VERDICT: APPROVE crit=0 high=0 med=0 low=0"
+
+describe("plan gate", () => {
+  test("denies an Agent dispatch while a decomposed plan lacks approval", () => {
+    const plansDir = makePlansDir("# Plan\n\n## Decomposition\n\n- chunk-1\n")
+    const verdict = planGate(dispatchEvent("Agent"), planDeps(plansDir))
+    assert.equal(verdict.action, "block")
+    if (verdict.action === "block") {
+      assert.match(verdict.message, /^BLOCKED by turnstile: no plan approval/)
+      assert.equal(verdict.gate, "plan-gate")
+    }
+  })
+
+  test("denies a Task dispatch the same way", () => {
+    const plansDir = makePlansDir("## Decomposition\n")
+    const verdict = planGate(dispatchEvent("Task"), planDeps(plansDir))
+    assert.equal(verdict.action, "block")
+  })
+
+  test("allows the dispatch when the approved plan exists in the scan", () => {
+    const plansDir = makePlansDir("## Decomposition\n")
+    const verdict = planGate(dispatchEvent("Agent"), planDeps(plansDir, "plan-a.md"))
+    assert.deepEqual(verdict, { action: "allow" })
+  })
+
+  test("allows when no plan carries a Decomposition block", () => {
+    const plansDir = makePlansDir("# Plan\n\nNo decomposition here.\n")
+    const verdict = planGate(dispatchEvent("Agent"), planDeps(plansDir))
+    assert.deepEqual(verdict, { action: "allow" })
+  })
+
+  test("allows non-dispatch tools and after-phase events", () => {
+    const plansDir = makePlansDir("## Decomposition\n")
+    assert.deepEqual(planGate(dispatchEvent("Bash"), planDeps(plansDir)), { action: "allow" })
+    const after: HarnessEvent = {
+      kind: "tool",
+      phase: "after",
+      toolName: "Agent",
+      toolOutputFidelity: "full",
+      payload: {},
+    }
+    assert.deepEqual(planGate(after, planDeps(plansDir)), { action: "allow" })
+  })
+
+  test("fails open with a journaled error row when the plans dir is unreadable", () => {
+    const deps = planDeps(join(makeTempDir(), "missing-plans"))
+    const rows: ShimTelemetryRow[] = []
+    const depsWithRows = { ...deps, journalTelemetry: (row: ShimTelemetryRow) => rows.push(row) }
+    assert.deepEqual(planGate(dispatchEvent("Agent"), depsWithRows), { action: "allow" })
+    assert.equal(rows.length, 1)
+    assert.match(rows[0]!.type === "error" ? rows[0]!.error : "", /^claude-code plan gate:/)
+  })
+})
+
+describe("review gate capture sizing", () => {
+  test("a single message within the band earns credit directly", () => {
+    const deps = reviewDeps()
+    const capture: ReviewCapture = { output: `done\n${GATE_PASS}` }
+    assert.deepEqual(reviewGate(capture, deps), { action: "allow" })
+    assert.deepEqual(deps.credits, [{ kind: "gate", marker: GATE_PASS }])
+    assert.equal(deps.continuations, 0)
+  })
+
+  test("a verdict APPROVE earns verdict credit", () => {
+    const deps = reviewDeps()
+    const capture: ReviewCapture = { output: `findings...\n${VERDICT_APPROVE}` }
+    assert.deepEqual(reviewGate(capture, deps), { action: "allow" })
+    assert.deepEqual(deps.credits, [{ kind: "verdict", marker: VERDICT_APPROVE }])
+  })
+
+  test("an oversized single message falls back to the final assistant message", () => {
+    const big = "x".repeat(CC_CAPTURE_MAX_BYTES + 1)
+    const deps = reviewDeps({
+      readFinalAssistantMessage: (path) => (path === "/t.jsonl" ? `tail\n${GATE_PASS}` : null),
+    })
+    const capture: ReviewCapture = { output: big, transcriptPath: "/t.jsonl" }
+    assert.deepEqual(reviewGate(capture, deps), { action: "allow" })
+    assert.deepEqual(deps.credits, [{ kind: "gate", marker: GATE_PASS }])
+  })
+
+  test("a multi-message output falls back to the final assistant message", () => {
+    const deps = reviewDeps({
+      readFinalAssistantMessage: () => VERDICT_APPROVE,
+    })
+    const capture: ReviewCapture = {
+      output: [`earlier\n${GATE_PASS}`, "later without marker"],
+      transcriptPath: "/t.jsonl",
+    }
+    assert.deepEqual(reviewGate(capture, deps), { action: "allow" })
+    // The earlier message's marker must never be credited: only the final
+    // assistant message from the transcript is parsed.
+    assert.deepEqual(deps.credits, [{ kind: "verdict", marker: VERDICT_APPROVE }])
+  })
+
+  test("a failed transcript read journals and re-prompts", () => {
+    const deps = reviewDeps({
+      readFinalAssistantMessage: () => {
+        throw new Error("disk gone")
+      },
+    })
+    const capture: ReviewCapture = {
+      output: "x".repeat(CC_CAPTURE_MAX_BYTES + 1),
+      transcriptPath: "/t.jsonl",
+    }
+    const verdict = reviewGate(capture, deps)
+    assert.equal(verdict.action, "block")
+    if (verdict.action === "block") assert.match(verdict.message, /Restate the required marker/)
+    assert.equal(deps.rows.length, 1)
+    assert.match(
+      deps.rows[0]!.type === "error" ? deps.rows[0]!.error : "",
+      /transcript read failed/,
+    )
+  })
+
+  test("neither channel readable is a re-prompt block", () => {
+    const deps = reviewDeps()
+    const verdict = reviewGate({ output: ["a", "b"] }, deps)
+    assert.equal(verdict.action, "block")
+    if (verdict.action === "block") {
+      assert.match(verdict.message, /neither the payload output nor the agent transcript/)
+      assert.equal(verdict.gate, "review-gate")
+    }
+    assert.equal(deps.continuations, 0)
+  })
+
+  test("a non-string, non-array output is no output: fallback or re-prompt", () => {
+    const deps = reviewDeps({ readFinalAssistantMessage: () => GATE_PASS })
+    assert.deepEqual(reviewGate({ output: 42, transcriptPath: "/t.jsonl" }, deps), {
+      action: "allow",
+    })
+    assert.deepEqual(deps.credits, [{ kind: "gate", marker: GATE_PASS }])
+  })
+
+  test("an array with non-string entries filters them before the sizing band", () => {
+    const deps = reviewDeps({ readFinalAssistantMessage: () => VERDICT_APPROVE })
+    const capture: ReviewCapture = { output: ["a", 42, "b"], transcriptPath: "/t.jsonl" }
+    assert.deepEqual(reviewGate(capture, deps), { action: "allow" })
+    assert.deepEqual(deps.credits, [{ kind: "verdict", marker: VERDICT_APPROVE }])
+  })
+
+  test("a readable child result without a marker allows without credit", () => {
+    const deps = reviewDeps()
+    assert.deepEqual(reviewGate({ output: "plain prose, no marker" }, deps), { action: "allow" })
+    assert.deepEqual(deps.credits, [])
+  })
+})
+
+describe("review gate stop-continuation cap", () => {
+  test("a stop without a marker re-prompts and consumes a continuation", () => {
+    const deps = reviewDeps()
+    const verdict = reviewGate({ output: "no marker", isStop: true }, deps)
+    assert.equal(verdict.action, "block")
+    if (verdict.action === "block") assert.match(verdict.message, /stop continuation 1 of 8/)
+    assert.equal(deps.continuations, 1)
+  })
+
+  test("the default cap of 8 is honored: the ninth stop blocks terminally", () => {
+    const deps = reviewDeps()
+    for (let i = 1; i <= STOP_CONTINUATION_CAP_DEFAULT; i++) {
+      const verdict = reviewGate({ output: "no marker", isStop: true }, deps)
+      assert.equal(verdict.action, "block")
+      if (verdict.action === "block") assert.match(verdict.message, /Restate the required marker/)
+    }
+    const exhausted = reviewGate({ output: "no marker", isStop: true }, deps)
+    assert.equal(exhausted.action, "block")
+    if (exhausted.action === "block") {
+      assert.match(exhausted.message, /stop-continuation cap \(8\) exhausted/)
+      assert.equal(exhausted.gate, "review-gate")
+    }
+  })
+
+  test("an env override lowers the cap", () => {
+    assert.equal(resolveStopContinuationCap({ TURNSTILE_CC_STOP_CONTINUATION_CAP: "2" }), 2)
+    const deps = reviewDeps({ stopContinuationCap: 2 })
+    for (let i = 1; i <= 2; i++) {
+      reviewGate({ output: "no marker", isStop: true }, deps)
+    }
+    const exhausted = reviewGate({ output: "no marker", isStop: true }, deps)
+    assert.equal(exhausted.action, "block")
+    if (exhausted.action === "block") assert.match(exhausted.message, /cap \(2\) exhausted/)
+  })
+
+  test("a stop carrying a marker earns credit and never consumes a continuation", () => {
+    const deps = reviewDeps()
+    assert.deepEqual(reviewGate({ output: GATE_PASS, isStop: true }, deps), { action: "allow" })
+    assert.equal(deps.continuations, 0)
+    assert.deepEqual(deps.credits, [{ kind: "gate", marker: GATE_PASS }])
+  })
+
+  test("cap resolution falls back to the default on absent, malformed, and zero values", () => {
+    assert.equal(resolveStopContinuationCap({}), STOP_CONTINUATION_CAP_DEFAULT)
+    assert.equal(
+      resolveStopContinuationCap({ TURNSTILE_CC_STOP_CONTINUATION_CAP: "abc" }),
+      STOP_CONTINUATION_CAP_DEFAULT,
+    )
+    assert.equal(
+      resolveStopContinuationCap({ TURNSTILE_CC_STOP_CONTINUATION_CAP: "0" }),
+      STOP_CONTINUATION_CAP_DEFAULT,
+    )
+    assert.equal(
+      resolveStopContinuationCap({ TURNSTILE_CC_STOP_CONTINUATION_CAP: "1.5" }),
+      STOP_CONTINUATION_CAP_DEFAULT,
+    )
+    assert.equal(resolveStopContinuationCap({ TURNSTILE_CC_STOP_CONTINUATION_CAP: "3" }), 3)
+  })
+})
+
+describe("transcript final-assistant-message parser", () => {
+  test("returns the last assistant message's string content", () => {
+    const lines = [
+      JSON.stringify({ message: { role: "user", content: `fake ${GATE_PASS}` } }),
+      JSON.stringify({ message: { role: "assistant", content: "first" } }),
+      JSON.stringify({ message: { role: "assistant", content: `final\n${GATE_PASS}` } }),
+    ]
+    assert.equal(finalAssistantMessage(lines.join("\n")), `final\n${GATE_PASS}`)
+  })
+
+  test("joins the text blocks of an array content", () => {
+    const line = JSON.stringify({
+      message: {
+        role: "assistant",
+        content: [
+          { type: "text", text: "a" },
+          { type: "text", text: "b" },
+        ],
+      },
+    })
+    assert.equal(finalAssistantMessage(line), "ab")
+  })
+
+  test("an array content with no text blocks yields null", () => {
+    const line = JSON.stringify({ message: { role: "assistant", content: [{ type: "tool_use" }] } })
+    assert.equal(finalAssistantMessage(line), null)
+  })
+
+  test("a string, array, and non-array content are all handled", () => {
+    assert.equal(
+      finalAssistantMessage(JSON.stringify({ message: { role: "assistant", content: "s" } })),
+      "s",
+    )
+    assert.equal(
+      finalAssistantMessage(JSON.stringify({ message: { role: "assistant", content: 42 } })),
+      null,
+    )
+  })
+
+  test("malformed lines, non-objects, and non-assistant roles are skipped", () => {
+    const transcript = ["not json", "null", "42", JSON.stringify({ other: true }), ""].join("\n")
+    assert.equal(finalAssistantMessage(transcript), null)
+  })
+
+  test("an empty transcript yields null", () => {
+    assert.equal(finalAssistantMessage(""), null)
+  })
+})
+
+describe("CLI block mapping", () => {
+  test("a deliberate block prints the deny verdict JSON and exits 2", async () => {
+    const block = new BlockError("BLOCKED by turnstile: test block", "plan-gate")
+    const deps = {
+      journalTelemetry(): void {
+        throw block
+      },
+    }
+    const input = new PassThrough()
+    input.end(
+      JSON.stringify({ hook_event_name: "PreToolUse", tool_name: "Agent", agent_type: "nobody" }),
+    )
+    const chunks: string[] = []
+    const output = new Writable({
+      write(chunk: unknown, _enc: unknown, cb: () => void): void {
+        chunks.push(String(chunk))
+        cb()
+      },
+    })
+    const code = await runCliLive({ input, output }, deps)
+    assert.equal(code, 2)
+    assert.deepEqual(JSON.parse(chunks.join("")), {
+      action: "block",
+      message: "BLOCKED by turnstile: test block",
+      gate: "plan-gate",
+    })
+  })
+
+  test("an internal error fails open: allow JSON and exit 0", async () => {
+    const deps = {
+      journalTelemetry(): void {
+        throw new Error("sink down")
+      },
+    }
+    const input = new PassThrough()
+    input.end(
+      JSON.stringify({ hook_event_name: "PreToolUse", tool_name: "Agent", agent_type: "nobody" }),
+    )
+    const chunks: string[] = []
+    const output = new Writable({
+      write(chunk: unknown, _enc: unknown, cb: () => void): void {
+        chunks.push(String(chunk))
+        cb()
+      },
+    })
+    const code = await runCliLive({ input, output }, deps)
+    assert.equal(code, 0)
+    assert.deepEqual(JSON.parse(chunks.join("")), { action: "allow" })
+  })
+
+  test("an allow verdict exits 0", async () => {
+    const input = new PassThrough()
+    input.end(JSON.stringify({ hook_event_name: "Stop" }))
+    const chunks: string[] = []
+    const output = new Writable({
+      write(chunk: unknown, _enc: unknown, cb: () => void): void {
+        chunks.push(String(chunk))
+        cb()
+      },
+    })
+    assert.equal(await runCliLive({ input, output }, reviewDeps()), 0)
+    assert.deepEqual(JSON.parse(chunks.join("")), { action: "allow" })
+  })
+})
