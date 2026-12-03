@@ -17,7 +17,7 @@ import * as path from "node:path"
 import { tmpdir } from "node:os"
 import { fileURLToPath } from "node:url"
 
-import { turnstile } from "../../turnstile.ts"
+import { turnstile } from "../../opencode/turnstile.ts"
 import { createHooksCore } from "../../src/hooks/hooks-core.ts"
 import { BlockError, createGates } from "../../src/gates/gates.ts"
 import { defaultConfig } from "../../src/config/config.ts"

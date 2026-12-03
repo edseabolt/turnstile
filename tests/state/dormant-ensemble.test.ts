@@ -17,7 +17,7 @@ import { test } from "node:test"
 import assert from "node:assert/strict"
 
 import { createLedger } from "../../src/state/ledger.ts"
-import { turnstile } from "../../turnstile.ts"
+import { turnstile } from "../../opencode/turnstile.ts"
 import {
   callTool,
   isolatedEnv,

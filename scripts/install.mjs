@@ -63,6 +63,7 @@ import {
   existsSync,
   mkdirSync,
   readdirSync,
+  lstatSync,
   statSync,
   symlink,
   unlink,
@@ -554,8 +555,15 @@ async function inspectLink(entry) {
   if (kind === "link") {
     const target = await linkTarget(entry.dest)
     if (target === entry.src) return { code: "ok" }
-    if (!ownedByRepo(target))
+    if (!ownedByRepo(target)) {
+      // A dangling repo-owned link (its target file was removed or moved in
+      // the checkout, e.g. by an entry-point relocation) has no realpath;
+      // classify it by its raw target so it repairs as stale instead of
+      // masquerading as an outside-the-repo conflict.
+      const raw = target ?? (await rawLinkTarget(entry.dest))
+      if (target === null && ownedByRepo(raw)) return { code: "stale", detail: `${raw} (dangling)` }
       return { code: "conflict", detail: `symlink points outside the repo: ${target}` }
+    }
     return { code: "stale", detail: target }
   }
   if (kind === "file") {
@@ -739,10 +747,11 @@ async function installCopy(entry, args, ledger, version, mode) {
 
 /**
  * Removes a path when it is repo-owned: a symlink resolving into the
- * checkout, or a copied file recorded in the ledger. Unowned files (a
- * symlink pointing outside the repo, or an untracked file) are never touched;
- * they are reported as left alone. Retired leftovers are handled by calling
- * this with the retired destination.
+ * checkout, a copied file recorded in the ledger, or a directory whose every
+ * contained file is a ledger-owned copy (removed file-by-file, then rmdir'd).
+ * Unowned files (a symlink pointing outside the repo, or an untracked file)
+ * are never touched; they are reported as left alone. Retired leftovers are
+ * handled by calling this with the retired destination.
  * @param {string} dest Destination path.
  * @param {{write: boolean}} mode Write when true, report-only otherwise.
  * @param {Record<string, {src: string, hash: string, version: string | null, mode: "link" | "copy"}>} ledger Ownership ledger.
@@ -771,7 +780,71 @@ async function removeEntry(dest, mode, ledger) {
     delete ledger[dest]
     return { acted: true }
   }
+  if (kind === "other") {
+    const owned = ownedDirectoryEntries(dest, ledger)
+    if (owned === null) return { acted: false, note: `left alone (${kind})` }
+    return removeOwnedDirectory(dest, owned, ledger, mode)
+  }
   return { acted: false, note: `left alone (${kind})` }
+}
+
+/**
+ * Removes a directory whose every contained file is ledger-owned: unlinks the
+ * files (deleting their ledger rows), removes any nested directories deepest
+ * first, then removes the directory itself. In report-only mode nothing is
+ * written and the directory is reported as still present.
+ * @param {string} dest Directory path to remove.
+ * @param {{files: string[], dirs: string[]}} owned Owned files and nested dirs from `ownedDirectoryEntries`.
+ * @param {Record<string, {src: string, hash: string, version: string | null, mode: "link" | "copy"}>} ledger Ownership ledger, mutated.
+ * @param {{write: boolean}} mode Write when true, report-only otherwise.
+ * @returns {Promise<{acted: boolean, note?: string}>} Whether a change was (or would be) made.
+ */
+async function removeOwnedDirectory(dest, owned, ledger, mode) {
+  if (!mode.write) return { acted: true, note: "directory still present" }
+  for (const file of owned.files) {
+    await unlinkP(file)
+    delete ledger[file]
+  }
+  for (const dir of owned.dirs.sort((a, b) => b.length - a.length)) await rmdirP(dir)
+  await rmdirP(dest)
+  return { acted: true }
+}
+
+/**
+ * Lists a directory's contained files when every one of them is a ledger-owned
+ * copy-mode repo file; returns null otherwise. A directory holding any
+ * untracked file, foreign entry, or non-file (a dangling symlink) is not
+ * removable as a unit, so the caller leaves it alone. Nested directories are
+ * collected for removal; their contents are held to the same ownership rule.
+ * An empty directory trivially qualifies (no entry contradicts ownership).
+ * @param {string} dest Directory path to inspect.
+ * @param {Record<string, {src: string, hash: string, version: string | null, mode: "link" | "copy"}>} ledger Ownership ledger.
+ * @returns {{files: string[], dirs: string[]} | null} Absolute paths of the owned files and nested dirs, or null when any entry is unowned.
+ */
+function ownedDirectoryEntries(dest, ledger) {
+  let entries
+  try {
+    entries = readdirSync(dest, { recursive: true, encoding: "utf8" })
+  } catch {
+    // Not a readable directory (e.g. another "other" kind): not removable.
+    return null
+  }
+  const files = []
+  const dirs = []
+  for (const entry of entries) {
+    const path = join(dest, entry)
+    const st = lstatSync(path, { throwIfNoEntry: false })
+    if (st?.isDirectory()) {
+      dirs.push(path)
+      continue
+    }
+    if (!st?.isFile()) return null
+    const record = ledger[path]
+    if (record?.mode !== "copy") return null
+    if (!ownedByRepo(resolve(repoRoot, record.src))) return null
+    files.push(path)
+  }
+  return { files, dirs }
 }
 
 /**

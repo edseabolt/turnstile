@@ -537,7 +537,7 @@ tools remain unguarded. The full threat model:
   deliberate `BLOCKED by turnstile:` ones.
 - `docs/architecture.md` (with the section files under `docs/architecture/`)
   is the authoritative reference for enforced contracts; the doc comment atop
-  `turnstile.ts` summarizes it. CI keeps the marker examples in this README
+  `opencode/turnstile.ts` summarizes it. CI keeps the marker examples in this README
   in sync with the parser regexes.
 - Host API is the OpenCode v2 promise-plugin shape
   (`{ tool.hook, session.hook, permission.hook, event.subscribe }`, with the
@@ -565,6 +565,57 @@ registers no hooks (a full no-op: fail-open):
 
 `npx opencode-turnstile status --check-updates` (opt-in, network, cached 24 h)
 reports when a newer turnstile is published.
+
+## Claude Code adapter
+
+Turnstile also runs on Claude Code through command hooks instead of a
+promise plugin. Copy `claude-code/hooks/hooks.json` into the project's
+`.claude/settings.json` hook block (or merge its three surfaces:
+`PreToolUse` on `Task` and the write tools, `SubagentStop`, and `Stop`);
+each entry invokes `claude-code/bin/turnstile-hook.ts`, a thin CLI that
+reads one hook payload from stdin and prints the verdict JSON. A block maps
+to Claude Code's deny contract (exit 2); every internal error fails open.
+
+The adapter enforces a two-gate profile: the plan gate (an Agent/Task
+dispatch is denied while a decomposed plan lacks approval) and the review
+gate (`GATE: PASS` / `VERDICT: APPROVE` marker capture on child results and
+stops, with a stop-continuation cap so a session cannot continue silently).
+State lives per session under
+`~/.local/share/opencode/metrics/claude-code/`, guarded by a pidfile lock.
+
+Environment variables:
+
+- `TURNSTILE_SHIM_BUDGET_MS`: the wall-clock ceiling for one hook
+  invocation (default 5000, capped at 60000); bounds the state lock's
+  retry loop.
+- `TURNSTILE_CC_STOP_CONTINUATION_CAP`: how many marker-less stops a
+  session may re-prompt through before the block is terminal (default 8).
+
+### Live probe suite
+
+`scripts/probe/run.mjs` is a model-independent probe suite for the Claude
+Code adapter: it drives the real shim CLI as a subprocess and asserts the
+enforcement contract (allow with exit 0, the unmatched-agent-type telemetry
+row, fail-open on unparseable input, and a deliberate block reaching the
+child at exit 2 with the `decision`/`reason` JSON on stdout and the reason
+on stderr). The block probe exercises that CLI exit-2/JSON/stderr mapping
+with an injected `BlockError` at the deps seam; end-to-end gating through a
+real dispatch is untested until the profile gates wire into the shim. The
+suite is version-pinned: it first checks the installed
+`claude` CLI against the pinned version (2.1.334), because the payload
+shapes it asserts were measured on that line. A version mismatch fails the
+run; a missing CLI reports `PROBE: SKIPPED` and exits 0, so local runs and
+CI jobs without the CLI stay green.
+
+```sh
+node --experimental-strip-types scripts/probe/run.mjs            # live run
+node --experimental-strip-types scripts/probe/run.mjs --dry-run  # list the suite, no probes
+```
+
+CI wiring: run the probe as a first, optional stage of the Claude Code
+adapter's CI job. The skip contract makes the stage green when the CLI is
+unavailable; the version pin makes it red when the CLI drifts from the
+measured line, which is the signal to re-measure the payload shapes.
 
 ## More documentation
 

@@ -17,15 +17,17 @@ import { fileURLToPath } from "node:url"
 
 import { configDigest } from "../config/config.ts"
 import { resolveAnchorSinks } from "../journal/anchor.ts"
-import { BlockError } from "../gates/gates.ts"
+import {
+  openCodePermissionEvaluate,
+  openCodeSessionHooks,
+  openCodeToolAfter,
+  openCodeToolBefore,
+} from "../adapter/opencode-adapter.ts"
 import { evaluateHostCompat, HOST_COMPAT } from "./host-compat.ts"
 import type { CompatResult } from "./host-compat.ts"
 import { createHooksCore } from "./hooks-core.ts"
 import type { TurnstileContext } from "./hooks-core.ts"
 import { startEventStream } from "./hooks-events.ts"
-import { createPermissionHooks } from "./hooks-permission.ts"
-import { createSessionHooks } from "./hooks-session.ts"
-import { createToolHooks } from "./hooks-tool.ts"
 import type { Host, ToolHookEvent, TurnstileOptions } from "../util/types.ts"
 
 /**
@@ -73,7 +75,7 @@ async function registerSessionHooks(
 ): Promise<number> {
   if (typeof h.session?.hook !== "function") return 0
   const hook = h.session.hook
-  const sessionHooks = createSessionHooks(ctx)
+  const sessionHooks = openCodeSessionHooks(ctx)
   const hooks: Array<
     ["prompt" | "generate" | "context" | "compaction", Parameters<typeof hook>[1]]
   > = [
@@ -108,7 +110,7 @@ async function registerPermissionHook(
 ): Promise<number> {
   if (typeof h.permission?.hook !== "function") return 0
   const hook = h.permission.hook
-  const { evaluate } = createPermissionHooks(ctx)
+  const evaluate = (event: unknown) => openCodePermissionEvaluate(ctx, event)
   const ok = await registerHostHook(
     () => hook("evaluate", evaluate),
     "permission.evaluate",
@@ -119,37 +121,9 @@ async function registerPermissionHook(
 }
 
 /**
- * Builds the `execute.before` hook body: the only hook whose throw is
- * sanctioned: the gate layer's deliberate BlockError is rethrown to the
- * host (unless a user-typed gate suspension is active, in which case it is
- * journaled and swallowed: see `suspendBlock`); every other failure
- * journals (fail-open).
- * @param ctx The per-setup shared context (journaler).
- * @param before The gate-layer before hook to guard.
- * @returns The guarded before hook body.
- */
-function guardedToolBefore(
-  ctx: TurnstileContext,
-  before: (event: ToolHookEvent) => Promise<void>,
-): (event: ToolHookEvent) => Promise<void> {
-  return async (event: ToolHookEvent): Promise<void> => {
-    try {
-      await before(event)
-    } catch (e) {
-      if (e instanceof BlockError) {
-        // Gate suspension: a user-typed `TURNSTILE OFF:` suppresses every
-        // deliberate block (journaled, tool proceeds); otherwise rethrow.
-        if (ctx.suspendBlock(event, e)) return
-        throw e
-      }
-      ctx.journaler.journal({ type: "error", error: `tool.execute.before: ${e}` })
-    }
-  }
-}
-
-/**
- * Registers the tool-level gate hooks (execute.before with the sanctioned
- * BlockError rethrow, and execute.after for trace).
+ * Registers the tool-level gate hooks (execute.before and execute.after).
+ * The before body carries its own fail-open tail and sanctioned block throw
+ * (src/adapter/opencode-adapter.ts); registration and tracking stay here.
  * @param h The live host context.
  * @param ctx The per-setup shared context.
  * @param cleanups Disposal list for successful registrations.
@@ -162,8 +136,7 @@ async function registerToolHooks(
 ): Promise<number> {
   if (typeof h.tool?.hook !== "function") return 0
   const toolHook = h.tool.hook
-  const toolHooks = createToolHooks(ctx)
-  const before = guardedToolBefore(ctx, toolHooks.before)
+  const before = (event: unknown) => openCodeToolBefore(ctx, event as ToolHookEvent)
   let count = 0
   const beforeOk = await registerHostHook(
     () => toolHook("execute.before", before),
@@ -172,8 +145,9 @@ async function registerToolHooks(
     cleanups,
   )
   if (beforeOk) count++
+  const after = (event: unknown) => openCodeToolAfter(ctx, event as ToolHookEvent)
   const afterOk = await registerHostHook(
-    () => toolHook("execute.after", toolHooks.after),
+    () => toolHook("execute.after", after),
     "tool.after",
     ctx,
     cleanups,

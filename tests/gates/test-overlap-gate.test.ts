@@ -19,7 +19,7 @@ import { createLoopGuard } from "../../src/policy/loop-guard.ts"
 import { defaultConfig } from "../../src/config/config.ts"
 import { newState } from "../../src/state/state-carry.ts"
 import type { GateState, MarkerEvent, TurnstileConfig } from "../../src/util/types.ts"
-import { turnstile } from "../../turnstile.ts"
+import { turnstile } from "../../opencode/turnstile.ts"
 import { callTool, isolatedEnv, journalEntries, makeFakeHost, tmpDir } from "../support/helpers.ts"
 
 /** A pass-through parent resolver: every raw session resolves to itself. */

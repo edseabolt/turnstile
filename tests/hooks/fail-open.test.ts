@@ -11,7 +11,7 @@ import assert from "node:assert/strict"
 import * as fs from "node:fs"
 import * as path from "node:path"
 
-import turnstileModule, { turnstile } from "../../turnstile.ts"
+import turnstileModule, { turnstile } from "../../opencode/turnstile.ts"
 import { createHooksCore } from "../../src/hooks/hooks-core.ts"
 import { readPluginVersion } from "../../src/hooks/setup.ts"
 import { validateResolved, defaultConfig } from "../../src/config/config.ts"

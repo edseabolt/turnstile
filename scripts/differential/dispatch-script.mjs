@@ -1,7 +1,9 @@
 /**
  * @fileoverview The scripted dispatch sequence shared by the `dispatch` and
- * `journal` scenarios: boots the full plugin (`turnstile.ts`) over a minimal
- * fake host in a temp project dir, drives a waiver-scoped reviewer sequence
+ * `journal` scenarios: boots the full plugin (via `importPlugin`, probing
+ * `opencode/turnstile.ts` then the pre-move root `turnstile.ts`) over a
+ * minimal fake host in a temp project dir, drives a waiver-scoped reviewer
+ * sequence
  * plus an executor dispatch through the real hooks, and returns the per-step
  * block/allow outcomes and the journaled entries. Stateful — always runs one
  * subprocess per tree.
@@ -10,7 +12,7 @@
 import * as path from "node:path"
 import {
   callHook,
-  importFrom,
+  importPlugin,
   isolatedEnv,
   makeFakeHost,
   readJournal,
@@ -74,7 +76,7 @@ async function seedPlan(project) {
  *     The step outcomes and the journal entries.
  */
 export async function runDispatchScript(treeRoot) {
-  const probe = await importFrom(treeRoot, "turnstile.ts")
+  const probe = await importPlugin(treeRoot)
   const plugin = probe.turnstile ?? probe.default
   const metricsDir = tmpMetricsDir()
   const project = tmpProjectDir()

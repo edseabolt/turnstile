@@ -14,7 +14,7 @@ import * as path from "node:path"
 import { createLedger } from "../../src/state/ledger.ts"
 import { decisionEntry } from "../../src/gates/gates-common.ts"
 import { mergeAfterReplay as carryAfterReplay, newState } from "../../src/state/state.ts"
-import { turnstile } from "../../turnstile.ts"
+import { turnstile } from "../../opencode/turnstile.ts"
 import {
   callPermission,
   callSession,

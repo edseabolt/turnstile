@@ -17,7 +17,7 @@ import { createEventHandlers } from "../../src/hooks/event-stream-handlers.ts"
 import { journalProvWaiver } from "../../src/gates/gates-common.ts"
 import { defaultAgents } from "../../src/config/config-merge.ts"
 import { planGateStages } from "../../src/gates/plan-gate-status.ts"
-import { turnstile } from "../../turnstile.ts"
+import { turnstile } from "../../opencode/turnstile.ts"
 import type { TurnstileConfig } from "../../src/util/types.ts"
 import {
   callSession,

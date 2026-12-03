@@ -14,7 +14,7 @@ npm run ci:installed # install:check — only after `npm run init` on a machine 
 - `npm run check:markers`: marker-drift guard (see below)
 - `npm test`: `node --test --experimental-strip-types --experimental-test-isolation=none
 tests/**/*.test.ts`, with 100% line/branch/function coverage enforced over
-  `src/` + `turnstile.ts` via node:test's built-in thresholds, so no coverage
+  `src/` + `opencode/turnstile.ts` via node:test's built-in thresholds, so no coverage
   extension is needed. `--experimental-test-isolation=none` makes a green suite deterministic, so a
   red branch report is a real never-executed decision, never a merge artifact.
   `npm test` is the sole coverage authority; `scripts/branch-coverage.mjs` is

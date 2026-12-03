@@ -37,3 +37,71 @@ the retry bound degrades to an unlocked write with a journaled
 The full catalog lives in [journal/entry-types.md](../journal/entry-types.md). It lists every entry
 type with its replay fold, the file layout, rotation
 mechanics, and the tamper-evidence hash chain.
+
+## Claude Code journal family
+
+The Claude Code adapter keeps its own journal family beside the OpenCode
+one, under `~/.local/share/opencode/metrics/claude-code/`:
+
+- **Per-`sessionKey` state sinks**: `sessions/<sessionKey>.jsonl`, one per
+  Claude Code session. The first line of the current file is the snapshot
+  header (`CcSnapshotHeader`): the session key, the identity epoch, the
+  transcript fingerprint, the applied-event cursor (`lastAppliedEventId`),
+  the event-id sequence counter (`lastSequence`), the byte offset where the
+  first replay row begins, and the capabilities digest. Replay walks the
+  generations newest-first, ignores a torn tail, dedups rows by eventId
+  within the replay scope, and seeds the sequence counter by a max-scan over
+  all sink rows (never row count).
+- **Telemetry sink**: `telemetry.jsonl`, one file for the whole family. The
+  telemetry rows (`unmatched-agent-type`, `lock-overrun`,
+  `lock-unavailable`, `lock-unsupported`, `capture-fallback`,
+  `invalid-verdict`, `error`) are excluded from the replay tail (they never
+  enter a state sink, so replay never folds them) but counted toward
+  rotation sizing: the telemetry sink rotates under the same shared policy
+  as the state sinks (5 MB, 5 generations, gzip archive parity).
+- **Pidfile locks**: `sessions/<sessionKey>.jsonl.pidlock`, the guard for
+  each state sink's locked read-replay-modify-write cycle.
+
+### The pidfile lock protocol
+
+The state lock is a unified pidfile protocol on Linux, macOS, and Windows
+(`src/adapter/claude-code/lock-pidfile.ts`, `lock-acquire.ts`): an atomic
+`O_EXCL` create (unique temp file plus hardlink, so a concurrent acquirer
+never observes an empty pidfile) carrying the holder pid, liveness checked
+with `kill(pid, 0)` (`EPERM` counts as alive: on Windows it means a live
+process the caller may not signal). A dead or unparseable holder is stolen
+on the first contended acquire; a live holder is never stolen, whatever its
+age. Acquisition retries within the shim budget; an overrun, an unsupported
+platform, and a non-`EEXIST` create failure (a filesystem without hardlink
+support) each fail open with their own telemetry row. This unified protocol
+supersedes the plan's flock-on-Linux half of the lock acceptance criterion:
+the user requires Windows, and Windows has no flock equivalent without
+native modules, so one pidfile protocol serves all three platforms.
+
+**PID-reuse recovery.** A crashed holder's pidfile can be wedged by pid
+reuse: until the recycled process exits, its pid looks alive and the lock is
+never stolen, so the observable is repeated `lock-overrun` telemetry rows on
+that session. The remedy is manual: delete
+`sessions/<sessionKey>.jsonl.pidlock`; the next acquire recreates it. The
+pidfile lives beside the per-session sink, so the blast radius is one
+session.
+
+### Design decisions
+
+- **Transcript fingerprint and idempotent apply.** The fingerprint is path
+  plus size plus mtime, so it changes on every transcript append. Replay
+  apply MUST therefore be idempotent per eventId: the eventId dedup protects
+  row identity (the same row is never applied twice), not apply-side
+  effects; a fingerprint change resets the cursor and forces a full
+  re-replay, and only per-eventId idempotence keeps that re-replay from
+  double-applying.
+- **Pending continuations are caller-held.** The pending-continuation list
+  is in-process state held by the caller, not journaled. Records must be
+  epoch-scoped (a continuation armed in one epoch never resolves in a later
+  one) and persisted by the wiring chunk, which owns the durable store.
+- **Row-history compaction is deliberately deferred.** The sink's row
+  history grows with the session; the growth bound is the rotation policy
+  (5 MB per generation, 5 generations), not a compaction pass. When
+  compaction is implemented, the header's `lastAppliedEventId` is the
+  compaction point: rows at or before the cursor are droppable because the
+  cursor records they were applied.

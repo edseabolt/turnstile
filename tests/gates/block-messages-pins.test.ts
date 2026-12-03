@@ -19,7 +19,7 @@ import {
 } from "../../src/gates/gate-messages.ts"
 import { defaultConfig } from "../../src/config/config.ts"
 import type { EvidenceSearch } from "../../src/gates/gate-messages.ts"
-import { turnstile } from "../../turnstile.ts"
+import { turnstile } from "../../opencode/turnstile.ts"
 import {
   callSession,
   callTool,
