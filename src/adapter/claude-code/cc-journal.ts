@@ -70,6 +70,8 @@ export function appendCcRow(
   try {
     // The lock's mkdir needs the parent directory to exist; appendLine's
     // ensure happens inside the critical section, too late for the lock.
+    // Note: session sinks are guarded by the pidfile protocol, not this
+    // mkdir-mutex lock; never mix the two protocols on one resource.
     fs.mkdirSync(path.dirname(file), { recursive: true })
     withFileLock(file, { timeoutMs: 0 }, () => {
       rotateIfLarge(file, bounds.maxBytes, bounds.maxGenerations, bounds.archiveGenerations)
