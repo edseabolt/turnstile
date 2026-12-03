@@ -8,6 +8,14 @@ version section.
 
 ## [Unreleased]
 
+### Added
+
+- Claude Code plugin distribution decision recorded as
+  [docs/adr/0001-cc-plugin-distribution.md](docs/adr/0001-cc-plugin-distribution.md):
+  distribute via `--plugin-dir` from a checkout; a marketplace is deferred
+  with a recorded revisit trigger. `claude-code/` is now a valid plugin
+  directory (`.claude-plugin/plugin.json`) (#173).
+
 ### Fixed
 
 - Copy-mode installs left an orphaned `~/.config/opencode/plugins/src`
