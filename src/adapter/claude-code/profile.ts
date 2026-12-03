@@ -91,8 +91,8 @@ export function planGate(event: HarnessEvent, deps: PlanGateDeps): GateVerdict {
  *
  * Note: this block message paraphrases the OpenCode plan gate's block prose
  * (`src/gates/plan-gate-enforce.ts`, `blockPlanGate`), a second source of the
- * same wording; extracting a shared message builder is deferred to the wiring
- * chunk.
+ * same wording; extracting a shared message builder is left to the session
+ * wiring.
  * @param deps The plan-gate deps.
  * @returns The allow verdict, or throws the deliberate block.
  * @throws BlockError when a decomposed plan lacks approval (always).
