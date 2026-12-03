@@ -1,26 +1,25 @@
 /**
- * @fileoverview Agent-template drift guards. Guard 1 (this file, part 1):
- * every `{{key|default}}` inline default in `agents/*.md` equals the
+ * @fileoverview Agent-template drift guards. Guard 1: every
+ * `{{key|default}}` inline default in `agents/*.md` equals the
  * `defaultConfig()` value for that key, so `src/config/config.ts` stays the
  * single source for defaults and a config-default change fails here until
- * the templates are re-defaulted. Guard 2: the checked-in Claude Code
- * renders (`claude-code/agents/*.md`) equal a fresh render, so a template or
- * renderer change fails until `npm run render:agents` re-generates them.
+ * the templates are re-defaulted. Also guards the single-copy layout:
+ * `claude-code/agents` must stay a symlink to `../agents` (no generated
+ * copies), and every installer agent name must have a template in `agents/`.
  */
 
 import { test } from "node:test"
 import assert from "node:assert/strict"
-import { existsSync, readdirSync, readFileSync } from "node:fs"
+import { lstatSync, readdirSync, readFileSync, readlinkSync } from "node:fs"
 import { dirname, join } from "node:path"
 import { fileURLToPath } from "node:url"
 
 import { defaultConfig } from "../../src/config/config.ts"
 import { extractPlaceholders } from "../../src/render/template.ts"
-import { renderAllAgents } from "../../src/render/render.ts"
 
 const root = join(dirname(fileURLToPath(import.meta.url)), "..", "..")
 const agentsDir = join(root, "agents")
-const ccAgentsDir = join(root, "claude-code", "agents")
+const ccAgentsPath = join(root, "claude-code", "agents")
 
 /** Reads every agent template, keyed by file stem. */
 function readTemplates(): Record<string, string> {
@@ -29,6 +28,13 @@ function readTemplates(): Record<string, string> {
       .filter((f) => f.endsWith(".md"))
       .map((f) => [f.replace(/\.md$/, ""), readFileSync(join(agentsDir, f), "utf8")]),
   )
+}
+
+/** Lists the agent template stems in directory (readdir) order. */
+function agentStems(dir: string): string[] {
+  return readdirSync(dir)
+    .filter((f) => f.endsWith(".md"))
+    .map((f) => f.replace(/\.md$/, ""))
 }
 
 test("inline template defaults match defaultConfig()", () => {
@@ -53,26 +59,20 @@ test("every agent template carries at least the documented placeholder set", () 
   assert.ok(extractPlaceholders(templates["planner"]).length >= 1)
 })
 
-test("checked-in claude-code agents equal a fresh render", () => {
-  assert.ok(existsSync(ccAgentsDir), "claude-code/agents/ missing: run npm run render:agents")
-  const templates = readTemplates()
-  const rendered = renderAllAgents(
-    "claude-code",
-    defaultConfig() as unknown as Record<string, string>,
-    templates,
-  )
-  const checkedIn = Object.fromEntries(
-    readdirSync(ccAgentsDir)
-      .filter((f) => f.endsWith(".md"))
-      .map((f) => [f.replace(/\.md$/, ""), readFileSync(join(ccAgentsDir, f), "utf8")]),
-  )
-  for (const agent of rendered) {
-    assert.ok(agent.name in checkedIn, `claude-code/agents/${agent.name}.md missing`)
-    assert.equal(
-      checkedIn[agent.name],
-      agent.text,
-      `claude-code/agents/${agent.name}.md drifted: run npm run render:agents`,
-    )
+test("claude-code/agents is a symlink to ../agents", () => {
+  const st = lstatSync(ccAgentsPath)
+  assert.ok(st.isSymbolicLink(), "claude-code/agents must be a symlink, not copies")
+  assert.equal(readlinkSync(ccAgentsPath), "../agents")
+})
+
+test("every installer agent name has a template in agents/", () => {
+  const install = readFileSync(join(root, "scripts", "install.mjs"), "utf8")
+  const match = /const AGENT_NAMES = \[([^\]]+)\]/.exec(install)
+  assert.ok(match, "AGENT_NAMES not found in scripts/install.mjs")
+  const list = match[1] ?? ""
+  const installerOrder = [...list.matchAll(/"([^"]+)"/g)].map((m) => m[1] as string)
+  const stems = agentStems(agentsDir)
+  for (const name of installerOrder) {
+    assert.ok(stems.includes(name), `installer agent "${name}" has no agents/${name}.md template`)
   }
-  assert.equal(Object.keys(checkedIn).length, rendered.length, "unexpected extra CC agent files")
 })
