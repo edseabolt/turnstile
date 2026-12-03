@@ -18,7 +18,7 @@ import {
   BlockError,
   journalProvWaiver,
   reviewerEnsembleEntry,
-  waiverCovers,
+  reviewerWaiverCovers,
   waiverStateNote,
 } from "../gates/gates-common.ts"
 import {
@@ -415,7 +415,7 @@ function guardReviewerDispatch(
   // Per-set coverage: the waiver is an intersection membership test over the
   // effective reviewer set, so a waiver recorded against any set member (or
   // unscoped) covers the round.
-  const covered = waiverCovers(s, effectiveReviewerSet(st.config.agents))
+  const covered = reviewerWaiverCovers(s, st.config.agents)
   const scoped = covered && s.userWaiverScope.length > 0
   enforceReviewerRoundCaps(st, sessionID, ledger, s, covered, scoped)
   // Journal the WAIVED transition only after the allowance checks admit

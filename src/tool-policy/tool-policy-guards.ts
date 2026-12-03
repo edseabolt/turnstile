@@ -108,6 +108,13 @@ export interface LandingGateCapability {
    * a credited session's first push instead of throwing the first block.
    */
   hasCreditedApproval(): boolean
+  /**
+   * True when the live user waiver's scope covers the landing gate (the
+   * effective reviewer set, or unscoped). Mirrors the hands-on gate's
+   * `hasWaiver`; the hook layer computes it so the waiver state never
+   * crosses into tool-policy.
+   */
+  hasWaiver(): boolean
   /** Count of `no-landing-approval` blocks recorded this task. */
   priorBlocks(): number
   /** Increment {@link LandingGateCapability.priorBlocks} (block path only). */
@@ -957,7 +964,10 @@ function guardBashWrite(
  * With `gitGates.emptyDiffExempt` (default true; `false` is the strict
  * opt-out), a push the capability proves statically empty against upstream is
  * journaled `exempt:"empty-diff"` and allowed; every ambiguous shape falls
- * through to the ladder: fail-toward-strict.
+ * through to the ladder: fail-toward-strict. A live user waiver whose scope
+ * covers the landing gate (the effective reviewer set, or unscoped) also
+ * releases the push, journaled `exempt:"waiver"`; an out-of-scope or
+ * consumed waiver falls through to the ladder unchanged.
  * @param state The shared tool-policy state.
  * @param tool The tool name, recorded in the journal.
  * @param command The raw command value from the host payload (`unknown`).
@@ -980,11 +990,35 @@ function guardLanding(
     if (!isPushLanding(text)) return
     // Approval releases the gate: allow, no journal noise beyond telemetry.
     if (gate.hasApproval()) return
+    if (allowWaiver(state, tool, sessionID, gate)) return
     if (allowEmptyDiff(state, tool, sessionID, text, gate)) return
     landingLadder(state, tool, sessionID, gate)
   } catch (e) {
     guardFailOpen(state, e)
   }
+}
+
+/**
+ * The waiver arm: a live user waiver whose scope covers the landing gate
+ * releases the push and journals the release row (`exempt:"waiver"`, the
+ * empty-diff row's shape). Consulted before the ladder, so the
+ * `waiverStateNote` reachability invariant holds: a waiver observed at a
+ * landing block site is necessarily out of scope.
+ * @param state The shared tool-policy state.
+ * @param tool The tool name, recorded in the journal entry.
+ * @param sessionID The session ID, recorded in the journal entry.
+ * @param gate The landing-gate capability.
+ * @returns True when a covered waiver released the push.
+ */
+function allowWaiver(
+  state: ToolPolicyState,
+  tool: string,
+  sessionID: string,
+  gate: LandingGateCapability,
+): boolean {
+  if (!gate.hasWaiver()) return false
+  state.journaler.journal({ type: "tool", sessionID, tool, landing: true, exempt: "waiver" })
+  return true
 }
 
 /**

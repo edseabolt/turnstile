@@ -65,6 +65,7 @@ test("gates-common.ts exposes the block error, waiver helpers, and composers", a
     "observeEntry",
     "observeSummaryEntry",
     "reviewerEnsembleEntry",
+    "reviewerWaiverCovers",
     "waiverCovers",
     "waiverStateNote",
     "wouldBlockEntry",

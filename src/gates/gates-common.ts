@@ -6,9 +6,10 @@
  * (type only), and the pure `decision-ledger.ts` builders.
  */
 
+import { effectiveReviewerSet } from "../config/reviewers.ts"
 import { provWaiverEntry } from "../journal/decision-ledger.ts"
 import type { Journaler } from "../journal/journal.ts"
-import type { GateState, TurnstileConfig } from "../util/types.ts"
+import type { GateState, TurnstileAgents, TurnstileConfig } from "../util/types.ts"
 
 /**
  * The only error type turnstile deliberately throws at the host: an
@@ -41,6 +42,22 @@ export function waiverCovers(s: GateState, stages: readonly string[]): boolean {
     s.userWaiver !== "" &&
     (s.userWaiverScope.length === 0 || stages.some((st) => s.userWaiverScope.includes(st)))
   )
+}
+
+/**
+ * Whether a live waiver covers the reviewer-gate family: the reviewer
+ * dispatch gate and the landing gate it feeds. The stage list is the
+ * effective reviewer set, the same intersection membership test
+ * `guardReviewerDispatch` applies at the reviewer gate, so one waiver
+ * scoping decision governs both gates: unscoped covers everything; a waiver
+ * naming any configured reviewer covers both; an executor-scoped waiver
+ * covers neither.
+ * @param s The gate state to read the waiver from.
+ * @param agents The configured agents (the effective reviewer set source).
+ * @returns True when the live waiver covers the reviewer-gate family.
+ */
+export function reviewerWaiverCovers(s: GateState, agents: TurnstileAgents): boolean {
+  return waiverCovers(s, effectiveReviewerSet(agents))
 }
 
 /**
