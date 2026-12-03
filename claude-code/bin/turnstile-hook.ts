@@ -3,16 +3,17 @@
  * from stdin, enforces it, prints the verdict JSON, and exits. Thin by
  * design: all translation and enforcement logic lives in
  * `src/adapter/claude-code/`; this file adds only process IO, the shim
- * budget, the inline telemetry sink (the per-session journal lands in a
- * later chunk), and the CLI guard that keeps the module importable by tests.
+ * budget, the rotation-bounded inline telemetry sink, and the CLI guard that
+ * keeps the module importable by tests.
  */
 
-import { mkdirSync, appendFileSync } from "node:fs"
 import { homedir } from "node:os"
 import { join } from "node:path"
 import { pathToFileURL } from "node:url"
 import type { Readable, Writable } from "node:stream"
 import { ALLOW } from "../../src/adapter/core.ts"
+import { appendCcTelemetryRow } from "../../src/adapter/claude-code/cc-journal.ts"
+import type { CcSinkBounds } from "../../src/adapter/claude-code/cc-journal.ts"
 import { runHook } from "../../src/adapter/claude-code/shim.ts"
 import type {
   ClaudeCodePayload,
@@ -82,9 +83,9 @@ export function writeStdout(text: string, output: Writable): void {
 }
 
 /**
- * Resolves the inline telemetry directory under the shared metrics home. The
- * per-`sessionKey` sink files and rotation parity land in a later chunk;
- * until then telemetry rows append to one file here.
+ * Resolves the inline telemetry directory under the shared metrics home.
+ * Telemetry rows append to one rotation-bounded file here; the per-`sessionKey`
+ * state sinks live under the same metrics root's `sessions/` directory.
  * @returns The telemetry directory path.
  */
 export function telemetryDir(): string {
@@ -92,19 +93,21 @@ export function telemetryDir(): string {
 }
 
 /**
- * Appends one telemetry row as a JSON line, creating the directory on first
- * use. Fail-open by contract: a telemetry write failure is swallowed so the
- * host tool call is never blocked by journaling.
+ * Appends one telemetry row to the inline telemetry sink
+ * (`<dir>/telemetry.jsonl`), rotation-bounded by the shared Claude Code sink
+ * policy (5 MB, 5 generations, gzip archive parity). Fail-open by contract:
+ * a telemetry write failure is swallowed so the host tool call is never
+ * blocked by journaling.
  * @param row The telemetry row to append.
  * @param dir The telemetry directory to append under.
+ * @param bounds The rotation bounds (defaults to the shared policy).
  */
-export function appendTelemetryRow(row: ShimTelemetryRow, dir: string): void {
-  try {
-    mkdirSync(dir, { recursive: true })
-    appendFileSync(join(dir, "telemetry.jsonl"), `${JSON.stringify(row)}\n`)
-  } catch {
-    // Telemetry loss never blocks the host tool call.
-  }
+export function appendTelemetryRow(
+  row: ShimTelemetryRow,
+  dir: string,
+  bounds?: CcSinkBounds,
+): void {
+  appendCcTelemetryRow(dir, row, bounds)
 }
 
 /**
