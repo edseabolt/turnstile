@@ -17,7 +17,9 @@
 OpenCode v2 promise-plugin: `opencode/turnstile.ts` is the thin entry point
 the host loads; behavior lives in focused modules under `src/`, one boundary
 per directory (`src/adapter/` holds the host-free gate core and the OpenCode
-vendor adapter). The authoritative module map (every file + responsibility)
+vendor adapter). A second adapter under `src/adapter/claude-code/`
+(distributed as the `claude-code/` plugin directory, ADR 0001) enforces a
+two-gate profile on Claude Code. The authoritative module map (every file + responsibility)
 is `docs/modules.md`; do not hand-copy it here.
 
 The plugin mechanically enforces an agent pipeline (planner → plan-reviewer →
@@ -315,7 +317,8 @@ document describe, update them in the same change set, not as a follow-up.
   Commit the source, the rendered SVG, and the doc together. Keep the
   diagram identities stable: `d01-modules` (module map), `d02-hooks` (hook
   surface), `d03-task-flow` (end-to-end sequence), `d04-gate-state` (state
-  machine), `d05-persistence` (journal/replay). Add a new numbered diagram
+  machine), `d05-persistence` (journal/replay), `d06-cc-task-flow` (Claude
+  Code enforcement sequence). Add a new numbered diagram
   rather than overloading an existing one. The README hero banner
   (`docs/images/hero.svg`) is the exception: it is hand-authored SVG with no
   D2 source: edit the SVG directly (keep it valid XML, dark theme, wide

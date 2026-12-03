@@ -1,6 +1,8 @@
 # Turnstile: Architecture
 
-Turnstile is an OpenCode v2 promise-plugin that mechanically enforces an agent
+Turnstile is an enforced agent pipeline: a promise-plugin adapter for
+OpenCode v2 and a command-hook adapter for Claude Code, both mechanically
+enforcing an agent
 pipeline (**planner → plan-reviewer → executor → test-runner → reviewer**; an
 optional, default-off requirements leg may precede the planner) by
 interposing on the host's hook surface: every dispatch, read, shell call, and
@@ -35,6 +37,9 @@ lives in [modules.md](modules.md), with the
 `src/adapter/` boundary: a host-free gate core (`HarnessEvent` in,
 `GateVerdict` out) plus the OpenCode vendor adapter that maps the v2 hook
 payloads onto it; the entry point the host loads is `opencode/turnstile.ts`.
+The Claude Code enforcement sequence has its own view,
+[d06-cc-task-flow](images/d06-cc-task-flow.svg), referenced from
+[architecture/hooks.md](architecture/hooks.md#claude-code-hook-surfaces).
 
 ## Contents
 

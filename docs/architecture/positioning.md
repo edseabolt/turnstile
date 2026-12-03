@@ -2,11 +2,12 @@
 
 Claude Code's agent workflows are backed by host-side governance:
 permission prompts and tool hooks that can stop a call before it
-happens. Turnstile brings that shape to OpenCode: gates the
-runtime enforces, not requests the model honors. It borrows the
-enforcement model without the implementation, and stays
-OpenCode-native: zero dependencies, TypeScript, loaded from your own
-checkout.
+happens. Turnstile brings that shape to both harnesses it supports:
+gates the runtime enforces, not requests the model honors. It stays
+harness-native on each side: a promise-plugin adapter for OpenCode, a
+command-hook adapter for Claude Code, both zero-dependency TypeScript
+loaded from your own checkout (distribution:
+[ADR 0001](../adr/0001-cc-plugin-distribution.md)).
 
 The baseline question is what OpenCode v2 already provides natively:
 subagents, per-tool permission rules, and prompt instructions. Those
