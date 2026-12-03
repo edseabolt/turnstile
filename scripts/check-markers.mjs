@@ -1,7 +1,7 @@
 // CI guard: the marker examples in README.md and docs/usage.md, the templates
 // in agents/*.md and src/policy/policy.ts, and the evidence emitter's MARKER_OK copy
 // must be accepted by the parser regexes in src/markers/markers.ts. Exits non-zero on drift.
-import { existsSync, readdirSync, readFileSync } from "node:fs"
+import { readdirSync, readFileSync } from "node:fs"
 import { dirname, join } from "node:path"
 import { fileURLToPath } from "node:url"
 
@@ -117,18 +117,12 @@ for (const line of lines) {
 // agents/*.md are the prompt-side half of the marker contract.
 // Templates spell the numeric fields <n>; they must parse once the
 // placeholder stands in for digits. QUESTION templates carry free text and
-// are validated against questionRe only. The rendered Claude Code agents
-// (claude-code/agents/*.md) carry the same examples and are validated the
-// same way; that directory is skipped when generation has not produced it
-// yet (the render drift test fails on a missing render, so the skip cannot
-// hide a stale set).
-const agentTemplateDirs = [
-  [join(root, "agents"), "agents"],
-  [join(root, "claude-code", "agents"), "claude-code/agents"],
-]
+// are validated against questionRe only. The Claude Code plugin consumes the
+// same physical files through the claude-code/agents → ../agents symlink, so
+// validating agents/ covers both harnesses.
+const agentTemplateDirs = [[join(root, "agents"), "agents"]]
 let agentTemplates = 0
 for (const [dir] of agentTemplateDirs) {
-  if (!existsSync(dir)) continue
   for (const f of readdirSync(dir).filter((f) => f.endsWith(".md"))) {
     const text = readFileSync(join(dir, f), "utf8")
     for (const m of text.matchAll(/`((?:GATE|VERDICT|QUESTION): [^\n`]*)`/g)) {
