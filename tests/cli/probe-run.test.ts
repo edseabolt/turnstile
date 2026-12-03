@@ -102,7 +102,13 @@ describe("suite discovery", () => {
   test("the suite covers the shim contract probes in run order", () => {
     assert.deepEqual(
       PROBES.map((probe: { name: string }) => probe.name),
-      ["allow-exit-zero", "unmatched-agent-type", "malformed-fail-open", "block-reason-exit-two"],
+      [
+        "allow-exit-zero",
+        "unmatched-agent-type",
+        "malformed-fail-open",
+        "block-reason-exit-two",
+        "sigkill-replay-allow",
+      ],
     )
     for (const probe of PROBES) {
       assert.equal(typeof probe.description, "string")
@@ -121,7 +127,7 @@ describe("end-to-end modes", () => {
       },
     )
     assert.equal(res.status, 0)
-    assert.match(res.stdout, /PROBE: PASS probes=4 mode=dry-run/)
+    assert.match(res.stdout, /PROBE: PASS probes=5 mode=dry-run/)
     for (const probe of PROBES) assert.match(res.stdout, new RegExp(`- ${probe.name}:`))
     assert.match(
       res.stdout,
