@@ -12,13 +12,23 @@
  * adapter whose mapper module is absent in a tree contributes no cells for
  * its steps, so adapter surfaces grow independently.
  *
+ * Envelope provenance differs by adapter, and the CC dispatch verdict is
+ * expected to diverge from the conformance fixture: the CC envelopes here
+ * come from the real raw-passthrough `translatePayload` (no normalization),
+ * while the conformance fixture records test-normalized CC envelopes
+ * (`tool_input.subagent_type` mapped to `input.agent`, lowercased tool
+ * names, synthesized `result`). The dispatch guard reads the normalized
+ * shape, so the same nominal "reviewer dispatch" step yields `block` in the
+ * fixture but `allow` here — legitimately, until the profile gates wire into
+ * the shim and the guard can see the CC payload shape.
+ *
  * Stateful — runs one subprocess per tree.
  */
 
 import * as fs from "node:fs"
 import * as path from "node:path"
 import { fileURLToPath } from "node:url"
-import { emit, importFrom, isolatedEnv, normalize, tmpMetricsDir } from "./driver-lib.mjs"
+import { emit, isolatedEnv, normalize, probeModule, tmpMetricsDir } from "./driver-lib.mjs"
 
 /** The recorded fixture streams shared by both trees (inputs, not tree code). */
 const FIXTURES_DIR = path.join(
@@ -37,34 +47,6 @@ const MODULES = {
   hooksCore: "src/hooks/hooks-core.ts",
   opencode: "src/adapter/opencode-adapter.ts",
   claudeCode: "src/adapter/claude-code/shim.ts",
-}
-
-/**
- * Whether an import failure means the module is absent from the tree (as
- * opposed to a real load error that must propagate).
- * @param {unknown} e The thrown error.
- * @returns {boolean} True when the module was not found.
- */
-function isModuleNotFound(e) {
-  return Boolean(
-    e && (e.code === "ERR_MODULE_NOT_FOUND" || String(e.message).includes("Cannot find module")),
-  )
-}
-
-/**
- * Imports one repo-relative module from a tree root, mapping absence to null
- * so a tree can lack an adapter surface without failing the scenario.
- * @param {string} treeRoot The tree root directory.
- * @param {string} spec The repo-relative specifier.
- * @returns {Promise<unknown|null>} The module namespace, or null when absent.
- */
-async function probeModule(treeRoot, spec) {
-  try {
-    return await importFrom(treeRoot, spec)
-  } catch (e) {
-    if (isModuleNotFound(e)) return null
-    throw e
-  }
 }
 
 /**
@@ -123,6 +105,10 @@ function openCodeEnvelope(step, mod) {
  */
 function deriveEnvelope(step, mods) {
   if (step.adapter === "claude-code") {
+    // Expected-allow-until-wired: the raw-passthrough envelope lacks the
+    // normalized `input.agent` field the dispatch guard reads, so CC
+    // dispatch steps verdict `allow` here (see the fileoverview) until the
+    // profile gates wire into the shim.
     return mods.claudeCode ? mods.claudeCode.translatePayload(step.payload) : null
   }
   return openCodeEnvelope(step, mods.opencode)
@@ -157,7 +143,12 @@ async function deriveCells(treeRoot) {
     try {
       verdict = await mods.core.handleHarnessEvent(ctx, envelope)
     } catch (e) {
-      verdict = { action: "error", message: String(e) }
+      // Cell only a stable form: the raw message can embed the per-run temp
+      // metricsDir path, which would make the cell nondeterministic.
+      verdict = {
+        action: "error",
+        errorClass: typeof e?.code === "string" ? e.code : (e?.constructor?.name ?? "Unknown"),
+      }
     }
     cells[`envelope.${step.adapter}.${step.name}`] = normalize(envelope)
     cells[`verdict.${step.adapter}.${step.name}`] = normalize(verdict)

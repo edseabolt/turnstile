@@ -6,6 +6,13 @@
  * payload with a fake adapter, asserts it matches the recording, drives
  * `handleHarnessEvent` with it, and asserts the verdict stream. A
  * recorded-fixture self-test pins the probe logger's round-trip.
+ *
+ * The Claude Code `event` envelopes in the fixtures are conformance-
+ * normalized, not raw shim output: `claudeCodeEnvelope` below layers the
+ * payload normalization a complete adapter owes the core onto the shim's
+ * raw-passthrough translation. The differential driver derives CC envelopes
+ * from the raw shim instead, so the CC dispatch verdict legitimately differs
+ * between the two (see `scripts/differential/driver-envelope.mjs`).
  */
 
 import { test } from "node:test"
@@ -81,6 +88,10 @@ export type OpenCodeHostEvent =
 function claudeCodeEnvelope(payload: ClaudeCodePayload): HarnessEvent | null {
   const event = translatePayload(payload)
   if (event === null || event.kind !== "tool") return event
+  // Test-authored normalization, not shim behavior: the fixture records the
+  // normalized envelope a complete adapter would produce. This must move
+  // into `src/adapter/claude-code/` when the profile gates wire in, at which
+  // point the fixture and the differential driver must converge.
   const input =
     typeof payload.tool_input === "object" && payload.tool_input !== null
       ? (payload.tool_input as Record<string, unknown>)
