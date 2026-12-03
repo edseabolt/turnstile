@@ -12,6 +12,7 @@ import { join } from "node:path"
 import { pathToFileURL } from "node:url"
 import type { Readable, Writable } from "node:stream"
 import { ALLOW } from "../../src/adapter/core.ts"
+import { BlockError } from "../../src/gates/gates.ts"
 import { appendCcTelemetryRow } from "../../src/adapter/claude-code/cc-journal.ts"
 import type { CcSinkBounds } from "../../src/adapter/claude-code/cc-journal.ts"
 import { runHook } from "../../src/adapter/claude-code/shim.ts"
@@ -141,23 +142,53 @@ export async function hookVerdict(raw: string, deps: ShimDeps): Promise<GateVerd
 }
 
 /**
- * The live CLI body: reads stdin, enforces the payload with the production
- * deps, and prints the verdict JSON.
+ * Resolves the CLI verdict for one raw stdin payload: parses and enforces
+ * it, mapping a deliberate `BlockError` to the deny verdict JSON (the CC
+ * exit-2 convention) instead of letting it escape as an unhandled
+ * rejection, which would exit 1 with a stack trace and no verdict JSON;
+ * CC treats exit 1 as a non-blocking error, silently degrading the block
+ * to an allow. Any other error fails open (allow):
+ * enforcement internals never block at the CLI boundary.
+ * @param raw The raw stdin text.
+ * @param deps The shim deps to enforce with.
+ * @returns The verdict to print.
  */
-export async function runCliLive(): Promise<void> {
-  const raw = await readStdin(process.stdin)
-  const verdict = await hookVerdict(raw, defaultDeps(telemetryDir()))
-  writeStdout(JSON.stringify(verdict), process.stdout)
+export async function cliVerdict(raw: string, deps: ShimDeps): Promise<GateVerdict> {
+  try {
+    return await hookVerdict(raw, deps)
+  } catch (e) {
+    if (e instanceof BlockError) return { action: "block", message: e.message, gate: e.cause }
+    return ALLOW
+  }
+}
+
+/**
+ * The live CLI body: reads stdin, resolves the verdict, prints the verdict
+ * JSON, and returns the process exit code (2 for a block, the CC
+ * convention; 0 otherwise, including the fail-open allow).
+ * @param io The streams to read and write (defaults to the process's).
+ * @param deps The shim deps to enforce with (defaults to the inline sink).
+ * @returns The exit code the caller should apply.
+ */
+export async function runCliLive(
+  io: { input: Readable; output: Writable } = { input: process.stdin, output: process.stdout },
+  deps: ShimDeps = defaultDeps(telemetryDir()),
+): Promise<number> {
+  const raw = await readStdin(io.input)
+  const verdict = await cliVerdict(raw, deps)
+  writeStdout(JSON.stringify(verdict), io.output)
+  return verdict.action === "block" ? 2 : 0
 }
 
 /**
  * Runs the CLI only when this module is the process entry point; importing
- * the module (as the tests do) is side-effect free.
+ * the module (as the tests do) is side-effect free. The exit code from the
+ * CLI body becomes the process exit code.
  * @param argv1 The process entry script path, or `undefined` when absent.
  */
 export async function main(argv1: string | undefined): Promise<void> {
   if (!isDirectInvocation(import.meta.url, argv1)) return
-  await runCliLive()
+  process.exitCode = await runCliLive()
 }
 
 await main(process.argv[1])
