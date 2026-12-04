@@ -24,6 +24,21 @@ session's entire contribution can fall outside the kept tail, so its boot
 gate restore silently fails toward strict (the same eviction spirit as
 journal rotation).
 
+That eviction is observable. When a line a tail bound skipped (at the
+per-family slice or the global slice) carried a gate PASS or a task-result
+verdict APPROVE, the ledger sets `replayTruncated` on `GateLedger` and
+journals exactly one `{ts, type:"replay-truncated", tailLines}` row on the
+shared journal, where `tailLines` is the walked bound. The row is
+replay-inert and status-inert by construction (an unknown type folds
+nothing); `opencode-turnstile status` self-detects the same eviction during
+its own walk and prints `replay: tail truncated at <N> lines; older gate
+passes exist but were not replayed`, with `replayTruncated` in its JSON doc
+`false` when nothing was evicted and `{tailLines: <N>}` otherwise. The
+classification is deliberately a superset of the counted approvals: a
+skipped row's reviewer attribution and refusal stamps are not re-checked,
+because the flag is observability, not enforcement, and over-reporting a
+skipped non-counted approval is benign (its history aged out either way).
+
 The merge also bounds boot memory, not just boot I/O:
 all read lines are held at once, O((1 + number of session-sink families) ×
 `replayTailLines`) lines in the worst case (a bound, not a steady-state

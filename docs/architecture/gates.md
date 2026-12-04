@@ -206,7 +206,10 @@ or during the suspension rehydrates; a suspension survives a restart (the
 journal tail replays it, [persistence](persistence.md)), and `TURNSTILE ON:` (the `resumeMarker`
 literal) resumes enforcement with the same fresh start. `allowSuspend:false`
 disables the markers: an OFF or ON is refused (`refused:true` journaled + a
-parked `[turnstile] marker:` diagnostic) with no state change.
+parked `[turnstile] marker:` diagnostic) with no state change. A replay tail
+bound that evicts a gate-pass or approval row sets `replayTruncated` on the
+ledger and journals a `replay-truncated` audit row (see
+`docs/journal/replay.md`).
 
 ### User plan review (opt-in pause)
 
