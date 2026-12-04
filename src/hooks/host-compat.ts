@@ -25,6 +25,7 @@ export const HOST_COMPAT = {
     "2.3.2",
     "2.4.1",
     "2.4.3",
+    "2.4.4",
   ],
 } as const
 

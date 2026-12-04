@@ -9,6 +9,7 @@
  */
 
 import { asSessionID } from "./delivery.ts"
+import { isBashTool, isTaskTool, isWriteEditTool } from "./tool-normalize.ts"
 import type { TurnstileContext } from "./hooks-core.ts"
 import type { ToolHookEvent } from "../util/types.ts"
 
@@ -23,15 +24,17 @@ import type { ToolHookEvent } from "../util/types.ts"
  * @param event The host execute.before tool-hook payload.
  */
 function routeDenylistGuards(ctx: TurnstileContext, event: ToolHookEvent): void {
-  if (event?.tool === "bash" || event?.tool === "shell") {
-    ctx.handleBashDispatch(event, event.tool)
+  if (isBashTool(event?.tool)) {
+    ctx.handleBashDispatch(event, event.tool as "bash" | "shell")
     return
   }
-  if (event?.tool === "write" || event?.tool === "edit") {
+  if (isWriteEditTool(event?.tool)) {
     // Path denylist first, then the hands-on gate (see
     // handleWriteEditDispatch: only a registered pipeline child's own
-    // write/edit is exempt; non-pipeline subagents gate like parents).
-    ctx.handleWriteEditDispatch(event, event.tool)
+    // write/edit is exempt; non-pipeline subagents gate like parents). The
+    // real tool name passes through (a v2.4.4 `patch` journals as `patch`);
+    // the narrowed type stays for the downstream guard signature.
+    ctx.handleWriteEditDispatch(event, event.tool as "write" | "edit")
   }
 }
 
@@ -50,7 +53,7 @@ function routeDenylistGuards(ctx: TurnstileContext, event: ToolHookEvent): void 
  * @throws The deliberate gate block error when a guard rejects the call.
  */
 export async function toolHooksBefore(ctx: TurnstileContext, event: ToolHookEvent): Promise<void> {
-  if (event?.tool === "task" || event?.tool === "subagent") {
+  if (isTaskTool(event?.tool)) {
     await ctx.handleTaskDispatch(event)
     return
   }

@@ -33,6 +33,7 @@ import {
 import { createEvidenceTracker, type EvidenceTracker } from "../policy/evidence.ts"
 import { createLoopGuard, type LoopGuard } from "../policy/loop-guard.ts"
 import { createOverrideAdjacency, type OverrideAdjacency } from "./override-adjacency.ts"
+import { createSurfaceSelfCheckState, type SurfaceSelfCheckState } from "./surface-selfcheck.ts"
 import { createToolPolicy, type ToolPolicy } from "../tool-policy/tool-policy.ts"
 import { compileSecretPatterns } from "../util/secret-patterns.ts"
 import { formatPipelineStatus } from "../state/state.ts"
@@ -135,6 +136,8 @@ export interface TurnstileContext {
   loopGuard: LoopGuard
   /** In-memory child-write adjacency for prov:override capture; not persisted. */
   overrideAdjacency: OverrideAdjacency
+  /** Write/edit-surface liveness self-check state (compat drift rows only). */
+  surfaceSelfCheck: SurfaceSelfCheckState
   /** Resolves a session's registration status (pipeline-child exemption). */
   childStatus: ReturnType<typeof createParentResolution>["childStatus"]
   /** Set of known subagent names (name-guard skips). */
@@ -474,6 +477,7 @@ interface CoreState {
   loopGuard: LoopGuard
   overrideAdjacency: OverrideAdjacency
   subagentNames: Set<string>
+  surfaceSelfCheck: SurfaceSelfCheckState
   failedLookups: Map<string, { attempts: number; reason: string }>
   lookupReasonNotVisible: string
   lookupReasonNoParentId: string
@@ -1942,6 +1946,9 @@ function buildCoreLedger(opts: TurnstileOptions, st: CoreState): void {
   // Child-write adjacency for prov:override capture: in-process only, never
   // persisted; the journaled childWrite telemetry rows are the durable trail.
   st.overrideAdjacency = createOverrideAdjacency()
+  // Write/edit-surface liveness self-check: per-setup bounded state (see
+  // src/hooks/surface-selfcheck.ts); journals compat drift rows only.
+  st.surfaceSelfCheck = createSurfaceSelfCheckState()
   if (st.ledger.observeCounts().pendingSummary) st.surfaceFlags.observeSummaryPending = true
 }
 
@@ -2485,6 +2492,7 @@ type CoreDeps = Pick<
   | "evidence"
   | "loopGuard"
   | "overrideAdjacency"
+  | "surfaceSelfCheck"
   | "childStatus"
   | "subagentNames"
 >
@@ -2503,6 +2511,7 @@ function coreDeps(st: CoreState): CoreDeps {
     evidence: st.evidence,
     loopGuard: st.loopGuard,
     overrideAdjacency: st.overrideAdjacency,
+    surfaceSelfCheck: st.surfaceSelfCheck,
     childStatus: st.childStatus,
     subagentNames: st.subagentNames,
   }

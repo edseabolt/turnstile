@@ -86,7 +86,7 @@ test("evaluateHostCompat treats a pre-release of the max version as compatible",
 })
 
 test("evaluateHostCompat accepts the floor, interior, and tested versions", () => {
-  for (const v of ["2.0.22", "2.0.27", "2.0.29", "2.5.3"]) {
+  for (const v of ["2.0.22", "2.0.27", "2.0.29", "2.4.4", "2.5.3"]) {
     const r = evaluateHostCompat(v, "0.7.0", HOST_COMPAT)
     assert.equal(r.verdict, "compatible")
     assert.equal(r.message, "")

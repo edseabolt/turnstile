@@ -12,6 +12,8 @@
 import { agentFromDeliveryEvent } from "../dispatch/child-registration.ts"
 import { dispatchStampKey } from "../dispatch/dispatch-guard.ts"
 import { asSessionID, classifyDelivery } from "./delivery.ts"
+import { isBashTool, isTaskTool, isWriteEditTool, writeEditTargets } from "./tool-normalize.ts"
+import { observeToolEvent } from "./surface-selfcheck.ts"
 import { provOverrideEntry } from "../journal/decision-ledger.ts"
 import { sha256Hex16 } from "../journal/chain.ts"
 import { QUESTION_RE, parseQuestionMarker } from "../markers/markers.ts"
@@ -473,8 +475,8 @@ function afterBash(ctx: TurnstileContext, event: ToolHookEvent): void {
  */
 function afterWriteEdit(ctx: TurnstileContext, event: ToolHookEvent): void {
   const sid = asSessionID(event?.sessionID)
-  const filePath = event.input?.filePath ?? event.input?.path
-  const path = typeof filePath === "string" ? filePath : ""
+  const raw = writeEditTargets(event)[0]
+  const path = typeof raw === "string" ? raw : ""
   // Test-overlap capture: the write/edit target joins the task's change
   // set. Recorded before the child-status early return: pipeline children's
   // edits are part of the change set too (the tracker keys under the raw
@@ -587,7 +589,11 @@ export async function toolHooksAfter(ctx: TurnstileContext, event: ToolHookEvent
     ctx.surfaceObserveSummary(event)
     ctx.surfaceConfigWarnings(event)
     ctx.surfaceNearMissDiagnostics(event)
-    if (event?.tool === "task" || event?.tool === "subagent") {
+    // Write/edit-surface liveness self-check: journals compat drift rows
+    // (never blocks) when the tool stream shows no write/edit-class events
+    // past the threshold or an unknown write-like tool name appears.
+    observeToolEvent(ctx.surfaceSelfCheck, event, ctx.journaler)
+    if (isTaskTool(event?.tool)) {
       await afterTaskDelivery(ctx, event)
       return
     }
@@ -608,11 +614,11 @@ export async function toolHooksAfter(ctx: TurnstileContext, event: ToolHookEvent
       afterRead(ctx, event)
       return
     }
-    if (event?.tool === "bash" || event?.tool === "shell") {
+    if (isBashTool(event?.tool)) {
       afterBash(ctx, event)
       return
     }
-    if (event?.tool === "write" || event?.tool === "edit") {
+    if (isWriteEditTool(event?.tool)) {
       afterWriteEdit(ctx, event)
       return
     }
