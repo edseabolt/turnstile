@@ -265,7 +265,7 @@ describe("foldChain", () => {
     assert.deepEqual(v, {
       status: "broken",
       detail: "shared: epoch root/head mismatch",
-      index: 0,
+      index: 2,
     })
   })
 

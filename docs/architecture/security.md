@@ -19,9 +19,14 @@ Turnstile is a speed bump and an audit trail, not a security boundary.
   narrow this vector: the default `toolPolicy.journalGuard` protected class
   denies session writes into the metrics directory (every session including
   pipeline children, write/edit targets and write-shaped bash redirect/`tee`
-  targets; read-only access stays allowed), and with
+  targets plus `cp`/`mv`/`truncate`/`touch`/`dd of=`/`sed -i` destinations;
+  read-only access stays allowed), and with
   `tamperEvidence.enabled` true the boot replay folds only chain-verified
   rows, so a row the journaler never wrote does not restore state. The
+  journal guard is a string match on the resolved absolute paths: a `cd`
+  into the metrics directory followed by a relative target, a shell
+  variable, or a tilde path is not resolved and slips past it (the same
+  deterrent-not-sandbox limit as the denylists). The
   chain has no secret: a writer who controls the file can recompute a valid
   tail, so a deliberate full re-forge is detectable only against the epoch
   anchors. Tests that run

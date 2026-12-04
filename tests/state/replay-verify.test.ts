@@ -15,6 +15,7 @@ import * as path from "node:path"
 
 import { createLedger } from "../../src/state/ledger.ts"
 import { createJournaler } from "../../src/journal/journal.ts"
+import { recordHash } from "../../src/journal/chain.ts"
 import { verifyReplayFamily } from "../../src/state/replay-verify.ts"
 import { tmpDir } from "../support/helpers.ts"
 
@@ -33,6 +34,7 @@ function chainedJournaler(
   metricsDir: string,
   perSession = false,
   maxBytes = 5_000_000,
+  epochEntries = 512,
 ): ReturnType<typeof createJournaler> {
   return createJournaler({
     metricsDir,
@@ -43,7 +45,7 @@ function chainedJournaler(
     rotateEveryEntries: 0,
     perSession,
     sinkFor: (sessionID) => sessionID,
-    tamper: { enabled: true, epochEntries: 512 },
+    tamper: { enabled: true, epochEntries },
   })
 }
 
@@ -325,6 +327,60 @@ test("a broken chain without a journaler journals the detail on the legacy fallb
   )
   const replayError = journal.find((e) => e["type"] === "replay" && e["error"] === true)
   assert.ok(replayError, "the legacy fallback journals the replay error row")
+})
+
+test("an epoch root/head mismatch cuts at the epoch row, not before it", () => {
+  const metricsDir = tmpDir()
+  // Six honest rows at epochEntries 2: p1,p2,epoch0,p3,p4,epoch1,p5,p6.
+  const journaler = chainedJournaler(metricsDir, false, 5_000_000, 2)
+  for (const sid of ["p1", "p2", "p3", "p4", "p5", "p6"]) journalPass(journaler, sid)
+  const lines = readLines(path.join(metricsDir, JOURNAL))
+  // Corrupt the LAST epoch row's declared root and recompute its record hash
+  // (and the tail's), so the per-record chain stays intact and the fold
+  // breaks exactly on the epoch root/head check: the honest rows after the
+  // broken epoch row must not verify either.
+  const epochIdx = lines.map((l) => l.includes("chain-epoch")).lastIndexOf(true)
+  assert.ok(epochIdx >= 0, "the fixture carries an epoch row")
+  const tampered = [...lines]
+  const epochRow = JSON.parse(tampered[epochIdx]!) as {
+    seq: number
+    prevHash: string
+    hash: string
+    ts: string
+    [k: string]: unknown
+  }
+  const { seq: _s, prevHash: _p, hash: _h, ...epochPayload } = epochRow
+  epochPayload["root"] = "not-the-root"
+  const epochHash = recordHash(epochRow.prevHash, epochRow.ts, epochPayload)
+  tampered[epochIdx] = JSON.stringify({
+    ...epochPayload,
+    seq: epochRow.seq,
+    prevHash: epochRow.prevHash,
+    hash: epochHash,
+  })
+  let prev = epochHash
+  for (let i = epochIdx + 1; i < tampered.length; i++) {
+    const row = JSON.parse(tampered[i]!) as {
+      seq: number
+      prevHash: string
+      hash: string
+      ts: string
+      [k: string]: unknown
+    }
+    const { seq: s2, prevHash: _p2, hash: _h2, ...payload } = row
+    const h = recordHash(prev, row.ts, payload)
+    tampered[i] = JSON.stringify({ ...payload, seq: s2, prevHash: prev, hash: h })
+    prev = h
+  }
+  const verdict = verifyReplayFamily(tampered, path.join(metricsDir, JOURNAL))
+  assert.equal(verdict.broken, true)
+  assert.match(verdict.detail, /epoch root\/head mismatch/)
+  assert.deepEqual(
+    verdict.verified,
+    lines.slice(0, epochIdx),
+    "only the rows before the broken epoch row verify",
+  )
+  assert.equal(verdict.dropped, tampered.length - epochIdx)
 })
 
 test("verifyReplayFamily folds an honest family ok and drops malformed lines", () => {

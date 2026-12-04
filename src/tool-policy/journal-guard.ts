@@ -19,10 +19,47 @@ import * as path from "node:path"
 import { BlockError } from "../gates/gates.ts"
 import {
   collectBashWriteTargets,
+  isSedInPlaceFlag,
   splitBashWriteSimples,
+  stripPrefixWords,
+  tokenizeWords,
   type BashWriteVerdict,
 } from "./bash-write.ts"
+import { isDevOrFdTarget } from "./shell-parse.ts"
 import { guardFailOpen, type CompiledRule, type ToolPolicyState } from "./tool-policy-guards.ts"
+
+/**
+ * Collects the write targets ONE simple command names, for the journal guard
+ * only: the shared redirect/`tee` targets plus the destinations the shared
+ * collector deliberately omits (ambiguous shapes for the hands-on ladder,
+ * but unambiguous enough to deny a metrics-directory write): the last
+ * non-flag operand of `cp`/`mv`/`truncate` (the destination), every non-flag
+ * `touch` operand, every non-`/dev` `of=` value of `dd`, and — for a `sed`
+ * carrying an in-place flag — every non-flag operand after the first (the
+ * script; with `-e` scripts the first file is missed, a documented
+ * string-matching limit, not a hole in the redirect/`tee` coverage).
+ * @param simple One simple command string (already separator-split).
+ * @returns The collected write-target strings (`[]` when none).
+ */
+function collectJournalWriteTargets(simple: string): string[] {
+  const targets = collectBashWriteTargets(simple)
+  const words = stripPrefixWords(tokenizeWords(simple))
+  const head = words[0] ?? ""
+  const operands = words.slice(1).filter((w) => !w.startsWith("-") && !isDevOrFdTarget(w))
+  if (head === "cp" || head === "mv" || head === "truncate") {
+    const dest = operands[operands.length - 1]
+    if (dest !== undefined) targets.push(dest)
+  } else if (head === "touch") {
+    targets.push(...operands)
+  } else if (head === "dd") {
+    for (const w of words.slice(1)) {
+      if (w.startsWith("of=") && !w.slice(3).startsWith("/dev/")) targets.push(w.slice(3))
+    }
+  } else if (head === "sed" && words.slice(1).some(isSedInPlaceFlag)) {
+    targets.push(...operands.slice(1))
+  }
+  return targets
+}
 
 /**
  * Builds the journal protected-class guards bound to the shared state.
@@ -138,7 +175,9 @@ export function guardJournalPath(
  * `cat`/`tail`/`grep` on the journal stay allowed). Per simple command
  * ({@link splitBashWriteSimples}), heredoc body simples are skipped (stdin
  * data, never writes); each collected write target
- * ({@link collectBashWriteTargets}) is checked against the class; on a match
+ * ({@link collectJournalWriteTargets}: redirect targets, `tee` operands, and
+ * the `cp`/`mv`/`truncate`/`touch`/`dd of=`/`sed -i` destinations) is checked
+ * against the class; on a match
  * the block row journals and the deliberate `BlockError` throws. Fail-open on
  * an internal error.
  * @param state The shared tool-policy state.
@@ -162,7 +201,7 @@ export function guardJournalBashWrite(
     if (text === "") return
     for (const { simple, body } of splitBashWriteSimples(text)) {
       if (body) continue
-      for (const target of collectBashWriteTargets(simple)) {
+      for (const target of collectJournalWriteTargets(simple)) {
         const rule = state.journalDeny.find((r) => r.re.test(target))
         if (rule) blockJournalWrite(state, tool, sessionID, target, rule)
       }

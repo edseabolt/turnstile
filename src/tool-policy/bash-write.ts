@@ -70,7 +70,14 @@ function isFdFormWord(word: string): boolean {
  * @param word A tokenized word of the simple command.
  * @returns True when the word enables in-place editing.
  */
-function isSedInPlaceFlag(word: string): boolean {
+/**
+ * True when a word is a `sed` in-place flag (`-i`/`-I`/`--in-place[=…]` and
+ * the BSD `-i.` suffix forms). Shared with the journal guard's destination
+ * collector (one copy of the flag rule).
+ * @param word A tokenized word of the simple command.
+ * @returns True when the word turns `sed` into an in-place writer.
+ */
+export function isSedInPlaceFlag(word: string): boolean {
   return (
     word === "-i" ||
     word === "-I" ||
@@ -130,11 +137,12 @@ function hasHeredocOperator(simple: string): boolean {
  * Strips leading `NAME=value` assignment words and `sudo`/`env`/`nice`/
  * `command` wrapper words: they prefix a command without changing the
  * executed head, so classification must dispatch on the real head
- * (`sudo cp a b` gates like `cp a b`).
+ * (`sudo cp a b` gates like `cp a b`). Shared with the journal guard's
+ * destination collector (one copy of the prefix rule).
  * @param words The tokenized words of one simple command.
  * @returns The words after the prefix, in order.
  */
-function stripPrefixWords(words: string[]): string[] {
+export function stripPrefixWords(words: string[]): string[] {
   let i = 0
   while (
     i < words.length &&

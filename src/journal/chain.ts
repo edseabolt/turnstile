@@ -373,7 +373,7 @@ export function foldChain(
     // checkRow verified seq is the expected number (or a plausible integer
     // at the trust root), so the increment is safe.
     ctx.expectedSeq = (row.seq as number) + 1
-    const verdict = consumeRow(row, ctx, source)
+    const verdict = consumeRow(row, ctx, source, i + 1)
     if (verdict) return verdict
   }
   const ok: ChainOk = { status: "ok", epochs: ctx.epochs }
@@ -412,6 +412,8 @@ function withProvContext(broken: ChainBroken, row: ParsedRow, windowEpoch: numbe
  * @param ctx The fold's running state (epoch hashes, summaries, window
  *     index, optional collected rows).
  * @param source The family label (for error detail and summaries).
+ * @param index The row's 1-based position in the family (for epoch-mismatch
+ *     error detail).
  * @returns A broken verdict on an epoch root/head mismatch, undefined
  *     otherwise.
  */
@@ -425,9 +427,17 @@ function consumeRow(
     collected: CollectedRow[] | undefined
   },
   source: string,
+  index: number,
 ): ChainBroken | undefined {
   if (row.payload.type === "chain-epoch") {
-    const verdict = closeEpoch(row, ctx.epochHashes, ctx.epochs, source, ctx.windowIncomplete)
+    const verdict = closeEpoch(
+      row,
+      ctx.epochHashes,
+      ctx.epochs,
+      source,
+      ctx.windowIncomplete,
+      index,
+    )
     if (verdict) return verdict
     ctx.epochHashes = []
     ctx.windowIncomplete = false
@@ -458,6 +468,7 @@ function consumeRow(
  * @param head The declared head (unvalidated payload field).
  * @param epochHashes The epoch's data-row hashes accumulated so far.
  * @param source The family label (for error detail).
+ * @param index The epoch row's 1-based position in the family.
  * @returns A broken verdict on a root/head mismatch, undefined otherwise.
  */
 function epochRootHeadMismatch(
@@ -465,6 +476,7 @@ function epochRootHeadMismatch(
   head: unknown,
   epochHashes: readonly string[],
   source: string,
+  index: number,
 ): ChainBroken | undefined {
   const computedRoot = merkleRoot(epochHashes)
   // The journaler only closes non-empty epochs, but a hostile or hand-built
@@ -480,7 +492,7 @@ function epochRootHeadMismatch(
     return {
       status: "broken",
       detail: `${source}: epoch root/head mismatch`,
-      index: 0,
+      index,
     }
   }
   return undefined
@@ -498,6 +510,7 @@ function epochRootHeadMismatch(
  * @param epochs The epoch summaries accumulated so far (appended to).
  * @param source The family label (for error detail and the summary).
  * @param windowIncomplete True when the window includes the trust-root row.
+ * @param index The epoch row's 1-based position in the family.
  * @returns A broken verdict on a root/head mismatch, undefined otherwise.
  */
 function closeEpoch(
@@ -506,15 +519,16 @@ function closeEpoch(
   epochs: EpochSummary[],
   source: string,
   windowIncomplete: boolean,
+  index: number,
 ): ChainBroken | undefined {
   const root = row.payload.root
   const head = row.payload.head
   if (!windowIncomplete) {
-    const broken = epochRootHeadMismatch(root, head, epochHashes, source)
+    const broken = epochRootHeadMismatch(root, head, epochHashes, source, index)
     if (broken) return broken
   } else if (typeof root !== "string" || typeof head !== "string") {
     // An incomplete window with non-string root/head is still malformed.
-    return epochRootHeadMismatch(root, head, epochHashes, source)
+    return epochRootHeadMismatch(root, head, epochHashes, source, index)
   }
   epochs.push({
     source,

@@ -84,7 +84,9 @@ does not carry a verifying hash) and makes truncation and mutation inside
 the retained window detectable; a deliberate full re-forge is detectable
 only against the epoch anchors ([anchors.md](anchors.md)). The default
 tool policy's `journalGuard` protected class denies session writes into the
-metrics directory in the first place (see
+metrics directory in the first place; it is a string match on the resolved
+absolute paths, so a `cd` into the directory followed by a relative target,
+a shell variable, or a tilde path is not resolved and slips past it (see
 [architecture/security.md](../architecture/security.md)).
 
 The walk then restores per session, last-wins: `hasGatePass`,

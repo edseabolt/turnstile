@@ -14,9 +14,10 @@ import { BlockError } from "../../src/gates/gates.ts"
 import { defaultConfig } from "../../src/config/config.ts"
 import { createToolPolicy, type ToolPolicy } from "../../src/tool-policy/tool-policy.ts"
 import { classifyBashWrite } from "../../src/tool-policy/bash-write.ts"
+import { createHooksCore, type TurnstileContext } from "../../src/hooks/hooks-core.ts"
 import type { Journaler } from "../../src/journal/journal.ts"
 import type { TurnstileConfig, TurnstileToolPolicy } from "../../src/util/types.ts"
-import { tmpDir } from "../support/helpers.ts"
+import { isolatedEnv, journalEntries, tmpDir } from "../support/helpers.ts"
 
 /** The shared journal file name inside a metrics dir. */
 const JOURNAL = "turnstile.jsonl"
@@ -158,6 +159,109 @@ test("a heredoc body line is never a write target", () => {
   const { policy, entries, metricsDir } = makePolicy()
   const journal = path.join(metricsDir, JOURNAL)
   const command = `cat > notes.txt <<EOF\necho x > ${journal}\nEOF`
+  allow(() => policy.guardJournalBashWrite("bash", command, classifyBashWrite(command), "s1"))
+  assert.equal(
+    entries.find((entry) => entry.reason === "journal-guard"),
+    undefined,
+  )
+})
+
+/**
+ * Hooks-level integration: boots a hooks-core context over an isolated env
+ * and a temp metrics dir, so neither config resolution nor journaling
+ * touches the real home.
+ * @param config Injected config overrides (applied last by loadConfig).
+ * @returns The context plus the temp metrics dir (for journal assertions).
+ */
+function coreWith(config: Record<string, unknown>): { ctx: TurnstileContext; metricsDir: string } {
+  const metricsDir = tmpDir()
+  const ctx = createHooksCore({
+    env: isolatedEnv(metricsDir),
+    config: { metricsDir, alwaysEnforce: true, ...config },
+  })
+  return { ctx, metricsDir }
+}
+
+test("a registered pipeline child's bash write into the metrics dir is blocked at the hook", () => {
+  const { ctx, metricsDir } = coreWith({})
+  ctx.ledger.childToParent.set("c1", "p1")
+  const journal = path.join(metricsDir, JOURNAL)
+  assert.throws(
+    () =>
+      ctx.handleBashDispatch(
+        {
+          tool: "bash",
+          sessionID: "c1",
+          agent: "executor",
+          input: { command: `echo forged >> ${journal}` },
+        } as any,
+        "bash",
+      ),
+    (e: unknown) => e instanceof BlockError,
+  )
+  assert.ok(
+    journalEntries(metricsDir).some((e) => e.reason === "journal-guard"),
+    "the child's block row journals",
+  )
+})
+
+test("cp, dd, truncate, and sed -i destinations inside the metrics dir are blocked", () => {
+  const { policy, entries, metricsDir } = makePolicy()
+  const journal = path.join(metricsDir, JOURNAL)
+  blocks(() =>
+    policy.guardJournalBashWrite(
+      "bash",
+      `cp forged.jsonl ${journal}`,
+      classifyBashWrite(`cp forged.jsonl ${journal}`),
+      "s1",
+    ),
+  )
+  blocks(() =>
+    policy.guardJournalBashWrite(
+      "bash",
+      `dd if=f of=${journal}`,
+      classifyBashWrite(`dd if=f of=${journal}`),
+      "s1",
+    ),
+  )
+  blocks(() =>
+    policy.guardJournalBashWrite(
+      "bash",
+      `truncate -s 0 ${journal}`,
+      classifyBashWrite(`truncate -s 0 ${journal}`),
+      "s1",
+    ),
+  )
+  blocks(() =>
+    policy.guardJournalBashWrite(
+      "bash",
+      `sed -i 's/a/b/' ${journal}`,
+      classifyBashWrite(`sed -i 's/a/b/' ${journal}`),
+      "s1",
+    ),
+  )
+  blocks(() =>
+    policy.guardJournalBashWrite(
+      "bash",
+      `mv x ${journal}`,
+      classifyBashWrite(`mv x ${journal}`),
+      "s1",
+    ),
+  )
+  blocks(() =>
+    policy.guardJournalBashWrite(
+      "bash",
+      `touch ${journal}`,
+      classifyBashWrite(`touch ${journal}`),
+      "s1",
+    ),
+  )
+  assert.equal(entries.filter((entry) => entry.reason === "journal-guard").length, 6)
+})
+
+test("a relative target inside the metrics dir is not matched (documented string-matching limit)", () => {
+  const { policy, entries, metricsDir } = makePolicy()
+  const command = `cd ${metricsDir} && echo x > ${JOURNAL}`
   allow(() => policy.guardJournalBashWrite("bash", command, classifyBashWrite(command), "s1"))
   assert.equal(
     entries.find((entry) => entry.reason === "journal-guard"),
