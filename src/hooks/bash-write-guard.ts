@@ -432,6 +432,12 @@ function guardWriteEditTargets(
   targets: Array<string | undefined>,
 ): { run: boolean; target: unknown } {
   const payload = writeEditSecretPayload(event)
+  // The secret scan is content-based, not path-based: one pass per event
+  // covers every target, so it runs on the first iteration only (a
+  // multi-target patch would otherwise journal duplicate advisory
+  // telemetry). Keeping it after the first target's denylist guard preserves
+  // the enforce-mode block precedence (a denylisted path still wins).
+  let secretScanned = false
   let eligible: string | undefined
   let sawNonExempt = false
   for (const target of targets) {
@@ -441,7 +447,10 @@ function guardWriteEditTargets(
     // Write-time secret guard, BEFORE the child/scratch exemptions so a
     // pipeline child's write is covered too (a child writing a real secret
     // is exactly the exfil case).
-    st.toolPolicy.guardSecretWrite(tool, payload, sid, secretWriteStash(st, sid))
+    if (!secretScanned) {
+      secretScanned = true
+      st.toolPolicy.guardSecretWrite(tool, payload, sid, secretWriteStash(st, sid))
+    }
     // Journal protected class before the exemptions: the metrics directory
     // is the trust root replay restores from, so it is denied to every
     // session regardless of arming.

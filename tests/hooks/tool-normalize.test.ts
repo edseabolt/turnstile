@@ -67,6 +67,36 @@ test("patchTargets pairs a Move to rename target with the preceding Update File"
   assert.deepEqual(patchTargets(body), ["old.ts", "new.ts"])
 })
 
+test("patchTargets parses CRLF headers and trims captured paths", () => {
+  // A CRLF body must not silently drop targets: the header lines end in \r.
+  assert.deepEqual(patchTargets("*** Update File: /repo/.env\r\n*** Add File: x\r\n"), [
+    "/repo/.env",
+    "x",
+  ])
+  // Trailing whitespace in a header must not survive into the target (a raw
+  // "x " would bypass a denylist rule that regex-tests the path string).
+  assert.deepEqual(patchTargets("*** Update File: /repo/.env \n*** Delete File: y\t\n"), [
+    "/repo/.env",
+    "y",
+  ])
+  assert.deepEqual(patchTargets("*** Update File: old.ts\r\n*** Move to: new.ts\r\n"), [
+    "old.ts",
+    "new.ts",
+  ])
+})
+
+test("patchTargets handles a mixed-CRLF multi-target patch", () => {
+  const body =
+    "*** Begin Patch\r\n" +
+    "*** Update File: src/a.ts\r\n" +
+    "@@\n-old\n+new\n" +
+    "*** Add File: src/b.ts\n" +
+    "+content\r\n" +
+    "*** Delete File: src/c.ts\r\n" +
+    "*** End Patch"
+  assert.deepEqual(patchTargets(body), ["src/a.ts", "src/b.ts", "src/c.ts"])
+})
+
 test("patchTargets: absent, non-string, and empty patchText yield []", () => {
   assert.deepEqual(patchTargets(undefined), [])
   assert.deepEqual(patchTargets(42), [])

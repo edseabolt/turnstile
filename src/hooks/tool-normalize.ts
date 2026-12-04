@@ -73,11 +73,14 @@ const PATCH_MOVE_RE = /^\*{3} Move to: (.+)$/
 export function patchTargets(patchText: unknown): string[] {
   if (typeof patchText !== "string" || patchText === "") return []
   const targets: string[] = []
-  for (const line of patchText.split("\n")) {
+  // Split tolerates CRLF bodies (a Windows-authored patch carries \r\n) and
+  // the captured paths are trimmed so trailing whitespace cannot bypass a
+  // denylist rule that regex-tests the raw path string.
+  for (const line of patchText.split(/\r?\n/)) {
     const header = PATCH_FILE_HEADER_RE.exec(line)
     if (header) {
       // The capture group is non-optional, so a match always carries the path.
-      const target = header[1] as string
+      const target = (header[1] as string).trim()
       if (!targets.includes(target)) targets.push(target)
       continue
     }
@@ -85,7 +88,7 @@ export function patchTargets(patchText: unknown): string[] {
     // path the patch writes, so it joins the target set alongside the
     // preceding Update File source path.
     const move = PATCH_MOVE_RE.exec(line)
-    const moved = move?.[1] ?? ""
+    const moved = (move?.[1] ?? "").trim()
     if (move && !targets.includes(moved)) targets.push(moved)
   }
   return targets
