@@ -34,7 +34,9 @@ export function now(): string {
  * Rotates a journal file when it grows past the size limit, keeping at
  * most `maxGenerations` numbered generations. When `archiveGenerations` is
  * positive, the outgoing final generation is gzip-archived before the prune.
- * Silent on any failure.
+ * A symlinked journal file or generation is never renamed into the
+ * generation chain (the hostile target is skipped, fail-open). Silent on
+ * any failure.
  * @param file Path of the journal file to check and rotate.
  * @param maxBytes Rotation threshold in bytes.
  * @param maxGenerations Number of numbered generations to keep.
@@ -59,11 +61,15 @@ export function rotateIfLarge(
     }
     for (let gen = maxGenerations - 1; gen >= 1; gen--) {
       try {
+        // a symlinked generation is never promoted into the chain
+        if (!isRegularFile(`${file}.${gen}`)) continue
         fs.renameSync(`${file}.${gen}`, `${file}.${gen + 1}`)
       } catch {
         // missing generation: skip; lower generations still shift correctly
       }
     }
+    // a symlinked live file is never rotated into the generation chain
+    if (!isRegularFile(file)) return
     fs.renameSync(file, `${file}.1`)
   } catch {
     // missing file or stat failure: nothing to rotate
@@ -106,14 +112,17 @@ function pruneArchives(archiveDir: string, prefix: string, keep: number): void {
  * journal, then prunes archives beyond the keep bound. The archive name
  * embeds a zero-padded epoch-ms timestamp plus a collision-bumped sequence
  * (`-001`, `-002`, … within one millisecond), so lexicographic order equals
- * chronological order and no archive is ever silently overwritten. Runs
- * under the caller's rotation lock. Silent on any failure: an archive
- * problem never breaks rotation or journaling.
+ * chronological order and no archive is ever silently overwritten. A
+ * symlinked generation is never read into the archive. Runs under the
+ * caller's rotation lock. Silent on any failure: an archive problem never
+ * breaks rotation or journaling.
  * @param gen Path of the outgoing generation file.
  * @param keep Maximum number of archives to retain for the family.
  */
 function archiveGeneration(gen: string, keep: number): void {
   try {
+    // a symlinked generation is never read into the archive
+    if (!isRegularFile(gen)) return
     const text = fs.readFileSync(gen, "utf8")
     const dir = path.join(path.dirname(gen), "archive")
     const base = path.basename(gen)
@@ -167,6 +176,30 @@ const ensuredDirs = new Set<string>()
  * write by this process; a torn tail can only be left by a prior
  * process's crash, which the next process's first write repairs). */
 const repairedFiles = new Set<string>()
+/** Journal files this process has verified as regular files via `lstat`
+ * (per-process memo: one extra syscall per write is a hot-path cost).
+ * Only a positive `lstat` result is memoized; a missing file is re-checked
+ * on every append. Invalidated by the retry-once path when an append
+ * fails. */
+const verifiedRegular = new Set<string>()
+
+/**
+ * Returns true when a file exists as a regular file (not a symlink); a
+ * missing file counts as regular because the subsequent append creates it.
+ * A verified result is memoized per file per process.
+ * @param file The file to check.
+ * @returns False only when the path exists and is not a regular file.
+ */
+function isRegularFile(file: string): boolean {
+  if (verifiedRegular.has(file)) return true
+  try {
+    if (!fs.lstatSync(file).isFile()) return false
+  } catch {
+    return true // missing file: not a symlink; the append creates it
+  }
+  verifiedRegular.add(file)
+  return true
+}
 
 /**
  * Creates the parent directory for a journal file, at most once per
@@ -199,8 +232,9 @@ function repairOnce(file: string): void {
  * (the journaler's `journal()`/`traceEvent()` call `tickRotate` on an
  * entry-count tick, under a lock-guarded rename). A torn final line (no
  * trailing newline, left by a crash mid-append) is separated with one `\n`
- * first so the new line always parses on its own. Silent on any failure:
- * journaling must never break execution.
+ * first so the new line always parses on its own. A symlinked journal file
+ * is never appended to: the row is dropped (fail-open, no throw). Silent
+ * on any failure: journaling must never break execution.
  * @param file Path of the file to append to.
  * @param text The line to append (a trailing newline is added).
  */
@@ -210,18 +244,22 @@ export function appendLine(file: string, text: string): void {
   // mid-session). Drop the memos for this path and retry exactly once.
   ensuredDirs.delete(path.dirname(file))
   repairedFiles.delete(file)
+  verifiedRegular.delete(file)
   tryAppend(file, text)
 }
 
 /**
  * Performs one append attempt with the memoized directory-ensure and
- * torn-tail repair, swallowing any I/O error.
+ * torn-tail repair, refusing a symlinked target, and swallowing any I/O
+ * error.
  * @param file Path of the file to append to.
  * @param text The line to append (a trailing newline is added).
  * @returns True when the append succeeded.
  */
 function tryAppend(file: string, text: string): boolean {
   try {
+    // a symlinked journal file is never appended to; the row is dropped
+    if (!isRegularFile(file)) return false
     ensureDirOnce(path.dirname(file))
     repairOnce(file)
     fs.appendFileSync(file, text + "\n")

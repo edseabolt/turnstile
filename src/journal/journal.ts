@@ -13,6 +13,7 @@ import * as path from "node:path"
 import { merkleRoot, recordHash } from "./chain.ts"
 import { publishRefs } from "./anchor.ts"
 import {
+  REPLAY_SESSION_RE,
   appendLine,
   createJournalSinks,
   formatTraceLine,
@@ -102,10 +103,12 @@ export interface Journaler {
   /** Absolute path of the human-readable trace file. */
   tracePath: string
   /**
-   * Resolves the journal file that owns a parent session's entries.
-   * @param parentID The parent session ID (already sanitized by the caller
-   *     when used as a file name).
-   * @returns The absolute path `<sessionsDir>/<parentID>.jsonl`.
+   * Resolves the journal file that owns a parent session's entries. An ID
+   * failing the replay-session shape rule falls back to the shared journal
+   * path, mirroring `sinkFor`.
+   * @param parentID The parent session ID.
+   * @returns The absolute path `<sessionsDir>/<parentID>.jsonl`, or the
+   *     shared journal path for a non-conforming ID.
    */
   journalPathFor(parentID: string): string
   /**
@@ -666,7 +669,9 @@ export function createJournaler(options: {
     sessionsDir: sinks.sessionsDir,
     tracePath: sinks.tracePath,
     journalPathFor(parentID: string): string {
-      return sessionJournalPath(options.metricsDir, parentID)
+      return REPLAY_SESSION_RE.test(parentID)
+        ? sessionJournalPath(options.metricsDir, parentID)
+        : sinks.journalPath
     },
     journal(entry: Record<string, unknown>): void {
       writeJournalEntry(

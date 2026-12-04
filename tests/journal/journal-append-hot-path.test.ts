@@ -2,7 +2,8 @@
  * @fileoverview Hot-path amortization tests for `appendLine`: the parent
  * directory is ensured once per process, the torn-tail repair runs once per
  * file per process, a vanished directory is re-ensured via the retry-once
- * path, and unwritable paths stay silent (fail-open).
+ * path, unwritable paths stay silent (fail-open), and a symlinked journal
+ * file is never appended to.
  */
 
 import { test } from "node:test"
@@ -40,4 +41,15 @@ test("appendLine still swallows an unwritable path (fail-open)", () => {
   fs.writeFileSync(blocker, "x")
   appendLine(path.join(blocker, "child.jsonl"), "hello")
   assert.equal(fs.existsSync(path.join(blocker, "child.jsonl")), false)
+})
+
+test("appendLine skips a symlinked journal file without throwing", () => {
+  const dir = tmpDir()
+  const target = path.join(dir, "target.txt")
+  fs.writeFileSync(target, "")
+  const file = path.join(dir, "turnstile.jsonl")
+  fs.symlinkSync(target, file)
+  assert.doesNotThrow(() => appendLine(file, "row"))
+  assert.equal(fs.readFileSync(target, "utf8"), "", "the symlink target was never written")
+  assert.equal(fs.existsSync(file), true, "the symlink itself stays in place")
 })

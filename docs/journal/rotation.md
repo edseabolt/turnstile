@@ -48,3 +48,19 @@ shared `turnstile.jsonl`, even when the contended file is a session sink.
 Aggregate retention and boot read cost scale with the live session count:
 per-file bounds are equivalent, but the file count grows with sessions
 (accepted; the shared-file bound alone is unchanged).
+
+Read-side path resolution applies the same shape rule as the write path:
+`journalPathFor` returns the session sink only for an ID matching the
+replay-session shape rule (`REPLAY_SESSION_RE`); any other ID resolves to
+the shared `turnstile.jsonl`, mirroring `sinkFor`.
+
+## Symlink rejection
+
+A symlinked journal file is never appended to, rotated, or archived;
+writes to it are dropped (fail-open, no throw). Before each append the
+sink checks the target with `lstat` and refuses a non-regular file, and
+rotation skips renaming a symlinked live file or generation into the
+generation chain, so a hostile target is never promoted or read into the
+archive. A missing file is not a symlink: the next append creates it. The
+check is memoized per file per process and re-checked after an append
+failure.
