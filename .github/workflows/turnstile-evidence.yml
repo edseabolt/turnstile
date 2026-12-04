@@ -56,8 +56,7 @@ on:
     types: [opened, synchronize, reopened, ready_for_review]
 
 permissions:
-  contents:
-    read # workflow floor; `pull-requests: write` is granted per-job
+  contents: read # workflow floor; `pull-requests: write` is granted
     # on the publish job only, so the validate job holds nothing
 
 jobs:
