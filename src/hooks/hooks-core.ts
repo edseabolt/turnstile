@@ -1926,6 +1926,10 @@ function buildCoreLedger(opts: TurnstileOptions, st: CoreState): void {
     st.config.agents.reviewer,
     st.journaler.sessionsDir,
     st.journaler,
+    // One switch, one meaning: tamper evidence on chains every row at
+    // append time and chain-verifies the replay; off keeps the legacy
+    // unverified replay (and is the recovery valve for a broken chain).
+    st.config.tamperEvidence.enabled,
   )
 
   // Evidence tracker: correlates a GATE: PASS against journaled exit-0

@@ -52,6 +52,41 @@ with the next-older generation. A journaler-backed ledger appends that
 entry chained through the journaler; the legacy shape appends it unchained
 ([entry-type catalog](entry-types.md)).
 
+## Chain verification at replay
+
+With `tamperEvidence.enabled` true, replay is chain-verified: before the
+cross-sink merge, each file family's collected lines fold through
+`verifyReplayFamily` (`src/state/replay-verify.ts`), which runs the same
+hash-chain fold verify uses ([chain.md](chain.md)) with the family's first
+chained row as a trust root (the oldest retained generation may be preceded
+by pruned generations). Only chain-verified lines proceed to the merge and
+the last-wins folds; everything else is excluded:
+
+- a row whose hash does not verify, and every row after it in its family
+  (the first broken link cuts the tail);
+- a row without a `hash` field, including legacy pre-chain rows.
+
+Excluded rows surface as `unverified` replay drops (the same `suppressed`
+telemetry as the shape drops above), and each broken family journals one
+`{type:"replay", error:true, detail}` entry whose detail names the family
+file and the fold's broken-link reason. This is deliberate enforcement, not
+a fail-open path: a broken chain never fails open into trusting its tail.
+
+With `tamperEvidence.enabled` false (the default), replay is unverified and
+byte-identical to the pre-chain behavior: every well-shaped line folds.
+Disabling the switch (or a user waiver) is the recovery valve for a broken
+chain; there is no separate replay-verification knob.
+
+Trust-model limit: the chain is tamper evidence, not authentication. It has
+no secret, so a writer who controls the file can recompute a valid tail.
+Verification defeats the naive forged row (a row the journaler never wrote
+does not carry a verifying hash) and makes truncation and mutation inside
+the retained window detectable; a deliberate full re-forge is detectable
+only against the epoch anchors ([anchors.md](anchors.md)). The default
+tool policy's `journalGuard` protected class denies session writes into the
+metrics directory in the first place (see
+[architecture/security.md](../architecture/security.md)).
+
 The walk then restores per session, last-wins: `hasGatePass`,
 `hasPlanVerdict` (+ `plansSignature`), `hasReviewApprove` (task-result
 source only; streamed child verdicts never restore it), ensemble counts,

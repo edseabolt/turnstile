@@ -1137,6 +1137,19 @@ test("mergeConfig rejects a non-boolean toolPolicy.observeSessionMove", () => {
   ])
 })
 
+/** journalGuard must be a boolean; a non-boolean keeps the default true. */
+test("mergeConfig rejects a non-boolean toolPolicy.journalGuard", () => {
+  const base = defaultConfig({})
+  const { config, warnings } = mergeConfig(base, {
+    toolPolicy: { journalGuard: "yes" },
+  })
+  assert.equal(config.toolPolicy.journalGuard, true)
+  assert.deepEqual(warnings, ["config: toolPolicy.journalGuard must be a boolean; keeping default"])
+  const off = mergeConfig(defaultConfig({}), { toolPolicy: { journalGuard: false } })
+  assert.equal(off.config.toolPolicy.journalGuard, false)
+  assert.deepEqual(off.warnings, [])
+})
+
 /** bashWriteGate must be a boolean; a non-boolean keeps the default true. */
 test("mergeConfig rejects a non-boolean toolPolicy.bashWriteGate", () => {
   const base = defaultConfig({})

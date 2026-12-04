@@ -400,6 +400,7 @@ test("tool-policy guards journal their internal failure when the sink throws", (
     cicdPaths: [],
     cicdExtraPaths: [],
     cicdAllow: [],
+    journalGuard: false,
   }
   const policy = createToolPolicy(config, hostile)
   assert.doesNotThrow(() => policy.guardBash("bash", "git push origin main", "p1"))
@@ -445,6 +446,7 @@ test("git-side guards journal their internal failure when the sink throws", () =
     cicdPaths: [],
     cicdExtraPaths: [],
     cicdAllow: [],
+    journalGuard: false,
   }
   const policy = createToolPolicy(config, hostile)
   const stub = {
@@ -487,6 +489,7 @@ test("observeSessionMove is a no-op when disabled and redacts under trace:false"
     cicdPaths: [],
     cicdExtraPaths: [],
     cicdAllow: [],
+    journalGuard: false,
   }
   const policy = createToolPolicy(config, j)
   policy.observeSessionMove("p1", "/tmp/somewhere")

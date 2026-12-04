@@ -332,6 +332,12 @@ export interface TurnstileToolPolicy {
    * unconditionally. A `pathDeny` match still blocks (deny wins).
    */
   cicdAllow: string[]
+  /**
+   * Protected-class deny of writes into the metrics directory (the journal
+   * and its per-session sinks), enforced for every session including
+   * pipeline children, regardless of arming. Read-only access is not gated.
+   */
+  journalGuard: boolean
 }
 
 /**
@@ -463,7 +469,13 @@ export interface TurnstileTamperEvidence {
    * Master switch for the per-record journal hash chain. `false` (the
    * default) restores the legacy unchained row shape byte-for-byte;
    * `true` appends `seq`/`prevHash`/`hash` to every row and commits
-   * `chain-epoch` Merkle rows.
+   * `chain-epoch` Merkle rows. When enabled, journal rows are
+   * append-chained and boot replay folds only chain-verified rows: a row
+   * whose hash does not verify, and every row after the first broken link
+   * in its file family, is excluded and journaled as a replay drop. Legacy
+   * unchained rows predate the chain and are excluded the same way.
+   * Disabling this switch restores unverified replay and is the recovery
+   * valve for a broken chain.
    */
   enabled: boolean
   /** Anchor sink(s): a builtin name, an external `{plugin}`, or an array. */

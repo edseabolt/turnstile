@@ -38,6 +38,7 @@ import {
   type ToolPolicyState,
 } from "./tool-policy-guards.ts"
 import { createCicdGuards } from "./cicd-guard.ts"
+import { compileJournalPaths, createJournalGuards } from "./journal-guard.ts"
 import { compileSecretPatterns } from "../util/secret-patterns.ts"
 
 export {
@@ -328,6 +329,45 @@ export interface ToolPolicy {
     verdict: BashWriteVerdict,
     sessionID: string,
   ): void
+  /**
+   * Guards a write/edit target path against the journal protected class
+   * (`toolPolicy.journalGuard`, default on): a no-op when the guard is off or
+   * the compiled class is empty, or for an absent/non-string path. A metrics
+   * directory match journals
+   * `{type:"blocked", reason:"journal-guard", rule:<index>}` and throws
+   * (`BlockError`). Enforces regardless of arming and for every session
+   * including pipeline children (the hook layer calls it before the child
+   * exemption: the journal is the trust root replay restores from). Read-only
+   * access is not gated. Fail-open on an internal error.
+   * @param tool The tool name, recorded in the journal (`"write"` or `"edit"`).
+   * @param filePath The raw target-path value from the host payload (`unknown`).
+   * @param sessionID The session ID, recorded in journal entries.
+   * @throws Error with a `BLOCKED by turnstile:` prefix when the class matches.
+   */
+  guardJournalPath(tool: "write" | "edit", filePath: unknown, sessionID: string): void
+  /**
+   * Guards write-shaped bash commands against the journal protected class: a
+   * no-op unless `journalGuard` is set and `verdict` is not `"none"` (reads
+   * never reach a target, so `cat`/`tail`/`grep` on the journal stay
+   * allowed). Per simple command, each collected write target (redirect
+   * targets plus `tee` file operands) is checked against the class; on a
+   * match the block row journals and the deliberate `BlockError` throws,
+   * naming the target. The verdict is classified once by the caller and
+   * threaded here, so the command is never re-parsed for classification.
+   * Enforces regardless of arming and for every session including pipeline
+   * children. Fail-open on an internal error.
+   * @param tool The tool name, recorded in the journal (`"bash"` or `"shell"`).
+   * @param command The raw command value from the host payload (`unknown`).
+   * @param verdict The caller's write-shape verdict for the command.
+   * @param sessionID The session ID, recorded in journal entries.
+   * @throws Error with a `BLOCKED by turnstile:` prefix when a target matches.
+   */
+  guardJournalBashWrite(
+    tool: "bash" | "shell",
+    command: unknown,
+    verdict: BashWriteVerdict,
+    sessionID: string,
+  ): void
 }
 
 /**
@@ -355,6 +395,12 @@ export function createToolPolicy(
     ...compileDenylist(journaler, "cicdExtraPaths", config.toolPolicy.cicdExtraPaths),
   ]
   const cicdAllow = compileDenylist(journaler, "cicdAllow", config.toolPolicy.cicdAllow)
+  // The journal protected class: the resolved metrics-directory paths
+  // compiled once when `journalGuard` is set (empty otherwise, so the guard
+  // is a no-op and compiles nothing).
+  const journalDeny = config.toolPolicy.journalGuard
+    ? compileJournalPaths(journaler.journalPath, journaler.sessionsDir)
+    : []
   const commitFormat = compileCommitFormat(config, journaler)
   // The compiled secret patterns: the composition site (hooks-core) compiles
   // the resolved list once with the real journaler and threads it in; the
@@ -371,6 +417,7 @@ export function createToolPolicy(
     pathDeny,
     cicdDeny,
     cicdAllow,
+    journalDeny,
     commitFormat,
     secretPatterns: secrets,
     commitRetries: new Map(),
@@ -384,5 +431,6 @@ export function createToolPolicy(
     ...createBashWriteGuards(state),
     ...createSecretWriteGuard(state),
     ...createCicdGuards(state),
+    ...createJournalGuards(state),
   }
 }

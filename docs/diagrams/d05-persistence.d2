@@ -34,7 +34,7 @@ writers.hooks -> sessions: "entry with a resolvable\nparent sessionID\n(sinkFor 
 writers.hooks -> trace: "trace:true only"
 writers.hooks -> approval: "bound APPROVE credits\n(fail-open; unbound records nothing)"
 approval -> ledger: "at ledger creation:\nload, last-wins per (project, plan),\nevict to cap"
-jsonl -> replay: "at ledger creation:\nreplayTailLines (2000) newest,\nwalking all retained\ngenerations, early stop\nonce the bound is met"
+jsonl -> replay: "at ledger creation:\nreplayTailLines (2000) newest,\nwalking all retained\ngenerations, early stop\nonce the bound is met;\ntamperEvidence.enabled:\nper-family chain verify\n(verifyReplayFamily),\nonly verified rows fold"
 sessions -> replay: "same walk per file,\nmerged ts-ordered"
 replay -> ledger
 ledger -> enforce

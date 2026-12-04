@@ -1,0 +1,342 @@
+/**
+ * @fileoverview Replay chain-verification tests: with tamper evidence enabled
+ * (`createLedger`'s `verifyReplay` flag, wired from
+ * `config.tamperEvidence.enabled`), boot replay folds only chain-verified
+ * rows — a forged unchained row, a hash-mismatch row (and its family tail),
+ * and legacy unchained rows are excluded and journaled as `unverified`
+ * replay drops, across rotation generations and both sinks — while the
+ * switch off keeps the legacy unverified replay.
+ */
+
+import { test } from "node:test"
+import assert from "node:assert/strict"
+import * as fs from "node:fs"
+import * as path from "node:path"
+
+import { createLedger } from "../../src/state/ledger.ts"
+import { createJournaler } from "../../src/journal/journal.ts"
+import { verifyReplayFamily } from "../../src/state/replay-verify.ts"
+import { tmpDir } from "../support/helpers.ts"
+
+/** The shared journal file name inside a metrics dir. */
+const JOURNAL = "turnstile.jsonl"
+
+/**
+ * Creates a chained journaler over a temp metrics dir: tamper evidence on,
+ * per-session sinks when `perSession` is set.
+ * @param metricsDir The temp metrics dir.
+ * @param perSession When true, sessionID rows route to `sessions/<id>.jsonl`.
+ * @param rotateEveryEntries Entries per rotation (0 keeps the default).
+ * @returns The journaler.
+ */
+function chainedJournaler(
+  metricsDir: string,
+  perSession = false,
+  maxBytes = 5_000_000,
+): ReturnType<typeof createJournaler> {
+  return createJournaler({
+    metricsDir,
+    trace: false,
+    maxBytes,
+    maxGenerations: 5,
+    archiveGenerations: 0,
+    rotateEveryEntries: 0,
+    perSession,
+    sinkFor: (sessionID) => sessionID,
+    tamper: { enabled: true, epochEntries: 512 },
+  })
+}
+
+/**
+ * Journals one honest chained gate PASS row through the journaler.
+ * @param journaler The chained journaler.
+ * @param sessionID The session ID to journal the PASS for.
+ */
+function journalPass(journaler: ReturnType<typeof createJournaler>, sessionID: string): void {
+  journaler.journal({ type: "gate", sessionID, raw: "c1", result: "PASS", tests: 3 })
+}
+
+/**
+ * Appends one raw line to a file inside the metrics dir.
+ * @param metricsDir The temp metrics dir.
+ * @param name The file name relative to the metrics dir.
+ * @param line The raw JSONL line.
+ */
+function appendRawLine(metricsDir: string, name: string, line: string): void {
+  const p = path.join(metricsDir, name)
+  fs.mkdirSync(path.dirname(p), { recursive: true })
+  fs.appendFileSync(p, line + "\n")
+}
+
+/**
+ * A forged unchained gate PASS row (valid JSON, no chain fields): the issue's
+ * exploit shape.
+ * @param sessionID The session ID the forged row claims.
+ * @returns The raw JSONL line.
+ */
+function forgedPass(sessionID: string): string {
+  return JSON.stringify({ ts: "t", type: "gate", sessionID, raw: "c1", result: "PASS" })
+}
+
+/**
+ * Reads a file's lines (missing file: empty).
+ * @param p The file path.
+ * @returns The non-empty lines.
+ */
+function readLines(p: string): string[] {
+  try {
+    return fs.readFileSync(p, "utf8").split("\n").filter(Boolean)
+  } catch {
+    return []
+  }
+}
+
+test("honest chained rows restore with verification on", () => {
+  const metricsDir = tmpDir()
+  const journaler = chainedJournaler(metricsDir)
+  journalPass(journaler, "p1")
+  const ledger = createLedger(
+    path.join(metricsDir, JOURNAL),
+    64,
+    2000,
+    undefined,
+    0,
+    "reviewer",
+    path.join(metricsDir, "sessions"),
+    journaler,
+    true,
+  )
+  assert.equal(ledger.peek("p1")?.hasGatePass, true, "the chained PASS restores")
+})
+
+test("forged unchained PASS row does not restore the gate and journals an unverified drop", () => {
+  const metricsDir = tmpDir()
+  const journaler = chainedJournaler(metricsDir)
+  journalPass(journaler, "p1")
+  appendRawLine(metricsDir, JOURNAL, forgedPass("p2"))
+  const ledger = createLedger(
+    path.join(metricsDir, JOURNAL),
+    64,
+    2000,
+    undefined,
+    0,
+    "reviewer",
+    path.join(metricsDir, "sessions"),
+    journaler,
+    true,
+  )
+  assert.equal(ledger.peek("p1")?.hasGatePass, true, "the honest chained row still restores")
+  assert.equal(
+    ledger.peek("p2")?.hasGatePass,
+    undefined,
+    "the forged unchained row never comes up green",
+  )
+  const journal = readLines(path.join(metricsDir, JOURNAL)).map(
+    (l) => JSON.parse(l) as Record<string, unknown>,
+  )
+  assert.ok(
+    journal.some(
+      (e) => e["type"] === "suppressed" && e["kind"] === "replay" && e["reason"] === "unverified",
+    ),
+    "the excluded row is journaled as an unverified replay drop",
+  )
+})
+
+test("switch off keeps today's replay: the forged row restores", () => {
+  const metricsDir = tmpDir()
+  appendRawLine(metricsDir, JOURNAL, forgedPass("p2"))
+  const ledger = createLedger(path.join(metricsDir, JOURNAL), 64, 2000)
+  assert.equal(
+    ledger.peek("p2")?.hasGatePass,
+    true,
+    "with the switch off the unchained row replays (the documented opt-in)",
+  )
+})
+
+test("legacy unchained rows are excluded when verification runs", () => {
+  const metricsDir = tmpDir()
+  appendRawLine(metricsDir, JOURNAL, forgedPass("pLegacy"))
+  const ledger = createLedger(
+    path.join(metricsDir, JOURNAL),
+    64,
+    2000,
+    undefined,
+    0,
+    "reviewer",
+    path.join(metricsDir, "sessions"),
+    chainedJournaler(metricsDir),
+    true,
+  )
+  assert.equal(
+    ledger.peek("pLegacy")?.hasGatePass,
+    undefined,
+    "a pre-chain row predates the chain and is excluded",
+  )
+})
+
+test("broken chain excludes the tail of its family and journals the fold detail", () => {
+  const metricsDir = tmpDir()
+  const journaler = chainedJournaler(metricsDir)
+  journalPass(journaler, "p1")
+  // A chained-looking row whose declared hash covers a different payload:
+  // the fold breaks exactly there.
+  const lines = readLines(path.join(metricsDir, JOURNAL))
+  const last = JSON.parse(lines[lines.length - 1]!) as Record<string, unknown>
+  appendRawLine(
+    metricsDir,
+    JOURNAL,
+    JSON.stringify({
+      ts: "t",
+      type: "gate",
+      sessionID: "p2",
+      raw: "c1",
+      result: "PASS",
+      seq: (last["seq"] as number) + 1,
+      prevHash: last["hash"],
+      hash: "0".repeat(64),
+    }),
+  )
+  const ledger = createLedger(
+    path.join(metricsDir, JOURNAL),
+    64,
+    2000,
+    undefined,
+    0,
+    "reviewer",
+    path.join(metricsDir, "sessions"),
+    journaler,
+    true,
+  )
+  assert.equal(ledger.peek("p1")?.hasGatePass, true, "the verified prefix still restores")
+  assert.equal(
+    ledger.peek("p2")?.hasGatePass,
+    undefined,
+    "the broken row and its tail are excluded",
+  )
+  const journal = readLines(path.join(metricsDir, JOURNAL)).map(
+    (l) => JSON.parse(l) as Record<string, unknown>,
+  )
+  const replayError = journal.find((e) => e["type"] === "replay" && e["error"] === true)
+  assert.ok(replayError, "one replay error row is journaled for the broken family")
+  assert.match(String(replayError!["detail"]), /hash mismatch/)
+})
+
+test("chain verification spans rotation generations", () => {
+  const metricsDir = tmpDir()
+  const journaler = chainedJournaler(metricsDir, false, 1)
+  journalPass(journaler, "p1")
+  journalPass(journaler, "p2")
+  journalPass(journaler, "p3")
+  assert.ok(fs.existsSync(path.join(metricsDir, `${JOURNAL}.1`)), "the fixture rotated")
+  const ledger = createLedger(
+    path.join(metricsDir, JOURNAL),
+    64,
+    2000,
+    undefined,
+    0,
+    "reviewer",
+    path.join(metricsDir, "sessions"),
+    journaler,
+    true,
+  )
+  for (const sid of ["p1", "p2", "p3"]) {
+    assert.equal(
+      ledger.peek(sid)?.hasGatePass,
+      true,
+      `${sid}'s chained row restores across generations`,
+    )
+  }
+})
+
+test("forged row in a session sink is excluded; the shared file still replays", () => {
+  const metricsDir = tmpDir()
+  const shared = chainedJournaler(metricsDir)
+  journalPass(shared, "pShared")
+  const perSession = chainedJournaler(metricsDir, true)
+  journalPass(perSession, "pSink")
+  appendRawLine(metricsDir, path.join("sessions", "pSink.jsonl"), forgedPass("pForged"))
+  const ledger = createLedger(
+    path.join(metricsDir, JOURNAL),
+    64,
+    2000,
+    undefined,
+    0,
+    "reviewer",
+    path.join(metricsDir, "sessions"),
+    perSession,
+    true,
+  )
+  assert.equal(ledger.peek("pShared")?.hasGatePass, true, "the shared file's honest row restores")
+  assert.equal(ledger.peek("pSink")?.hasGatePass, true, "the sink's honest row restores")
+  assert.equal(ledger.peek("pForged")?.hasGatePass, undefined, "the sink's forged row is excluded")
+})
+
+test("verifyReplayFamily returns the verified prefix and detail on a broken fold", () => {
+  const chained = JSON.stringify({
+    ts: "t",
+    type: "gate",
+    sessionID: "p1",
+    result: "PASS",
+    seq: 0,
+    prevHash: "",
+    hash: "0".repeat(64),
+  })
+  const verdict = verifyReplayFamily([chained, forgedPass("p2")], "f")
+  assert.equal(verdict.broken, true, "the self-declared hash does not verify")
+  assert.match(verdict.detail, /hash mismatch/)
+  assert.deepEqual(verdict.verified, [], "nothing verifies, so the prefix is empty")
+  assert.equal(verdict.dropped, 2)
+})
+
+test("a broken chain without a journaler journals the detail on the legacy fallback", () => {
+  const metricsDir = tmpDir()
+  appendRawLine(
+    metricsDir,
+    JOURNAL,
+    JSON.stringify({
+      ts: "t",
+      type: "gate",
+      sessionID: "p1",
+      result: "PASS",
+      seq: 0,
+      prevHash: "",
+      hash: "0".repeat(64),
+    }),
+  )
+  appendRawLine(metricsDir, JOURNAL, forgedPass("p2"))
+  const ledger = createLedger(
+    path.join(metricsDir, JOURNAL),
+    64,
+    2000,
+    undefined,
+    0,
+    "reviewer",
+    path.join(metricsDir, "sessions"),
+    undefined,
+    true,
+  )
+  assert.equal(
+    ledger.peek("p2")?.hasGatePass,
+    undefined,
+    "the unchained row after a chained row is excluded",
+  )
+  const journal = readLines(path.join(metricsDir, JOURNAL)).map(
+    (l) => JSON.parse(l) as Record<string, unknown>,
+  )
+  const replayError = journal.find((e) => e["type"] === "replay" && e["error"] === true)
+  assert.ok(replayError, "the legacy fallback journals the replay error row")
+})
+
+test("verifyReplayFamily folds an honest family ok and drops malformed lines", () => {
+  const metricsDir = tmpDir()
+  const j = chainedJournaler(metricsDir)
+  journalPass(j, "p1")
+  const family = readLines(path.join(metricsDir, JOURNAL))
+  const verdict = verifyReplayFamily(
+    [...family, "{not json", "[1,2]", '{"x":1}'],
+    path.join(metricsDir, JOURNAL),
+  )
+  assert.equal(verdict.broken, false)
+  assert.deepEqual(verdict.verified, family, "only the chained rows verify")
+  assert.equal(verdict.dropped, 3, "the malformed and ts-less lines are dropped")
+})

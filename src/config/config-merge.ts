@@ -116,6 +116,12 @@ export function defaultToolPolicy(): TurnstileToolPolicy {
     cicdPaths: [...DEFAULT_CICD_PATH_SOURCES],
     cicdExtraPaths: [],
     cicdAllow: [],
+    // The journal protected class is default-on: the metrics directory is
+    // exactly the surface a supervised agent must not rewrite (a forged
+    // journal row replays as earned trust). The class enforces regardless
+    // of arming and for every session including pipeline children; reads
+    // are not gated.
+    journalGuard: true,
   }
 }
 
@@ -418,7 +424,12 @@ function mergeToolPolicyKey(
     warnings.push(
       'config: unknown key "toolPolicy.mode" removed — the bash/path denylist is now always enforced; use TURNSTILE OFF: to suspend',
     )
-  } else if (tpKey === "observeSessionMove" || tpKey === "bashWriteGate" || tpKey === "cicdGuard") {
+  } else if (
+    tpKey === "observeSessionMove" ||
+    tpKey === "bashWriteGate" ||
+    tpKey === "cicdGuard" ||
+    tpKey === "journalGuard"
+  ) {
     if (typeof tpValue === "boolean") {
       merged[tpKey] = tpValue
     } else {

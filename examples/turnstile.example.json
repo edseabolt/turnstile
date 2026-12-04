@@ -94,7 +94,8 @@
       "\\.travis\\.yml$"
     ],
     "cicdExtraPaths": [],
-    "cicdAllow": []
+    "cicdAllow": [],
+    "journalGuard": true
   },
   "gitGates": {
     "commitMessages": true,

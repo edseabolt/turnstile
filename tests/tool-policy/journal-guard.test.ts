@@ -1,0 +1,190 @@
+/**
+ * @fileoverview Journal protected-class tests: the guard boundary
+ * (`guardJournalPath` / `guardJournalBashWrite` over `createToolPolicy` with
+ * a capturing journaler bound to a real metrics-dir layout) covering the
+ * master switch, the write/edit arm, the write-shaped bash arm, read-only
+ * bash staying allowed, and the off switch compiling no rules.
+ */
+
+import { test } from "node:test"
+import assert from "node:assert/strict"
+import * as path from "node:path"
+
+import { BlockError } from "../../src/gates/gates.ts"
+import { defaultConfig } from "../../src/config/config.ts"
+import { createToolPolicy, type ToolPolicy } from "../../src/tool-policy/tool-policy.ts"
+import { classifyBashWrite } from "../../src/tool-policy/bash-write.ts"
+import type { Journaler } from "../../src/journal/journal.ts"
+import type { TurnstileConfig, TurnstileToolPolicy } from "../../src/util/types.ts"
+import { tmpDir } from "../support/helpers.ts"
+
+/** The shared journal file name inside a metrics dir. */
+const JOURNAL = "turnstile.jsonl"
+
+/**
+ * Builds a capturing Journaler bound to a real temp metrics-dir layout.
+ * @param metricsDir The temp metrics dir.
+ * @returns The journaler plus the captured entries.
+ */
+function captureJournaler(metricsDir: string): { journaler: Journaler; entries: any[] } {
+  const entries: any[] = []
+  const journaler: Journaler = {
+    bindAnchorSinks() {},
+    anchor() {},
+    async anchorAsync() {},
+    journalPath: path.join(metricsDir, JOURNAL),
+    sessionsDir: path.join(metricsDir, "sessions"),
+    journalPathFor: () => "",
+    tracePath: "",
+    journal(entry) {
+      entries.push({ ...entry })
+    },
+    traceEvent() {},
+  }
+  return { journaler, entries }
+}
+
+/**
+ * Builds a policy over the full default config with optional `toolPolicy`
+ * overrides, bound to a real temp metrics-dir layout.
+ * @param overrides The `toolPolicy` overrides.
+ * @returns The policy, its journaled entries, and the metrics dir.
+ */
+function makePolicy(overrides: Partial<TurnstileToolPolicy> = {}): {
+  policy: ToolPolicy
+  entries: any[]
+  metricsDir: string
+} {
+  const metricsDir = tmpDir()
+  const { journaler, entries } = captureJournaler(metricsDir)
+  const cfg: TurnstileConfig = {
+    ...defaultConfig({}),
+    toolPolicy: { ...defaultConfig({}).toolPolicy, ...overrides },
+  }
+  return { policy: createToolPolicy(cfg, journaler), entries, metricsDir }
+}
+
+/** Asserts the next call does not throw (allow path). */
+function allow(fn: () => void): void {
+  assert.doesNotThrow(fn)
+}
+
+/** Asserts the next call throws the deliberate `BlockError`. */
+function blocks(fn: () => void): void {
+  assert.throws(fn, (e: unknown) => e instanceof BlockError)
+}
+
+test("a write into the metrics directory is blocked", () => {
+  const { policy, entries, metricsDir } = makePolicy()
+  blocks(() => policy.guardJournalPath("write", path.join(metricsDir, "x"), "s1"))
+  blocks(() => policy.guardJournalPath("write", path.join(metricsDir, JOURNAL), "s1"))
+  blocks(() => policy.guardJournalPath("edit", path.join(metricsDir, "sessions", "p1.jsonl"), "s1"))
+  const blocked = entries.find((entry) => entry.reason === "journal-guard")
+  assert.ok(blocked, "the block row journals")
+  assert.equal(blocked.type, "blocked")
+  assert.equal(blocked.list, "journalGuard")
+})
+
+test("a similarly-named directory outside the metrics dir is allowed", () => {
+  const { policy, metricsDir } = makePolicy()
+  allow(() => policy.guardJournalPath("write", metricsDir + "-other/turnstile.jsonl", "s1"))
+})
+
+test("write-shaped bash targeting the journal is blocked; reads stay allowed", () => {
+  const { policy, entries, metricsDir } = makePolicy()
+  const journal = path.join(metricsDir, JOURNAL)
+  blocks(() =>
+    policy.guardJournalBashWrite(
+      "bash",
+      `echo forged >> ${journal}`,
+      classifyBashWrite(`echo forged >> ${journal}`),
+      "s1",
+    ),
+  )
+  allow(() =>
+    policy.guardJournalBashWrite(
+      "bash",
+      `cat ${journal}`,
+      classifyBashWrite(`cat ${journal}`),
+      "s1",
+    ),
+  )
+  allow(() =>
+    policy.guardJournalBashWrite(
+      "bash",
+      `tail -20 ${journal}`,
+      classifyBashWrite(`tail -20 ${journal}`),
+      "s1",
+    ),
+  )
+  assert.ok(
+    entries.find((entry) => entry.reason === "journal-guard"),
+    "the block row journals",
+  )
+})
+
+test("journalGuard: false compiles no journal rules and allows the writes", () => {
+  const { policy, entries, metricsDir } = makePolicy({ journalGuard: false })
+  allow(() => policy.guardJournalPath("write", path.join(metricsDir, JOURNAL), "s1"))
+  allow(() =>
+    policy.guardJournalBashWrite(
+      "bash",
+      `echo x > ${path.join(metricsDir, JOURNAL)}`,
+      "gate" as ReturnType<typeof classifyBashWrite>,
+      "s1",
+    ),
+  )
+  assert.equal(
+    entries.find((entry) => entry.reason === "journal-guard"),
+    undefined,
+  )
+})
+
+test("an absent or non-string path is a no-op (no misconfiguration journal)", () => {
+  const { policy, entries } = makePolicy()
+  allow(() => policy.guardJournalPath("write", undefined, "s1"))
+  allow(() => policy.guardJournalPath("write", 42, "s1"))
+  assert.equal(entries.length, 0)
+})
+
+test("a non-string or empty bash command is a no-op", () => {
+  const { policy, entries } = makePolicy()
+  allow(() => policy.guardJournalBashWrite("bash", 42, "gate", "s1"))
+  allow(() => policy.guardJournalBashWrite("bash", "", "gate", "s1"))
+  assert.equal(entries.length, 0)
+})
+
+test("a heredoc body line is never a write target", () => {
+  const { policy, entries, metricsDir } = makePolicy()
+  const journal = path.join(metricsDir, JOURNAL)
+  const command = `cat > notes.txt <<EOF\necho x > ${journal}\nEOF`
+  allow(() => policy.guardJournalBashWrite("bash", command, classifyBashWrite(command), "s1"))
+  assert.equal(
+    entries.find((entry) => entry.reason === "journal-guard"),
+    undefined,
+  )
+})
+
+test("journal guard fails open when the journal sink rejects the block row", () => {
+  const entries: any[] = []
+  const metricsDir = tmpDir()
+  const journaler: Journaler = {
+    bindAnchorSinks() {},
+    anchor() {},
+    async anchorAsync() {},
+    journalPath: path.join(metricsDir, JOURNAL),
+    sessionsDir: path.join(metricsDir, "sessions"),
+    journalPathFor: () => "",
+    tracePath: "",
+    journal(entry) {
+      if (entry.reason === "journal-guard") throw new Error("sink down")
+      entries.push({ ...entry })
+    },
+    traceEvent() {},
+  }
+  const policy = createToolPolicy(defaultConfig({}), journaler)
+  allow(() => policy.guardJournalPath("write", path.join(metricsDir, JOURNAL), "s1"))
+  const errs = entries.filter((e) => e.type === "error")
+  assert.equal(errs.length, 1)
+  assert.match(errs[0]!.error, /tool policy guard/)
+})

@@ -15,7 +15,16 @@ Turnstile is a speed bump and an audit trail, not a security boundary.
   the field at all.
 - A `GATE: PASS` is only as trustworthy as the journal: an attacker who can
   write or replay the metrics directory can craft a `verified:true` entry,
-  and `flag`/`off` make a fabricated marker trust-lossless. Tests that run
+  and `flag`/`off` make a fabricated marker trust-lossless. Two layers
+  narrow this vector: the default `toolPolicy.journalGuard` protected class
+  denies session writes into the metrics directory (every session including
+  pipeline children, write/edit targets and write-shaped bash redirect/`tee`
+  targets; read-only access stays allowed), and with
+  `tamperEvidence.enabled` true the boot replay folds only chain-verified
+  rows, so a row the journaler never wrote does not restore state. The
+  chain has no secret: a writer who controls the file can recompute a valid
+  tail, so a deliberate full re-forge is detectable only against the epoch
+  anchors. Tests that run
   outside the observable bash/shell surface (external CI, a differently
   named execution tool) leave enforce mode with no evidence to verify
   against; operators in that situation use `flag`/`off` at the cost of the

@@ -26,6 +26,19 @@ the suspension map. The `prov:stated` / `prov:denied` / `prov:waiver` /
 `prov:override` decision-ledger rows ride the same journal. Every read
 error is fail-open: the journaler records it and never throws.
 
+With `tamperEvidence.enabled` true, replay is chain-verified: each file
+family's lines fold through `verifyReplayFamily`
+(`src/state/replay-verify.ts`) before the merge, and only chain-verified
+rows restore state. A forged unchained row, a hash-mismatch row and its
+family tail, and legacy pre-chain rows are excluded as `unverified`
+replay drops, and each broken family journals one
+`{type:"replay", error:true, detail}` row. With the switch off (the
+default), replay is unverified and byte-identical to the pre-chain
+behavior; disabling the switch is the recovery valve for a broken chain.
+The chain is tamper evidence, not authentication: a writer who controls
+the file can recompute a valid tail, so a deliberate full re-forge is
+detectable only against the epoch anchors.
+
 Concurrent OpenCode instances sharing the metrics dir append safely:
 chained journal rows and the approval sidecar write inside a per-file
 `<file>.lock` mkdir mutex (`src/journal/lockfile.ts`) with the chain head (or

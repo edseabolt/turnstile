@@ -188,6 +188,12 @@ export interface ToolPolicyState {
   /** The compiled `cicdAllow` exemption rules (each paired with its source index). */
   cicdAllow: CompiledRule[]
   /**
+   * The compiled journal protected class (the resolved metrics-directory
+   * paths, each paired with its source index); empty when `journalGuard` is
+   * off, so the guard is a no-op.
+   */
+  journalDeny: CompiledRule[]
+  /**
    * The compiled CI/CD protected class (`cicdPaths` ⊕ `cicdExtraPaths`, each
    * list's rules paired with their per-list source index).
    */
