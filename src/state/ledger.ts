@@ -60,6 +60,13 @@ export interface GateLedger {
   /** Child→parent session-ID mapping; readable for membership checks. */
   childToParent: Map<string, string>
   /**
+   * True when the boot replay's tail bound skipped a line that carried
+   * gate-pass or task-result verdict approval state (see
+   * `docs/journal/replay.md`).
+   * @returns The truncation flag recorded at boot.
+   */
+  replayTruncated(): boolean
+  /**
    * Returns the gate state for a parent session, creating an empty one on
    * first access.
    * @param sessionID The parent session ID.
@@ -625,6 +632,33 @@ function journalReplayError(
 }
 
 /**
+ * Journals one `replay-truncated` audit row for a boot replay whose tail
+ * bound evicted a line that carried gate-pass or task-result approval state
+ * (see {@link skippedCarriesApproval}). Exactly one row per boot. When a
+ * journaler is supplied the row appends through it (chained under tamper
+ * evidence, rotation-ticked); otherwise the legacy unchained append to the
+ * shared journal is kept. Fail-open either way. The row is replay-inert and
+ * status-inert by construction: `parseReplayLine` returns `null` for unknown
+ * types, so it folds nothing on the next boot.
+ * @param journaler The journaler when the ledger is journaler-backed;
+ *     undefined keeps the legacy unchained append.
+ * @param journalPath Absolute path of the shared journal (the legacy append
+ *     target).
+ * @param tailLines The walked tail bound the row records.
+ */
+function journalReplayTruncated(
+  journaler: LedgerJournaler | undefined,
+  journalPath: string,
+  tailLines: number,
+): void {
+  if (journaler) {
+    journaler.journal({ type: "replay-truncated", tailLines })
+    return
+  }
+  appendLine(journalPath, JSON.stringify({ ts: now(), type: "replay-truncated", tailLines }))
+}
+
+/**
  * Reads the retained journal lines of one file family (the current file plus
  * its rotated generations), oldest-first, up to `remaining` lines.
  * Walks generations newest-first (`file`, then `${file}.1`, `.2`, …, stopping
@@ -644,6 +678,9 @@ function journalReplayError(
  * @param journaler When supplied, the error row appends through the
  *     journaler (chained under tamper evidence, rotation-ticked) instead of
  *     the legacy unchained append to `errorSink`.
+ * @param trunc The mutable truncation accumulator: set to `hit: true` when
+ *     the per-family bound skipped a line that carried approval state (see
+ *     {@link skippedCarriesApproval}).
  * @returns The file's tail-window lines, oldest-first (empty when nothing is
  *     read).
  */
@@ -652,6 +689,7 @@ function readReplayFileLines(
   remaining: number,
   errorSink: string,
   journaler: LedgerJournaler | undefined,
+  trunc: { hit: boolean },
 ): string[] {
   const blocks: string[][] = []
   let generation = fs.existsSync(file) ? 0 : 1
@@ -672,7 +710,57 @@ function readReplayFileLines(
     if (blocks.reduce((total, chunk) => total + chunk.length, 0) >= remaining) break
     generation++
   }
-  return blocks.flat().slice(-remaining)
+  const all = blocks.flat()
+  const skipped = all.length > remaining ? all.slice(0, -remaining) : []
+  if (skippedCarriesApproval(skipped)) trunc.hit = true
+  return all.slice(-remaining)
+}
+
+/**
+ * Classifies one skipped replay line: does it carry gate-pass or task-result
+ * verdict approval state? A `type:"gate"` row whose result is `PASS` and
+ * whose enforce-unverified flavor did not flip at runtime (`verified ===
+ * false` with `mode !== "flag"` never flipped) carries a pass; a
+ * `type:"verdict"` row with `source:"task-result"` and an APPROVE marker
+ * carries an approval. Attribution and refusal stamps are deliberately not
+ * re-checked: the truncation flag is observability, not enforcement, and
+ * over-reporting a skipped non-counted approval is benign (its history aged
+ * out either way). Malformed lines classify as false.
+ *
+ * Parity counterpart: `skippedCarriesApproval` in `scripts/journal-read.mjs`
+ * (the CLI surfaces mirror this predicate by the documented
+ * parity-duplication precedent).
+ * @param line The raw skipped journal line.
+ * @returns True when the line carried restorable approval state.
+ */
+function skippedLineCarriesApproval(line: string): boolean {
+  let entry: Record<string, unknown>
+  try {
+    const parsed: unknown = JSON.parse(line)
+    if (typeof parsed !== "object" || parsed === null || Array.isArray(parsed)) return false
+    entry = parsed as Record<string, unknown>
+  } catch {
+    return false
+  }
+  if (entry.type === "gate") {
+    return entry.result === "PASS" && !(entry.verified === false && entry.mode !== "flag")
+  }
+  if (entry.type === "verdict" && entry.source === "task-result") {
+    return typeof entry.marker === "string" && verdictResultOf(entry.marker) === "APPROVE"
+  }
+  return false
+}
+
+/**
+ * Returns whether any of the skipped replay lines carried gate-pass or
+ * task-result verdict approval state (see
+ * {@link skippedLineCarriesApproval} for the per-line predicate and the
+ * deliberate superset rationale).
+ * @param skipped The lines dropped by a replay tail bound, oldest-first.
+ * @returns True when any skipped line carried restorable approval state.
+ */
+function skippedCarriesApproval(skipped: string[]): boolean {
+  return skipped.some(skippedLineCarriesApproval)
 }
 
 /**
@@ -717,6 +805,9 @@ function replayTsKey(line: string): string {
  *     detail. When false, the read is unverified (today's behavior).
  * @param drops The accumulator the `unverified` drops are pushed to
  *     (verification mode only).
+ * @param trunc The mutable truncation accumulator: set to `hit: true` when
+ *     any tail bound (per-family or global) skipped a line that carried
+ *     approval state (see {@link skippedCarriesApproval}).
  * @returns The tail-window lines, oldest-first (empty when nothing is read).
  */
 function readReplayLines(
@@ -726,6 +817,7 @@ function readReplayLines(
   journaler: LedgerJournaler | undefined,
   verifyReplay: boolean,
   drops: ReplayDrop[],
+  trunc: { hit: boolean },
 ): string[] {
   if (tailLines <= 0) return []
   const lines = collectReplayFamilies(
@@ -735,12 +827,15 @@ function readReplayLines(
     journaler,
     verifyReplay,
     drops,
+    trunc,
   )
-  return lines
+  const sorted = lines
     .map((line, i) => ({ line, key: replayTsKey(line), i }))
     .sort((a, b) => (a.key === b.key ? a.i - b.i : a.key < b.key ? -1 : 1))
     .map(({ line }) => line)
-    .slice(-tailLines)
+  const skipped = sorted.length > tailLines ? sorted.slice(0, -tailLines) : []
+  if (skippedCarriesApproval(skipped)) trunc.hit = true
+  return sorted.slice(-tailLines)
 }
 
 /**
@@ -782,6 +877,8 @@ function sessionFamilyRoots(sessionsDir: string): string[] {
  *     `replay` error row with the fold detail and its excluded rows are
  *     pushed into `drops` as `unverified`.
  * @param drops The accumulator the `unverified` drops are pushed to.
+ * @param trunc The mutable truncation accumulator threaded to each family's
+ *     walk (see {@link readReplayFileLines}).
  * @returns The collected lines, family by family (pre-merge order).
  */
 function collectReplayFamilies(
@@ -791,10 +888,11 @@ function collectReplayFamilies(
   journaler: LedgerJournaler | undefined,
   verifyReplay: boolean,
   drops: ReplayDrop[],
+  trunc: { hit: boolean },
 ): string[] {
   const lines: string[] = []
   for (const file of [journalPath, ...sessionFiles]) {
-    const familyLines = readReplayFileLines(file, tailLines, journalPath, journaler)
+    const familyLines = readReplayFileLines(file, tailLines, journalPath, journaler, trunc)
     if (!verifyReplay) {
       lines.push(...familyLines)
       continue
@@ -2105,6 +2203,10 @@ function loadApprovedPlans(
  *     journaler (chained) instead of the legacy unchained append.
  * @param verifyReplay When true, replay folds only chain-verified rows (see
  *     {@link readReplayLines}); when false, replay is unverified.
+ * @returns True when the walk's tail bound skipped a line that carried
+ *     gate-pass or task-result approval state (see
+ *     {@link skippedCarriesApproval}); one `replay-truncated` audit row is
+ *     journaled when so.
  */
 function replayGatePasses(
   states: Map<string, GateState>,
@@ -2118,9 +2220,10 @@ function replayGatePasses(
   childEdges: Map<string, { parent: string; agent: string }>,
   journaler: LedgerJournaler | undefined,
   verifyReplay: boolean,
-): void {
+): boolean {
   const maps = newReplayMaps()
   const drops: ReplayDrop[] = []
+  const trunc = { hit: false }
   replayJournalTail(
     maps,
     journalPath,
@@ -2131,10 +2234,13 @@ function replayGatePasses(
     drops,
     journaler,
     verifyReplay,
+    trunc,
   )
   restoreBuckets(states, maps, reviewerAgent, creditedApprovals)
   for (const [child, edge] of maps.childEdges) childEdges.set(child, edge)
   journalReplayDrops(journalPath, drops)
+  if (trunc.hit) journalReplayTruncated(journaler, journalPath, tailLines)
+  return trunc.hit
 }
 
 /**
@@ -2154,6 +2260,8 @@ function replayGatePasses(
  * @param verifyReplay When true, each family's lines are chain-verified
  *     before the merge and only verified lines fold (see
  *     {@link readReplayLines}); when false, every well-shaped line folds.
+ * @param trunc The mutable truncation accumulator threaded to the read (see
+ *     {@link readReplayLines}).
  */
 function replayJournalTail(
   maps: ReturnType<typeof newReplayMaps>,
@@ -2165,6 +2273,7 @@ function replayJournalTail(
   drops: ReplayDrop[],
   journaler: LedgerJournaler | undefined,
   verifyReplay: boolean,
+  trunc: { hit: boolean },
 ): void {
   for (const line of readReplayLines(
     journalPath,
@@ -2173,6 +2282,7 @@ function replayJournalTail(
     journaler,
     verifyReplay,
     drops,
+    trunc,
   )) {
     const entry = parseReplayLine(line)
     if (entry === null) continue
@@ -2939,6 +3049,8 @@ function createApprovalStore(
  *     journaler (chained) instead of the legacy unchained append.
  * @param verifyReplay When true, replay folds only chain-verified rows (see
  *     {@link createLedger}); when false, replay is unverified.
+ * @returns True when the replay's tail bound skipped a line that carried
+ *     gate-pass or task-result approval state (see {@link replayGatePasses}).
  */
 function replayLedgerMaps(
   maps: LedgerMaps,
@@ -2952,8 +3064,8 @@ function replayLedgerMaps(
   sessionsDir: string,
   journaler: LedgerJournaler | undefined,
   verifyReplay: boolean,
-): void {
-  replayGatePasses(
+): boolean {
+  const truncated = replayGatePasses(
     maps.states,
     journalPath,
     sessionsDir,
@@ -2969,6 +3081,7 @@ function replayLedgerMaps(
   cap(maps.states, maxSessions, isParent)
   cap(creditedApprovals, maxSessions)
   cap(maps.suspended, maxSessions)
+  return truncated
 }
 
 /**
@@ -3013,6 +3126,7 @@ function composeLedger(
   credit: CreditTrace,
   maxSessions: number,
   observeSessions: number,
+  replayTruncated: boolean,
 ): GateLedger {
   return {
     ...ledgerEdgeViews(registry),
@@ -3033,6 +3147,7 @@ function composeLedger(
     ...credit,
     ...createObserveCap(observeSessions, maps.observePeriod),
     ...createSuspension(maxSessions, maps.suspended),
+    replayTruncated: () => replayTruncated,
   }
 }
 
@@ -3110,7 +3225,7 @@ export function createLedger(
   const maps = createLedgerMaps(journalPath, approvalLedgerPath, journaler)
   const registry = bootLedgerRegistry(maps, journalPath, maxSessions)
   const credit = createCreditTrace({ maxSessions })
-  replayLedgerMaps(
+  const truncated = replayLedgerMaps(
     maps,
     credit.creditedApprovals,
     registry.isParent,
@@ -3123,5 +3238,5 @@ export function createLedger(
     journaler,
     verifyReplay,
   )
-  return composeLedger(maps, registry, credit, maxSessions, observeSessions)
+  return composeLedger(maps, registry, credit, maxSessions, observeSessions, truncated)
 }

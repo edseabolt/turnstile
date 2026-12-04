@@ -63,6 +63,7 @@ interface StatusJSON {
   files: string[]
   noJournal: boolean
   sessions: Record<string, StatusSession>
+  replayTruncated: number | { tailLines: number } | false
 }
 
 /**
@@ -1654,6 +1655,60 @@ test("status --json falls back to defaults on junk suspension values", () => {
     assert.equal(s.resumeMarker, "TURNSTILE ON:")
     assert.equal(s.allowSuspend, true, "only a strict false disables suspension")
     assert.equal(s.configFilePresent, true)
+  } finally {
+    rmSync(dir, { recursive: true, force: true })
+    rmSync(cfgDir, { recursive: true, force: true })
+  }
+})
+
+/** A tail bound that evicts a gate PASS (keeping only a later FAIL) prints
+ *  the verbatim truncation footer line and carries the polymorphic
+ *  `replayTruncated` key (`{tailLines: N}`) in the JSON doc. */
+test("status prints the truncation footer only when the tail evicted a gate pass", () => {
+  const dir = metricsDir()
+  const cfgDir = metricsDir()
+  try {
+    writeJournal(dir, "turnstile.jsonl", [
+      line(1, { type: "gate", sessionID: "sp-trunc", result: "PASS", verified: true }),
+      line(2, { type: "gate", sessionID: "sp-trunc", result: "FAIL", verified: true }),
+    ])
+    const cfgPath = join(cfgDir, "turnstile.json")
+    writeFileSync(cfgPath, JSON.stringify({ metricsDir: dir, replayTailLines: 1 }))
+    const text = runStatus(dir, [], { TURNSTILE_CONFIG: cfgPath })
+    assert.equal(code(text), 0)
+    assert.match(
+      text.stdout,
+      /replay: tail truncated at 1 lines; older gate passes exist but were not replayed/,
+      "the verbatim footer line prints",
+    )
+    const json = runStatus(dir, ["--json"], { TURNSTILE_CONFIG: cfgPath })
+    assert.equal(code(json), 0)
+    const obj = parseStatus(json.stdout)
+    assert.deepEqual(obj.replayTruncated, { tailLines: 1 }, "the JSON key carries the bound")
+  } finally {
+    rmSync(dir, { recursive: true, force: true })
+    rmSync(cfgDir, { recursive: true, force: true })
+  }
+})
+
+/** Without truncation the footer line is absent (output byte-unchanged) and
+ *  the JSON key is `false`. */
+test("status omits the truncation footer and reports replayTruncated false without eviction", () => {
+  const dir = metricsDir()
+  const cfgDir = metricsDir()
+  try {
+    writeJournal(dir, "turnstile.jsonl", [
+      line(1, { type: "gate", sessionID: "sp-full", result: "PASS", verified: true }),
+    ])
+    const cfgPath = join(cfgDir, "turnstile.json")
+    writeFileSync(cfgPath, JSON.stringify({ metricsDir: dir, replayTailLines: 2000 }))
+    const text = runStatus(dir, [], { TURNSTILE_CONFIG: cfgPath })
+    assert.equal(code(text), 0)
+    assert.doesNotMatch(text.stdout, /tail truncated/, "no footer line without truncation")
+    const json = runStatus(dir, ["--json"], { TURNSTILE_CONFIG: cfgPath })
+    assert.equal(code(json), 0)
+    const obj = parseStatus(json.stdout)
+    assert.equal(obj.replayTruncated, false, "the JSON key is false without truncation")
   } finally {
     rmSync(dir, { recursive: true, force: true })
     rmSync(cfgDir, { recursive: true, force: true })

@@ -172,6 +172,33 @@ test("guardCommitMessage: the enforce error names the subject and the expected s
   )
 })
 
+/** A subject longer than 80 chars is truncated at 80 with an ellipsis appended. */
+test("guardCommitMessage: ellipsizes a commit subject longer than 80 chars", () => {
+  const { policy } = makePolicy()
+  assert.throws(
+    () => policy.guardCommitMessage("bash", `git commit -m "feat: ${"x".repeat(120)}"`, "s1"),
+    (e: Error) => {
+      assert.match(e.message, /^BLOCKED by turnstile: commit message 'feat: x{74}…' /)
+      return true
+    },
+  )
+})
+
+/** A subject of exactly 80 chars is shown verbatim: no truncation, no ellipsis. */
+test("guardCommitMessage: shows an exactly-80-char commit subject verbatim", () => {
+  const { policy } = makePolicy()
+  const subject = `feat: ${"x".repeat(74)}`
+  assert.equal(subject.length, 80)
+  assert.throws(
+    () => policy.guardCommitMessage("bash", `git commit -m "${subject}"`, "s1"),
+    (e: Error) => {
+      assert.match(e.message, new RegExp(`^BLOCKED by turnstile: commit message '${subject}' `))
+      assert.ok(!e.message.includes("…"))
+      return true
+    },
+  )
+})
+
 /** Each uninspectable form fail-closes; a bare commit is uninspectable too. */
 test("guardCommitMessage: each uninspectable form blocks", () => {
   for (const command of [

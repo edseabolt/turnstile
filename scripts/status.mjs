@@ -969,7 +969,8 @@ function pluginLoadDoc(row) {
  *     noJournal, suspension, sessions).
  * @param {{ tokenUsage: object | null, markerNearMisses: { total: number },
  *     blockedReasons: Array<[string, number]>, pluginLoad: object | null,
- *     waiverCounts: object | null, update: object | null, advisory: string }}
+ *     waiverCounts: object | null, update: object | null, advisory: string,
+ *     replayTruncated: number | false }}
  *     parts The conditional aggregates.
  * @returns {Record<string, unknown>} The stable-key JSON document.
  */
@@ -983,6 +984,9 @@ function statusJsonDoc(base, parts) {
     waiverCounts: parts.waiverCounts,
     update: parts.update,
     advisories: parts.advisory === "" ? [] : [parts.advisory],
+    // Polymorphic truncation key: `false` when the walk evicted nothing,
+    // `{tailLines: N}` (the walked bound) otherwise.
+    replayTruncated: parts.replayTruncated === false ? false : { tailLines: parts.replayTruncated },
   }
 }
 
@@ -1009,7 +1013,7 @@ async function main(argv) {
 
   const { metricsDir, replayTailLines, observeSessions } = resolveConfig(process.env)
   const journalPath = path.join(metricsDir, "turnstile.jsonl")
-  const { files, lines } = readJournal(
+  const { files, lines, truncated } = readJournal(
     journalPath,
     path.join(metricsDir, "sessions"),
     replayTailLines,
@@ -1039,6 +1043,7 @@ async function main(argv) {
           waiverCounts: null,
           update,
           advisory,
+          replayTruncated: false,
         }),
       )
     } else {
@@ -1083,6 +1088,7 @@ async function main(argv) {
         waiverCounts,
         update,
         advisory,
+        replayTruncated: truncated,
       }),
     )
   } else {
@@ -1102,6 +1108,9 @@ async function main(argv) {
     if (tokenUsage) table += `\n${renderTokenLines(tokenUsage)}`
     if (waiverCounts) {
       table += `\nwaiver events by gate: plan=${waiverCounts.plan}, reviewer=${waiverCounts.reviewer}`
+    }
+    if (truncated !== false) {
+      table += `\nreplay: tail truncated at ${truncated} lines; older gate passes exist but were not replayed`
     }
     const loaded = loadedPluginLine(setupRow)
     if (loaded) table += `\n${loaded}`

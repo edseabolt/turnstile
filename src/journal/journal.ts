@@ -13,8 +13,10 @@ import * as path from "node:path"
 import { merkleRoot, recordHash } from "./chain.ts"
 import { publishRefs } from "./anchor.ts"
 import {
+  REPLAY_SESSION_RE,
   appendLine,
   createJournalSinks,
+  ensureParentDirOnce,
   formatTraceLine,
   now,
   sessionJournalPath,
@@ -102,10 +104,12 @@ export interface Journaler {
   /** Absolute path of the human-readable trace file. */
   tracePath: string
   /**
-   * Resolves the journal file that owns a parent session's entries.
-   * @param parentID The parent session ID (already sanitized by the caller
-   *     when used as a file name).
-   * @returns The absolute path `<sessionsDir>/<parentID>.jsonl`.
+   * Resolves the journal file that owns a parent session's entries. An ID
+   * failing the replay-session shape rule falls back to the shared journal
+   * path, mirroring `sinkFor`.
+   * @param parentID The parent session ID.
+   * @returns The absolute path `<sessionsDir>/<parentID>.jsonl`, or the
+   *     shared journal path for a non-conforming ID.
    */
   journalPathFor(parentID: string): string
   /**
@@ -434,21 +438,6 @@ function appendChainedEntryLocked(
 }
 
 /**
- * Creates the parent directory of a journal file before its append lock is
- * taken (the lock mkdir needs the parent to exist; `appendLine` would
- * create it later, inside the critical section, too late). Fail-open: a
- * failure here surfaces again at the append and is swallowed there.
- * @param file The journal file whose parent must exist.
- */
-function ensureParentDir(file: string): void {
-  try {
-    fs.mkdirSync(path.dirname(file), { recursive: true })
-  } catch {
-    // unwritable parent: the append path reports it (silently)
-  }
-}
-
-/**
  * Journals one `journal-lock:` error row onto a journal file (unchained,
  * like the rotation error rows: the fold skips rows without a `hash`).
  * @param file The journal file to append the row to.
@@ -488,7 +477,7 @@ function appendChainedEntry(
 ): void {
   const write = (): void =>
     appendChainedEntryLocked(sinks, chains, pendingRefs, file, entry, epochEntries, maxGenerations)
-  ensureParentDir(file)
+  ensureParentDirOnce(file)
   const result = withFileLock(
     file,
     { timeoutMs: lock.timeoutMs, staleMs: APPEND_LOCK_STALE_MS, onAcquired: lock.onAcquired },
@@ -666,7 +655,9 @@ export function createJournaler(options: {
     sessionsDir: sinks.sessionsDir,
     tracePath: sinks.tracePath,
     journalPathFor(parentID: string): string {
-      return sessionJournalPath(options.metricsDir, parentID)
+      return REPLAY_SESSION_RE.test(parentID)
+        ? sessionJournalPath(options.metricsDir, parentID)
+        : sinks.journalPath
     },
     journal(entry: Record<string, unknown>): void {
       writeJournalEntry(

@@ -321,6 +321,7 @@ test("journal-sinks.ts exposes the persistence primitives and sink factory", asy
     "REPLAY_SESSION_RE",
     "appendLine",
     "createJournalSinks",
+    "ensureParentDirOnce",
     "formatTraceLine",
     "now",
     "repairTornTail",

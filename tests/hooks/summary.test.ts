@@ -398,9 +398,62 @@ function seedJournal(metricsDir: string, entries: Array<Record<string, unknown>>
 const seedActive = (metricsDir: string): void =>
   seedJournal(metricsDir, [...activeEntries("p1"), pass("p1")])
 
+/** Seeds a per-session sink with the active-session fixture for `p1`. */
+const seedActiveSessionSink = (metricsDir: string): void => {
+  fs.mkdirSync(path.join(metricsDir, "sessions"), { recursive: true })
+  fs.appendFileSync(
+    path.join(metricsDir, "sessions", "p1.jsonl"),
+    [...activeEntries("p1"), pass("p1")].map((e) => JSON.stringify(e)).join("\n") + "\n",
+  )
+}
+
 /** The journal's session-summary entries. */
 const summaryEntries = (metricsDir: string): Array<Record<string, any>> =>
   journalEntries(metricsDir).filter((e) => e.type === "session-summary")
+
+/** Under `journalPerSession`, the summary reads the session's own sink:
+ *  the recap counts rows seeded on `sessions/p1.jsonl` (not the shared
+ *  journal) and the proof row lands on the same sink. */
+test("session.idle under journalPerSession reads the per-session sink", async () => {
+  const h = makeFakeHost({ tui: true })
+  const { dispose, metricsDir } = await bootIdle(h.host, {
+    sessionSummary: "quiet",
+    journalPerSession: true,
+  })
+  seedActiveSessionSink(metricsDir)
+  await h.pushEvent({ type: "session.idle", data: { sessionID: "p1" } })
+  const sink = "sessions/p1.jsonl"
+  const entries = journalEntries(metricsDir, sink).filter((e) => e.type === "session-summary")
+  assert.equal(entries.length, 1, "the proof row lands on the session sink")
+  assert.equal(entries[0]!.verified, 2)
+  assert.match(String(entries[0]!.text), /^turnstile: 2 test-claims verified/)
+  assert.equal(
+    journalEntries(metricsDir).filter((e) => e.type === "session-summary").length,
+    0,
+    "no summary proof row lands on the shared journal",
+  )
+  assert.match(h.toasts[0]!.message, /1 premature dispatch blocked · 1 waiver/)
+  dispose()
+})
+
+/** Under `journalPerSession`, a session whose resolved parent fails the
+ *  replay-session shape rule falls back to the shared sink (mirroring
+ *  `sinkFor`), for both the read and the proof row. */
+test("session.idle under journalPerSession falls back to the shared sink for a shape-failing id", async () => {
+  const h = makeFakeHost({ tui: true })
+  const { dispose, metricsDir } = await bootIdle(h.host, {
+    sessionSummary: "quiet",
+    journalPerSession: true,
+  })
+  seedJournal(metricsDir, [...activeEntries("p1!"), pass("p1!")])
+  await h.pushEvent({ type: "session.idle", data: { sessionID: "p1!" } })
+  const entries = summaryEntries(metricsDir)
+  assert.equal(entries.length, 1, "the proof row lands on the shared journal")
+  assert.equal(entries[0]!.sessionID, "p1!")
+  assert.equal(entries[0]!.verified, 2)
+  assert.match(String(entries[0]!.text), /^turnstile: 2 test-claims verified/)
+  dispose()
+})
 
 /** An active session surfaces its recap line exactly once, toast included. */
 test("session.idle surfaces once per session and toasts the recap", async () => {

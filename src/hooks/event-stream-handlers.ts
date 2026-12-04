@@ -871,23 +871,24 @@ async function handleExecutionEnded(
  * Reads the session's activity and token totals from one journal read and
  * composes the recap: the all-green line for zero-activity sessions (under
  * "on"), else the recap line with the token rollup appended when the journal
- * holds token-usage rows. Journals the delivery-proof entry and returns the
- * line, or `null` when quiet-inactive (no row). Fully synchronous so the
- * proof row survives headless process exit; must run after the rollup flush
- * so summary-mode totals include the session's tokens.
+ * holds token-usage rows. The journal read targets the same sink the write
+ * path routes this session's rows to (see `summarySinkPath`). Journals the
+ * delivery-proof entry and returns the line, or `null` when quiet-inactive
+ * (no row). Fully synchronous so the proof row survives headless process
+ * exit; must run after the rollup flush so summary-mode totals include the
+ * session's tokens.
  * @param ctx The shared per-setup context.
  * @param sid The idling session's ID.
  * @returns The composed summary line, or `null` when no row was journaled.
  */
 function composeSessionSummary(ctx: TurnstileContext, sid: string): string | null {
-  const entries = readJournalEntries(ctx.journaler.journalPath)
+  const sink = summarySinkPath(ctx, sid)
+  const entries = readJournalEntries(sink)
   const counts = countSessionActivity(entries, sid)
   const tokens = sessionTokenTotals(entries, sid)
   const inactive = isInactive(counts)
   if (inactive && ctx.config.sessionSummary === "quiet") return null
-  const line = inactive
-    ? formatAllGreenLine(ctx.journaler.journalPath)
-    : formatSessionSummary(counts, ctx.journaler.journalPath, tokens)
+  const line = inactive ? formatAllGreenLine(sink) : formatSessionSummary(counts, sink, tokens)
   ctx.journaler.journal({
     type: "session-summary",
     sessionID: sid,
@@ -895,6 +896,21 @@ function composeSessionSummary(ctx: TurnstileContext, sid: string): string | nul
     text: line.slice(0, SUMMARY_TEXT_BOUND),
   })
   return line
+}
+
+/**
+ * Resolves the journal file the session-end summary reads, mirroring the
+ * write path's `sinkFor` routing: under `journalPerSession`, the owning
+ * session's sink (the parent's file; a parent failing the replay-session
+ * shape rule falls back to the shared path via `journalPathFor`), else the
+ * shared journal.
+ * @param ctx The shared per-setup context.
+ * @param sid The idling session's ID.
+ * @returns The absolute path of the journal file to read.
+ */
+function summarySinkPath(ctx: TurnstileContext, sid: string): string {
+  if (!ctx.config.journalPerSession) return ctx.journaler.journalPath
+  return ctx.journaler.journalPathFor(ctx.ledger.parentOf(sid))
 }
 
 /**

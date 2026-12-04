@@ -49,7 +49,7 @@
     "testRunner": "test-runner",
     "debugger": "debugger",
     "requirements": "requirements",
-    "bareOutput": [],
+    "bareOutput": ["test-runner", "reviewer", "plan-reviewer"],
     "reviewerSet": []
   },
   "gateMarker": "^\\s*[`>#*\\s]*GATE: (PASS|FAIL) tests=\\d+ passed=\\d+ failed=\\d+",

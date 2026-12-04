@@ -384,12 +384,19 @@ export function readAllProvLines(metricsDir, tailLines) {
  * @param {string} journalPath Absolute path of `turnstile.jsonl`.
  * @param {string} sessionsDir Absolute path of the per-session journal dir.
  * @param {number} tailLines The replay tail bound in lines to keep.
- * @returns {{ files: string[], lines: string[] }} The files read (oldest-first
- *     basenames) and their tail-bounded lines, oldest-first.
+ * @returns {{ files: string[], lines: string[], truncated: number | false }}
+ *     The files read (oldest-first basenames), their tail-bounded lines
+ *     oldest-first, and the truncation signal: `false` when no tail bound
+ *     evicted a gate-pass or approval-carrying line, otherwise the walked
+ *     bound (the `replayTailLines` value). Self-detected during this walk
+ *     (the same two slice points the ledger's replay classifies), never from
+ *     a journaled `replay-truncated` row (that row is one-per-boot audit
+ *     only and ages out of the tail).
  */
 export function readJournal(journalPath, sessionsDir, tailLines) {
-  if (tailLines <= 0) return { files: [], lines: [] }
+  if (tailLines <= 0) return { files: [], lines: [], truncated: false }
   const blocks = readFileGenerations(journalPath, tailLines)
+  let truncated = familyTruncated(blocks, tailLines)
   let sessionFiles = []
   try {
     sessionFiles = [
@@ -403,17 +410,64 @@ export function readJournal(journalPath, sessionsDir, tailLines) {
   } catch {
     // No sessions dir (legacy layout) or unreadable: read the shared file only.
   }
-  for (const file of sessionFiles) blocks.push(...readFileGenerations(file, tailLines))
+  for (const file of sessionFiles) {
+    const family = readFileGenerations(file, tailLines)
+    blocks.push(...family)
+    if (!truncated) truncated = familyTruncated(family, tailLines)
+  }
   const lines = blocks.flatMap((b) => b.lines)
   lines.sort((a, b) => {
     const ka = tsKey(a)
     const kb = tsKey(b)
     return ka === kb ? 0 : ka < kb ? -1 : 1
   })
+  const skipped = lines.length > tailLines ? lines.slice(0, -tailLines) : []
+  if (!truncated && skippedCarriesApproval(skipped)) truncated = tailLines
   return {
     files: blocks.map((b) => b.name),
     lines: lines.slice(-tailLines),
+    truncated,
   }
+}
+
+/**
+ * Returns whether a per-family tail bound evicted an approval-carrying line:
+ * the family's collected lines beyond the bound, classified by
+ * `skippedCarriesApproval`.
+ * @param {Array<{ name: string, lines: string[] }>} blocks The family's
+ *     blocks, oldest-first.
+ * @param {number} tailLines The per-family tail bound in lines.
+ * @returns {number | false} The walked bound when the family's skipped
+ *     lines carried approval state, else `false`.
+ */
+function familyTruncated(blocks, tailLines) {
+  const all = blocks.flatMap((b) => b.lines)
+  const skipped = all.length > tailLines ? all.slice(0, -tailLines) : []
+  return skippedCarriesApproval(skipped) ? tailLines : false
+}
+
+/**
+ * Returns whether any of the skipped journal lines carried gate-pass or
+ * task-result verdict approval state. Parity counterpart of
+ * `skippedCarriesApproval` in `src/state/ledger.ts` (the CLI surfaces mirror
+ * the ledger's predicate by the documented parity-duplication precedent);
+ * the verdict marker check mirrors the aggregate's `includes("APPROVE")`
+ * fold rather than the ledger's full marker regex.
+ * @param {string[]} skipped The lines dropped by a tail bound, oldest-first.
+ * @returns {boolean} True when any skipped line carried approval state.
+ */
+function skippedCarriesApproval(skipped) {
+  return skipped.some((line) => {
+    const e = parseLine(line)
+    if (!e) return false
+    if (e.type === "gate") {
+      return e.result === "PASS" && !(e.verified === false && e.mode !== "flag")
+    }
+    if (e.type === "verdict" && e.source === "task-result") {
+      return typeof e.marker === "string" && e.marker.includes("APPROVE")
+    }
+    return false
+  })
 }
 
 /**

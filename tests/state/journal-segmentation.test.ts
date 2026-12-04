@@ -84,6 +84,15 @@ test("journalPathFor resolves the session sink path", () => {
   assert.equal(j.sessionsDir, path.join(metricsDir, "sessions"), "sessionsDir is exposed")
 })
 
+test("journalPathFor falls back to the shared path for a non-conforming id", () => {
+  const { j } = segmentedJournaler()
+  assert.equal(
+    j.journalPathFor("../evil"),
+    j.journalPath,
+    "an id failing the shape rule resolves to the shared journal",
+  )
+})
+
 test("journal lands in sessions/<parent>.jsonl for a known parent", () => {
   const { j, metricsDir } = segmentedJournaler()
   j.journal({ type: "gate", sessionID: "p1", result: "PASS" })
