@@ -646,3 +646,4 @@ measured line, which is the signal to re-measure the payload shapes.
   complete configuration table, journals and retention, and the `status`
   command).
 - [SECURITY.md](SECURITY.md): journal sensitivity and trust model.
+
