@@ -211,6 +211,38 @@ test("wrapper payloads nested four deep are still collected", () => {
   assert.ok(entries.some((entry) => entry.reason === "journal-guard"))
 })
 
+test("a command substitution target is not resolved (documented limit)", () => {
+  const { policy, entries, metricsDir } = makePolicy()
+  const journal = path.join(metricsDir, JOURNAL)
+  allow(() => policy.guardJournalBashWrite("bash", `echo x > $(dirname ${journal})/f`, "s1"))
+  allow(() => policy.guardJournalBashWrite("bash", "echo x > `dirname /x`/f", "s1"))
+  assert.equal(
+    entries.find((entry) => entry.reason === "journal-guard"),
+    undefined,
+  )
+})
+
+test("flags between env and the wrapper head hide the payload (documented limit)", () => {
+  const { policy, entries, metricsDir } = makePolicy()
+  const journal = path.join(metricsDir, JOURNAL)
+  allow(() => policy.guardJournalBashWrite("bash", `env -i sh -c "echo x > ${journal}"`, "s1"))
+  assert.equal(
+    entries.find((entry) => entry.reason === "journal-guard"),
+    undefined,
+  )
+})
+
+test("rm and unlink of the journal are not collected (documented limit)", () => {
+  const { policy, entries, metricsDir } = makePolicy()
+  const journal = path.join(metricsDir, JOURNAL)
+  allow(() => policy.guardJournalBashWrite("bash", `rm -f ${journal}`, "s1"))
+  allow(() => policy.guardJournalBashWrite("bash", `unlink ${journal}`, "s1"))
+  assert.equal(
+    entries.find((entry) => entry.reason === "journal-guard"),
+    undefined,
+  )
+})
+
 test("install, rsync, and ln destinations inside the metrics dir are blocked", () => {
   const { policy, entries, metricsDir } = makePolicy()
   const journal = path.join(metricsDir, JOURNAL)

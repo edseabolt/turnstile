@@ -26,8 +26,13 @@ Turnstile is a speed bump and an audit trail, not a security boundary.
   rows, so a row the journaler never wrote does not restore state. The
   journal guard is a string match on the collected target strings, and its
   residual surface is: a `cd` into the metrics directory followed by a
-  relative target, a shell variable, or a tilde path is not resolved and
-  slips past it; `find -exec` and `xargs` payloads are not collected; and
+  relative target, a shell variable, a tilde path, or a command substitution
+  (`$(…)`/backticks) is not resolved and slips past it; flags between `env`
+  and the wrapper head (`env -i sh -c …`) hide the payload from the wrapper
+  recursion; `rm`/`unlink` of the journal or its sinks is not collected (the
+  guard denies writes, not deletions — a documented limit, by design);
+  `find -exec` and `xargs` payloads are not collected; wrapper recursion is
+  depth-capped at 4, so deeper nested payloads are silently unscanned; and
   process substitutions are not parsed as commands (a path fragment inside
   one may still match as an operand). The same deterrent-not-sandbox limit
   as the denylists applies. The
