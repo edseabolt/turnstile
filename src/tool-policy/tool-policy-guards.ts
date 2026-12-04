@@ -511,7 +511,9 @@ function blockInvalidCommit(
   // metadata, not noise for every sub-threshold block.
   journalGateBlock(state, tool, sessionID, "invalid-commit-message", escalated ? count : undefined)
   throw new BlockError(
-    `BLOCKED by turnstile: commit message '${message.slice(0, 80)}' ${COMMIT_EXPECTED}` +
+    `BLOCKED by turnstile: commit message '${
+      message.length > 80 ? `${message.slice(0, 80)}…` : message
+    }' ${COMMIT_EXPECTED}` +
       `${customNote}${why ? ` — ${why}` : ""}${escalated ? ` ${COMMIT_EXAMPLE}` : ""}`,
   )
 }

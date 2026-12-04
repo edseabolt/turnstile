@@ -88,7 +88,7 @@ Commands:
              overrides the plan-file directory, default .opencode/plans)
   version   Print the installed package version
 
-init also accepts convenience flags (passthrough to scripts/install.mjs); separate them from the subcommand with a leading "--":
+init also accepts convenience flags (passthrough to scripts/install.mjs), with or without a leading "--" separator:
   init -- --print-model-config [--model [name=]provider/model[#variant]] [--validate]
 
   --print-model-config  Print a {"agents": {...}} model snippet, write nothing
