@@ -169,7 +169,7 @@ function guardBashGates(
   // directory is the trust root replay restores from, so it is denied to
   // every session including pipeline children, regardless of arming. `gw` is
   // the verdict computed once by the telemetry half.
-  st.toolPolicy.guardJournalBashWrite(tool, text, gw, sid)
+  st.toolPolicy.guardJournalBashWrite(tool, text, sid)
   if (st.childStatus(sid, typeof event?.agent === "string" ? event.agent : "") === "child") return
   // CI/CD protected class before the armed check: the default-on class
   // enforces regardless of arming (like the denylists), and the child

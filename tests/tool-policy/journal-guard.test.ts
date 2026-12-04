@@ -13,7 +13,6 @@ import * as path from "node:path"
 import { BlockError } from "../../src/gates/gates.ts"
 import { defaultConfig } from "../../src/config/config.ts"
 import { createToolPolicy, type ToolPolicy } from "../../src/tool-policy/tool-policy.ts"
-import { classifyBashWrite } from "../../src/tool-policy/bash-write.ts"
 import { createHooksCore, type TurnstileContext } from "../../src/hooks/hooks-core.ts"
 import type { Journaler } from "../../src/journal/journal.ts"
 import type { TurnstileConfig, TurnstileToolPolicy } from "../../src/util/types.ts"
@@ -94,30 +93,9 @@ test("a similarly-named directory outside the metrics dir is allowed", () => {
 test("write-shaped bash targeting the journal is blocked; reads stay allowed", () => {
   const { policy, entries, metricsDir } = makePolicy()
   const journal = path.join(metricsDir, JOURNAL)
-  blocks(() =>
-    policy.guardJournalBashWrite(
-      "bash",
-      `echo forged >> ${journal}`,
-      classifyBashWrite(`echo forged >> ${journal}`),
-      "s1",
-    ),
-  )
-  allow(() =>
-    policy.guardJournalBashWrite(
-      "bash",
-      `cat ${journal}`,
-      classifyBashWrite(`cat ${journal}`),
-      "s1",
-    ),
-  )
-  allow(() =>
-    policy.guardJournalBashWrite(
-      "bash",
-      `tail -20 ${journal}`,
-      classifyBashWrite(`tail -20 ${journal}`),
-      "s1",
-    ),
-  )
+  blocks(() => policy.guardJournalBashWrite("bash", `echo forged >> ${journal}`, "s1"))
+  allow(() => policy.guardJournalBashWrite("bash", `cat ${journal}`, "s1"))
+  allow(() => policy.guardJournalBashWrite("bash", `tail -20 ${journal}`, "s1"))
   assert.ok(
     entries.find((entry) => entry.reason === "journal-guard"),
     "the block row journals",
@@ -128,12 +106,7 @@ test("journalGuard: false compiles no journal rules and allows the writes", () =
   const { policy, entries, metricsDir } = makePolicy({ journalGuard: false })
   allow(() => policy.guardJournalPath("write", path.join(metricsDir, JOURNAL), "s1"))
   allow(() =>
-    policy.guardJournalBashWrite(
-      "bash",
-      `echo x > ${path.join(metricsDir, JOURNAL)}`,
-      "gate" as ReturnType<typeof classifyBashWrite>,
-      "s1",
-    ),
+    policy.guardJournalBashWrite("bash", `echo x > ${path.join(metricsDir, JOURNAL)}`, "s1"),
   )
   assert.equal(
     entries.find((entry) => entry.reason === "journal-guard"),
@@ -150,8 +123,8 @@ test("an absent or non-string path is a no-op (no misconfiguration journal)", ()
 
 test("a non-string or empty bash command is a no-op", () => {
   const { policy, entries } = makePolicy()
-  allow(() => policy.guardJournalBashWrite("bash", 42, "gate", "s1"))
-  allow(() => policy.guardJournalBashWrite("bash", "", "gate", "s1"))
+  allow(() => policy.guardJournalBashWrite("bash", 42, "s1"))
+  allow(() => policy.guardJournalBashWrite("bash", "", "s1"))
   assert.equal(entries.length, 0)
 })
 
@@ -159,7 +132,7 @@ test("a heredoc body line is never a write target", () => {
   const { policy, entries, metricsDir } = makePolicy()
   const journal = path.join(metricsDir, JOURNAL)
   const command = `cat > notes.txt <<EOF\necho x > ${journal}\nEOF`
-  allow(() => policy.guardJournalBashWrite("bash", command, classifyBashWrite(command), "s1"))
+  allow(() => policy.guardJournalBashWrite("bash", command, "s1"))
   assert.equal(
     entries.find((entry) => entry.reason === "journal-guard"),
     undefined,
@@ -208,61 +181,96 @@ test("a registered pipeline child's bash write into the metrics dir is blocked a
 test("cp, dd, truncate, and sed -i destinations inside the metrics dir are blocked", () => {
   const { policy, entries, metricsDir } = makePolicy()
   const journal = path.join(metricsDir, JOURNAL)
-  blocks(() =>
-    policy.guardJournalBashWrite(
-      "bash",
-      `cp forged.jsonl ${journal}`,
-      classifyBashWrite(`cp forged.jsonl ${journal}`),
-      "s1",
-    ),
-  )
-  blocks(() =>
-    policy.guardJournalBashWrite(
-      "bash",
-      `dd if=f of=${journal}`,
-      classifyBashWrite(`dd if=f of=${journal}`),
-      "s1",
-    ),
-  )
-  blocks(() =>
-    policy.guardJournalBashWrite(
-      "bash",
-      `truncate -s 0 ${journal}`,
-      classifyBashWrite(`truncate -s 0 ${journal}`),
-      "s1",
-    ),
-  )
-  blocks(() =>
-    policy.guardJournalBashWrite(
-      "bash",
-      `sed -i 's/a/b/' ${journal}`,
-      classifyBashWrite(`sed -i 's/a/b/' ${journal}`),
-      "s1",
-    ),
-  )
-  blocks(() =>
-    policy.guardJournalBashWrite(
-      "bash",
-      `mv x ${journal}`,
-      classifyBashWrite(`mv x ${journal}`),
-      "s1",
-    ),
-  )
-  blocks(() =>
-    policy.guardJournalBashWrite(
-      "bash",
-      `touch ${journal}`,
-      classifyBashWrite(`touch ${journal}`),
-      "s1",
-    ),
-  )
+  blocks(() => policy.guardJournalBashWrite("bash", `cp forged.jsonl ${journal}`, "s1"))
+  blocks(() => policy.guardJournalBashWrite("bash", `dd if=f of=${journal}`, "s1"))
+  blocks(() => policy.guardJournalBashWrite("bash", `truncate -s 0 ${journal}`, "s1"))
+  blocks(() => policy.guardJournalBashWrite("bash", `sed -i 's/a/b/' ${journal}`, "s1"))
+  blocks(() => policy.guardJournalBashWrite("bash", `mv x ${journal}`, "s1"))
+  blocks(() => policy.guardJournalBashWrite("bash", `touch ${journal}`, "s1"))
   assert.equal(entries.filter((entry) => entry.reason === "journal-guard").length, 6)
+})
+
+test("sh -c, bash -c, and eval wrapper payloads targeting the journal are blocked", () => {
+  const { policy, entries, metricsDir } = makePolicy()
+  const journal = path.join(metricsDir, JOURNAL)
+  blocks(() => policy.guardJournalBashWrite("bash", `sh -c "echo x > ${journal}"`, "s1"))
+  blocks(() => policy.guardJournalBashWrite("bash", `bash -c 'cp f ${journal}'`, "s1"))
+  blocks(() => policy.guardJournalBashWrite("bash", `eval "echo x > ${journal}"`, "s1"))
+  blocks(() => policy.guardJournalBashWrite("bash", `env sh -c "echo x > ${journal}"`, "s1"))
+  blocks(() =>
+    policy.guardJournalBashWrite("bash", `sh -c "sh -c \\"sh -c 'echo x > ${journal}'\\""`, "s1"),
+  )
+  assert.equal(entries.filter((entry) => entry.reason === "journal-guard").length, 5)
+})
+
+test("wrapper payloads nested four deep are still collected", () => {
+  const { policy, entries, metricsDir } = makePolicy()
+  const journal = path.join(metricsDir, JOURNAL)
+  const nested = `sh -c "sh -c 'sh -c \\"sh -c 'echo x > ${journal}'\\"'"`
+  blocks(() => policy.guardJournalBashWrite("bash", nested, "s1"))
+  assert.ok(entries.some((entry) => entry.reason === "journal-guard"))
+})
+
+test("install, rsync, and ln destinations inside the metrics dir are blocked", () => {
+  const { policy, entries, metricsDir } = makePolicy()
+  const journal = path.join(metricsDir, JOURNAL)
+  blocks(() => policy.guardJournalBashWrite("bash", `install -m 644 f ${journal}`, "s1"))
+  blocks(() => policy.guardJournalBashWrite("bash", `rsync -a f ${journal}`, "s1"))
+  blocks(() => policy.guardJournalBashWrite("bash", `ln -sf f ${journal}`, "s1"))
+  assert.equal(entries.filter((entry) => entry.reason === "journal-guard").length, 3)
+})
+
+test("cp -t and --target= destination-first forms are blocked", () => {
+  const { policy, entries, metricsDir } = makePolicy()
+  blocks(() =>
+    policy.guardJournalBashWrite("bash", `cp -t ${path.join(metricsDir, "sessions")} f`, "s1"),
+  )
+  blocks(() => policy.guardJournalBashWrite("bash", `mv --target=${metricsDir} f`, "s1"))
+  assert.equal(entries.filter((entry) => entry.reason === "journal-guard").length, 2)
+})
+
+test("a path inside a process substitution still matches as an operand (conservative over-match)", () => {
+  const { policy, entries, metricsDir } = makePolicy()
+  const journal = path.join(metricsDir, JOURNAL)
+  // The substitution's contents are not parsed as commands, but a path
+  // fragment following one still lands in the operand list and matches.
+  blocks(() => policy.guardJournalBashWrite("bash", `cp f >(tee ${journal})`, "s1"))
+  assert.ok(entries.some((entry) => entry.reason === "journal-guard"))
+})
+
+test("find -exec and xargs payloads are not collected (documented limits)", () => {
+  const { policy, entries, metricsDir } = makePolicy()
+  const journal = path.join(metricsDir, JOURNAL)
+  allow(() =>
+    policy.guardJournalBashWrite("bash", `find . -name f -exec cp {} ${journal} \\;`, "s1"),
+  )
+  allow(() => policy.guardJournalBashWrite("bash", `echo ${journal} | xargs tee`, "s1"))
+  assert.equal(
+    entries.find((entry) => entry.reason === "journal-guard"),
+    undefined,
+  )
+})
+
+test("a heredoc body inside a wrapper payload is never a write target", () => {
+  const { policy, entries, metricsDir } = makePolicy()
+  const journal = path.join(metricsDir, JOURNAL)
+  allow(() =>
+    policy.guardJournalBashWrite(
+      "bash",
+      `sh -c "cat > notes.txt <<EOF\necho x > ${journal}\nEOF"`,
+      "s1",
+    ),
+  )
+  assert.equal(
+    entries.find((entry) => entry.reason === "journal-guard"),
+    undefined,
+  )
 })
 
 test("a relative target inside the metrics dir is not matched (documented string-matching limit)", () => {
   const { policy, entries, metricsDir } = makePolicy()
   const command = `cd ${metricsDir} && echo x > ${JOURNAL}`
-  allow(() => policy.guardJournalBashWrite("bash", command, classifyBashWrite(command), "s1"))
+  allow(() => policy.guardJournalBashWrite("bash", command, "s1"))
   assert.equal(
     entries.find((entry) => entry.reason === "journal-guard"),
     undefined,

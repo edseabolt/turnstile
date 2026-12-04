@@ -346,28 +346,23 @@ export interface ToolPolicy {
    */
   guardJournalPath(tool: "write" | "edit", filePath: unknown, sessionID: string): void
   /**
-   * Guards write-shaped bash commands against the journal protected class: a
-   * no-op unless `journalGuard` is set and `verdict` is not `"none"` (reads
-   * never reach a target, so `cat`/`tail`/`grep` on the journal stay
-   * allowed). Per simple command, each collected write target (redirect
-   * targets plus `tee` file operands) is checked against the class; on a
-   * match the block row journals and the deliberate `BlockError` throws,
-   * naming the target. The verdict is classified once by the caller and
-   * threaded here, so the command is never re-parsed for classification.
-   * Enforces regardless of arming and for every session including pipeline
-   * children. Fail-open on an internal error.
+   * Guards bash commands against the journal protected class: a no-op unless
+   * `journalGuard` is set. The caller's write-shape verdict is deliberately
+   * not consulted (a `sh -c "echo x > <journal>"` payload classifies `none`,
+   * yet its inner target is a real write): every command is collected for
+   * redirect targets, `tee` operands, the `cp`/`mv`/`truncate`/`install`/
+   * `rsync`/`ln`/`touch`/`dd of=`/`sed -i` destinations, and the targets
+   * inside quoted `sh`/`bash`/`eval` wrapper payloads; reads collect no
+   * target, so `cat`/`tail`/`grep` on the journal stay allowed. On a match
+   * the block row journals and the deliberate `BlockError` throws, naming
+   * the target. Enforces regardless of arming and for every session including
+   * pipeline children. Fail-open on an internal error.
    * @param tool The tool name, recorded in the journal (`"bash"` or `"shell"`).
    * @param command The raw command value from the host payload (`unknown`).
-   * @param verdict The caller's write-shape verdict for the command.
    * @param sessionID The session ID, recorded in journal entries.
    * @throws Error with a `BLOCKED by turnstile:` prefix when a target matches.
    */
-  guardJournalBashWrite(
-    tool: "bash" | "shell",
-    command: unknown,
-    verdict: BashWriteVerdict,
-    sessionID: string,
-  ): void
+  guardJournalBashWrite(tool: "bash" | "shell", command: unknown, sessionID: string): void
 }
 
 /**
