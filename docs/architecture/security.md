@@ -15,7 +15,30 @@ Turnstile is a speed bump and an audit trail, not a security boundary.
   the field at all.
 - A `GATE: PASS` is only as trustworthy as the journal: an attacker who can
   write or replay the metrics directory can craft a `verified:true` entry,
-  and `flag`/`off` make a fabricated marker trust-lossless. Tests that run
+  and `flag`/`off` make a fabricated marker trust-lossless. Two layers
+  narrow this vector: the default `toolPolicy.journalGuard` protected class
+  denies session writes into the metrics directory (every session including
+  pipeline children; write/edit targets, and bash commands collected for
+  redirect/`tee` targets, the `cp`/`mv`/`truncate`/`install`/`rsync`/`ln`/
+  `touch`/`dd of=`/`sed -i` destinations, and the targets inside quoted
+  `sh`/`bash`/`eval` wrapper payloads; read-only access stays allowed), and
+  with `tamperEvidence.enabled` true the boot replay folds only chain-verified
+  rows, so a row the journaler never wrote does not restore state. The
+  journal guard is a string match on the collected target strings, and its
+  residual surface is: a `cd` into the metrics directory followed by a
+  relative target, a shell variable, a tilde path, or a command substitution
+  (`$(…)`/backticks) is not resolved and slips past it; flags between `env`
+  and the wrapper head (`env -i sh -c …`) hide the payload from the wrapper
+  recursion; `rm`/`unlink` of the journal or its sinks is not collected (the
+  guard denies writes, not deletions — a documented limit, by design);
+  `find -exec` and `xargs` payloads are not collected; wrapper recursion is
+  depth-capped at 4, so deeper nested payloads are silently unscanned; and
+  process substitutions are not parsed as commands (a path fragment inside
+  one may still match as an operand). The same deterrent-not-sandbox limit
+  as the denylists applies. The
+  chain has no secret: a writer who controls the file can recompute a valid
+  tail, so a deliberate full re-forge is detectable only against the epoch
+  anchors. Tests that run
   outside the observable bash/shell surface (external CI, a differently
   named execution tool) leave enforce mode with no evidence to verify
   against; operators in that situation use `flag`/`off` at the cost of the

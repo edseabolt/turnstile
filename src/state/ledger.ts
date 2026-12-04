@@ -37,6 +37,7 @@ import {
   type LedgerRegistry,
 } from "./ledger-registry.ts"
 import type { StickyReleaseKind } from "../gates/gates-common.ts"
+import { verifyReplayFamily } from "./replay-verify.ts"
 
 /**
  * The slice of the journaler the ledger needs: the chained `journal` append
@@ -422,7 +423,13 @@ const MAX_REPLAY_OBSERVE_COUNT = 1_000_000
  * (hostile bytes are never echoed back into the journal).
  */
 interface ReplayDrop {
-  reason: "malformed" | "session-id" | "entry-shape" | "count-invalid" | "ensemble-identity-invalid"
+  reason:
+    | "malformed"
+    | "session-id"
+    | "entry-shape"
+    | "count-invalid"
+    | "ensemble-identity-invalid"
+    | "unverified"
   sessionID?: string
 }
 
@@ -586,22 +593,35 @@ function newReplayMaps(): ReplayMaps {
 }
 
 /**
- * Journals one message-free `replay` error telemetry row for an unreadable
- * journal generation. When a journaler is supplied the row appends through
- * it (chained under tamper evidence, rotation-ticked; the journaler routes
- * the sessionID-less row to the shared journal itself); otherwise the legacy
- * unchained append to `errorSink` is kept. Fail-open either way.
+ * Journals one `replay` error telemetry row for an unreadable journal
+ * generation or a broken replay chain. When a journaler is supplied the row
+ * appends through it (chained under tamper evidence, rotation-ticked; the
+ * journaler routes the sessionID-less row to the shared journal itself);
+ * otherwise the legacy unchained append to `errorSink` is kept. Fail-open
+ * either way.
  * @param journaler The journaler when the ledger is journaler-backed;
  *     undefined keeps the legacy unchained append.
  * @param errorSink Absolute path of the legacy fallback append target (the
  *     shared journal).
+ * @param detail Optional detail (the family label and fold detail for a
+ *     broken chain); omitted for the message-free unreadable-generation row.
  */
-function journalReplayError(journaler: LedgerJournaler | undefined, errorSink: string): void {
+function journalReplayError(
+  journaler: LedgerJournaler | undefined,
+  errorSink: string,
+  detail?: string,
+): void {
   if (journaler) {
-    journaler.journal({ type: "replay", error: true })
+    journaler.journal(
+      detail === undefined
+        ? { type: "replay", error: true }
+        : { type: "replay", error: true, detail },
+    )
     return
   }
-  appendLine(errorSink, JSON.stringify({ ts: now(), type: "replay", error: true }))
+  const entry: Record<string, unknown> = { ts: now(), type: "replay", error: true }
+  if (detail !== undefined) entry.detail = detail
+  appendLine(errorSink, JSON.stringify(entry))
 }
 
 /**
@@ -690,6 +710,13 @@ function replayTsKey(line: string): string {
  * @param tailLines The tail bound in lines (non-positive reads nothing).
  * @param journaler When supplied, replay-error rows append through the
  *     journaler (chained) instead of the legacy unchained append.
+ * @param verifyReplay When true, each family's lines are chain-verified
+ *     first (see {@link verifyReplayFamily}) and only verified lines proceed
+ *     to the merge; excluded rows are pushed into `drops` as `unverified`
+ *     and each broken family journals one `replay` error row with the fold
+ *     detail. When false, the read is unverified (today's behavior).
+ * @param drops The accumulator the `unverified` drops are pushed to
+ *     (verification mode only).
  * @returns The tail-window lines, oldest-first (empty when nothing is read).
  */
 function readReplayLines(
@@ -697,12 +724,37 @@ function readReplayLines(
   sessionsDir: string,
   tailLines: number,
   journaler: LedgerJournaler | undefined,
+  verifyReplay: boolean,
+  drops: ReplayDrop[],
 ): string[] {
   if (tailLines <= 0) return []
-  const lines = readReplayFileLines(journalPath, tailLines, journalPath, journaler)
-  let sessionFiles: string[] = []
+  const lines = collectReplayFamilies(
+    journalPath,
+    sessionFamilyRoots(sessionsDir),
+    tailLines,
+    journaler,
+    verifyReplay,
+    drops,
+  )
+  return lines
+    .map((line, i) => ({ line, key: replayTsKey(line), i }))
+    .sort((a, b) => (a.key === b.key ? a.i - b.i : a.key < b.key ? -1 : 1))
+    .map(({ line }) => line)
+    .slice(-tailLines)
+}
+
+/**
+ * Lists the per-session sink file-family roots in the sessions directory: a
+ * guarded directory read (any failure yields none, so replay falls back to
+ * the shared file only), every entry mapped to its family root
+ * (`p1.jsonl.2` roots at `p1.jsonl`), deduplicated so each generation is
+ * visited exactly once by its own family's walk.
+ * @param sessionsDir Absolute path of the per-session journal directory.
+ * @returns The family roots (current-file paths), unordered.
+ */
+function sessionFamilyRoots(sessionsDir: string): string[] {
   try {
-    sessionFiles = [
+    return [
       ...new Set(
         fs
           .readdirSync(sessionsDir)
@@ -712,14 +764,47 @@ function readReplayLines(
     ]
   } catch {
     // No sessions dir (legacy layout) or unreadable: replay the shared file only.
+    return []
   }
-  for (const file of sessionFiles)
-    lines.push(...readReplayFileLines(file, tailLines, journalPath, journaler))
+}
+
+/**
+ * Reads every replay family (the shared file plus each per-session sink),
+ * optionally chain-verifying each family's lines before they join the merge,
+ * and concatenates the collected lines.
+ * @param journalPath Absolute path of the current shared journal file.
+ * @param sessionFiles The per-session sink family roots.
+ * @param tailLines The per-family tail bound in lines.
+ * @param journaler When supplied, replay-error rows append through the
+ *     journaler instead of the legacy unchained append.
+ * @param verifyReplay When true, each family's lines are chain-verified and
+ *     only verified lines are collected; each broken family journals one
+ *     `replay` error row with the fold detail and its excluded rows are
+ *     pushed into `drops` as `unverified`.
+ * @param drops The accumulator the `unverified` drops are pushed to.
+ * @returns The collected lines, family by family (pre-merge order).
+ */
+function collectReplayFamilies(
+  journalPath: string,
+  sessionFiles: string[],
+  tailLines: number,
+  journaler: LedgerJournaler | undefined,
+  verifyReplay: boolean,
+  drops: ReplayDrop[],
+): string[] {
+  const lines: string[] = []
+  for (const file of [journalPath, ...sessionFiles]) {
+    const familyLines = readReplayFileLines(file, tailLines, journalPath, journaler)
+    if (!verifyReplay) {
+      lines.push(...familyLines)
+      continue
+    }
+    const verdict = verifyReplayFamily(familyLines, file)
+    lines.push(...verdict.verified)
+    if (verdict.broken) journalReplayError(journaler, journalPath, `${file}: ${verdict.detail}`)
+    for (let i = 0; i < verdict.dropped; i++) drops.push({ reason: "unverified" })
+  }
   return lines
-    .map((line, i) => ({ line, key: replayTsKey(line), i }))
-    .sort((a, b) => (a.key === b.key ? a.i - b.i : a.key < b.key ? -1 : 1))
-    .map(({ line }) => line)
-    .slice(-tailLines)
 }
 
 /**
@@ -2018,6 +2103,8 @@ function loadApprovedPlans(
  *     walk, never applied here.
  * @param journaler When supplied, replay-error rows append through the
  *     journaler (chained) instead of the legacy unchained append.
+ * @param verifyReplay When true, replay folds only chain-verified rows (see
+ *     {@link readReplayLines}); when false, replay is unverified.
  */
 function replayGatePasses(
   states: Map<string, GateState>,
@@ -2030,6 +2117,7 @@ function replayGatePasses(
   suspended: Map<string, true>,
   childEdges: Map<string, { parent: string; agent: string }>,
   journaler: LedgerJournaler | undefined,
+  verifyReplay: boolean,
 ): void {
   const maps = newReplayMaps()
   const drops: ReplayDrop[] = []
@@ -2042,6 +2130,7 @@ function replayGatePasses(
     suspended,
     drops,
     journaler,
+    verifyReplay,
   )
   restoreBuckets(states, maps, reviewerAgent, creditedApprovals)
   for (const [child, edge] of maps.childEdges) childEdges.set(child, edge)
@@ -2062,6 +2151,9 @@ function replayGatePasses(
  * @param drops The accumulator the dropped lines are pushed to.
  * @param journaler When supplied, replay-error rows append through the
  *     journaler (chained) instead of the legacy unchained append.
+ * @param verifyReplay When true, each family's lines are chain-verified
+ *     before the merge and only verified lines fold (see
+ *     {@link readReplayLines}); when false, every well-shaped line folds.
  */
 function replayJournalTail(
   maps: ReturnType<typeof newReplayMaps>,
@@ -2072,8 +2164,16 @@ function replayJournalTail(
   suspended: Map<string, true>,
   drops: ReplayDrop[],
   journaler: LedgerJournaler | undefined,
+  verifyReplay: boolean,
 ): void {
-  for (const line of readReplayLines(journalPath, sessionsDir, tailLines, journaler)) {
+  for (const line of readReplayLines(
+    journalPath,
+    sessionsDir,
+    tailLines,
+    journaler,
+    verifyReplay,
+    drops,
+  )) {
     const entry = parseReplayLine(line)
     if (entry === null) continue
     if (entry === "malformed") {
@@ -2837,6 +2937,8 @@ function createApprovalStore(
  * @param sessionsDir The per-session journal sink directory.
  * @param journaler When supplied, replay-error rows append through the
  *     journaler (chained) instead of the legacy unchained append.
+ * @param verifyReplay When true, replay folds only chain-verified rows (see
+ *     {@link createLedger}); when false, replay is unverified.
  */
 function replayLedgerMaps(
   maps: LedgerMaps,
@@ -2849,6 +2951,7 @@ function replayLedgerMaps(
   reviewerAgent: string,
   sessionsDir: string,
   journaler: LedgerJournaler | undefined,
+  verifyReplay: boolean,
 ): void {
   replayGatePasses(
     maps.states,
@@ -2861,6 +2964,7 @@ function replayLedgerMaps(
     maps.suspended,
     reseededEdges,
     journaler,
+    verifyReplay,
   )
   cap(maps.states, maxSessions, isParent)
   cap(creditedApprovals, maxSessions)
@@ -2984,6 +3088,12 @@ function ledgerEdgeViews(
  *     plan-rekey) append through it, chained under tamper evidence and
  *     rotation-ticked like every other row. When omitted, the legacy
  *     unchained append shape is kept.
+ * @param verifyReplay When true (tamper evidence enabled), the boot replay
+ *     chain-verifies each journal family and folds only verified rows; a
+ *     broken family excludes its broken row and tail, journals one `replay`
+ *     error with the fold detail, and its excluded rows surface as
+ *     `unverified` replay drops. When false, replay is unverified (the
+ *     legacy behavior).
  * @returns The live gate ledger (see {@link GateLedger}).
  */
 export function createLedger(
@@ -2995,6 +3105,7 @@ export function createLedger(
   reviewerAgent: string = CANONICAL_REVIEWER_AGENT,
   sessionsDir: string = path.join(path.dirname(journalPath), "sessions"),
   journaler?: LedgerJournaler,
+  verifyReplay = false,
 ): GateLedger {
   const maps = createLedgerMaps(journalPath, approvalLedgerPath, journaler)
   const registry = bootLedgerRegistry(maps, journalPath, maxSessions)
@@ -3010,6 +3121,7 @@ export function createLedger(
     reviewerAgent,
     sessionsDir,
     journaler,
+    verifyReplay,
   )
   return composeLedger(maps, registry, credit, maxSessions, observeSessions)
 }

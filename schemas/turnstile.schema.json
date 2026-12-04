@@ -321,6 +321,10 @@
           "type": "array",
           "items": { "type": "string", "minLength": 1 },
           "description": "Exemption patterns checked before the protected class; a match allows unconditionally. A pathDeny match still blocks (deny wins)."
+        },
+        "journalGuard": {
+          "type": "boolean",
+          "description": "Protected-class deny of writes into the metrics directory (the journal and its per-session sinks), enforced for every session including pipeline children, regardless of arming. Read-only access is not gated (default true)."
         }
       }
     },

@@ -161,9 +161,15 @@ function guardBashGates(
   // child's own bash is exempt (agent-name precedence first, then the edge
   // + emitter fallback), and an unresolved status gates like a parent. The
   // exemption sits AFTER the telemetry (so a child still journals its
-  // `handsOn` row) and BEFORE the guards (so the bash-write guard, and with
-  // it the parent bucket's pending hands-on once-grant, and the landing
-  // gate are never reached by a child dispatch).
+  // `handsOn` row) and AFTER the journal protected class but BEFORE the
+  // remaining guards (so the bash-write guard, and with it the parent
+  // bucket's pending hands-on once-grant, and the landing gate are never
+  // reached by a child dispatch).
+  // Journal protected class before the child exemption: the metrics
+  // directory is the trust root replay restores from, so it is denied to
+  // every session including pipeline children, regardless of arming. `gw` is
+  // the verdict computed once by the telemetry half.
+  st.toolPolicy.guardJournalBashWrite(tool, text, sid)
   if (st.childStatus(sid, typeof event?.agent === "string" ? event.agent : "") === "child") return
   // CI/CD protected class before the armed check: the default-on class
   // enforces regardless of arming (like the denylists), and the child
@@ -384,6 +390,10 @@ function handleWriteEditDispatchBody(
     sid,
     secretWriteStash(st, sid),
   )
+  // Journal protected class before the child/scratch exemptions: the metrics
+  // directory is the trust root replay restores from, so it is denied to
+  // every session including pipeline children, regardless of arming.
+  st.toolPolicy.guardJournalPath(tool, filePath, sid)
   if (writeEditExempt(st, event, tool, sid, filePath)) return
   // CI/CD protected class after the child/scratch exemptions (a pipeline
   // child's planned edits and scratch writes are never blocked) and before
