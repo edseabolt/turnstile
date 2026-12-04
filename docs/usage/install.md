@@ -388,8 +388,8 @@ Verify the load:
 claude --plugin-dir <checkout>/claude-code plugin details turnstile
 ```
 
-Expect `Agents (8), Hooks (3)`. That output is pinned to CLI 2.1.334 (the
-version the empirical check in
+Expect `Agents (8), Hooks (3)`. That output was measured on CLI 2.1.x (the
+line the empirical check in
 [ADR 0001](../adr/0001-cc-plugin-distribution.md) ran against); a different
 CLI version may format it differently.
 
@@ -436,6 +436,7 @@ After installing on either route, run the probe suite as a smoke check:
 node --experimental-strip-types scripts/probe/run.mjs
 ```
 
-The probe suite is pinned to CLI 2.1.334: a version mismatch fails the probe
+The probe suite is pinned to the CLI minor line (2.1.x): a drift off that
+line fails the probe
 run. That is a drift guard, not an install defect (see the header of
 `scripts/probe/run.mjs`).

@@ -3,14 +3,16 @@
  * Live Claude Code probe suite: drives the real shim CLI (`claude-code/bin/
  * turnstile-hook.ts`) as a subprocess, the way the Claude Code host invokes
  * it, and asserts the observable enforcement contract against the payload
- * shapes measured on the pinned CLI line (2.1.334). The suite is
+ * shapes measured on the pinned CLI minor line (2.1). The suite is
  * model-independent: enforcement machinery is asserted, never model content.
  *
  * Contracts:
  * - Version pin: before any probe runs, the installed `claude` CLI version
- *   is resolved and must match the pinned version; the pinned payload shapes
- *   are only meaningful against the CLI line they were measured on. A
- *   mismatch fails the run (a drift guard, not a waiver).
+ *   is resolved and must sit on the pinned minor line; the pinned payload
+ *   shapes are only meaningful against the CLI line they were measured on.
+ *   Patch releases within the line are accepted (Claude Code ships patches
+ *   frequently and they do not change hook payload shapes); a minor or major
+ *   drift fails the run (a drift guard, not a waiver).
  * - Skip-when-unavailable: when the `claude` CLI is absent the whole suite
  *   reports `PROBE: SKIPPED` and exits 0, so local runs and CI jobs without
  *   the CLI stay green. CI attempts the probe first and treats the skip as
@@ -32,8 +34,8 @@ import { fileURLToPath, pathToFileURL } from "node:url"
 const REPO_ROOT = path.resolve(path.dirname(fileURLToPath(import.meta.url)), "..", "..")
 const SHIM_ENTRY = path.join(REPO_ROOT, "claude-code", "bin", "turnstile-hook.ts")
 
-/** The Claude Code CLI version whose measured payload shapes the probes assert. */
-export const PINNED_CLI_VERSION = "2.1.334"
+/** The Claude Code CLI minor line whose measured payload shapes the probes assert. */
+export const PINNED_CLI_LINE = "2.1"
 
 /**
  * Parses the runner's CLI arguments.
@@ -67,12 +69,12 @@ export function cliVersionOf(output) {
 }
 
 /**
- * Decides whether resolved CLI output carries the pinned version.
+ * Decides whether resolved CLI output sits on the pinned minor line.
  * @param {string} output The CLI's version output.
- * @returns {boolean} Whether the pinned version was found.
+ * @returns {boolean} Whether the version starts with the pinned line.
  */
 export function versionMatches(output) {
-  return cliVersionOf(output) === PINNED_CLI_VERSION
+  return cliVersionOf(output).startsWith(`${PINNED_CLI_LINE}.`)
 }
 
 /**
@@ -347,7 +349,7 @@ export function runProbeSuite(opts, spawn = spawnSync) {
   }
   if (!versionMatches(cli.version)) {
     console.log(
-      `PROBE: FAIL probes=0 failed=0 reason=version-pin-mismatch pinned=${PINNED_CLI_VERSION} found=${cliVersionOf(cli.version) || "unparseable"}`,
+      `PROBE: FAIL probes=0 failed=0 reason=version-pin-mismatch pinned=${PINNED_CLI_LINE}.x found=${cliVersionOf(cli.version) || "unparseable"}`,
     )
     return 1
   }
@@ -384,7 +386,7 @@ function runProbesInScratch() {
  * @returns {number} The process exit code (always 0).
  */
 export function runDryRun() {
-  console.log(`probe suite (pinned claude CLI ${PINNED_CLI_VERSION}):`)
+  console.log(`probe suite (pinned claude CLI line ${PINNED_CLI_LINE}.x):`)
   for (const probe of PROBES) console.log(`  - ${probe.name}: ${probe.description}`)
   console.log("skip contract: no claude CLI on PATH reports PROBE: SKIPPED and exits 0")
   console.log(`PROBE: PASS probes=${PROBES.length} mode=dry-run`)

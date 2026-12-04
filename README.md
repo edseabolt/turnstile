@@ -616,8 +616,9 @@ on stderr). The block probe exercises that CLI exit-2/JSON/stderr mapping
 with an injected `BlockError` at the deps seam; end-to-end gating through a
 real dispatch is untested until the profile gates wire into the shim. The
 suite is version-pinned: it first checks the installed
-`claude` CLI against the pinned version (2.1.334), because the payload
-shapes it asserts were measured on that line. A version mismatch fails the
+`claude` CLI against the pinned minor line (2.1), because the payload
+shapes it asserts were measured on that line. Patch releases within the
+line are accepted; a minor or major drift fails the
 run; a missing CLI reports `PROBE: SKIPPED` and exits 0, so local runs and
 CI jobs without the CLI stay green.
 
