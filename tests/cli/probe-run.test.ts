@@ -58,9 +58,11 @@ describe("version pin", () => {
     assert.equal(cliVersionOf(""), "")
   })
 
-  test("the pin matches only the pinned version", () => {
+  test("the pin matches any patch on the pinned minor line", () => {
     assert.equal(versionMatches("2.1.334 (Claude Code)"), true)
-    assert.equal(versionMatches("2.1.335 (Claude Code)"), false)
+    assert.equal(versionMatches("2.1.337 (Claude Code)"), true)
+    assert.equal(versionMatches("2.2.0 (Claude Code)"), false)
+    assert.equal(versionMatches("2.10.0 (Claude Code)"), false)
     assert.equal(versionMatches(""), false)
   })
 })

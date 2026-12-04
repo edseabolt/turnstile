@@ -1,6 +1,7 @@
 // CI guard: the marker examples in README.md and docs/usage.md, the templates
 // in agents/*.md and src/policy/policy.ts, and the evidence emitter's MARKER_OK copy
-// must be accepted by the parser regexes in src/markers/markers.ts. Exits non-zero on drift.
+// must be accepted by the parser regexes in src/markers/markers.ts. The Claude Code
+// plugin manifest version must match the package version. Exits non-zero on drift.
 import { readdirSync, readFileSync } from "node:fs"
 import { dirname, join } from "node:path"
 import { fileURLToPath } from "node:url"
@@ -198,10 +199,24 @@ for (const [re, bad] of [
   }
 }
 
+// The Claude Code plugin manifest carries a literal version (Claude Code reads
+// it statically, so it cannot be derived at load time); guard it against the
+// package version so a release bump cannot leave the plugin display stale.
+const pkgVersion = JSON.parse(readFileSync(join(root, "package.json"), "utf8")).version
+const pluginVersion = JSON.parse(
+  readFileSync(join(root, "claude-code", ".claude-plugin", "plugin.json"), "utf8"),
+).version
+if (pluginVersion !== pkgVersion) {
+  console.error(
+    `check-markers: plugin manifest version ${pluginVersion} != package version ${pkgVersion} (claude-code/.claude-plugin/plugin.json)`,
+  )
+  failed++
+}
+
 if (failed) {
   console.error(`check-markers: ${failed} drift finding(s)`)
   process.exit(1)
 }
 console.log(
-  `check-markers: OK (${lines.length} README/usage examples verified against parser + evidence MARKER_OK, ${agentTemplates} agent + ${policyTemplates} policy templates verified against parser; parser regex sources match canonical shape)`,
+  `check-markers: OK (${lines.length} README/usage examples verified against parser + evidence MARKER_OK, ${agentTemplates} agent + ${policyTemplates} policy templates verified against parser; parser regex sources match canonical shape; plugin manifest version ${pluginVersion} matches package)`,
 )
