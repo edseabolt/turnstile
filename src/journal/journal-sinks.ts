@@ -213,6 +213,23 @@ function ensureDirOnce(dir: string): void {
 }
 
 /**
+ * Creates the parent directory of a journal file before its append lock is
+ * taken (the lock mkdir needs the parent to exist), at most once per
+ * directory per process (the shared `ensuredDirs` memo — the same memo set
+ * `appendLine` uses, so its retry-once invalidation covers this path too).
+ * Fail-open: a failure here surfaces again at the append and is swallowed
+ * there.
+ * @param file The journal file whose parent must exist.
+ */
+export function ensureParentDirOnce(file: string): void {
+  try {
+    ensureDirOnce(path.dirname(file))
+  } catch {
+    // unwritable parent: the append path reports it (silently)
+  }
+}
+
+/**
  * Runs the torn-tail repair for a journal file, at most once per file per
  * process (the first write by this process).
  * @param file The file to repair before its first append in this process.

@@ -16,6 +16,7 @@ import {
   REPLAY_SESSION_RE,
   appendLine,
   createJournalSinks,
+  ensureParentDirOnce,
   formatTraceLine,
   now,
   sessionJournalPath,
@@ -437,21 +438,6 @@ function appendChainedEntryLocked(
 }
 
 /**
- * Creates the parent directory of a journal file before its append lock is
- * taken (the lock mkdir needs the parent to exist; `appendLine` would
- * create it later, inside the critical section, too late). Fail-open: a
- * failure here surfaces again at the append and is swallowed there.
- * @param file The journal file whose parent must exist.
- */
-function ensureParentDir(file: string): void {
-  try {
-    fs.mkdirSync(path.dirname(file), { recursive: true })
-  } catch {
-    // unwritable parent: the append path reports it (silently)
-  }
-}
-
-/**
  * Journals one `journal-lock:` error row onto a journal file (unchained,
  * like the rotation error rows: the fold skips rows without a `hash`).
  * @param file The journal file to append the row to.
@@ -491,7 +477,7 @@ function appendChainedEntry(
 ): void {
   const write = (): void =>
     appendChainedEntryLocked(sinks, chains, pendingRefs, file, entry, epochEntries, maxGenerations)
-  ensureParentDir(file)
+  ensureParentDirOnce(file)
   const result = withFileLock(
     file,
     { timeoutMs: lock.timeoutMs, staleMs: APPEND_LOCK_STALE_MS, onAcquired: lock.onAcquired },

@@ -332,10 +332,16 @@ export function isolatedEnv(dir: string): Record<string, string> {
 /**
  * Reads and parses the JSONL journal of a metrics directory.
  * @param metricsDir The metrics directory.
+ * @param relative Journal file path relative to the metrics dir (defaults
+ *     to the shared `turnstile.jsonl`; pass `sessions/<id>.jsonl` for a
+ *     per-session sink).
  * @returns Parsed journal entries (empty when the file does not exist).
  */
-export function journalEntries(metricsDir: string): Array<Record<string, any>> {
-  const p = path.join(metricsDir, "turnstile.jsonl")
+export function journalEntries(
+  metricsDir: string,
+  relative = "turnstile.jsonl",
+): Array<Record<string, any>> {
+  const p = path.join(metricsDir, relative)
   if (!fs.existsSync(p)) return []
   return fs
     .readFileSync(p, "utf8")
