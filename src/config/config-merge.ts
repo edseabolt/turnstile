@@ -32,6 +32,19 @@ import type {
 export const CANONICAL_REVIEWER_AGENT = "reviewer"
 
 /**
+ * Matches exactly the unknown-key warning wording this boundary emits
+ * for keys that are ignored (top-level and every sub-object arm):
+ * `config: unknown … ignored`. Legacy "removed" keys end in
+ * `removed — …` instead of `ignored` and do not match: they are
+ * migration notices, not typos, and never fail the load. This predicate
+ * must track the unknown-key wording arms in this file: a future wording
+ * edit here must update the regex too.
+ */
+export function isUnknownKeyWarning(warning: string): boolean {
+  return /^config: unknown .* ignored$/.test(warning)
+}
+
+/**
  * Default conventional-commits regex SOURCE string for `gitGates.commitFormat`
  * (compiled by callers with `new RegExp("^" + source + "$", "s")`). It accepts
  * a single type from the conventional set `{feat,fix,docs,style,refactor,perf,

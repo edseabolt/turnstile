@@ -41,7 +41,14 @@ editor and documentation artifact, not a runtime validator.
 Precedence: defaults < config file < project file (`.opencode/turnstile.json`,
 found by walking up from the working directory to the repository root) < env.
 The plugin reads config once, at
-setup; restart sessions to apply. Invalid keys are ignored, journaled, and
+setup; restart sessions to apply.
+
+> **Unknown keys fail the load:** starting with this version, a typo in
+> either config file stops the plugin from loading and the error names each
+> unknown key and points at the schema; fix or remove the named keys and
+> restart.
+
+Invalid values for known keys are journaled, and
 summarized once into the session context on the first tool result after
 load: a `[turnstile] config:` block naming up to 5 warnings (beyond that,
 `(N more; see the journal)`) and the journal path, with the full list in the

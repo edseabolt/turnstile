@@ -309,6 +309,51 @@ test("loadConfig honors the config file layer", () => {
   assert.equal(config.agents.reviewer, "qc")
 })
 
+/** An unknown top-level key fails the load loudly, naming the key. */
+test("loadConfig throws on unknown top-level key, naming it", () => {
+  const file = path.join(xdgTmp, "unknown-top.json")
+  fs.writeFileSync(file, JSON.stringify({ maxReviewerRound: 2 }))
+  assert.throws(() => loadConfig({ [ENV_KEYS.config]: file }), /unknown key\(s\).*maxReviewerRound/)
+})
+
+/** An unknown key inside a sub-object also fails the load. */
+test("loadConfig throws on unknown sub-object key", () => {
+  const file = path.join(xdgTmp, "unknown-sub.json")
+  fs.writeFileSync(file, JSON.stringify({ toolPolicy: { bogus: true } }))
+  assert.throws(() => loadConfig({ [ENV_KEYS.config]: file }), /toolPolicy.*bogus/)
+})
+
+/** A config with only valid keys loads normally with no warnings. */
+test("loadConfig succeeds on a clean config", () => {
+  const file = path.join(xdgTmp, "clean.json")
+  fs.writeFileSync(file, JSON.stringify({ readWarn: 10 }))
+  const { config, warnings } = loadConfig({ [ENV_KEYS.config]: file })
+  assert.equal(config.readWarn, 10)
+  assert.deepEqual(warnings, [])
+})
+
+/** Legacy removed keys are migration notices: warned, never a load failure. */
+test("legacy removed key is informational: no throw", () => {
+  const file = path.join(xdgTmp, "legacy.json")
+  fs.writeFileSync(file, JSON.stringify({ handsOnGate: true }))
+  const { warnings } = loadConfig({ [ENV_KEYS.config]: file })
+  assert.ok(warnings.some((w) => w.includes('"handsOnGate" removed')))
+})
+
+/** An invalid value for a known key stays a soft warning. */
+test("invalid value for a known key still warns without throwing", () => {
+  const file = path.join(xdgTmp, "invalid-value.json")
+  fs.writeFileSync(file, JSON.stringify({ maxReviewerRounds: "two" }))
+  const { warnings } = loadConfig({ [ENV_KEYS.config]: file })
+  assert.ok(warnings.some((w) => w.includes("maxReviewerRounds")))
+})
+
+/** The project layer's unknown keys fail the load too. */
+test("unknown key in the project layer fails the load", () => {
+  const { root } = makeRepo({ project: { maxReviewerRound: 2 } })
+  assert.throws(() => loadConfig({}, undefined, root), /maxReviewerRound/)
+})
+
 /** Precedence check: TURNSTILE_TRACE=0 beats trace:true from the file. */
 test("env layer wins over the file layer", () => {
   const file = path.join(xdgTmp, "trace-on.json")

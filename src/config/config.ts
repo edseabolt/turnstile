@@ -3,10 +3,12 @@
  * Precedence: code defaults ⊕ JSON config file ⊕ project-local config file
  * (`.opencode/turnstile.json`) ⊕ environment variables ⊕ injected overrides
  * (tests). Config is read once at setup; restart
- * sessions to apply. Invalid keys are ignored and journaled to the
- * env-resolved metrics directory (the journaler does not exist until
- * config resolves): config errors never crash the host, per the fail-open
- * contract. Per-key merge arms live in `src/config/config-merge.ts`; scalar
+ * sessions to apply. Unknown keys fail the load loudly (the error names
+ * every offending key); other config errors (invalid values, unreadable
+ * files) are journaled to the env-resolved metrics directory (the journaler
+ * does not exist until config resolves) and returned as warnings, never
+ * thrown — the fail-open contract applies to hooks, not to the unknown-key
+ * check. Per-key merge arms live in `src/config/config-merge.ts`; scalar
  * validation and resolved-config invariants in `src/config/config-validate.ts`.
  */
 
@@ -22,6 +24,7 @@ import {
   defaultGitGates,
   defaultSecrets,
   defaultToolPolicy,
+  isUnknownKeyWarning,
   mergeConfigKey,
 } from "./config-merge.ts"
 import { BARE_OUTPUT_UNSET, validateResolved } from "./config-validate.ts"
@@ -677,12 +680,30 @@ function deriveBareOutput(agents: TurnstileConfig["agents"]): void {
 }
 
 /**
+ * Fails the load loudly when any unknown key was merged from any layer.
+ * Journaling happens before the throw so the JSONL audit trail carries
+ * the refusal even when the host swallows the setup error.
+ * @param warnings All warnings collected during the layered merge.
+ * @throws When at least one unknown-key ("ignored") warning is present;
+ *     the error names every offending key.
+ */
+function failOnUnknownKeys(warnings: string[]): void {
+  const unknown = warnings.filter(isUnknownKeyWarning)
+  if (unknown.length === 0) return
+  throw new Error(
+    `[turnstile] config load failed: unknown key(s) — ${unknown.join("; ")}; ` +
+      `fix or remove them in the config file (valid keys: schemas/turnstile.schema.json)`,
+  )
+}
+
+/**
  * Resolves the full layered configuration: defaults ⊕ config file ⊕ project
  * file ⊕ env ⊕ injected overrides. The project file is `.opencode/turnstile.json`,
  * found by walking up from `projectDir` to the repository root. Config-file
  * and validation problems are journaled to the resolved config's metrics
  * directory when absolute, else the env-resolved default, and returned as
- * warnings, never thrown.
+ * warnings, never thrown — except unknown keys, which fail the load with
+ * an error naming every offending key.
  * @param env Environment providing XDG_DATA_HOME, TURNSTILE_* variables.
  * @param overrides Final-layer overrides (injected options; tests).
  * @param projectDir Directory the project-layer walk-up starts from
@@ -727,6 +748,7 @@ export function loadConfig(
         resolved.metricsDir === defaults.metricsDir ? undefined : resolved.metricsDir,
       )
   }
+  failOnUnknownKeys(warnings)
   return { config: resolved, warnings }
 }
 

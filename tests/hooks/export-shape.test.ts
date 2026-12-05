@@ -233,6 +233,7 @@ test("config-merge.ts exposes the default sub-object builders and merge dispatch
     "defaultGitGates",
     "defaultSecrets",
     "defaultToolPolicy",
+    "isUnknownKeyWarning",
     "mergeAgentsPatch",
     "mergeConfigKey",
     "mergeDecisionLedgerPatch",

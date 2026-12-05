@@ -47,8 +47,10 @@ async function boot(
   return { h, dispose, metricsDir }
 }
 
-/** A deterministic single-warning trigger: a typo'd (unknown) key. */
-const WARNING_CONFIG: Record<string, unknown> = { maxSesssions: 5 }
+/** A deterministic single-warning trigger: an invalid value for a known key
+ *  (unknown keys now fail the load, so the surfacing path is exercised with
+ *  a soft warning instead). */
+const WARNING_CONFIG: Record<string, unknown> = { maxSessions: "five" }
 
 /** (12) A config that produced a warning surfaces once: the first string-output
  *  result is prefixed with the block (warning text + journal path), the original
@@ -61,7 +63,7 @@ test("config surfacing: injected warnings surface once with the journal path", a
     await callTool(h, "execute.after", event)
     const out = String(event.result.output)
     assert.ok(out.startsWith("[turnstile] config:"), "the output is warning-prefixed")
-    assert.ok(out.includes("maxSesssions"), "the surfaced warning names the typo'd key")
+    assert.ok(out.includes("maxSessions"), "the surfaced warning names the invalid key")
     assert.ok(
       out.includes(path.join(metricsDir, "turnstile.jsonl")),
       "the journal path is present in the header",
