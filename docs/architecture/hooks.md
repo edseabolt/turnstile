@@ -163,7 +163,14 @@ per-surface modules named below; `setup.ts` wires them and owns the lifecycle.
   → landing gate (with the empty-diff
   exemption, default on: ref-equality with upstream, force pushes always
   gate; `false` opts out).
-- `write`/`edit`: a guard chain, evaluated in order:
+- `write`/`edit`: a guard chain, evaluated in order. Tool-class matching goes
+  through the `tool-normalize.ts` predicates, so host-side renames route to
+  the same chain: OpenCode v2.4.4 delivers file edits as `tool: "patch"`
+  (formerly `apply_patch`) with an apply-patch `patchText` body; the target
+  paths are parsed from the `*** Add/Update/Delete File:` headers (plus the
+  `*** Move to:` rename target) and the added `+` lines become the
+  secret-scan payload, and the per-target guards fan out over every path in
+  a multi-file patch while the hands-on ladder runs once.
   - _Denylist._ The path denylist decides first; its decision wins over
     everything below.
   - _Scratch exemption._ A target resolving under the platform temp dir is
@@ -218,7 +225,14 @@ hash of the arguments and counted per calling session, has its result rewritten
 into a synthetic `[turnstile] loop suspended:` failure with a
 `turnstile:"loop-suspended"` metadata stamp and journals `loop-suspended` +
 `blocked` (reason `tool-loop-suspended`, kind `tool`); fail-open, an internal
-error journals `type:"error"` and the real result stands).
+error journals `type:"error"` and the real result stands). Every tool event
+also feeds the write/edit-surface liveness self-check (`surface-selfcheck.ts`):
+a session that crosses 25 tool events with zero write/edit-class events
+journals one `write-edit-surface-silent` compat row, and an unrecognized tool
+name whose input carries file-ish keys (`path`/`filePath`/`patchText`/
+`content`/`newString`) journals `unknown-write-like-tool` once per name —
+both telemetry only, the loud signal that a host-side tool rename has made
+the write/edit surface unreachable.
 
 It then
 parses markers out of task deliveries, attributes plan verdicts, credits reviewer

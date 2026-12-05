@@ -37,6 +37,13 @@ export interface TaskInput {
   content?: unknown
   /** Alternate candidate key for the same write/edit new content. */
   newString?: unknown
+  /**
+   * Apply-patch body as delivered by the host's `patch` tool (the v2.4.4
+   * rename of `apply_patch`): classic `*** Add/Update/Delete File:` headers
+   * plus `+`/`-` body lines. Read by `src/hooks/tool-normalize.ts` to
+   * extract target paths and added content; absent for `write`/`edit`.
+   */
+  patchText?: unknown
 }
 
 /**

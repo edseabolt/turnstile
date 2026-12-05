@@ -31,6 +31,7 @@ import { isPushLanding } from "../tool-policy/tool-policy.ts"
 import { planImpactAdvisory } from "../policy/policy.ts"
 import { resolvePlansDir } from "../gates/plans-scan.ts"
 import { asSessionID } from "./delivery.ts"
+import { writeEditSecretPayload, writeEditTargets } from "./tool-normalize.ts"
 import type { OverrideAdjacency } from "./override-adjacency.ts"
 import * as path from "node:path"
 
@@ -375,31 +376,13 @@ function handleWriteEditDispatchBody(
   tool: "write" | "edit",
 ): void {
   const sid = asSessionID(event?.sessionID)
-  const filePath = event.input?.filePath ?? event.input?.path
-  // Denylist first: a configured pathDeny wins and the journal reasons stay
-  // disjoint (mirrors the bash denylist-before-landing-gate ordering).
-  st.toolPolicy.guardPath(tool, filePath, sid)
-  // Write-time secret guard second, BEFORE the child/scratch exemptions so a
-  // pipeline child's write is covered too (a child writing a real secret is
-  // exactly the exfil case). Only the new content is scanned: `content` for
-  // a write, `newString` for an edit: `oldString` is text already on disk,
-  // and scanning it would re-flag pre-existing text on every edit.
-  st.toolPolicy.guardSecretWrite(
-    tool,
-    event.input?.content ?? event.input?.newString,
-    sid,
-    secretWriteStash(st, sid),
-  )
-  // Journal protected class before the child/scratch exemptions: the metrics
-  // directory is the trust root replay restores from, so it is denied to
-  // every session including pipeline children, regardless of arming.
-  st.toolPolicy.guardJournalPath(tool, filePath, sid)
-  if (writeEditExempt(st, event, tool, sid, filePath)) return
-  // CI/CD protected class after the child/scratch exemptions (a pipeline
-  // child's planned edits and scratch writes are never blocked) and before
-  // the armed check: the default-on class enforces regardless of arming,
-  // like the denylists.
-  st.toolPolicy.guardCicdPath(tool, filePath, sid)
+  const parsed = writeEditTargets(event)
+  // A patch body with no parseable headers degrades to one absent target so
+  // the guards still journal their empty-input misconfiguration telemetry.
+  const targets: Array<string | undefined> = parsed.length > 0 ? parsed : [undefined]
+  const ladder = guardWriteEditTargets(st, event, tool, sid, targets)
+  if (!ladder.run) return
+  const filePath = ladder.target
   const parent = st.ledger.parentOf(sid) // == sid for a parent; self-keys if unregistered
   // Dormant-until-engaged: the denylist above and the scratch exemption ran
   // unconditionally; the hands-on ladder sleeps until the parent engages (a
@@ -419,6 +402,73 @@ function handleWriteEditDispatchBody(
     return
   }
   st.toolPolicy.guardHandsOn(tool, filePath, sid, handsOnGateHandles(st, s, parent))
+}
+
+/**
+ * The per-target pass of a write/edit dispatch: for every target path (a
+ * multi-file patch fans out here) the path denylist, the write-time secret
+ * guard, and the journal protected class run, then the child/scratch
+ * exemptions and the CI/CD protected class. Any block throws BlockError and
+ * kills the whole call (fail-toward-strict: a patch touching one denylisted
+ * path is blocked entirely). The secret payload is resolved once for the
+ * event: the scan is content-based, not path-based.
+ * @param st The bash-write-guard state.
+ * @param event The execute.before tool event (write/edit shape).
+ * @param tool The narrowed tool name (`"write"` or `"edit"`).
+ * @param sid The event's session ID.
+ * @param targets The target-path values from `writeEditTargets`.
+ * @returns Whether the hands-on ladder must run, and on which target: the
+ *     first non-exempt, non-scratch, non-empty target; when no target
+ *     qualifies but at least one non-exempt target exists (an absent/empty
+ *     path), the raw first target so the ladder's misconfiguration
+ *     telemetry still lands; when every target was exempt (pipeline child
+ *     or scratch), the ladder never runs.
+ */
+function guardWriteEditTargets(
+  st: BashWriteGuardState,
+  event: ToolHookEvent,
+  tool: "write" | "edit",
+  sid: string,
+  targets: Array<string | undefined>,
+): { run: boolean; target: unknown } {
+  const payload = writeEditSecretPayload(event)
+  // The secret scan is content-based, not path-based: one pass per event
+  // covers every target, so it runs on the first iteration only (a
+  // multi-target patch would otherwise journal duplicate advisory
+  // telemetry). Keeping it after the first target's denylist guard preserves
+  // the enforce-mode block precedence (a denylisted path still wins).
+  let secretScanned = false
+  let eligible: string | undefined
+  let sawNonExempt = false
+  for (const target of targets) {
+    // Denylist first: a configured pathDeny wins and the journal reasons
+    // stay disjoint (mirrors the bash denylist-before-landing-gate order).
+    st.toolPolicy.guardPath(tool, target, sid)
+    // Write-time secret guard, BEFORE the child/scratch exemptions so a
+    // pipeline child's write is covered too (a child writing a real secret
+    // is exactly the exfil case).
+    if (!secretScanned) {
+      secretScanned = true
+      st.toolPolicy.guardSecretWrite(tool, payload, sid, secretWriteStash(st, sid))
+    }
+    // Journal protected class before the exemptions: the metrics directory
+    // is the trust root replay restores from, so it is denied to every
+    // session regardless of arming.
+    st.toolPolicy.guardJournalPath(tool, target, sid)
+    if (writeEditExempt(st, event, tool, sid, target)) continue
+    sawNonExempt = true
+    // CI/CD protected class after the child/scratch exemptions (a pipeline
+    // child's planned edits and scratch writes are never blocked) and
+    // before the armed check: the default-on class enforces regardless of
+    // arming, like the denylists.
+    st.toolPolicy.guardCicdPath(tool, target, sid)
+    if (eligible === undefined && typeof target === "string" && target !== "") eligible = target
+  }
+  if (eligible !== undefined) return { run: true, target: eligible }
+  // No ladder-eligible target: an all-exempt dispatch (child or scratch) is
+  // zero-governance; a non-exempt but unusable target still reaches the
+  // ladder so its misconfiguration telemetry journals.
+  return sawNonExempt ? { run: true, target: targets[0] } : { run: false, target: undefined }
 }
 
 /**

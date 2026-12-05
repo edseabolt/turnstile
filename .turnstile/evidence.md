@@ -1,5 +1,5 @@
 <!-- turnstile:evidence -->
-> **turnstile ✗** — review incomplete (1/2)
-> `VERDICT: APPROVE crit=0 high=0 med=0 low=0` · `GATE: PASS tests=2694 passed=2694 failed=0` · 1 exit-0 run · task `t-c1a400dc` · journal head `sha256:a2fcfa55e850` · blocks 12
+> **turnstile ✓** — plan approved, tests verified, reviewer 2/2.
+> `GATE: PASS tests=2719 passed=2719 failed=0` · 0 exit-0 runs · task `t-7075d717` · journal head `sha256:160777190151` · blocks 1
 >
 > _Not proof: a correlated claim from the local journal. Ask for the journal to audit._
