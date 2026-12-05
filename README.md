@@ -489,7 +489,10 @@ The knobs most people touch:
 | `secrets.writeGuard`         | `advise`                | write-time secret guard: `off` disables, `advise` journals + nudges and never blocks, `enforce` blocks the matching write                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                           |
 | `secrets.entropy`            | `false`                 | advisory-only high-entropy literal flag (never blocks)                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                              |
 
-Invalid keys are ignored, journaled, and summarized once into the session
+Unknown keys fail the plugin load with an error naming every offending key
+(valid keys are listed in `schemas/turnstile.schema.json`); invalid values
+for known keys warn and keep the default. Warnings are journaled and
+summarized once into the session
 context; a malformed config file never breaks the host. The full table
 (every key, default, and environment variable: `TURNSTILE_TRACE`,
 `TURNSTILE_METRICS_DIR`, `TURNSTILE_CONFIG`, `TURNSTILE_PROJECT_CONFIG`) is in

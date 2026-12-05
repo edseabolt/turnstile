@@ -13,7 +13,20 @@ warning).
 
 Invalid values are warned into
 the journal (never thrown) and summarized once into the session context at
-startup (a `[turnstile] config:` block). A shipped JSON schema
+startup (a `[turnstile] config:` block).
+
+> **Fail-loud unknown keys (default):** any key not defined in
+> `schemas/turnstile.schema.json` — top-level or inside a sub-object,
+> from any layer — fails the plugin load: `loadConfig` journals the
+> warnings and throws, naming every unknown key, so a typo such as
+> `maxReviewerRound` can never silently disable the intended knob.
+> Legacy removed keys (`handsOnGate`, `toolPolicy.mode`,
+> `gitGates.mode`) are exempt: they carry an informational "removed"
+> warning with remediation text and do not fail the load. Invalid
+> _values_ for known keys and unreadable config files also stay soft
+> warnings; the hard failure is about unknown keys only.
+
+A shipped JSON schema
 (`schemas/turnstile.schema.json`, editor opt-in via a `$schema` key that is
 silently ignored at load) documents every key. The marker keys
 (`gateMarker`/`verdictMarker`) are additionally breadth-checked against the

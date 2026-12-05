@@ -2,7 +2,7 @@
   "$schema": "https://json-schema.org/draft/2020-12/schema",
   "$id": "https://github.com/edseabolt/turnstile/schemas/turnstile.schema.json",
   "title": "OpenCode turnstile configuration",
-  "description": "Schema for ~/.config/opencode/turnstile.json. Every key is optional and falls back to the code defaults in src/config.ts; a missing key is never an error. The $schema key itself is ignored at load when it is a string (a non-string warns); it is the editor convention pointing at this file. Markers and regex sources (gateMarker, verdictMarker, evidencePattern, the toolPolicy/gitGates regex lists, commitFormat) are strings; evidencePattern, the denylists, and commitFormat are compile-checked at merge time and compiled at setup, gateMarker/verdictMarker compile at setup with a journaled fallback on a bad source — none are validated here.",
+  "description": "Schema for ~/.config/opencode/turnstile.json. Every key is optional and falls back to the code defaults in src/config.ts; a missing key is never an error. Unknown keys are rejected at plugin load: the runtime loader fails with an error naming each unknown key; this schema lists the valid keys. The $schema key itself is ignored at load when it is a string (a non-string warns); it is the editor convention pointing at this file. Markers and regex sources (gateMarker, verdictMarker, evidencePattern, the toolPolicy/gitGates regex lists, commitFormat) are strings; evidencePattern, the denylists, and commitFormat are compile-checked at merge time and compiled at setup, gateMarker/verdictMarker compile at setup with a journaled fallback on a bad source — none are validated here.",
   "type": "object",
   "additionalProperties": false,
   "properties": {
