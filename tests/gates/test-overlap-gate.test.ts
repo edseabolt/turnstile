@@ -65,6 +65,7 @@ function makeState(
     host: "",
     resolveSessionModel: (): string => "",
     markTaskComplete: (): void => {},
+    planEchoText: (): string => "",
   }
   return { st, rows, state }
 }

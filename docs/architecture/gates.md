@@ -98,6 +98,20 @@ the reviewer dispatch itself until `hasGatePass`; the grounding check closes
 the remaining holes (waiver-opened dispatches, gate resets, out-of-band
 deliveries).
 
+### Plan-echo suppression
+
+Marker lines that also appear in the plan file content are treated as echoes
+of untrusted text: before the live parse of plan-reviewer output, any GATE or
+VERDICT line whose text matches a line of the round's plan files is removed. A
+genuine verdict never matches the plan, so only echoed poison is suppressed.
+An unreadable plan suppresses nothing (fail open). The round's plan files are
+the names the latest plan-reviewer dispatch prompt mentioned
+(`planReviewTarget`); the reader (`Gates.planEchoText`,
+`src/gates/plan-gate-status.ts`) concatenates their contents with a bounded
+mtime-keyed cache, skips missing or oversized (over 1 MiB) files, and journals
+non-ENOENT read errors. Only the plan-reviewer emitter is sanitized: it is the
+one verdict-authoritative emitter fed plan content as untrusted input.
+
 ### Per-task token/cost budget (opt-in caps)
 
 `tokenBudgetMode` (default `advise`) gates a per-task ceiling on tokens and

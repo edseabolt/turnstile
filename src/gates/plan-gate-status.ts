@@ -19,6 +19,20 @@ import { classifyPlanImpact, planScopeFiles } from "./plan-scope.ts"
 import type { PlanImpact, PlanScope } from "./plan-scope.ts"
 import { planSpecRegion } from "./plan-region.ts"
 import { createPlansScanCache, journalPlansUnreadable, type PlansScan } from "./plans-scan.ts"
+import { evictTo } from "../util/bounded.ts"
+
+/** Cap of the plan-echo text cache (oldest-evicted, the repo map-cap pattern). */
+const PLAN_ECHO_CACHE_CAP = 32
+
+/** Upper bound on one plan file's echo contribution; larger files contribute nothing. */
+const PLAN_ECHO_MAX_BYTES = 1024 * 1024
+
+/** One cached plan file's echo text, validated per call by mtime and size. */
+interface PlanEchoEntry {
+  text: string
+  mtimeMs: number
+  size: number
+}
 
 /**
  * The red plan-gate status: the first blocker's preview, the blocker list,
@@ -390,6 +404,8 @@ interface PlanGateStatusState {
   stages: string[]
   /** The owned impact-scope cache cell (one entry, replaced in place). */
   impactScope: { entry: { planName: string; key: string; scope: PlanScope } | null }
+  /** The plan-echo text cache, keyed `${plansDir}\u0000${name}`. */
+  echoCache: Map<string, PlanEchoEntry>
 }
 
 /**
@@ -543,6 +559,59 @@ function plansSignature(st: PlanGateStatusState, projectDir: string): string | n
 }
 
 /**
+ * Reads one named plan file's echo text, validated against the echo cache by
+ * mtime and size: a cache hit returns the cached text without re-reading, a
+ * stat mismatch re-reads, and a file over the 1 MiB bound contributes
+ * nothing. Fail open: a missing plan (a prompt may name absent files)
+ * silently contributes nothing; any other read error journals the unreadable
+ * plans dir and contributes nothing, so suppression never throws.
+ * @param st The shared plan-gate status state.
+ * @param plansDir The resolved plans directory.
+ * @param name The plan file name.
+ * @returns The file's text, or "" when unreadable, missing, or oversized.
+ */
+function planEchoFileText(st: PlanGateStatusState, plansDir: string, name: string): string {
+  const file = path.join(plansDir, name)
+  const key = `${plansDir}\u0000${name}`
+  try {
+    const stat = fs.statSync(file)
+    const cached = st.echoCache.get(key)
+    if (cached !== undefined && cached.mtimeMs === stat.mtimeMs && cached.size === stat.size) {
+      return cached.text
+    }
+    if (stat.size > PLAN_ECHO_MAX_BYTES) return ""
+    const text = fs.readFileSync(file, "utf8")
+    st.echoCache.set(key, { text, mtimeMs: stat.mtimeMs, size: stat.size })
+    evictTo(st.echoCache, PLAN_ECHO_CACHE_CAP)
+    return text
+  } catch (e) {
+    if ((e as NodeJS.ErrnoException)?.code !== "ENOENT") journalPlansUnreadable(st.journaler, e)
+    return ""
+  }
+}
+
+/**
+ * Returns the concatenated untrusted plan-echo text for a round's named plan
+ * files: the content marker-echo suppression compares plan-reviewer output
+ * against before the live parse. Names are deduped; each readable file's
+ * text is joined with newline separators. Fail open per file (see
+ * {@link planEchoFileText}): nothing here throws.
+ * @param st The shared plan-gate status state.
+ * @param projectDir The current project directory.
+ * @param names The plan file names the round's dispatch targeted.
+ * @returns The concatenated plan contents, "" when nothing is readable.
+ */
+function planEchoText(st: PlanGateStatusState, projectDir: string, names: string[]): string {
+  const plansDir = st.cache.resolvePlansDir(projectDir)
+  const parts: string[] = []
+  for (const name of [...new Set(names)]) {
+    const text = planEchoFileText(st, plansDir, name)
+    if (text !== "") parts.push(text)
+  }
+  return parts.join("\n")
+}
+
+/**
  * Returns the plan identity to bind an approval to: the dispatch prompt's
  * plan candidates intersected with the current plans dir. Exactly one
  * distinct candidate that exists in the dir binds (`{ name, key }`, the
@@ -649,6 +718,7 @@ interface PlanGateStatusSurfaces {
   ): { red: false } | PlanGateRed
   planSummary(projectDir: string, activeName?: string): { file: string; head: string } | undefined
   plansSignature(projectDir: string): string | null
+  planEchoText(projectDir: string, names: string[]): string
   planApprovalBinding(
     projectDir: string,
     candidates: string[],
@@ -672,12 +742,14 @@ export function createPlanGateStatus(
     cache,
     stages: planGateStages(config),
     impactScope: { entry: null },
+    echoCache: new Map(),
   }
   return {
     planGateStatus: (projectDir, ledger, sessionID, prompt) =>
       planGateStatus(st, projectDir, ledger, sessionID, prompt),
     planSummary: (projectDir, activeName) => planSummary(st, projectDir, activeName),
     plansSignature: (projectDir) => plansSignature(st, projectDir),
+    planEchoText: (projectDir, names) => planEchoText(st, projectDir, names),
     planApprovalBinding: (projectDir, candidates) =>
       planApprovalBinding(st, projectDir, candidates),
     planImpactFor: (projectDir, activePlan, targetPath, matchInText) =>

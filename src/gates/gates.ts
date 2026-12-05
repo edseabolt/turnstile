@@ -218,6 +218,18 @@ export interface Gates {
    */
   plansSignature(projectDir: string): string | null
   /**
+   * Returns the concatenated untrusted plan-echo text for a round's named
+   * plan files: the content marker-echo suppression compares plan-reviewer
+   * output against before the live parse. Names are deduped; each readable
+   * file's text is joined with newline separators. A missing plan, one over
+   * the 1 MiB bound, or an unreadable plans dir contributes nothing (fail
+   * open; non-ENOENT read errors are journaled).
+   * @param projectDir The current project directory.
+   * @param names The plan file names the round's dispatch targeted.
+   * @returns The concatenated plan contents, "" when nothing is readable.
+   */
+  planEchoText(projectDir: string, names: string[]): string
+  /**
    * Returns a plan file's name and a short body preview, or undefined when
    * the plans dir is absent, unreadable, or empty (fail-open). The preview
    * is the first ~40 non-heading lines of the named plan when `activeName`

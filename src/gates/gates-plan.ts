@@ -41,6 +41,7 @@ interface PlanGates {
     prompt?: string,
   ): void
   plansSignature(projectDir: string): string | null
+  planEchoText(projectDir: string, names: string[]): string
   planSummary(projectDir: string, activeName?: string): { file: string; head: string } | undefined
   planGateStatus(
     projectDir: string,

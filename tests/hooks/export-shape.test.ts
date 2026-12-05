@@ -259,7 +259,11 @@ test("config-validate.ts exposes the scalar validator and validateResolved", asy
 /** The gate-marker parsing module must expose exactly the marker parser. */
 test("gate-markers-parse.ts exposes only the marker parsers at runtime", async () => {
   const mod = await import("../../src/markers/gate-markers-parse.ts")
-  assert.deepEqual(Object.keys(mod).sort(), ["parseGateMarkers", "parseQuestionMarker"])
+  assert.deepEqual(Object.keys(mod).sort(), [
+    "parseGateMarkers",
+    "parseQuestionMarker",
+    "stripEchoedMarkerLines",
+  ])
 })
 
 /** The state-carry module must expose exactly the fresh-bucket factory and the replay carry merge. */
