@@ -54,16 +54,49 @@ export interface PlansScan {
 }
 
 /**
- * Sorted `.md` names with per-file content buffers, one readdir + read
- * each; the buffers feed the digest so the scan never re-reads a file.
+ * Sorted `.md` names in the plans dir, one readdir. The fast path stops
+ * here; only a signature miss reads the bytes.
  * @param dir Absolute plans directory path.
- * @returns Sorted `{ name, bytes }` for every `.md` entry (empty when none).
+ * @returns Sorted `.md` names (empty when the dir holds none).
  */
-function readEntries(dir: string): Array<{ name: string; bytes: Buffer }> {
-  const names = fs
+function readNames(dir: string): string[] {
+  return fs
     .readdirSync(dir)
     .filter((f) => f.endsWith(".md"))
     .sort()
+}
+
+/**
+ * Cheap per-file identity for the cache fast path: `name:size:mtimeNs`
+ * joined per entry. Any add, remove, rename, resize, or rewrite changes
+ * it; a utimes-only touch changes it too (a miss, never a stale hit).
+ * The access check keeps the fail-open contract: `stat` succeeds on a
+ * file the process cannot read, so without it an unreadable plan would
+ * produce a false signature hit instead of throwing to the caller's
+ * fail-open catch.
+ * @param dir Absolute plans directory path.
+ * @param names Sorted `.md` names from the readdir.
+ * @returns The joined stat signature (`""` for an empty dir).
+ */
+function statSignature(dir: string, names: string[]): string {
+  return names
+    .map((name) => {
+      const file = path.join(dir, name)
+      fs.accessSync(file, fs.constants.R_OK)
+      const st = fs.statSync(file, { bigint: true })
+      return `${name}:${st.size}:${st.mtimeNs}`
+    })
+    .join(",")
+}
+
+/**
+ * Sorted `.md` names with per-file content buffers, one read each; the
+ * buffers feed the digest so the scan never re-reads a file.
+ * @param dir Absolute plans directory path.
+ * @param names Sorted `.md` names from the readdir.
+ * @returns Sorted `{ name, bytes }` for every `.md` entry (empty when none).
+ */
+function readEntries(dir: string, names: string[]): Array<{ name: string; bytes: Buffer }> {
   return names.map((name) => ({ name, bytes: fs.readFileSync(path.join(dir, name)) }))
 }
 
@@ -136,27 +169,40 @@ function buildScan(
 
 /**
  * The mutable cache cell owned by one `createPlansScanCache` instance: the
- * last scan keyed by its content signature, or null before the first scan.
+ * last scan keyed by its stat signature and content signature, or null
+ * before the first scan.
  */
 interface PlansCacheCell {
-  entry: { key: string; scan: PlansScan } | null
+  entry: { statSig: string; key: string; scan: PlansScan } | null
 }
 
 /**
- * Returns the current scan for the plans dir, caching by content signature
- * in the caller's cell. The cache skips a redundant rescan: a key hit
- * returns the cached scan, skipping the utf8 decode and `## Decomposition`
- * search; a key miss replaces it: either way the returned key reports the
- * dir's current content. The key is path-free, so the cached scan is
- * directory-agnostic and a same-content move reuses it. One read of the
- * dir feeds both the key check and the rebuilt scan, so they can never
- * disagree.
+ * Returns the current scan for the plans dir, caching by a per-file stat
+ * signature in the caller's cell. A signature hit returns the cached scan
+ * without reading or hashing any file bytes: the cost of a hit is one
+ * readdir plus one stat per `.md` entry. A signature miss reads and hashes
+ * every file and replaces the cached scan; either way the returned scan
+ * reports the dir's current content. The key inside the scan stays
+ * path-free, so a same-content move re-resolves through a miss (different
+ * stats) and stays correct.
  * @param cell The instance's cache cell (read and replaced in place).
  * @param dir Absolute plans directory path.
  * @returns The current scan; `scan.key` is the dir's content signature.
  */
 function cachedScan(cell: PlansCacheCell, dir: string): PlansScan {
-  const entries = readEntries(dir)
+  const names = readNames(dir)
+  const statSig = statSignature(dir, names)
+  const cached = cell.entry
+  // Accepted caveat: the stat signature proves size and mtime, not
+  // content. A rewrite that restores identical bytes (edit-then-revert)
+  // is a miss and costs one rescan; a rewrite that lands in the same
+  // nanosecond slot with the same size would be a false hit. Real
+  // filesystems give rewrites a fresh mtime, so the window is
+  // theoretical; a false hit returns a scan whose bytes are the last
+  // read, fail-toward-strict for approvals, and self-heals on the next
+  // signature change.
+  if (cached !== null && cached.statSig === statSig) return cached.scan
+  const entries = readEntries(dir, names)
   // The per-file key hashes the spec region (src/plan-region.ts), not the
   // whole file: the leading `# Progress` section is pipeline-maintained by
   // design, so a progress-only edit must not invalidate a bound approval.
@@ -165,19 +211,8 @@ function cachedScan(cell: PlansCacheCell, dir: string): PlansScan {
   // one key shape everywhere.
   const pairs = entries.map((e) => ({ name: e.name, hash: hashEntry(planSpecRegion(e.bytes)) }))
   const key = plansKey(pairs)
-  const cached = cell.entry
-  // Cache-hit caveat, accepted: the signature hashes spec regions only, so
-  // a progress-only edit lands here and the returned scan's `wholeFileKeys`
-  // still hash the bytes at the last refresh: the durable store's legacy
-  // arm can then match against last-scan bytes rather than the current
-  // file. Sound to honor: the hit proves the spec region unchanged since
-  // that scan, and the re-key it triggers writes the current spec key. The
-  // mirror edit-then-revert can leave whole-file hashes from the interim
-  // bytes, false-blocking a legacy record until restart or the next
-  // signature change rescan: fail-toward-strict, self-healing.
-  if (cached !== null && cached.key === key) return cached.scan
   const scan = buildScan(key, entries, pairs)
-  cell.entry = { key, scan }
+  cell.entry = { statSig, key, scan }
   return scan
 }
 
@@ -194,10 +229,11 @@ export function resolvePlansDir(config: TurnstileConfig, projectDir: string): st
 }
 
 /**
- * Creates the instance-local plans-dir scan cache. A key hit returns the
- * cached scan and skips the per-file hashing, the utf8 decode, and the
- * `## Decomposition` search; a key miss recomputes the scan (fileKeys,
- * decomp, decompFile). Any fs error throws to the caller's fail-open.
+ * Creates the instance-local plans-dir scan cache. A stat-signature hit
+ * returns the cached scan and skips every file read, hash, utf8 decode,
+ * and `## Decomposition` search; a miss recomputes the scan (key,
+ * fileKeys, wholeFileKeys, decomp, decompFile). Any fs error throws to
+ * the caller's fail-open.
  * @param config The resolved plugin configuration (the plans-dir location).
  * @returns `get(dir)` (the cached scan) and `resolvePlansDir(projectDir)`
  *     (the single plans-dir location resolution).
