@@ -199,7 +199,10 @@ marker only from the user's own prompt: the plugin checks which channel the
 marker arrived through, never what an agent's dispatch prompt says.
 
 - **`USER WAIVER:`** in your prompt waives gates; naming agent stages scopes
-  it. The landing gate is not waiver-released: `git push` always needs the
+  it. A waiver whose scope covers the effective reviewer set (an unscoped
+  waiver, or one naming a configured reviewer) also releases the landing
+  gate: `git push` then goes through and the release is journaled as a
+  waiver exemption. Any other waiver leaves `git push` gated on the
   credited reviewer verdict or your permission reply.
 - **`PLAN APPROVED:`** in your prompt approves the plan like a reviewer
   verdict, with human provenance; it replays across restart.

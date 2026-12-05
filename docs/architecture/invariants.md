@@ -22,11 +22,15 @@
   replay grace (a restart resume or a `continuationCarry` re-admission) and
   is otherwise dropped on a new prompt.
 
-  One exception to "covers every
-  gate": the landing gate never consults the waiver. `git push` is released
-  only by the credited reviewer `VERDICT: APPROVE` or the human permission
-  ask, so a waiver aimed at landing is captured at admission and inert at
-  that gate.
+  The landing gate rides the same waiver coverage decision as the reviewer
+  gate: a live waiver covering the effective reviewer set (unscoped, or
+  naming a configured reviewer) releases `git push` before the empty-diff
+  probe and journals the `tool` row with `exempt:"waiver"`; the landing
+  permission arm is inert under the same coverage. An out-of-scope or
+  consumed waiver falls through to the ladder. Human origination is
+  preserved either way: a waiver exists only in the user's own prompt, so
+  code lands only on a human signal (waiver, plan approval, permission
+  reply) or a credited reviewer verdict.
 
 - **Latest-wins markers.** A `GATE: FAIL` un-greens an earlier PASS, within
   and across texts; dedup is per parent with first-sight provenance;

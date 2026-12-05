@@ -50,13 +50,16 @@ A new user prompt drops the waiver; a blocked dispatch reports whether a
 waiver is out of scope or consumed.
 
 A waiver-admitted reviewer dispatch never counts toward the reviewer
-ensemble: under `reviewEnsemble: enforce` a fully waived review leaves the
-landing gate red; it is released only by the human, never by
-the waived verdict. The landing gate is never waiver-released at all: a
-`USER WAIVER:` in your prompt covers the dispatch gates but does not release
-`git push`; only the credited reviewer verdict or your explicit approval
-(prompt marker, or your permission reply under `escalation: "ask"`) does.
-A waiver aimed at landing is captured at admission and inert there.
+ensemble: under `reviewEnsemble: enforce` a fully waived review leaves
+the landing gate red, because the waived verdict itself never credits
+it. The landing gate is waiver-releasable, but only by you: a
+`USER WAIVER:` in your prompt whose scope covers the effective reviewer
+set (unscoped, or naming a configured reviewer) releases `git push` and
+journals the release as a waiver exemption. An executor- or
+planner-scoped waiver does not reach the landing gate; there the push
+falls through to the normal ladder: the credited reviewer verdict, your
+`PLAN APPROVED:` marker, your permission reply under
+`escalation: "ask"`, or the empty-diff exemption.
 
 Only the reviewer stage meters waiver exemptions; a waiver covering another
 stage exempts that leg's loop cap and the total dispatch budget without
