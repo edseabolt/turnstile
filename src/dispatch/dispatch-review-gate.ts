@@ -318,12 +318,37 @@ function blockNoGatePass(st: DispatchGateState, sessionID: string, s: GateState)
 }
 
 /**
+ * Re-arms the reviewer ensemble metering when the dispatch lands on an
+ * already-retired task (`taskComplete`): the retire is the task boundary,
+ * so a same-turn post-retire dispatch starts a fresh ensemble instead of
+ * riding the retired task's count (issue: post-retire approvals were
+ * refused once the old count reached the cap). Fires once per retire (the
+ * `reviewerEnsembleRearmed` latch), so later dispatches in the same retired
+ * turn count onward; paired state resets together so the count/identity
+ * pairing invariant holds, and the retire stamp itself is untouched (a
+ * retired bucket with no post-retire dispatch keeps its count for the
+ * interrupted-review recovery carry). No-op on a live task. Pure state
+ * mutation; never throws.
+ * @param s The caller's resolved gate state to mutate.
+ */
+function resetRetiredTaskEnsemble(s: GateState): void {
+  if (!s.taskComplete || s.reviewerEnsembleRearmed) return
+  s.reviewerEnsembleRearmed = true
+  s.reviewRounds = 0
+  s.reviewWaiverRounds = 0
+  s.reviewerDispatches = 0
+  s.reviewerEnsembleIdentities = []
+}
+
+/**
  * Counts one unwaived reviewer dispatch toward the ensemble: advances
  * `reviewerDispatches` and journals the plain count entry (restart-sticky,
  * and replay-side clears a prior refusal stamp) carrying the actual
  * dispatched agent, which may be any configured reviewer-set member. Shared
  * by the engaged path (`applyReviewerMutation`) and the dormant arm's admit
- * path.
+ * path. A dispatch landing on an already-retired task (`taskComplete`) first
+ * re-arms the ensemble metering via `resetRetiredTaskEnsemble`, so a
+ * same-turn post-retire ensemble starts at count 0.
  * @param st The shared dispatch-gate state.
  * @param sessionID The parent session ID.
  * @param s The caller's resolved gate state to mutate.
@@ -335,6 +360,7 @@ export function countReviewerEnsemble(
   s: GateState,
   agent: string,
 ): void {
+  resetRetiredTaskEnsemble(s)
   s.reviewerDispatches++
   st.journaler.journal(reviewerEnsembleEntry(sessionID, agent, s.reviewerDispatches))
 }
@@ -393,7 +419,10 @@ function applyReviewerMutation(
  * scoped-waived dispatch is metered on the separate `reviewWaiverRounds`
  * allowance instead. A covered unscoped waiver stays fully cap-exempt and
  * is consumed by the dispatch that unlocks it. Provenance matters: the
- * waiver is read from the task prompt, never the dispatch prompt.
+ * waiver is read from the task prompt, never the dispatch prompt. A dispatch
+ * landing on an already-retired task (`taskComplete`) first re-arms the
+ * ensemble metering via `resetRetiredTaskEnsemble`, so a same-turn
+ * post-retire ensemble starts at count 0.
  * @param st The shared dispatch-gate state.
  * @param sessionID The parent session ID.
  * @param ledger The gate ledger to read and mutate state from.
@@ -412,6 +441,7 @@ function guardReviewerDispatch(
   search?: EvidenceSearch,
 ): void {
   const s = ledger.state(sessionID)
+  resetRetiredTaskEnsemble(s)
   // Per-set coverage: the waiver is an intersection membership test over the
   // effective reviewer set, so a waiver recorded against any set member (or
   // unscoped) covers the round.

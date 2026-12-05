@@ -134,6 +134,7 @@ function freshCounters(): Pick<
   | "reviewRounds"
   | "reviewerDispatches"
   | "reviewerEnsembleIdentities"
+  | "reviewerEnsembleRearmed"
   | "plannerRounds"
   | "planReviewerRounds"
   | "testRunnerRounds"
@@ -158,6 +159,11 @@ function freshCounters(): Pick<
     // restart-sticky / carry lifecycle), fresh [] on an ordinary task-scope
     // reset. Read only under reviewEnsembleDiversity.
     reviewerEnsembleIdentities: [],
+    // Once-per-retire latch for the post-retire ensemble re-arm
+    // (resetRetiredTaskEnsemble): fresh false, set when a dispatch against a
+    // retired bucket re-arms the metering so the same retired turn counts
+    // onward instead of re-zeroing per dispatch.
+    reviewerEnsembleRearmed: false,
     // Per-leg loop caps: fresh 0 on every task-scope reset, task-scoped,
     // never carried through mergeAfterReplay. A dispatcher that exhausts its leg
     // cap is reported as looping; totalDispatches is the global backstop.

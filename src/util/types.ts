@@ -716,6 +716,17 @@ export interface GateState {
    */
   reviewerEnsembleIdentities: { agent: string; model: string }[]
   /**
+   * Task-scoped once-per-retire latch for the post-retire ensemble re-arm
+   * (`resetRetiredTaskEnsemble`): set when a reviewer dispatch against an
+   * already-retired task (`taskComplete`) has re-armed the ensemble metering,
+   * so later dispatches in the same retired turn count onward instead of
+   * re-zeroing. Fresh `false` on every task-scope reset, never carried
+   * through `mergeAfterReplay` and never journal-replayed (a restart mid
+   * post-retire ensemble re-arms once more on the next dispatch: the count
+   * restarts, the fail-safe direction).
+   */
+  reviewerEnsembleRearmed: boolean
+  /**
    * Task-scoped planner dispatch count. Exceeded ⇒ the planner leg is spinning;
    * see `maxPlannerRounds`. Waived dispatches are exempt (the waiver
    * short-circuits before counting, mirroring the reviewer-cap precedent).
