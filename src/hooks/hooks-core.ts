@@ -761,6 +761,8 @@ interface CoreState {
     used: number,
     outcome: "exhausted" | "skipped-no-api",
   ): false
+  /** See {@link planEchoTextBody}. */
+  planEchoText(sessionID: string): string
   /** See {@link retryMarker}. */
   retryMarker(child: string, agent: string, priorOutput?: string): Promise<boolean>
   /** See {@link bumpPromptFires}. */
@@ -781,6 +783,24 @@ type AttributedChildDiscovery = {
 
 function hasMarker(st: CoreState, text: string): boolean {
   return (text.match(st.gateRe)?.length ?? 0) > 0 || (text.match(st.verdictRe)?.length ?? 0) > 0
+}
+
+/**
+ * Resolves the untrusted plan-echo text for one emitter's parse: only a
+ * plan-reviewer delivery is sanitized (the only verdict-authoritative emitter
+ * fed plan content), and only when its parent's latest plan-reviewer dispatch
+ * named plan files. Everything else returns "" (no suppression). Fail open:
+ * the gates-side reader never throws; an unreadable plan suppresses nothing.
+ * @param st The shared core state.
+ * @param sessionID The raw (possibly child) emitter session ID.
+ * @returns The concatenated plan contents, "" when suppression does not apply.
+ */
+function planEchoTextBody(st: CoreState, sessionID: string): string {
+  if (st.emitterAgent(sessionID) !== st.config.agents.planReviewer) return ""
+  const parent = st.ledger.parentOf(sessionID)
+  const names = st.planReviewTarget.get(parent) ?? []
+  if (names.length === 0) return ""
+  return st.gates.planEchoText(st.currentProjectDir(parent), names)
 }
 
 function recordDispatch(
@@ -2407,6 +2427,7 @@ function bindCoreVerdictHelpers(st: CoreState): void {
   st.noteUnattributable = noteUnattributable.bind(null, st)
   st.attributePlanVerdict = attributePlanVerdict.bind(null, st)
   st.noteRetrySkipped = noteRetrySkipped.bind(null, st)
+  st.planEchoText = planEchoTextBody.bind(null, st)
   st.retryMarker = retryMarker.bind(null, st)
   st.bumpPromptFires = bumpPromptFires.bind(null, st)
   st.nextTaskDeliverySeq = nextTaskDeliverySeq.bind(null, st)

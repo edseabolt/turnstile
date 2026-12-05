@@ -58,6 +58,7 @@ function makeState(models: Map<string, string>): {
     host: "testhost",
     resolveSessionModel: (sessionID: string): string => models.get(sessionID) ?? "",
     markTaskComplete: (): void => {},
+    planEchoText: (): string => "",
   }
   return { st, rows, state }
 }

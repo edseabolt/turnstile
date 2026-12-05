@@ -12,6 +12,7 @@ import type { Journaler } from "../journal/journal.ts"
 import type { GateLedger } from "../state/ledger.ts"
 import type { GateState, MarkerEvent, TestOverlapEvidence, TurnstileConfig } from "../util/types.ts"
 import { deTokenizeMarker, parseGateMarkers } from "../markers/markers.ts"
+import { stripEchoedMarkerLines } from "../markers/gate-markers-parse.ts"
 import { computeTestOverlap } from "../policy/overlap.ts"
 import {
   describeReviewTarget,
@@ -55,6 +56,9 @@ export interface VerdictCaptureState {
   resolveSessionModel(sessionID: string): string
   /** Marks the parent's active task retired (a flipping PASS boundary). */
   markTaskComplete(sessionID: string, s: GateState): void
+  /** Returns the untrusted plan-echo text for the emitter's round ("" when
+   *  the emitter is not the plan-reviewer or no plan names are recorded). */
+  planEchoText(sessionID: string): string
 }
 
 /**
@@ -439,6 +443,12 @@ function parseMarkersBody(
 ): MarkerEvent[] {
   const events: MarkerEvent[] = []
   if (!text) return events
+  // Plan-echo suppression: marker lines that also appear in the round's plan
+  // files are echoes of untrusted text, so they are removed before both the
+  // streamed-verdict store and the live parse (an echoed APPROVE must not
+  // flip the plan gate, even after a genuine BLOCK).
+  const echoText = st.planEchoText(sessionID)
+  if (echoText !== "") text = stripEchoedMarkerLines(text, echoText, st.gateRe, st.verdictRe)
   recordStreamedVerdictBody(st, text, sessionID, source)
   const sid = st.ledger.parentOf(sessionID)
   if (!sid) return events

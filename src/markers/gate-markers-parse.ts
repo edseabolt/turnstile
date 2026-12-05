@@ -391,6 +391,38 @@ function applyLastMarkers(
 }
 
 /**
+ * Strips marker lines that echo untrusted text (a plan file's content) from
+ * an authoritative emitter's output before the live parse: a line is dropped
+ * only when it both matches a marker regex and appears verbatim (trimmed) in
+ * the untrusted text. A genuine verdict is absent from the plan, so it
+ * survives; an echoed marker line cannot flip the gate, and an echo after a
+ * genuine BLOCK can no longer win latest-wins (the parse reads the sanitized
+ * text). Mirrors the `priorOutputTail` stripping precedent. Pure; the shared
+ * /g regexes are cloned non-globally so `lastIndex` never advances.
+ * @param text The emitter text to sanitize.
+ * @param untrusted The untrusted text (the round's concatenated plan
+ *     contents); empty means nothing to strip.
+ * @param gateRe The compiled GATE marker regex.
+ * @param verdictRe The compiled VERDICT marker regex.
+ * @returns The sanitized text (unchanged when `untrusted` is empty).
+ */
+export function stripEchoedMarkerLines(
+  text: string,
+  untrusted: string,
+  gateRe: RegExp,
+  verdictRe: RegExp,
+): string {
+  if (untrusted === "") return text
+  const untrustedLines = new Set(untrusted.split("\n").map((line) => line.trim()))
+  const gate = new RegExp(gateRe.source, gateRe.flags.replace("g", ""))
+  const verdict = new RegExp(verdictRe.source, verdictRe.flags.replace("g", ""))
+  return text
+    .split("\n")
+    .filter((line) => !untrustedLines.has(line.trim()) || (!gate.test(line) && !verdict.test(line)))
+    .join("\n")
+}
+
+/**
  * One first-sight `QUESTION:` observation: the full matched marker text, the
  * question text (everything after `QUESTION: `), and the authority verdict
  * (`"ok"` when the emitting session may open a question, `"suppressed"`
