@@ -20,7 +20,10 @@ import {
   statTranscript,
   type EnforceDeps,
 } from "../../../src/adapter/claude-code/enforce.ts"
+import type { ClaudeCodePayload } from "../../../src/adapter/claude-code/shim.ts"
 import type { ShimTelemetryRow } from "../../../src/adapter/claude-code/shim.ts"
+import { defaultConfig } from "../../../src/config/config.ts"
+import type { TurnstileConfig } from "../../../src/util/types.ts"
 import { defaultDeps, resolvePlansDir } from "../../../claude-code/bin/turnstile-hook.ts"
 
 const tempDirs: string[] = []
@@ -46,6 +49,7 @@ function makeDeps(opts?: {
   plansDir?: string
   sinkPath?: (sessionKey: string) => string | null
   readFinalAssistantMessage?: (p: string) => string | null
+  config?: Partial<TurnstileConfig>
 }): { deps: EnforceDeps; telemetry: ShimTelemetryRow[]; metricsDir: string } {
   const metricsDir = join(makeTempDir(), "metrics")
   mkdirSync(metricsDir, { recursive: true })
@@ -63,6 +67,7 @@ function makeDeps(opts?: {
       }),
     transcriptStat: () => ({ size: 10, mtimeMs: 1 }),
     lockBudgetMs: 5000,
+    config: { ...defaultConfig({}), ...opts?.config },
   }
   return { deps, telemetry: rows, metricsDir }
 }
@@ -98,6 +103,25 @@ function makePlansDir(body: string, name = "plan-a.md"): string {
   mkdirSync(dir, { recursive: true })
   writeFileSync(join(dir, name), body)
   return dir
+}
+
+/**
+ * Seeds a session sink with raw rows (no header line): `loadCcState` replays
+ * every row of a header-less family, so a test can drive the replay arms
+ * with row shapes the live code never writes (malformed fields, unknown
+ * actions) without hand-building a snapshot header.
+ * @param metricsDir The metrics dir holding the sessions/ sink tree.
+ * @param sessionKey The session key naming the sink file.
+ * @param rows The row objects to serialize, one per line.
+ */
+function seedSinkRows(
+  metricsDir: string,
+  sessionKey: string,
+  rows: Array<Record<string, unknown>>,
+): void {
+  const file = join(metricsDir, "sessions", `${sessionKey}.jsonl`)
+  mkdirSync(join(metricsDir, "sessions"), { recursive: true })
+  writeFileSync(file, `${rows.map((r) => JSON.stringify(r)).join("\n")}\n`)
 }
 
 /** Reads a session sink's rows (header excluded). */
@@ -355,6 +379,351 @@ describe("enforcement wiring: fail-open paths", () => {
     }
     const verdict = runHookWithState(payload, deps)
     assert.equal(verdict.action, "block")
+  })
+})
+
+/** A UserPromptSubmit payload carrying the given prompt text. */
+function promptPayload(prompt: unknown): ClaudeCodePayload {
+  return { hook_event_name: "UserPromptSubmit", session_id: "sess-1", prompt }
+}
+
+/** A PreToolUse payload dispatching the Task tool at the given agent. */
+function dispatchPayload(agent: string): ClaudeCodePayload {
+  return {
+    hook_event_name: "PreToolUse",
+    session_id: "sess-1",
+    tool_name: "Task",
+    tool_input: { subagent_type: agent, prompt: "p" },
+  }
+}
+
+/** The agents block configuring both shipped reviewer names for the ensemble. */
+function bothReviewers(): TurnstileConfig["agents"] {
+  return { ...defaultConfig({}).agents, reviewerSet: ["reviewer", "reviewer2"] }
+}
+
+describe("enforcement wiring: prompt admission", () => {
+  test("a UserPromptSubmit prompt injects the policy head exactly once, end to end", () => {
+    const { deps, metricsDir } = makeDeps()
+    const first = runHookWithState(promptPayload("do the task"), deps)
+    assert.equal(first.action, "allow")
+    assert.ok(first.action === "allow" && typeof first.context === "string")
+    assert.match(first.context, /Pipeline order:/)
+    // A fresh invocation replays the policy row, so the latch holds.
+    const second = runHookWithState(promptPayload("continue"), deps)
+    assert.deepEqual(second, { action: "allow" })
+    assert.deepEqual(sinkRows(metricsDir, "sess-1"), [{ type: "policy", injected: true }])
+  })
+
+  test("a plan-review reject re-arms the injection for the next task's first prompt", () => {
+    const { deps } = makeDeps({ config: { planUserReview: true } })
+    runHookWithState(promptPayload("do the task"), deps)
+    runHookWithState(dispatchPayload("planner"), deps)
+    runHookWithState(promptPayload(`${defaultConfig({}).planReviewRejectMarker} start over`), deps)
+    const next = runHookWithState(promptPayload("a fresh task"), deps)
+    assert.ok(next.action === "allow" && typeof next.context === "string")
+    assert.match(next.context, /Pipeline order:/)
+  })
+
+  test("a hostile prompt payload fails open through the admission backstop", () => {
+    const { deps, telemetry } = makeDeps()
+    const payload = promptPayload("go")
+    Object.defineProperty(payload, "prompt", {
+      get() {
+        throw new Error("hostile getter")
+      },
+    })
+    assert.deepEqual(runHookWithState(payload, deps), { action: "allow" })
+    assert.equal(telemetry.length, 1)
+    assert.match(
+      telemetry[0]!.type === "error" ? telemetry[0]!.error : "",
+      /^claude-code admission:/,
+    )
+  })
+
+  test("the admission backstop stays fail-open even when the telemetry sink is dead", () => {
+    const { deps } = makeDeps()
+    const dead: EnforceDeps = { ...deps, journalTelemetry: () => void 0 }
+    Object.defineProperty(dead, "journalTelemetry", {
+      get() {
+        throw new Error("sink down")
+      },
+    })
+    const payload = promptPayload("go")
+    Object.defineProperty(payload, "prompt", {
+      get() {
+        throw new Error("hostile getter")
+      },
+    })
+    assert.deepEqual(runHookWithState(payload, dead as EnforceDeps), { action: "allow" })
+  })
+
+  test("an unresolvable prompt journals the admission error and allows", () => {
+    const { deps, telemetry } = makeDeps()
+    assert.deepEqual(
+      runHookWithState({ hook_event_name: "UserPromptSubmit", session_id: "sess-1" }, deps),
+      { action: "allow" },
+    )
+    assert.equal(telemetry.length, 1)
+    assert.match(
+      telemetry[0]!.type === "error" ? telemetry[0]!.error : "",
+      /claude-code admission:/,
+    )
+  })
+})
+
+describe("enforcement wiring: user plan review", () => {
+  const ACCEPT = defaultConfig({}).planReviewAcceptMarker
+  const REJECT = defaultConfig({}).planReviewRejectMarker
+
+  test("a planner dispatch arms the pause while planUserReview is on", () => {
+    const { deps, metricsDir } = makeDeps({ config: { planUserReview: true } })
+    assert.deepEqual(runHookWithState(dispatchPayload("planner"), deps), { action: "allow" })
+    assert.deepEqual(sinkRows(metricsDir, "sess-1"), [{ type: "plan-review", action: "pause" }])
+  })
+
+  test("the pause arming is inert while planUserReview is off or already pending", () => {
+    const { deps, metricsDir } = makeDeps({ config: { planUserReview: false } })
+    runHookWithState(dispatchPayload("planner"), deps)
+    assert.deepEqual(sinkRows(metricsDir, "sess-1"), [])
+    const on = makeDeps({ config: { planUserReview: true } })
+    runHookWithState(dispatchPayload("planner"), on.deps)
+    runHookWithState(dispatchPayload("planner"), on.deps)
+    assert.deepEqual(sinkRows(on.metricsDir, "sess-1"), [{ type: "plan-review", action: "pause" }])
+  })
+
+  test("a replayed pause row blocks a plan-reviewer dispatch in a fresh invocation", () => {
+    const { deps } = makeDeps({ config: { planUserReview: true } })
+    runHookWithState(dispatchPayload("planner"), deps)
+    const verdict = runHookWithState(dispatchPayload("plan-reviewer"), deps)
+    assert.equal(verdict.action, "block")
+    if (verdict.action === "block") {
+      assert.match(verdict.message, new RegExp(ACCEPT))
+      assert.match(verdict.message, new RegExp(REJECT))
+      assert.equal(verdict.gate, "plan-gate")
+    }
+  })
+
+  test("the accept literal clears the pause and unblocks the reviewer dispatch", () => {
+    const { deps, metricsDir } = makeDeps({ config: { planUserReview: true } })
+    runHookWithState(dispatchPayload("planner"), deps)
+    runHookWithState(promptPayload(`${ACCEPT} looks good`), deps)
+    assert.deepEqual(runHookWithState(dispatchPayload("plan-reviewer"), deps), {
+      action: "allow",
+    })
+    assert.deepEqual(
+      sinkRows(metricsDir, "sess-1").filter((r) => r.type === "plan-review"),
+      [
+        { type: "plan-review", action: "pause" },
+        { type: "plan-review", action: "accept" },
+      ],
+    )
+  })
+
+  test("the reject literal clears the pause and the approved plan", () => {
+    const plansDir = makePlansDir("## Decomposition\n")
+    const { deps } = makeDeps({ plansDir, config: { planUserReview: true } })
+    runHookWithState(dispatchPayload("planner"), deps)
+    runHookWithState(promptPayload(`PLAN APPROVED: plan-a.md`), deps)
+    assert.deepEqual(runHookWithState(dispatchPayload("executor"), deps), { action: "allow" })
+    runHookWithState(promptPayload(`${REJECT} redo it`), deps)
+    assert.equal(runHookWithState(dispatchPayload("executor"), deps).action, "block")
+  })
+})
+
+describe("enforcement wiring: human approval and waiver admission", () => {
+  test("a PLAN APPROVED prompt satisfies the plan gate for the sole decomposed plan", () => {
+    const plansDir = makePlansDir("## Decomposition\n")
+    const { deps } = makeDeps({ plansDir })
+    assert.equal(runHookWithState(dispatchPayload("executor"), deps).action, "block")
+    runHookWithState(promptPayload("PLAN APPROVED: go"), deps)
+    assert.deepEqual(runHookWithState(dispatchPayload("executor"), deps), { action: "allow" })
+  })
+
+  test("a USER WAIVER prompt scopes the waiver and the replay restores it", () => {
+    const { deps, metricsDir } = makeDeps()
+    runHookWithState(promptPayload("USER WAIVER: only the executor stage"), deps)
+    assert.deepEqual(
+      sinkRows(metricsDir, "sess-1").filter((r) => r.type === "waiver"),
+      [{ type: "waiver", stages: ["executor"] }],
+    )
+  })
+})
+
+describe("enforcement wiring: reviewer ensemble counting", () => {
+  test("reviewer dispatches journal the running ensemble count", () => {
+    const { deps, metricsDir } = makeDeps({ config: { agents: bothReviewers() } })
+    runHookWithState(dispatchPayload("reviewer"), deps)
+    runHookWithState(dispatchPayload("reviewer2"), deps)
+    assert.deepEqual(
+      sinkRows(metricsDir, "sess-1").filter((r) => r.type === "ensemble"),
+      [
+        { type: "ensemble", agent: "reviewer", count: 1 },
+        { type: "ensemble", agent: "reviewer2", count: 2 },
+      ],
+    )
+  })
+
+  test("the default reviewer set counts the scalar primary only", () => {
+    const { deps, metricsDir } = makeDeps()
+    runHookWithState(dispatchPayload("reviewer"), deps)
+    runHookWithState(dispatchPayload("reviewer2"), deps)
+    assert.deepEqual(
+      sinkRows(metricsDir, "sess-1").filter((r) => r.type === "ensemble"),
+      [{ type: "ensemble", agent: "reviewer", count: 1 }],
+    )
+  })
+
+  test("a customized reviewer set decides membership", () => {
+    // The custom reviewer name is the debugger stage: configured into the
+    // reviewer set, it counts; the scalar primary no longer does.
+    const { deps, metricsDir } = makeDeps({
+      config: { agents: { ...defaultConfig({}).agents, reviewerSet: ["debugger"] } },
+    })
+    runHookWithState(dispatchPayload("reviewer"), deps)
+    runHookWithState(dispatchPayload("debugger"), deps)
+    assert.deepEqual(
+      sinkRows(metricsDir, "sess-1").filter((r) => r.type === "ensemble"),
+      [{ type: "ensemble", agent: "debugger", count: 1 }],
+    )
+  })
+
+  test("an empty effective reviewer set falls back to the shipped CC names", () => {
+    const agents = { ...defaultConfig({}).agents, reviewer: "", reviewerSet: [] }
+    const { deps, metricsDir } = makeDeps({ config: { agents } })
+    runHookWithState(dispatchPayload("reviewer2"), deps)
+    assert.deepEqual(
+      sinkRows(metricsDir, "sess-1").filter((r) => r.type === "ensemble"),
+      [{ type: "ensemble", agent: "reviewer2", count: 1 }],
+    )
+  })
+
+  test("a non-reviewer dispatch and a replayed counter behave correctly across invocations", () => {
+    const { deps, metricsDir } = makeDeps({ config: { agents: bothReviewers() } })
+    runHookWithState(dispatchPayload("executor"), deps)
+    runHookWithState(dispatchPayload("reviewer"), deps)
+    // A fresh invocation replays the count max-wins and continues from it.
+    runHookWithState(dispatchPayload("reviewer2"), deps)
+    assert.deepEqual(
+      sinkRows(metricsDir, "sess-1").filter((r) => r.type === "ensemble"),
+      [
+        { type: "ensemble", agent: "reviewer", count: 1 },
+        { type: "ensemble", agent: "reviewer2", count: 2 },
+      ],
+    )
+  })
+
+  test("a waived reviewer dispatch never advances the count", () => {
+    const { deps, metricsDir } = makeDeps()
+    // An unscoped waiver covers every stage: the dispatch is waived.
+    runHookWithState(promptPayload("USER WAIVER: let it pass"), deps)
+    runHookWithState(dispatchPayload("reviewer"), deps)
+    assert.deepEqual(
+      sinkRows(metricsDir, "sess-1").filter((r) => r.type === "ensemble"),
+      [],
+    )
+    // A waiver scoped away from the reviewer leaves the count advancing.
+    const scoped = makeDeps()
+    runHookWithState(promptPayload("USER WAIVER: only the executor stage"), scoped.deps)
+    runHookWithState(dispatchPayload("reviewer"), scoped.deps)
+    assert.deepEqual(
+      sinkRows(scoped.metricsDir, "sess-1").filter((r) => r.type === "ensemble"),
+      [{ type: "ensemble", agent: "reviewer", count: 1 }],
+    )
+  })
+
+  test("a plan-review reject resets the ensemble count, live and replayed", () => {
+    const reject = defaultConfig({}).planReviewRejectMarker
+    const { deps, metricsDir } = makeDeps({ config: { planUserReview: true } })
+    runHookWithState(dispatchPayload("planner"), deps) // arms the pause
+    runHookWithState(dispatchPayload("reviewer"), deps)
+    runHookWithState(promptPayload(`${reject} start over`), deps) // retires + resets
+    // Live: the next counted dispatch starts from 1 again.
+    runHookWithState(dispatchPayload("reviewer"), deps)
+    assert.deepEqual(
+      sinkRows(metricsDir, "sess-1").filter((r) => r.type === "ensemble"),
+      [
+        { type: "ensemble", agent: "reviewer", count: 1 },
+        { type: "ensemble", agent: "reviewer", count: 1 },
+      ],
+    )
+    // Replayed: a sink holding counted rows followed by the reject row
+    // restores the reset, so the next dispatch counts from 1.
+    const replayed = makeDeps({ config: { planUserReview: true } })
+    seedSinkRows(replayed.metricsDir, "sess-1", [
+      { type: "ensemble", agent: "reviewer", count: 2 },
+      { type: "plan-review", action: "reject" },
+    ])
+    runHookWithState(dispatchPayload("reviewer"), replayed.deps)
+    // The appended row (after the seeded ones) carries the post-reset count.
+    const appended = sinkRows(replayed.metricsDir, "sess-1").filter(
+      (r) => r.type === "ensemble" && typeof r.count === "number",
+    )
+    assert.deepEqual(appended.slice(-1), [{ type: "ensemble", agent: "reviewer", count: 1 }])
+  })
+})
+
+describe("enforcement wiring: replay leniency", () => {
+  test("a seeded sink with malformed admission rows replays leniently", () => {
+    const plansDir = makePlansDir("## Decomposition\n")
+    const { deps, metricsDir } = makeDeps({ plansDir })
+    seedSinkRows(metricsDir, "sess-1", [
+      // A plan row that is not an APPROVE restores nothing.
+      { type: "plan", result: "BLOCK", plan: "plan-a.md" },
+      // A valid APPROVE row restores the approved plan.
+      { type: "plan", result: "APPROVE", plan: "plan-a.md" },
+      // A waiver row without a stages array restores nothing…
+      { type: "waiver", stages: "not-an-array" },
+      // …and one with non-string entries restores only the strings.
+      { type: "waiver", stages: ["executor", 42, "reviewer"] },
+      // An ensemble row without a numeric count restores nothing.
+      { type: "ensemble", agent: "reviewer", count: "1" },
+    ])
+    // The restored approval lets the executor dispatch through.
+    assert.deepEqual(runHookWithState(dispatchPayload("executor"), deps), { action: "allow" })
+    // The restored waiver is scoped to executor+reviewer, so a reviewer
+    // dispatch is waived and journals no ensemble row.
+    runHookWithState(dispatchPayload("reviewer"), deps)
+    assert.deepEqual(
+      sinkRows(metricsDir, "sess-1").filter(
+        (r) => r.type === "ensemble" && typeof r.count === "number",
+      ),
+      [],
+    )
+  })
+
+  test("a seeded stop-continuation row with a non-numeric count is ignored", () => {
+    const { deps, metricsDir } = makeDeps({
+      readFinalAssistantMessage: () => "no marker",
+    })
+    seedSinkRows(metricsDir, "sess-1", [{ type: "stop-continuation", count: "1" }])
+    const verdict = runHookWithState(stopPayload({ transcript_path: "/tmp/t.jsonl" }), deps)
+    assert.equal(verdict.action, "block")
+    if (verdict.action === "block") assert.match(verdict.message, /stop continuation 1 of 2/)
+  })
+
+  test("a corrupted waiver row degrades to no waiver, never to unscoped", () => {
+    const { deps, metricsDir } = makeDeps()
+    seedSinkRows(metricsDir, "sess-1", [
+      // A non-empty stages array with no string entries is corrupted: the
+      // row is ignored instead of restoring an unscoped waiver.
+      { type: "waiver", stages: [1, 2] },
+    ])
+    runHookWithState(dispatchPayload("reviewer"), deps)
+    assert.deepEqual(
+      sinkRows(metricsDir, "sess-1").filter((r) => r.type === "ensemble"),
+      [{ type: "ensemble", agent: "reviewer", count: 1 }],
+    )
+  })
+
+  test("a seeded empty stages array restores the legitimate unscoped waiver", () => {
+    const { deps, metricsDir } = makeDeps()
+    seedSinkRows(metricsDir, "sess-1", [{ type: "waiver", stages: [] }])
+    runHookWithState(dispatchPayload("reviewer"), deps)
+    assert.deepEqual(
+      sinkRows(metricsDir, "sess-1").filter((r) => r.type === "ensemble"),
+      [],
+    )
   })
 })
 

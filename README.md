@@ -578,18 +578,32 @@ reports when a newer turnstile is published.
 
 Turnstile also runs on Claude Code through command hooks instead of a
 promise plugin. Copy `claude-code/hooks/hooks.json` into the project's
-`.claude/settings.json` hook block (or merge its three surfaces:
-`PreToolUse` on `Task` and the write tools, `SubagentStop`, and `Stop`);
-each entry invokes `claude-code/bin/turnstile-hook.ts`, a thin CLI that
-reads one hook payload from stdin and prints the verdict JSON. A block maps
-to Claude Code's deny contract (exit 2); every internal error fails open.
+`.claude/settings.json` hook block (or merge its four surfaces:
+`PreToolUse` on `Task` and the write tools, `SubagentStop`, `Stop`, and
+`UserPromptSubmit`); each entry invokes
+`claude-code/bin/turnstile-hook.ts`, a thin CLI that reads one hook payload
+from stdin and prints the verdict JSON. A block maps to Claude Code's deny
+contract (exit 2); every internal error fails open.
 
-The adapter enforces a two-gate profile: the plan gate (an Agent/Task
-dispatch is denied while a decomposed plan lacks approval) and the review
-gate (`GATE: PASS` / `VERDICT: APPROVE` marker capture on child results and
-stops, with a stop-continuation cap so a session cannot continue silently).
-State lives per session under
+The adapter enforces a minimal profile: two gates plus prompt admission and
+policy injection. The plan gate denies an Agent/Task dispatch while a
+decomposed plan lacks approval; the review gate captures `GATE: PASS` /
+`VERDICT: APPROVE` markers on child results and stops, with a
+stop-continuation cap so a session cannot continue silently. On
+`UserPromptSubmit`, the adapter runs prompt admission (the same
+`PLAN APPROVED:`, `USER WAIVER:`, and plan-review accept/reject literals as
+OpenCode, journaled to the per-session sink) and injects the orchestrator
+policy head once per session through Claude Code's
+`hookSpecificOutput.additionalContext` channel, composed from the same
+shared policy builders and kept under the 10,000-char cap. With
+`planUserReview` on, a planner dispatch arms a pause that blocks the
+plan-reviewer dispatch until the user's own prompt carries the accept or
+reject literal. Reviewer dispatches journal a running ensemble count so the
+reviewer `<n>/2` state stays meaningful. State lives per session under
 `~/.local/share/opencode/metrics/claude-code/`, guarded by a pidfile lock.
+The adapter reads the same layered configuration as the OpenCode plugin
+(`~/.config/opencode/turnstile.json`, project file, env), so the configured
+markers, caps, and switches apply on both hosts unchanged.
 
 Environment variables:
 

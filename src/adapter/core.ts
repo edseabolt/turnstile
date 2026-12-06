@@ -34,7 +34,14 @@ export type ToolOutputFidelity = "full" | "truncated" | "absent"
 
 /** The enforcement outcome for one harness event. */
 export type GateVerdict =
-  | { action: "allow" }
+  | {
+      action: "allow"
+      /**
+       * Model-facing context to inject (the Claude Code UserPromptSubmit
+       * policy head); absent on every other allow.
+       */
+      context?: string
+    }
   | { action: "block"; message: string; gate?: string }
   | { action: "ask"; message: string }
 

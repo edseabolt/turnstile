@@ -169,18 +169,24 @@ function buildScan(
 
 /**
  * The mutable cache cell owned by one `createPlansScanCache` instance: the
- * last scan keyed by its stat signature and content signature, or null
- * before the first scan.
+ * last scan keyed by its directory, stat signature, and content signature,
+ * or null before the first scan. The directory is part of the cache
+ * identity: a stat signature alone cannot distinguish two same-named,
+ * same-sized files in different directories whose mtimes collide, so a hit
+ * also requires the cached scan to belong to the requested dir.
  */
 interface PlansCacheCell {
-  entry: { statSig: string; key: string; scan: PlansScan } | null
+  entry: { dir: string; statSig: string; key: string; scan: PlansScan } | null
 }
 
 /**
- * Returns the current scan for the plans dir, caching by a per-file stat
- * signature in the caller's cell. A signature hit returns the cached scan
- * without reading or hashing any file bytes: the cost of a hit is one
- * readdir plus an access check and a stat per `.md` entry. A signature miss reads and hashes
+ * Returns the current scan for the plans dir, caching by the directory plus
+ * a per-file stat signature in the caller's cell. A hit (same dir, same
+ * stat signature) returns the cached scan without reading or hashing any
+ * file bytes: the cost of a hit is one readdir plus an access check and a
+ * stat per `.md` entry. The directory is part of the identity, so a shared
+ * cell serving several dirs always rescans on a dir switch and never
+ * serves one dir's scan for another. A signature miss reads and hashes
  * every file and replaces the cached scan; either way the returned scan
  * reports the dir's current content. The key inside the scan stays
  * path-free, so a same-content move re-resolves through a miss (different
@@ -201,7 +207,7 @@ function cachedScan(cell: PlansCacheCell, dir: string): PlansScan {
   // theoretical; a false hit returns a scan whose bytes are the last
   // read, fail-toward-strict for approvals, and self-heals on the next
   // signature change.
-  if (cached !== null && cached.statSig === statSig) return cached.scan
+  if (cached !== null && cached.dir === dir && cached.statSig === statSig) return cached.scan
   const entries = readEntries(dir, names)
   // The per-file key hashes the spec region (src/plan-region.ts), not the
   // whole file: the leading `# Progress` section is pipeline-maintained by
@@ -212,7 +218,7 @@ function cachedScan(cell: PlansCacheCell, dir: string): PlansScan {
   const pairs = entries.map((e) => ({ name: e.name, hash: hashEntry(planSpecRegion(e.bytes)) }))
   const key = plansKey(pairs)
   const scan = buildScan(key, entries, pairs)
-  cell.entry = { statSig, key, scan }
+  cell.entry = { dir, statSig, key, scan }
   return scan
 }
 

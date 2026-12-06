@@ -363,10 +363,15 @@ behavior byte-identical to the no-overlap path. The evidence rides the
 | `planReviewPending`                                                                          | an admitted planner dispatch while `planUserReview` is on (journaled `plan-review` `pause` row); replay (last-wins `plan-review` row)                                                                                                                         | the `planReviewAcceptMarker` capture; the `planReviewRejectMarker` capture (which also retires the task); restart-sticky otherwise (carried through `carryStickyFlags`/`mergeAfterReplay`)                  | plan-reviewer dispatch (the user plan-review pause; only while `planUserReview` is on)                                                        |
 | `questionPending` / `questionOpenedAt`                                                       | a first-sight authoritative `QUESTION:` on an executor delivery (journaled `question` `open` row; `questionOpenedAt` = open time); replay (last-wins `question` row, clock from the row `ts`)                                                                 | the answer dispatch (after a block); the `questionCancelMarker` capture; a `resume` timeout; restart-sticky otherwise (carried through `carryStickyFlags`/`mergeAfterReplay`)                               | every pipeline dispatch (the executor question pause; the first dispatch after the open blocks, the next one is the answer)                   |
 
-### Claude Code two-gate profile
+### Claude Code minimal profile
 
-On Claude Code the adapter runs a two-gate minimal profile
-(`src/adapter/claude-code/profile.ts`) instead of the full gate set:
+On Claude Code the adapter runs a minimal profile
+(`src/adapter/claude-code/profile.ts` plus
+`src/adapter/claude-code/prompt-admission.ts`) instead of the full gate set:
+two gates plus prompt admission and policy injection. The "two-gate" name
+the profile historically carried still describes the gates, but not the
+whole story: the adapter also runs the prompt-admission captures and the
+policy injection described in [hooks](hooks.md#claude-code-hook-surfaces).
 
 - **Plan gate.** A `PreToolUse` dispatch of `Agent`/`Task` targeting the
   **executor** is denied while a plan in the scanned plans dir carries a
@@ -377,6 +382,14 @@ On Claude Code the adapter runs a two-gate minimal profile
   (`src/gates/plans-scan.ts`); the marker regexes are imported from
   `src/markers/markers.ts`, never duplicated. An unreadable plans dir fails
   open (journaled).
+- **User plan-review pause.** With `planUserReview` on, a planner dispatch
+  arms the pause (a `plan-review` `pause` row) and a plan-reviewer dispatch
+  is blocked with a deliberate `BLOCKED by turnstile:` message naming the
+  plans dir and the two configured literals (the OpenCode pause prose,
+  paraphrased). The user's own prompt resolves the pause through the
+  admission captures: the accept literal unblocks the reviewer dispatch,
+  the reject literal also clears the approved plan and the policy-injection
+  latch (the task-retire analog). Waivers do not bypass the pause.
 - **Review gate.** A child result or stop capture is parsed for
   `GATE: PASS` / `VERDICT: APPROVE` markers. A single message within the
   30 KB band is parsed directly; otherwise the gate falls back to the
@@ -386,6 +399,22 @@ On Claude Code the adapter runs a two-gate minimal profile
   past the cap (`TURNSTILE_CC_STOP_CONTINUATION_CAP`, default 8) the block is
   terminal, so a session can never continue silently. Neither channel
   readable is a re-prompt block regardless of surface.
+- **Prompt admission and policy injection.** The `UserPromptSubmit` captures
+  (approval, waiver, plan-review literals, policy-injection latch) and the
+  `additionalContext` channel are described in
+  [hooks](hooks.md#claude-code-hook-surfaces).
+- **Reviewer ensemble counting.** Every unwaived dispatch of a configured
+  reviewer (the `agents.reviewerSet` membership every OpenCode ensemble
+  surface reads, with the shipped `reviewer` / `reviewer2` names as the
+  fallback for a config whose effective set is empty) journals an `ensemble`
+  row carrying the running count, so the landing gate's reviewer `<n>/2`
+  state is meaningful on CC. `null` waiver scope means no live waiver; a
+  live unscoped waiver (`[]`) covers every stage and a scoped waiver covers
+  its named stages. Waived dispatches never advance the count, and replay
+  restores it max-wins. The count is per-session, not per-task: CC has no
+  task-scope machinery, so it resets only on a plan-review reject (the
+  OpenCode retired-task re-arm analog, live and replayed), and the landing
+  gate itself does not enforce on CC (no Bash hook).
 
 Design decision: CC plan approval is **name-based and session-scoped**. The
 approved record is the plan file's name, captured by the review gate's
@@ -402,14 +431,24 @@ Wiring: the profile gates run inside the state cycle
 (`src/adapter/claude-code/enforce.ts`). Each hook payload is one locked
 read-replay-modify-write cycle over the per-`sessionKey` sink: the replayed
 rows rebuild the session's gate state (the approved plan name from verdict
-rows, the stop-continuation counter max-wins), the gate runs against that
-state, and the rows the gate earned persist before the verdict returns. A
-verdict approval captures the sole decomposed plan's name at approval time
-(zero or multiple decomposed plans keep the approval unnamed, so the plan
-gate stays red rather than guessing). The transcript fallback channel is
-surface-scoped: a child result reads only `agent_transcript_path`, a Stop
-only `transcript_path`, so a parent-side marker cannot false-PASS a child's
+and human-approval rows, the stop-continuation counter max-wins, the
+plan-review pause flag, the waiver scope, the ensemble count max-wins, the
+policy-injection latch), the gate or the admission runs against that state,
+and the rows earned persist before the verdict returns. A verdict approval
+captures the sole decomposed plan's name at approval time (zero or multiple
+decomposed plans keep the approval unnamed, so the plan gate stays red
+rather than guessing). The transcript fallback channel is surface-scoped: a
+child result reads only `agent_transcript_path`, a Stop only
+`transcript_path`, so a parent-side marker cannot false-PASS a child's
 review. Every failure path (null session key, unusable sink path,
 uncreatable sink directory, a lock not held within the shim budget) fails
 open to an allow, with the lock and cycle seams journaling their own
 telemetry rows.
+
+The admission rows replay leniently at the wire: a wrong-typed field is
+ignored, and unknown row types carry no gate state, so sinks written under
+an older profile shape replay cleanly under the newer code (the snapshot
+header's `capabilitiesDigest`, `cc-minimal-2`, makes the shape visible,
+never validated). The `plan-review` and `plan` row shapes deliberately
+mirror the OpenCode journal entries of the same names (minus `sessionID`),
+so the audit trail reads the same on both hosts.

@@ -8,7 +8,7 @@
  */
 
 import assert from "node:assert/strict"
-import { mkdtempSync, rmSync, writeFileSync, mkdirSync } from "node:fs"
+import { mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs"
 import { tmpdir } from "node:os"
 import { join } from "node:path"
 import { PassThrough, Writable } from "node:stream"
@@ -29,7 +29,9 @@ import type {
 } from "../../../src/adapter/claude-code/profile.ts"
 import type { HarnessEvent } from "../../../src/adapter/core.ts"
 import type { ShimTelemetryRow } from "../../../src/adapter/claude-code/shim.ts"
-import { runCliLive } from "../../../claude-code/bin/turnstile-hook.ts"
+import type { EnforceDeps } from "../../../src/adapter/claude-code/enforce.ts"
+import { defaultConfig } from "../../../src/config/config.ts"
+import { resolveCcConfig, runCliLive } from "../../../claude-code/bin/turnstile-hook.ts"
 
 const tempDirs: string[] = []
 after(() => {
@@ -510,4 +512,120 @@ describe("CLI block mapping", () => {
     assert.equal(await runCliLive({ input, output }, reviewDeps()), 0)
     assert.deepEqual(JSON.parse(chunks.join("")), { action: "allow" })
   })
+
+  test("an allow with context prints the UserPromptSubmit injection shape", async () => {
+    // Real enforcement deps over a temp metrics dir: the first admitted
+    // UserPromptSubmit prompt returns the policy head as context.
+    const dir = makeTempDir()
+    mkdirSync(join(dir, "metrics"), { recursive: true })
+    const deps: EnforceDeps = {
+      journalTelemetry: () => {},
+      sinkPath: (sessionKey) => join(dir, "metrics", "sessions", `${sessionKey}.jsonl`),
+      plansDir: join(dir, "plans"),
+      stopContinuationCap: 8,
+      readFinalAssistantMessage: () => null,
+      transcriptStat: () => ({ size: 10, mtimeMs: 1 }),
+      lockBudgetMs: 5000,
+      config: defaultConfig({}),
+    }
+    const input = new PassThrough()
+    input.end(
+      JSON.stringify({
+        hook_event_name: "UserPromptSubmit",
+        session_id: "sess-cli",
+        prompt: "do the task",
+      }),
+    )
+    const chunks: string[] = []
+    const output = new Writable({
+      write(chunk: unknown, _enc: unknown, cb: () => void): void {
+        chunks.push(String(chunk))
+        cb()
+      },
+    })
+    const code = await runCliLive({ input, output }, deps)
+    assert.equal(code, 0)
+    const parsed = JSON.parse(chunks.join("")) as {
+      hookSpecificOutput?: { hookEventName?: string; additionalContext?: string }
+    }
+    assert.equal(parsed.hookSpecificOutput?.hookEventName, "UserPromptSubmit")
+    assert.match(parsed.hookSpecificOutput?.additionalContext ?? "", /Pipeline order:/)
+  })
+})
+
+describe("Claude Code config resolution", () => {
+  test("a valid config file layers over the defaults", () => {
+    const dir = makeTempDir()
+    const file = join(dir, "turnstile.json")
+    writeFileSync(file, JSON.stringify({ planUserReview: true }))
+    const prevConfig = process.env.TURNSTILE_CONFIG
+    const prevMetrics = process.env.TURNSTILE_METRICS_DIR
+    process.env.TURNSTILE_CONFIG = file
+    process.env.TURNSTILE_METRICS_DIR = join(dir, "metrics")
+    try {
+      assert.equal(resolveCcConfig(dir).planUserReview, true)
+    } finally {
+      restoreEnv("TURNSTILE_CONFIG", prevConfig)
+      restoreEnv("TURNSTILE_METRICS_DIR", prevMetrics)
+    }
+  })
+
+  test("a load failure journals one error row, warns on stderr once, and falls back", () => {
+    const dir = makeTempDir()
+    const file = join(dir, "turnstile.json")
+    writeFileSync(file, JSON.stringify({ notARealKey: 1 }))
+    const prevConfig = process.env.TURNSTILE_CONFIG
+    const prevMetrics = process.env.TURNSTILE_METRICS_DIR
+    process.env.TURNSTILE_CONFIG = file
+    process.env.TURNSTILE_METRICS_DIR = join(dir, "metrics")
+    const errChunks: string[] = []
+    const originalStderr = process.stderr
+    const stderr = new Writable({
+      write(chunk: unknown, _enc: unknown, cb: () => void): void {
+        errChunks.push(String(chunk))
+        cb()
+      },
+    })
+    Object.defineProperty(process, "stderr", { value: stderr, configurable: true })
+    try {
+      const config = resolveCcConfig(dir)
+      // The defaults carry planUserReview: false, so the fallback held.
+      assert.equal(config.planUserReview, false)
+      const telemetryDir = join(dir, "telemetry.jsonl")
+      const rows = readFileSync(telemetryDir, "utf8")
+        .split("\n")
+        .filter((line) => line.trim() !== "")
+        .map((line) => JSON.parse(line) as { type?: string; error?: string })
+      const errors = rows.filter(
+        (r) => r.type === "error" && /claude-code config:/.test(r.error ?? ""),
+      )
+      assert.equal(errors.length, 1)
+      // One stderr line names the problem and the fallback; a second failed
+      // load in the same process stays silent (once-per-process latch).
+      const afterFirst = errChunks.join("")
+      assert.match(afterFirst, /config load failed/)
+      assert.match(afterFirst, /default configuration is in effect/)
+      resolveCcConfig(dir)
+      assert.equal(errChunks.join(""), afterFirst)
+    } finally {
+      Object.defineProperty(process, "stderr", {
+        value: originalStderr,
+        writable: true,
+        configurable: true,
+      })
+      restoreEnv("TURNSTILE_CONFIG", prevConfig)
+      restoreEnv("TURNSTILE_METRICS_DIR", prevMetrics)
+    }
+  })
+
+  /**
+   * Restores one env var to its prior value (removing it when unset), so a
+   * failing assertion cannot leak the temp config into later tests.
+   * @param key The env var name.
+   * @param prev The prior value, or undefined when it was unset.
+   */
+  function restoreEnv(key: string, prev: string | undefined): void {
+    if (prev === undefined) delete process.env[key]
+    else process.env[key] = prev
+  }
 })

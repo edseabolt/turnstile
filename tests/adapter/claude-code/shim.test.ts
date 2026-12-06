@@ -194,6 +194,19 @@ describe("payload translation", () => {
     })
   })
 
+  test("UserPromptSubmit translates to a session prompt event", () => {
+    const payload: ClaudeCodePayload = {
+      hook_event_name: "UserPromptSubmit",
+      session_id: "sess-1",
+      prompt: "do the task",
+    }
+    assert.deepEqual(translatePayload(payload), {
+      kind: "session",
+      sessionReason: "prompt",
+      payload,
+    })
+  })
+
   test("unrecognized hook surface translates to null and journals an error row", async () => {
     const deps = makeFakeDeps()
     const verdict = await runHook({ hook_event_name: "SessionStart" }, deps)
