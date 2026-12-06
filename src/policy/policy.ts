@@ -127,7 +127,9 @@ function markerParsingSection(): string {
  * Reviewer ensemble line: two reviewer dispatches per task under
  * `reviewEnsemble: enforce`, waived reviews released only by the human, and
  * the finding-merge rules. Under an active `reviewEnsembleDiversity` mode
- * the line names the distinct-identity requirement the credit adds.
+ * the line leads with the dispatch instruction: dispatch the two ensemble
+ * reviews with distinct identities, and a duplicate identity refuses the
+ * approval.
  * @param c The resolved config slice (the diversity mode).
  * @returns The reviewer ensemble line.
  */
@@ -136,8 +138,8 @@ function ensembleSection(c: PolicyConfig): string {
     c.reviewEnsembleDiversity === "off"
       ? ""
       : c.reviewEnsembleDiversity === "agent"
-        ? ' Under `reviewEnsembleDiversity: "agent"`, the counted reviewer dispatches must have distinct agents (each a reviewer from the configured reviewer set, `agents.reviewerSet`); a duplicate identity leaves the landing gate red.'
-        : ' Under `reviewEnsembleDiversity: "model"`, the counted reviewer dispatches must have distinct models; a duplicate identity leaves the landing gate red.'
+        ? ' Dispatch the two ensemble reviews as distinct agents from `agents.reviewerSet` (never the same agent twice): under `reviewEnsembleDiversity: "agent"` a duplicate identity refuses the approval and leaves the landing gate red.'
+        : ' Dispatch the two ensemble reviews with distinct models (never the same model twice): under `reviewEnsembleDiversity: "model"` a duplicate identity refuses the approval and leaves the landing gate red.'
   return `Reviewer ensemble: dispatch two reviewer subagents on the same diff (each a reviewer from the configured reviewer set, \`agents.reviewerSet\` — the default set is the single \`agents.reviewer\` name); turnstile mechanically counts unwaived reviewer dispatches per task (the \`{type:"ensemble"}\` journal entry, carrying the running count) and, under \`reviewEnsemble: enforce\` (default) refuses to consider the task reviewed — the landing gate stays red until the user's explicit approval (waiver) or the human release — until the second dispatch has been journaled; waived dispatches never satisfy the ensemble: a waived review is still released only by the human, never by the reviewer verdict; merge one finding per file+symbol at max severity; a singleton CRITICAL/HIGH blocks only after re-reading the cited location; LOW singletons become UNCONFIRMED notes.${diversity}`
 }
 

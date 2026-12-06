@@ -180,6 +180,11 @@ test("policy config: the ensemble line names the diversity requirement per mode"
       `the ${mode} clause names the configured mode`,
     )
     assert.ok(line!.includes(axis), `the ${mode} clause names the axis`)
+    assert.ok(
+      line!.startsWith("Reviewer ensemble:") && line!.includes("Dispatch the two ensemble reviews"),
+      `the ${mode} clause leads with the dispatch instruction`,
+    )
+    assert.ok(line!.includes("never the same"), `the ${mode} clause forbids a duplicate identity`)
   }
 })
 
