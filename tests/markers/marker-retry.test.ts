@@ -9,7 +9,13 @@ import { test } from "node:test"
 import assert from "node:assert/strict"
 
 import { turnstile } from "../../opencode/turnstile.ts"
-import { markerRetryPrompt } from "../../src/markers/markers.ts"
+import {
+  markerRetryPrompt,
+  PLACEHOLDER_GATE_MARKER,
+  PLACEHOLDER_VERDICT_MARKER,
+  GATE_RE,
+  VERDICT_RE,
+} from "../../src/markers/markers.ts"
 import {
   callTool,
   isolatedEnv,
@@ -61,7 +67,10 @@ test("retry fires once and prompts the child", async () => {
     assert.equal(retries[0]!.sessionID, "c1")
     assert.equal(h.sessionPrompts.length, 1)
     assert.equal(h.sessionPrompts[0]!.sessionID, "c1")
-    assert.match(h.sessionPrompts[0]!.text, /GATE: PASS tests=3 passed=3 failed=0/)
+    assert.match(h.sessionPrompts[0]!.text, /GATE: PASS tests=<n> passed=<n> failed=<n>/)
+    // The guard spans the whole prompt including the quoted tail; that tail
+    // is digit-free in this fixture by construction ("ran, no marker").
+    assert.doesNotMatch(h.sessionPrompts[0]!.text, /tests=\d/)
     assert.doesNotMatch(h.sessionPrompts[0]!.text, /VERDICT:/)
     assert.match(h.sessionPrompts[0]!.text, /received and parsed/)
     assert.match(h.sessionPrompts[0]!.text, /Do not start new work/)
@@ -85,7 +94,7 @@ test("retry prompt tells the reviewer its analysis is complete and quotes the ta
       result: { output: "review done. verdict: approve" },
     })
     const p = h.sessionPrompts[0]!
-    assert.match(p.text, /VERDICT: APPROVE crit=0 high=0 med=0 low=0/)
+    assert.match(p.text, /VERDICT: APPROVE crit=<n> high=<n> med=<n> low=<n>/)
     assert.doesNotMatch(p.text, /GATE:/)
     assert.match(p.text, /Do not start new work/)
     assert.match(p.text, /verdict: approve/)
@@ -101,8 +110,10 @@ test("retry prompt for an unknown bareOutput agent shows both examples", async (
   try {
     await deliverBare(h, "custom", "c1")
     const p = h.sessionPrompts[0]!
-    assert.match(p.text, /GATE: PASS tests=3 passed=3 failed=0/)
-    assert.match(p.text, /VERDICT: APPROVE crit=0 high=0 med=0 low=0/)
+    assert.match(p.text, /GATE: PASS tests=<n> passed=<n> failed=<n>/)
+    assert.match(p.text, /VERDICT: APPROVE crit=<n> high=<n> med=<n> low=<n>/)
+    assert.doesNotMatch(p.text, /tests=\d/)
+    assert.doesNotMatch(p.text, /crit=\d/)
   } finally {
     dispose()
   }
@@ -217,6 +228,19 @@ test("a failed retry prompt fails open and counts a violation", async () => {
   } finally {
     dispose()
   }
+})
+
+/** The placeholder markers derived from the canonical constants keep the
+ *  wire format (filling `<n>` with a number parses under the canonical
+ *  regexes) while the placeholder itself never parses as a real marker, so
+ *  a child echoing it verbatim stays bare instead of fabricating a PASS. */
+test("placeholder markers track the canonical shape and never parse as real markers", () => {
+  assert.equal(PLACEHOLDER_GATE_MARKER, "GATE: PASS tests=<n> passed=<n> failed=<n>")
+  assert.equal(PLACEHOLDER_VERDICT_MARKER, "VERDICT: APPROVE crit=<n> high=<n> med=<n> low=<n>")
+  assert.ok(PLACEHOLDER_GATE_MARKER.replaceAll("<n>", "0").match(GATE_RE))
+  assert.equal(PLACEHOLDER_GATE_MARKER.match(GATE_RE), null)
+  assert.ok(PLACEHOLDER_VERDICT_MARKER.replaceAll("<n>", "0").match(VERDICT_RE))
+  assert.equal(PLACEHOLDER_VERDICT_MARKER.match(VERDICT_RE), null)
 })
 
 /** A prior output whose tail carries GATE/VERDICT marker lines has them
