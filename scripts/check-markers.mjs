@@ -59,7 +59,7 @@ let failed = 0
 // pass them all. Assert the extracted sources keep the canonical marker shape
 // — anchor, literal token, two-way kind alternation, fixed numeric fields in
 // order — by comparing the de-decorated core against the canonical core.
-const LEADING_DECORATION = "^\\s*[`>#*\\s]*"
+const LEADING_DECORATION = "^[`>#*\\s]*"
 const CANONICAL_GATE_CORE = "GATE: (?:PASS|FAIL) tests=\\d+ passed=\\d+ failed=\\d+"
 const CANONICAL_VERDICT_CORE = "VERDICT: (?:APPROVE|BLOCK) crit=\\d+ high=\\d+ med=\\d+ low=\\d+"
 const CANONICAL_QUESTION_CORE = "QUESTION: .+"

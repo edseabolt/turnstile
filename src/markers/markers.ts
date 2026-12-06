@@ -17,12 +17,17 @@ import type { MarkerNearMiss, TaskInput, TurnstileConfig } from "../util/types.t
 // scripts/check-markers.mjs, which extracts them by name and asserts the
 // README's marker examples still parse. Keep each regex on one line and
 // edit the README examples and these literals together.
+// The leading decoration is a single quantifier over one class on purpose:
+// `\s` is inside the class, so an extra `^\s*` would stack two quantifiers
+// over an overlapping class and make a whitespace-heavy non-marker line
+// quadratic to scan (a ReDoS on unbounded child text). Never reintroduce a
+// second quantifier here.
 // prettier-ignore
-export const GATE_RE = /^\s*[`>#*\s]*GATE: (PASS|FAIL) tests=\d+ passed=\d+ failed=\d+/gm
+export const GATE_RE = /^[`>#*\s]*GATE: (PASS|FAIL) tests=\d+ passed=\d+ failed=\d+/gm
 // prettier-ignore
-export const VERDICT_RE = /^\s*[`>#*\s]*VERDICT: (APPROVE|BLOCK) crit=\d+ high=\d+ med=\d+ low=\d+/gm
+export const VERDICT_RE = /^[`>#*\s]*VERDICT: (APPROVE|BLOCK) crit=\d+ high=\d+ med=\d+ low=\d+/gm
 // prettier-ignore
-export const QUESTION_RE = /^\s*[`>#*\s]*QUESTION: .+/gm
+export const QUESTION_RE = /^[`>#*\s]*QUESTION: .+/gm
 
 /**
  * Canonical example matching the default GATE_RE. Display and breadth-probe
