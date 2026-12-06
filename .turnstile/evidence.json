@@ -1,46 +1,47 @@
 {
   "schema": "turnstile-evidence/v1",
-  "generatedAt": "2026-12-05T20:42:21.032Z",
+  "generatedAt": "2026-12-06T00:29:36.894Z",
   "noJournal": false,
   "noTask": false,
-  "task": "t-7ffabbce",
-  "green": false,
-  "emittedAt": "2026-12-05T20:42:20.996Z",
+  "task": "t-3f9039cd",
+  "green": true,
+  "emittedAt": "2026-12-06T00:29:36.848Z",
   "plan": {
     "verdict": "APPROVE",
-    "marker": "VERDICT: APPROVE crit=0 high=0 med=0 low=1",
-    "at": "2026-12-05T20:23:37.813Z",
+    "marker": "VERDICT: APPROVE crit=0 high=0 med=1 low=1",
+    "at": "2026-12-06T00:27:00.259Z",
     "source": "subagent-synthetic",
     "stale": false
   },
   "tests": {
     "result": "PASS",
-    "marker": "GATE: PASS tests=2747 passed=2747 failed=0",
-    "at": "2026-12-05T20:19:17.591Z",
+    "marker": "GATE: PASS tests=2753 passed=2753 failed=0",
+    "at": "2026-12-05T23:56:53.889Z",
     "verified": true,
     "mode": "enforce",
-    "exitZeroRuns": 0
+    "exitZeroRuns": 3
   },
   "review": {
-    "approves": 1,
+    "approves": 2,
     "expected": 2
   },
   "waivers": 0,
-  "blocks": 3,
-  "dispatches": 6,
+  "blocks": 2,
+  "dispatches": 7,
   "nearMisses": 0,
   "journal": {
     "files": [
-      "ses_db8ac1742ffeTJV73Y4AY1cTKV.jsonl",
-      "ses_db8abb917ffeMqgmxl259IfiLV.jsonl",
-      "ses_db82c3590ffetKaf460ixWgY35.jsonl",
-      "ses_db82aeadcffew4EIHqj8ffPWTK.jsonl",
-      "ses_db82780d7ffescJ9KnZZz5BJ61.jsonl",
-      "ses_db822ff6dffeBZqNrJj4lBTLm2.jsonl",
-      "ses_db822ff6effe5iOAEhNGaXiELM.jsonl",
+      "ses_db76d2b72ffe4182aRgA60aq0C.jsonl",
+      "ses_db76ce8abffeSCluHMTLc0FPhL.jsonl",
+      "ses_db766b6b7ffeg65RX0HxQSjqYx.jsonl",
+      "ses_db7654c94ffetwhxPNEtKPKRR1.jsonl",
+      "ses_db75f8481ffejfaeQEHUQjt42S.jsonl",
+      "ses_db75bfae9ffeFIZIT0cXbdlqKA.jsonl",
+      "ses_db75bfae8ffeIeCsxyFHUz89yn.jsonl",
+      "ses_db7443390ffeLDgZeagN6QVES0.jsonl",
       "turnstile.jsonl"
     ],
-    "lines": 180,
-    "head": "sha256:bf1c9da2668e"
+    "lines": 278,
+    "head": "sha256:8bd3de9cf437"
   }
 }
