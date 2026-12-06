@@ -39,7 +39,7 @@ const DRIVERS_DIR = path.join(REPO_ROOT, "scripts", "differential")
 // that introduced the most recent deliberate change, so unintentional drift
 // after it fails the run (see docs/usage/differential-characterization.md,
 // "Drift-tolerance rules").
-const DEFAULT_REF = "69e68c454c547d160a936024c1407136b6ba44eb"
+const DEFAULT_REF = "9c91ce6"
 const SCENARIO_NAMES = [
   "config",
   "markers",
