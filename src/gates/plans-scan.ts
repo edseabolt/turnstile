@@ -180,7 +180,7 @@ interface PlansCacheCell {
  * Returns the current scan for the plans dir, caching by a per-file stat
  * signature in the caller's cell. A signature hit returns the cached scan
  * without reading or hashing any file bytes: the cost of a hit is one
- * readdir plus one stat per `.md` entry. A signature miss reads and hashes
+ * readdir plus an access check and a stat per `.md` entry. A signature miss reads and hashes
  * every file and replaces the cached scan; either way the returned scan
  * reports the dir's current content. The key inside the scan stays
  * path-free, so a same-content move re-resolves through a miss (different
