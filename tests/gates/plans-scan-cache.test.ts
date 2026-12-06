@@ -2,7 +2,8 @@
  * @fileoverview Plans-scan cache tests: the stat-signature fast path (a hit
  * returns the cached scan object without rereading), every invalidation
  * branch (spec edit, add/remove, utimes-only touch, progress-only append),
- * and the empty-dir sentinel key.
+ * the empty-dir sentinel key, and the fail-open throw on a chmod-unreadable
+ * plan file.
  */
 
 import { test } from "node:test"
@@ -112,4 +113,19 @@ test("plans-scan-cache: an empty dir keys on the empty sentinel", () => {
   assert.equal(scan.key, "empty")
   assert.equal(scan.names.length, 0)
   assert.equal(scan.decompFile, null)
+})
+
+test("plans-scan-cache: a chmod-unreadable plan throws instead of serving a stale hit", () => {
+  if (process.getuid?.() === 0) return
+  const dir = scratchDir()
+  const file = path.join(dir, "plan.md")
+  fs.writeFileSync(file, PLAN)
+  const cache = createPlansScanCache(config())
+  cache.get(dir)
+  fs.chmodSync(file, 0o000)
+  try {
+    assert.throws(() => cache.get(dir))
+  } finally {
+    fs.chmodSync(file, 0o644)
+  }
 })
