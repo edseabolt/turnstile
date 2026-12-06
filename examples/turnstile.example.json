@@ -52,8 +52,8 @@
     "bareOutput": ["test-runner", "reviewer", "plan-reviewer"],
     "reviewerSet": []
   },
-  "gateMarker": "^\\s*[`>#*\\s]*GATE: (PASS|FAIL) tests=\\d+ passed=\\d+ failed=\\d+",
-  "verdictMarker": "^\\s*[`>#*\\s]*VERDICT: (APPROVE|BLOCK) crit=\\d+ high=\\d+ med=\\d+ low=\\d+",
+  "gateMarker": "^[`>#*\\s]*GATE: (PASS|FAIL) tests=\\d+ passed=\\d+ failed=\\d+",
+  "verdictMarker": "^[`>#*\\s]*VERDICT: (APPROVE|BLOCK) crit=\\d+ high=\\d+ med=\\d+ low=\\d+",
   "gateEvidence": "enforce",
   "requireTestOverlap": false,
   "testOverlapExempt": [],
