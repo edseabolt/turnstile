@@ -54,8 +54,27 @@ describe("Claude Code policy head", () => {
 
   test("the composed head stays under the Claude Code additionalContext cap", () => {
     // 10,000 chars is the verified cap; a longer head degrades to a
-    // 2,000-char preview and the injection is lost.
+    // 2,000-char preview and the injection is lost. The maximal shape (both
+    // conditional sections on) is pinned too, so future section growth
+    // cannot silently push the both-on head over the cap.
     assert.ok(ccPolicyHeadFor({ ...defaultConfig({}), planUserReview: true }).length < 10_000)
+    assert.ok(
+      ccPolicyHeadFor({
+        ...defaultConfig({}),
+        planUserReview: true,
+        requirementsPhase: true,
+      }).length < 10_000,
+    )
     assert.ok(ccPolicyHeadFor(defaultConfig({})).length < 10_000)
+  })
+
+  test("the waiver line carries the Claude Code lifecycle, not the OpenCode one", () => {
+    const head = ccPolicyHeadFor(defaultConfig({}))
+    assert.match(head, /recorded once per session and restored on restart/)
+    assert.match(head, /no per-stage waiver allowance metering/)
+    // The OpenCode lifecycle sentences describe ledger machinery CC does
+    // not run; the CC head must not teach them.
+    assert.ok(!head.includes("dropped on the next user prompt"))
+    assert.ok(!head.includes("consumes it on the first dispatch it unlocks"))
   })
 })

@@ -171,14 +171,18 @@ On Claude Code the same policy reaches the parent through a different
 channel: the `UserPromptSubmit` hook. The admission body
 (`src/adapter/claude-code/prompt-admission.ts`) composes the head with
 `ccPolicyHeadFor` (`src/policy/policy.ts`) from the same shared section
-builders the OpenCode injection uses, minus the three host-specific
-sections (the escalation permission prompt, the worktree/commit landing
-gate, and the OpenCode trace paths: none of them enforce on Claude Code,
-whose hook registration covers Task/write dispatches and stops only). The
+builders the OpenCode injection uses, with two substitutions: the waiver
+line carries the CC waiver lifecycle (session-scoped: recorded once,
+restored on replay, its scope deciding the reviewer-ensemble waiver
+decision, with no per-stage consumption metering and no next-prompt reset),
+and the three host-specific sections are omitted (the escalation permission
+prompt, the worktree/commit landing gate, and the OpenCode trace paths:
+none of them enforce on Claude Code, whose hook registration covers
+Task/write dispatches and stops only). The
 composed head lands under Claude Code's verified 10,000-char
 `additionalContext` cap; a longer head would degrade to a 2,000-char
 preview, so the cap is pinned by a test against the shared sections
-growing.
+growing (the maximal both-conditional-sections-on shape included).
 
 Delivery is the allow verdict's `context` field (`src/adapter/core.ts`):
 the enforcement wiring returns `{action: "allow", context: <head>}` from

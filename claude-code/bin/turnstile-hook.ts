@@ -133,13 +133,32 @@ export function appendTelemetryRow(row: unknown, dir: string, bounds?: CcSinkBou
   appendCcTelemetryRow(dir, row, bounds)
 }
 
+/** Whether the config-failure warning has surfaced on stderr this process. */
+let ccConfigWarningSurfaced = false
+
+/**
+ * Surfaces the config-failure fallback on stderr, once per process: the hook
+ * keeps enforcing (fail-open), but a user whose config silently stopped
+ * applying must see why. One line, naming the problem and the fallback.
+ * @param message The load-failure message.
+ */
+function surfaceConfigFallback(message: string): void {
+  if (ccConfigWarningSurfaced) return
+  ccConfigWarningSurfaced = true
+  process.stderr.write(
+    `turnstile (claude-code): config load failed (${message}); ` +
+      "the default configuration is in effect\n",
+  )
+}
+
 /**
  * Resolves the layered config the CC adapter enforces against: the same
  * config file the OpenCode plugin reads (one config source of truth for both
  * hosts), found by walking up from the project directory the CC host names.
  * Fail-open: a load failure (an unknown config key among them) appends one
- * `error` telemetry row and falls back to the code defaults, so a broken
- * config never blocks a hook.
+ * `error` telemetry row, surfaces the fallback on stderr once per process,
+ * and falls back to the code defaults, so a broken config never blocks a
+ * hook.
  * @param dir The telemetry directory the error row appends to.
  * @returns The resolved config, or the defaults.
  */
@@ -148,11 +167,13 @@ export function resolveCcConfig(dir: string): TurnstileConfig {
     return loadConfig(process.env, undefined, process.env.CLAUDE_PROJECT_DIR ?? process.cwd())
       .config
   } catch (e) {
+    const message = String(e)
     try {
-      appendTelemetryRow({ type: "error", error: `claude-code config: ${String(e)}` }, dir)
+      appendTelemetryRow({ type: "error", error: `claude-code config: ${message}` }, dir)
     } catch {
       // fail-open: a dead telemetry sink never breaks config resolution
     }
+    surfaceConfigFallback(message)
     return defaultConfig(process.env)
   }
 }

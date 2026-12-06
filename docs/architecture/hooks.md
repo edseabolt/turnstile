@@ -400,14 +400,17 @@ shapes (minus `sessionID`, since the CC sink is per-session):
   approved-plan state.
 - _Waiver capture._ A `USER WAIVER:` prompt parses its scope with the shared
   `parseWaiverScope` against the configured agent names and journals a
-  `waiver` row. On CC the scope drives one decision: whether a reviewer
-  dispatch is waived for the ensemble counter (there is no per-stage waiver
-  consumption metering).
+  `waiver` row. On CC the waiver is session-scoped (recorded once, restored
+  on replay) and its scope drives one decision: whether a reviewer dispatch
+  is waived for the ensemble counter (there is no per-stage waiver
+  consumption metering, and no next-prompt reset like the OpenCode
+  task-scoped lifecycle).
 - _User plan review._ With `planUserReview` on, the accept/reject literals
   resolve a pending pause (last-wins between the two literals, acting only
   while the pause holds, so a prompt can never forge credit). Accept
   unblocks the plan-reviewer dispatch; reject also clears the approved plan
-  and the policy-injection latch (the task-retire analog). The pause itself
+  and the policy-injection latch and resets the ensemble counter (the
+  task-retire analog). The pause itself
   is armed by a planner dispatch and enforced by the plan gate's
   plan-reviewer block arm ([gates](gates.md#claude-code-minimal-profile)).
 

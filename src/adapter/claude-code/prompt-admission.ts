@@ -41,6 +41,8 @@ export interface CcAdmissionState {
   waiverStages: string[] | null
   /** True once the policy head has been injected this session. */
   policyInjected: boolean
+  /** The unwaived reviewer dispatch count so far (the ensemble counter). */
+  reviewerDispatches: number
 }
 
 /** The outcome of one admission: rows to persist and optional injected context. */
@@ -123,9 +125,12 @@ function injectPolicyBody(
 
 /**
  * The human plan-approval capture: on the approval marker the plan name
- * binds into the session state and an APPROVE row journals (a prompt binding
- * nothing still journals the row with `plan: ""`: the capture is recorded,
- * the plan gate stays red). A coercion that throws journals and is swallowed.
+ * binds into the session state and an APPROVE row journals. A prompt binding
+ * nothing (zero or multiple decomposed plans, no unique existing mention)
+ * mutates nothing and still journals the row with `plan: ""`: the capture is
+ * recorded, the plan gate stays red, and any prior binding stays live (the
+ * same no-op-for-scope rule as the OpenCode admission). A coercion that
+ * throws journals and is swallowed.
  * @param text The prompt text.
  * @param state The session state (the approved plan is set).
  * @param deps The admission deps.
@@ -140,7 +145,7 @@ function captureApprovalBody(
   try {
     if (text.indexOf(deps.config.approvalMarker) === -1) return
     const plan = boundPlanName(text, deps.plansDir)
-    state.approvedPlan = plan
+    if (plan !== "") state.approvedPlan = plan
     rows.push({ type: "plan", result: "APPROVE", plan, source: "session-prompt" })
   } catch (e) {
     deps.journalTelemetry({ type: "error", error: `approval capture: ${String(e)}` })
@@ -179,9 +184,10 @@ function captureWaiverBody(
  * both literals appear the later-occurring one wins (the OpenCode last-wins
  * rule). An accept or reject acts only while the pause is pending: a prompt
  * can never forge credit when nothing is pending, so markers with nothing
- * pending return no row. Accept clears the pause; reject also clears the
- * approved plan (the task-retire analog) and the policy-injection latch (the
- * next task's first prompt re-injects the head).
+ * pending return no row. Accept clears the pause; reject also retires the
+ * task scope: the approved plan clears, the policy-injection latch clears
+ * (the next task's first prompt re-injects the head), and the ensemble
+ * counter resets (the OpenCode retired-task re-arm analog).
  * @param text The prompt text.
  * @param state The session state (the pause flag and task scope are mutated).
  * @param deps The admission deps.
@@ -207,6 +213,7 @@ function capturePlanReviewBody(
     }
     state.approvedPlan = ""
     state.policyInjected = false
+    state.reviewerDispatches = 0
     rows.push({ type: "plan-review", action: "reject" })
   } catch (e) {
     deps.journalTelemetry({ type: "error", error: `plan-review capture: ${String(e)}` })

@@ -397,6 +397,11 @@ function dispatchPayload(agent: string): ClaudeCodePayload {
   }
 }
 
+/** The agents block configuring both shipped reviewer names for the ensemble. */
+function bothReviewers(): TurnstileConfig["agents"] {
+  return { ...defaultConfig({}).agents, reviewerSet: ["reviewer", "reviewer2"] }
+}
+
 describe("enforcement wiring: prompt admission", () => {
   test("a UserPromptSubmit prompt injects the policy head exactly once, end to end", () => {
     const { deps, metricsDir } = makeDeps()
@@ -547,7 +552,7 @@ describe("enforcement wiring: human approval and waiver admission", () => {
 
 describe("enforcement wiring: reviewer ensemble counting", () => {
   test("reviewer dispatches journal the running ensemble count", () => {
-    const { deps, metricsDir } = makeDeps()
+    const { deps, metricsDir } = makeDeps({ config: { agents: bothReviewers() } })
     runHookWithState(dispatchPayload("reviewer"), deps)
     runHookWithState(dispatchPayload("reviewer2"), deps)
     assert.deepEqual(
@@ -559,8 +564,42 @@ describe("enforcement wiring: reviewer ensemble counting", () => {
     )
   })
 
-  test("a non-reviewer dispatch and a replayed counter behave correctly across invocations", () => {
+  test("the default reviewer set counts the scalar primary only", () => {
     const { deps, metricsDir } = makeDeps()
+    runHookWithState(dispatchPayload("reviewer"), deps)
+    runHookWithState(dispatchPayload("reviewer2"), deps)
+    assert.deepEqual(
+      sinkRows(metricsDir, "sess-1").filter((r) => r.type === "ensemble"),
+      [{ type: "ensemble", agent: "reviewer", count: 1 }],
+    )
+  })
+
+  test("a customized reviewer set decides membership", () => {
+    // The custom reviewer name is the debugger stage: configured into the
+    // reviewer set, it counts; the scalar primary no longer does.
+    const { deps, metricsDir } = makeDeps({
+      config: { agents: { ...defaultConfig({}).agents, reviewerSet: ["debugger"] } },
+    })
+    runHookWithState(dispatchPayload("reviewer"), deps)
+    runHookWithState(dispatchPayload("debugger"), deps)
+    assert.deepEqual(
+      sinkRows(metricsDir, "sess-1").filter((r) => r.type === "ensemble"),
+      [{ type: "ensemble", agent: "debugger", count: 1 }],
+    )
+  })
+
+  test("an empty effective reviewer set falls back to the shipped CC names", () => {
+    const agents = { ...defaultConfig({}).agents, reviewer: "", reviewerSet: [] }
+    const { deps, metricsDir } = makeDeps({ config: { agents } })
+    runHookWithState(dispatchPayload("reviewer2"), deps)
+    assert.deepEqual(
+      sinkRows(metricsDir, "sess-1").filter((r) => r.type === "ensemble"),
+      [{ type: "ensemble", agent: "reviewer2", count: 1 }],
+    )
+  })
+
+  test("a non-reviewer dispatch and a replayed counter behave correctly across invocations", () => {
+    const { deps, metricsDir } = makeDeps({ config: { agents: bothReviewers() } })
     runHookWithState(dispatchPayload("executor"), deps)
     runHookWithState(dispatchPayload("reviewer"), deps)
     // A fresh invocation replays the count max-wins and continues from it.
@@ -591,6 +630,36 @@ describe("enforcement wiring: reviewer ensemble counting", () => {
       sinkRows(scoped.metricsDir, "sess-1").filter((r) => r.type === "ensemble"),
       [{ type: "ensemble", agent: "reviewer", count: 1 }],
     )
+  })
+
+  test("a plan-review reject resets the ensemble count, live and replayed", () => {
+    const reject = defaultConfig({}).planReviewRejectMarker
+    const { deps, metricsDir } = makeDeps({ config: { planUserReview: true } })
+    runHookWithState(dispatchPayload("planner"), deps) // arms the pause
+    runHookWithState(dispatchPayload("reviewer"), deps)
+    runHookWithState(promptPayload(`${reject} start over`), deps) // retires + resets
+    // Live: the next counted dispatch starts from 1 again.
+    runHookWithState(dispatchPayload("reviewer"), deps)
+    assert.deepEqual(
+      sinkRows(metricsDir, "sess-1").filter((r) => r.type === "ensemble"),
+      [
+        { type: "ensemble", agent: "reviewer", count: 1 },
+        { type: "ensemble", agent: "reviewer", count: 1 },
+      ],
+    )
+    // Replayed: a sink holding counted rows followed by the reject row
+    // restores the reset, so the next dispatch counts from 1.
+    const replayed = makeDeps({ config: { planUserReview: true } })
+    seedSinkRows(replayed.metricsDir, "sess-1", [
+      { type: "ensemble", agent: "reviewer", count: 2 },
+      { type: "plan-review", action: "reject" },
+    ])
+    runHookWithState(dispatchPayload("reviewer"), replayed.deps)
+    // The appended row (after the seeded ones) carries the post-reset count.
+    const appended = sinkRows(replayed.metricsDir, "sess-1").filter(
+      (r) => r.type === "ensemble" && typeof r.count === "number",
+    )
+    assert.deepEqual(appended.slice(-1), [{ type: "ensemble", agent: "reviewer", count: 1 }])
   })
 })
 
@@ -631,6 +700,30 @@ describe("enforcement wiring: replay leniency", () => {
     const verdict = runHookWithState(stopPayload({ transcript_path: "/tmp/t.jsonl" }), deps)
     assert.equal(verdict.action, "block")
     if (verdict.action === "block") assert.match(verdict.message, /stop continuation 1 of 2/)
+  })
+
+  test("a corrupted waiver row degrades to no waiver, never to unscoped", () => {
+    const { deps, metricsDir } = makeDeps()
+    seedSinkRows(metricsDir, "sess-1", [
+      // A non-empty stages array with no string entries is corrupted: the
+      // row is ignored instead of restoring an unscoped waiver.
+      { type: "waiver", stages: [1, 2] },
+    ])
+    runHookWithState(dispatchPayload("reviewer"), deps)
+    assert.deepEqual(
+      sinkRows(metricsDir, "sess-1").filter((r) => r.type === "ensemble"),
+      [{ type: "ensemble", agent: "reviewer", count: 1 }],
+    )
+  })
+
+  test("a seeded empty stages array restores the legitimate unscoped waiver", () => {
+    const { deps, metricsDir } = makeDeps()
+    seedSinkRows(metricsDir, "sess-1", [{ type: "waiver", stages: [] }])
+    runHookWithState(dispatchPayload("reviewer"), deps)
+    assert.deepEqual(
+      sinkRows(metricsDir, "sess-1").filter((r) => r.type === "ensemble"),
+      [],
+    )
   })
 })
 

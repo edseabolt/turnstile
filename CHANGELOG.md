@@ -14,12 +14,16 @@ version section.
   `UserPromptSubmit` hook surface runs the same prompt-admission captures as
   OpenCode (`PLAN APPROVED:` human approval binding against the plans dir,
   `USER WAIVER:` scope parsing, and the `planUserReview` accept/reject
-  literals resolving the planner pause), journals reviewer ensemble dispatch
-  counts (the `{type:"ensemble"}` row, restored max-wins on replay), and
+  literals resolving the planner pause, whose reject also retires the task
+  scope and resets the ensemble count), journals reviewer ensemble dispatch
+  counts (the `{type:"ensemble"}` row, restored max-wins on replay;
+  membership from the configured `agents.reviewerSet`, with the shipped
+  reviewer names as the fallback), and
   injects the orchestrator policy head once per session through Claude
   Code's `hookSpecificOutput.additionalContext` channel. The head is
   composed from the same shared `src/policy/policy.ts` section builders
-  (`ccPolicyHeadFor`, minus the three host-specific sections) and stays
+  (`ccPolicyHeadFor`, with a CC-specific session-scoped waiver line and
+  minus the three host-specific sections) and stays
   under the 10,000-char `additionalContext` cap. The adapter now resolves
   the same layered configuration as the OpenCode plugin (one config source
   of truth for both hosts, including the config file at
@@ -27,6 +31,10 @@ version section.
   when the load fails. The profile naming moves from "two-gate" to
   "minimal profile (two gates plus prompt admission and policy injection)";
   the snapshot-header capabilities digest bumps to `cc-minimal-2` (#512).
+  Existing Claude Code installs that copied `claude-code/hooks/hooks.json`
+  into their settings by hand must re-copy or merge it to pick up the new
+  `UserPromptSubmit` surface; `npm run ci:installed` checks OpenCode
+  installs only.
 
 - Claude Code plugin distribution decision recorded as
   [docs/adr/0001-cc-plugin-distribution.md](docs/adr/0001-cc-plugin-distribution.md):

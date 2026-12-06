@@ -403,15 +403,18 @@ policy injection described in [hooks](hooks.md#claude-code-hook-surfaces).
   (approval, waiver, plan-review literals, policy-injection latch) and the
   `additionalContext` channel are described in
   [hooks](hooks.md#claude-code-hook-surfaces).
-- **Reviewer ensemble counting.** Every unwaived dispatch of the shipped
-  reviewer names (`reviewer` / `reviewer2`) journals an `ensemble` row
-  carrying the running count, so the landing gate's reviewer `<n>/2` state
-  is meaningful on CC. `null` waiver scope means no live waiver; a live
-  unscoped waiver (`[]`) covers every stage and a scoped waiver covers its
-  named stages. Waived dispatches never advance the count, and replay
+- **Reviewer ensemble counting.** Every unwaived dispatch of a configured
+  reviewer (the `agents.reviewerSet` membership every OpenCode ensemble
+  surface reads, with the shipped `reviewer` / `reviewer2` names as the
+  fallback for a config whose effective set is empty) journals an `ensemble`
+  row carrying the running count, so the landing gate's reviewer `<n>/2`
+  state is meaningful on CC. `null` waiver scope means no live waiver; a
+  live unscoped waiver (`[]`) covers every stage and a scoped waiver covers
+  its named stages. Waived dispatches never advance the count, and replay
   restores it max-wins. The count is per-session, not per-task: CC has no
-  task-scope machinery, so it resets only on a plan-review reject, and the
-  landing gate itself does not enforce on CC (no Bash hook).
+  task-scope machinery, so it resets only on a plan-review reject (the
+  OpenCode retired-task re-arm analog, live and replayed), and the landing
+  gate itself does not enforce on CC (no Bash hook).
 
 Design decision: CC plan approval is **name-based and session-scoped**. The
 approved record is the plan file's name, captured by the review gate's

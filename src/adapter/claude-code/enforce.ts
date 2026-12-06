@@ -27,6 +27,7 @@ import {
   type TranscriptStat,
 } from "./identity.ts"
 import { admitPrompt, ensembleWaived, type CcAdmissionState } from "./prompt-admission.ts"
+import { effectiveReviewerSet, isReviewerAgent } from "../../config/reviewers.ts"
 import {
   applyVerdictRow,
   planGate,
@@ -92,8 +93,6 @@ export const CC_CAPABILITIES_DIGEST = "cc-minimal-2"
 interface CcSessionState extends CcAdmissionState {
   /** The stop-continuation count so far. */
   stopContinuations: number
-  /** The unwaived reviewer dispatch count so far (the ensemble counter). */
-  reviewerDispatches: number
   /** The rows this cycle's gate earned. */
   newRows: CcRow[]
   /**
@@ -168,9 +167,10 @@ function replayRow(row: CcRow, deps: EnforceDeps, state: CcSessionState): void {
 
 /**
  * Replays one `plan-review` row: the pause arm sets the pending flag, the
- * accept arm clears it, and the reject arm clears it with the task-retire
- * analog (the approved plan and the policy-injection latch clear, so the
- * next task's first prompt re-injects the head).
+ * accept arm clears it, and the reject arm retires the task scope (the
+ * approved plan and the policy-injection latch clear so the next task's
+ * first prompt re-injects the head, and the ensemble counter resets, the
+ * OpenCode retired-task re-arm analog).
  * @param row The replayed row (lenient at the wire).
  * @param state The session state being rebuilt.
  */
@@ -187,6 +187,7 @@ function replayPlanReviewRow(row: CcRow, state: CcSessionState): void {
     state.planReviewPending = false
     state.approvedPlan = ""
     state.policyInjected = false
+    state.reviewerDispatches = 0
   }
 }
 
@@ -204,14 +205,18 @@ function replayPlanApprovalRow(row: CcRow, state: CcSessionState): void {
 
 /**
  * Replays one `waiver` row: a stages array restores the live waiver scope
- * (string entries only; a wrong-typed entry is dropped, lenient at the
- * wire).
+ * (string entries only). Lenient toward no state, never toward the most
+ * permissive one: a raw array that is non-empty but carries no string
+ * entries (a corrupted row) is ignored, so it cannot degrade to an unscoped
+ * waiver; a raw empty array is the legitimate unscoped shape and restores.
  * @param row The replayed row (lenient at the wire).
  * @param state The session state being rebuilt.
  */
 function replayWaiverRow(row: CcRow, state: CcSessionState): void {
   if (!Array.isArray(row.stages)) return
-  state.waiverStages = row.stages.filter((s): s is string => typeof s === "string")
+  const stages = row.stages.filter((s): s is string => typeof s === "string")
+  if (stages.length === 0 && row.stages.length > 0) return
+  state.waiverStages = stages
 }
 
 /**
@@ -258,7 +263,7 @@ function enforceEvent(
   if (event.kind === "session") return admitEvent(payload, deps, state)
   if (event.kind === "tool" && event.phase === "before") {
     armPlanReview(payload, deps, state)
-    countEnsemble(payload, state)
+    countEnsemble(payload, deps, state)
     return planGate(event, {
       plansDir: deps.plansDir,
       approvedPlan: state.approvedPlan,
@@ -341,16 +346,33 @@ function armPlanReview(payload: ClaudeCodePayload, deps: EnforceDeps, state: CcS
 }
 
 /**
+ * Decides whether a dispatch target is a counted reviewer: membership in the
+ * configured reviewer set (`effectiveReviewerSet`, the same source every
+ * OpenCode ensemble surface reads), with the shipped CC reviewer names as
+ * the fallback for a config whose effective set is empty.
+ * @param deps The enforcement deps (the resolved agents block).
+ * @param agent The dispatch target name.
+ * @returns True when the dispatch counts toward the ensemble.
+ */
+function isCountedReviewer(deps: EnforceDeps, agent: string): boolean {
+  if (effectiveReviewerSet(deps.config.agents).length === 0) {
+    return CC_REVIEWER_AGENTS.has(agent)
+  }
+  return isReviewerAgent(deps.config.agents, agent)
+}
+
+/**
  * Counts one unwaived reviewer dispatch for the ensemble: the counter
  * advances and an `ensemble` row journals the running count. A waived
  * dispatch pushes nothing (waived dispatches never satisfy the ensemble; the
  * waiver row is already the audit record).
  * @param payload The host payload (the dispatch target is read from it).
+ * @param deps The enforcement deps (the reviewer-set membership source).
  * @param state The session state (the counter is read and advanced).
  */
-function countEnsemble(payload: ClaudeCodePayload, state: CcSessionState): void {
+function countEnsemble(payload: ClaudeCodePayload, deps: EnforceDeps, state: CcSessionState): void {
   const agent = subagentTypeOf(payload)
-  if (!CC_REVIEWER_AGENTS.has(agent)) return
+  if (!isCountedReviewer(deps, agent)) return
   if (ensembleWaived(agent, state)) return
   state.reviewerDispatches += 1
   state.newRows.push({ type: "ensemble", agent, count: state.reviewerDispatches })

@@ -47,6 +47,7 @@ function freshState(overrides: Partial<CcAdmissionState> = {}): CcAdmissionState
     approvedPlan: "",
     waiverStages: null,
     policyInjected: false,
+    reviewerDispatches: 0,
     ...overrides,
   }
 }
@@ -111,13 +112,13 @@ describe("prompt admission: policy injection", () => {
 
 describe("prompt admission: approval capture", () => {
   test("a prompt naming the sole decomposed plan approves it", () => {
-    const plansDir = makePlansDir({ "issue-512.md": "## Decomposition\n" })
+    const plansDir = makePlansDir({ "plan-sole.md": "## Decomposition\n" })
     const { deps } = makeDeps({ plansDir })
     const state = freshState()
     const out = admitPrompt(promptPayload("PLAN APPROVED: go"), state, deps)
-    assert.equal(state.approvedPlan, "issue-512.md")
+    assert.equal(state.approvedPlan, "plan-sole.md")
     assert.deepEqual(out.rows.slice(1), [
-      { type: "plan", result: "APPROVE", plan: "issue-512.md", source: "session-prompt" },
+      { type: "plan", result: "APPROVE", plan: "plan-sole.md", source: "session-prompt" },
     ])
   })
 
@@ -149,6 +150,17 @@ describe("prompt admission: approval capture", () => {
     assert.deepEqual(out.rows.slice(1), [
       { type: "plan", result: "APPROVE", plan: "", source: "session-prompt" },
     ])
+  })
+
+  test("an ambiguous approval keeps a prior binding live", () => {
+    const plansDir = makePlansDir({ "a.md": "## Decomposition\n", "b.md": "## Decomposition\n" })
+    const { deps } = makeDeps({ plansDir })
+    const state = freshState()
+    admitPrompt(promptPayload("PLAN APPROVED: see a.md"), state, deps)
+    assert.equal(state.approvedPlan, "a.md")
+    // The ambiguous mention binds nothing, so the prior binding survives.
+    admitPrompt(promptPayload("PLAN APPROVED: both a.md and b.md"), state, deps)
+    assert.equal(state.approvedPlan, "a.md")
   })
 
   test("a prompt without the approval marker captures nothing", () => {
@@ -265,6 +277,21 @@ describe("prompt admission: plan-review capture", () => {
     const out = admitPrompt(promptPayload(ACCEPT), state, deps)
     assert.equal(state.planReviewPending, true)
     assert.deepEqual(out.rows, [{ type: "policy", injected: true }])
+  })
+
+  test("reject resets the ensemble counter the live capture earned", () => {
+    const { deps } = makeDeps({ config: { planUserReview: true } })
+    const state = freshState({ planReviewPending: true, reviewerDispatches: 2 })
+    const out = admitPrompt(promptPayload(`${REJECT} start over`), state, deps)
+    assert.equal(state.reviewerDispatches, 0)
+    assert.deepEqual(out.rows.slice(1), [{ type: "plan-review", action: "reject" }])
+  })
+
+  test("accept leaves the ensemble counter alone", () => {
+    const { deps } = makeDeps({ config: { planUserReview: true } })
+    const state = freshState({ planReviewPending: true, reviewerDispatches: 2 })
+    admitPrompt(promptPayload(ACCEPT), state, deps)
+    assert.equal(state.reviewerDispatches, 2)
   })
 })
 

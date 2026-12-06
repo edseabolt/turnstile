@@ -101,10 +101,10 @@ export const CONFIGURED_AGENT_NAMES: ReadonlySet<string> = new Set([
 ])
 
 /**
- * The reviewer agent names the ensemble counter tracks (the shipped CC
- * reviewer set). The CC profile is env/config-file only and has no
- * `agents.reviewerSet` key, so the counter keys on these fixed names; a
- * custom reviewer name dispatched on CC is not counted.
+ * The shipped CC reviewer names, the ensemble counter's fallback membership
+ * set: the configured reviewer set (`agents.reviewerSet`, the same source
+ * every OpenCode ensemble surface reads) decides membership, and this fixed
+ * set applies only when a config's effective reviewer set is empty.
  */
 export const CC_REVIEWER_AGENTS: ReadonlySet<string> = new Set(["reviewer", "reviewer2"])
 

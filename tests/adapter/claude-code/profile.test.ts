@@ -570,7 +570,7 @@ describe("Claude Code config resolution", () => {
     }
   })
 
-  test("a load failure journals one error row and falls back to the defaults", () => {
+  test("a load failure journals one error row, warns on stderr once, and falls back", () => {
     const dir = makeTempDir()
     const file = join(dir, "turnstile.json")
     writeFileSync(file, JSON.stringify({ notARealKey: 1 }))
@@ -578,6 +578,15 @@ describe("Claude Code config resolution", () => {
     const prevMetrics = process.env.TURNSTILE_METRICS_DIR
     process.env.TURNSTILE_CONFIG = file
     process.env.TURNSTILE_METRICS_DIR = join(dir, "metrics")
+    const errChunks: string[] = []
+    const originalStderr = process.stderr
+    const stderr = new Writable({
+      write(chunk: unknown, _enc: unknown, cb: () => void): void {
+        errChunks.push(String(chunk))
+        cb()
+      },
+    })
+    Object.defineProperty(process, "stderr", { value: stderr, configurable: true })
     try {
       const config = resolveCcConfig(dir)
       // The defaults carry planUserReview: false, so the fallback held.
@@ -591,7 +600,19 @@ describe("Claude Code config resolution", () => {
         (r) => r.type === "error" && /claude-code config:/.test(r.error ?? ""),
       )
       assert.equal(errors.length, 1)
+      // One stderr line names the problem and the fallback; a second failed
+      // load in the same process stays silent (once-per-process latch).
+      const afterFirst = errChunks.join("")
+      assert.match(afterFirst, /config load failed/)
+      assert.match(afterFirst, /default configuration is in effect/)
+      resolveCcConfig(dir)
+      assert.equal(errChunks.join(""), afterFirst)
     } finally {
+      Object.defineProperty(process, "stderr", {
+        value: originalStderr,
+        writable: true,
+        configurable: true,
+      })
       restoreEnv("TURNSTILE_CONFIG", prevConfig)
       restoreEnv("TURNSTILE_METRICS_DIR", prevMetrics)
     }
