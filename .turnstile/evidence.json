@@ -1,47 +1,46 @@
 {
   "schema": "turnstile-evidence/v1",
-  "generatedAt": "2026-12-06T00:29:36.894Z",
+  "generatedAt": "2026-12-06T01:13:05.962Z",
   "noJournal": false,
   "noTask": false,
-  "task": "t-3f9039cd",
-  "green": true,
-  "emittedAt": "2026-12-06T00:29:36.848Z",
+  "task": "t-b3456ee3",
+  "green": false,
+  "emittedAt": "2026-12-06T01:13:05.925Z",
   "plan": {
     "verdict": "APPROVE",
-    "marker": "VERDICT: APPROVE crit=0 high=0 med=1 low=1",
-    "at": "2026-12-06T00:27:00.259Z",
+    "marker": "VERDICT: APPROVE crit=0 high=0 med=0 low=1",
+    "at": "2026-12-06T00:50:29.165Z",
     "source": "subagent-synthetic",
     "stale": false
   },
   "tests": {
     "result": "PASS",
-    "marker": "GATE: PASS tests=2753 passed=2753 failed=0",
-    "at": "2026-12-05T23:56:53.889Z",
+    "marker": "GATE: PASS tests=2754 passed=2754 failed=0",
+    "at": "2026-12-06T00:47:53.134Z",
     "verified": true,
     "mode": "enforce",
-    "exitZeroRuns": 3
+    "exitZeroRuns": 0
   },
   "review": {
-    "approves": 2,
+    "approves": 1,
     "expected": 2
   },
   "waivers": 0,
   "blocks": 2,
-  "dispatches": 7,
+  "dispatches": 6,
   "nearMisses": 0,
   "journal": {
     "files": [
-      "ses_db76d2b72ffe4182aRgA60aq0C.jsonl",
-      "ses_db76ce8abffeSCluHMTLc0FPhL.jsonl",
-      "ses_db766b6b7ffeg65RX0HxQSjqYx.jsonl",
-      "ses_db7654c94ffetwhxPNEtKPKRR1.jsonl",
-      "ses_db75f8481ffejfaeQEHUQjt42S.jsonl",
-      "ses_db75bfae9ffeFIZIT0cXbdlqKA.jsonl",
-      "ses_db75bfae8ffeIeCsxyFHUz89yn.jsonl",
-      "ses_db7443390ffeLDgZeagN6QVES0.jsonl",
+      "ses_db73ba060ffewMrxWtrI1UDYgR.jsonl",
+      "ses_db73b58beffeBALnzUaecoQPL2.jsonl",
+      "ses_db7356ae7ffehYFwmcJuqKfFfF.jsonl",
+      "ses_db7341f26ffeBL1dcl2WdPVrXM.jsonl",
+      "ses_db7311de4ffeYIBAbNe3gFHeqf.jsonl",
+      "ses_db72d3a83ffepUy4v6Hw1Rr3Do.jsonl",
+      "ses_db72d3a82ffeddCZ6dkoymhExp.jsonl",
       "turnstile.jsonl"
     ],
-    "lines": 278,
-    "head": "sha256:8bd3de9cf437"
+    "lines": 183,
+    "head": "sha256:19580a6d88b3"
   }
 }
