@@ -47,8 +47,9 @@ eventloop: "event.subscribe stream loop (hooks-events.ts,\nthrow-only 5-restart 
 }
 
 cc: "Claude Code command hooks\n(claude-code/hooks/hooks.json →\nbin/turnstile-hook.ts: stdin payload in,\nverdict JSON out; block = exit 2 deny)" {
-  ccpre: "PreToolUse (Task + write tools)\n→ shim: agent_type short-circuit →\nplan gate (decomposed plan without\napproval denies; fail-open on an\nunreadable plans dir)"
+  ccpre: "PreToolUse (Task + write tools)\n→ shim: agent_type short-circuit →\nplan gate (decomposed plan without\napproval denies; plan-reviewer denied\nwhile the user plan-review pause is\npending; fail-open on an unreadable\nplans dir)"
   ccstop: "SubagentStop / Stop → review gate:\n30 KB band capture, transcript\nfinal-assistant-message fallback\n(capture-fallback row), marker credit,\nstop-continuation cap (default 8)"
+  ccprompt: "UserPromptSubmit → prompt admission:\npolicy head inject once per session\n(additionalContext channel) ▸ capture\nPLAN APPROVED: / USER WAIVER: /\nplan-review accept·reject (last-wins,\nonly while the pause holds) —\nfail-open captures"
 }
 
 session.prompt -> admit
@@ -69,3 +70,4 @@ permission.landing-arm -> tool.before-bash: "consume pendingOnceGrant.landing"
 permission.handson-arm -> tool.before-write: "consume pendingOnceGrant.handsOn\n(one edit)"
 
 cc.ccpre -> cc.ccstop: "same shim, same\nHarnessEvent envelope"
+cc.ccprompt -> cc.ccpre: "pause armed by a planner\ndispatch; accept/reject literals\nresolve it"

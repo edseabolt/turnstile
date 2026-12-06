@@ -10,6 +10,24 @@ version section.
 
 ### Added
 
+- Claude Code adapter prompt admission and policy injection: a
+  `UserPromptSubmit` hook surface runs the same prompt-admission captures as
+  OpenCode (`PLAN APPROVED:` human approval binding against the plans dir,
+  `USER WAIVER:` scope parsing, and the `planUserReview` accept/reject
+  literals resolving the planner pause), journals reviewer ensemble dispatch
+  counts (the `{type:"ensemble"}` row, restored max-wins on replay), and
+  injects the orchestrator policy head once per session through Claude
+  Code's `hookSpecificOutput.additionalContext` channel. The head is
+  composed from the same shared `src/policy/policy.ts` section builders
+  (`ccPolicyHeadFor`, minus the three host-specific sections) and stays
+  under the 10,000-char `additionalContext` cap. The adapter now resolves
+  the same layered configuration as the OpenCode plugin (one config source
+  of truth for both hosts, including the config file at
+  `~/.config/opencode/turnstile.json`), falling back to the code defaults
+  when the load fails. The profile naming moves from "two-gate" to
+  "minimal profile (two gates plus prompt admission and policy injection)";
+  the snapshot-header capabilities digest bumps to `cc-minimal-2` (#512).
+
 - Claude Code plugin distribution decision recorded as
   [docs/adr/0001-cc-plugin-distribution.md](docs/adr/0001-cc-plugin-distribution.md):
   distribute via `--plugin-dir` from a checkout; a marketplace is deferred

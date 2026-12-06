@@ -54,6 +54,15 @@ export interface PlanGateDeps {
   approvedPlan: string
   /** The dispatch's target subagent type ("" when the payload names none). */
   targetAgent: string
+  /**
+   * True while the user plan-review pause is pending (the plan-reviewer
+   * block arm); absent or false leaves the arm inert.
+   */
+  planReviewPending?: boolean
+  /** The configured plan-review accept literal (the pending block message). */
+  planReviewAcceptMarker?: string
+  /** The configured plan-review reject literal (the pending block message). */
+  planReviewRejectMarker?: string
   /** Appends one telemetry row to the family-wide telemetry sink (telemetry.jsonl). */
   journalTelemetry(row: ShimTelemetryRow): void
 }
@@ -63,8 +72,10 @@ export interface PlanGateDeps {
  * absolute directory from the deps), so the config stub exists solely to
  * satisfy the factory; the scan itself — `## Decomposition` detection,
  * hashing, caching — is the shared plans-scan boundary's, never copied.
+ * Exported so the prompt-admission module resolves approval bindings
+ * against the same cache instance instead of building a second one.
  */
-const plansScan = createPlansScanCache({ plansDir: "." } as TurnstileConfig)
+export const plansScan = createPlansScanCache({ plansDir: "." } as TurnstileConfig)
 
 /**
  * Resolves the plan name a verdict approval captures: the sole decomposed
@@ -110,18 +121,45 @@ export function planGate(event: HarnessEvent, deps: PlanGateDeps): GateVerdict {
 }
 
 /**
+ * Builds the plan-review-pending block message: the OpenCode pause prose
+ * (`planReviewPendingBlockBody` in `src/dispatch/dispatch-guard.ts`), the
+ * same second-source precedent the plan-gate block message documents.
+ * @param deps The plan-gate deps (the plans dir and the two literals).
+ * @returns The block message.
+ */
+function planReviewPendingMessage(deps: PlanGateDeps): string {
+  return (
+    `BLOCKED by turnstile: user plan review is enabled (planUserReview) and the planner ` +
+    `wrote a plan for this task. Present the plan file(s) under ${deps.plansDir} to ` +
+    `the user for review and edits; dispatch this plan-reviewer only after the user's ` +
+    `OWN prompt contains ${deps.planReviewAcceptMarker} (accept — the edited file is ` +
+    `what the reviewer reads), or ${deps.planReviewRejectMarker} to abort/regenerate ` +
+    `without a reviewer round. Do not fabricate or relay these markers.`
+  )
+}
+
+/**
  * The plan-gate decision body: scan, then approve-or-block. Split from
  * {@link planGate} so the fail-open tail stays the only try/catch.
  *
- * Note: this block message paraphrases the OpenCode plan gate's block prose
- * (`src/gates/plan-gate-enforce.ts`, `blockPlanGate`), a second source of the
- * same wording; extracting a shared message builder is left to the session
- * wiring.
+ * Note: the block messages paraphrase the OpenCode plan gate's block prose
+ * (`src/gates/plan-gate-enforce.ts`, `blockPlanGate`) and the user-review
+ * pause prose (`planReviewPendingBlockBody` in
+ * `src/dispatch/dispatch-guard.ts`), second sources of the same wording;
+ * extracting a shared message builder is left to the session wiring.
  * @param deps The plan-gate deps.
  * @returns The allow verdict, or throws the deliberate block.
- * @throws BlockError when a decomposed plan lacks approval (always).
+ * @throws BlockError when a decomposed plan lacks approval, or when a
+ *     plan-reviewer dispatch is attempted while the user plan-review pause
+ *     is pending.
  */
 function planGateDecision(deps: PlanGateDeps): GateVerdict {
+  // The user plan-review pause: while pending, the plan-reviewer dispatch is
+  // blocked until the user's own prompt carries an accept or reject literal
+  // (fail-toward-strict, consistent with the plan-approval gate it precedes).
+  if (deps.targetAgent === "plan-reviewer" && deps.planReviewPending === true) {
+    throw new BlockError(planReviewPendingMessage(deps), "plan-gate")
+  }
   // Executor-scoped: the plan-reviewer (and any other stage) must be
   // dispatchable while the gate is red, or the approval could never be
   // earned — the same scoping as the OpenCode dispatch guard's executor

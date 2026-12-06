@@ -352,9 +352,10 @@ once per close (an aborted exit stays silent).
 Turnstile also runs on Claude Code through a command-hook shim instead of a
 promise plugin. Registration is declarative: `claude-code/hooks/hooks.json`
 binds the gate-relevant surfaces only (`PreToolUse` on `Task` and the write
-tools, `SubagentStop`, `Stop`) to `claude-code/bin/turnstile-hook.ts`, a thin
-CLI that reads one payload from stdin, enforces it, and prints the verdict
-JSON. A block maps to Claude Code's deny contract: exit 2, the blocking JSON
+tools, `SubagentStop`, `Stop`, and `UserPromptSubmit`) to
+`claude-code/bin/turnstile-hook.ts`, a thin CLI that reads one payload from
+stdin, enforces it, and prints the verdict JSON. A block maps to Claude
+Code's deny contract: exit 2, the blocking JSON
 (`{"decision":"block","reason":…}`) on stdout, and the reason on stderr. Any
 internal error fails open (allow, exit 0); only a deliberate
 `BLOCKED by turnstile:` block denies.
@@ -363,12 +364,54 @@ The shim (`src/adapter/claude-code/shim.ts`) translates the payload into the
 same host-free `HarnessEvent` envelope the OpenCode adapter uses, so the
 enforcement behavior is adapter-independent. An `agent_type` outside the
 configured pipeline names journals an `unmatched-agent-type` telemetry row
-and allows before any lock or state load. The two-gate profile
-(`src/adapter/claude-code/profile.ts`) enforces the plan gate on Agent/Task
-dispatches and the review gate on child results and stops; both are described
-in [gates](gates.md#claude-code-two-gate-profile). The wall-clock ceiling for
+and allows before any lock or state load. The minimal profile (two gates
+plus prompt admission and policy injection,
+`src/adapter/claude-code/profile.ts` and
+`src/adapter/claude-code/prompt-admission.ts`) enforces the plan gate on
+Agent/Task dispatches, the review gate on child results and stops, and the
+prompt-admission captures on `UserPromptSubmit`; all are described in
+[gates](gates.md#claude-code-minimal-profile). The wall-clock ceiling for
 one hook invocation is the shim budget (`TURNSTILE_SHIM_BUDGET_MS`, default
 5000 ms, capped at 60000), which bounds the state lock's retry loop; the
 stop-continuation cap is `TURNSTILE_CC_STOP_CONTINUATION_CAP` (default 8).
 The end-to-end CC sequence is diagrammed in
 [d06](../images/d06-cc-task-flow.svg).
+
+**`UserPromptSubmit`** (`prompt-admission.ts`): the CC prompt-admission
+surface. The payload's `prompt` field is the user-authored text; the
+captures run in the OpenCode admission order and journal the same row
+shapes (minus `sessionID`, since the CC sink is per-session):
+
+- _Policy injection._ On the session's first admitted prompt, the orchestrator
+  policy head (`ccPolicyHeadFor` in `src/policy/policy.ts`, composed from the
+  same shared section builders as the OpenCode injection, minus the three
+  host-specific sections) rides the allow verdict back to the CLI, which
+  prints it as
+  `{"hookSpecificOutput":{"hookEventName":"UserPromptSubmit","additionalContext":…}}`,
+  the channel Claude Code reads model-facing context from. The head is
+  latched once per session (a `policy` row restores the latch on replay) and
+  re-armed when a plan-review reject retires the task scope; CC has no
+  per-task boundary signal the minimal profile could reset the latch on.
+- _Human plan approval._ A `PLAN APPROVED:` prompt binds the plan name the
+  same way the OpenCode admission does: the prompt's `*.md` mentions
+  resolved against the plans dir (a unique existing mention binds), else the
+  sole decomposed plan; zero or multiple decomposed plans keep the approval
+  unnamed and the plan gate red. The `plan` APPROVE row replays into the
+  approved-plan state.
+- _Waiver capture._ A `USER WAIVER:` prompt parses its scope with the shared
+  `parseWaiverScope` against the configured agent names and journals a
+  `waiver` row. On CC the scope drives one decision: whether a reviewer
+  dispatch is waived for the ensemble counter (there is no per-stage waiver
+  consumption metering).
+- _User plan review._ With `planUserReview` on, the accept/reject literals
+  resolve a pending pause (last-wins between the two literals, acting only
+  while the pause holds, so a prompt can never forge credit). Accept
+  unblocks the plan-reviewer dispatch; reject also clears the approved plan
+  and the policy-injection latch (the task-retire analog). The pause itself
+  is armed by a planner dispatch and enforced by the plan gate's
+  plan-reviewer block arm ([gates](gates.md#claude-code-minimal-profile)).
+
+Every capture is strict `indexOf` on the prompt text, guarded, and never
+blocks: a coercion that throws journals an `error` telemetry row and is
+swallowed, and the admission runs inside a journal-and-allow backstop guard
+so no admission error can escape the hook body.

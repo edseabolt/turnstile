@@ -1,10 +1,12 @@
 /**
  * @fileoverview Claude Code enforcement wiring: connects the shim's payload
- * translation to the state cycle and the two-gate profile. One hook payload
- * becomes one locked read-replay-modify-write cycle over the session's sink:
- * the replayed rows rebuild the session's gate state (plan approval, stop
- * continuations), the profile gate runs against it, and the rows the gate
- * earned (credits, continuations) persist before the verdict returns. Every
+ * translation to the state cycle and the minimal profile (two gates plus
+ * prompt admission and policy injection). One hook payload becomes one
+ * locked read-replay-modify-write cycle over the session's sink: the
+ * replayed rows rebuild the session's gate state (plan approval, stop
+ * continuations, the plan-review pause, the waiver scope, the ensemble
+ * count, the policy-injection latch), the profile gate or the admission runs
+ * against it, and the rows earned persist before the verdict returns. Every
  * failure path fails open: a null session key, an unusable sink, or a lock
  * that cannot be held allows, with the lock and cycle seams journaling their
  * own telemetry rows.
@@ -13,6 +15,7 @@
 import * as fs from "node:fs"
 import * as path from "node:path"
 
+import type { TurnstileConfig } from "../../util/types.ts"
 import type { GateVerdict, HarnessEvent } from "../core.ts"
 import { ALLOW } from "../core.ts"
 import { CC_SINK_BOUNDS } from "./cc-journal.ts"
@@ -23,6 +26,7 @@ import {
   transcriptFingerprint,
   type TranscriptStat,
 } from "./identity.ts"
+import { admitPrompt, ensembleWaived, type CcAdmissionState } from "./prompt-admission.ts"
 import {
   applyVerdictRow,
   planGate,
@@ -38,6 +42,7 @@ import type {
 } from "./lock-acquire.ts"
 import { loadCcState, type CcRow, type CycleContext, runStateCycle } from "./state-cycle.ts"
 import {
+  CC_REVIEWER_AGENTS,
   shortCircuit,
   translatePayload,
   type ClaudeCodePayload,
@@ -71,21 +76,24 @@ export interface EnforceDeps {
   transcriptStat(transcriptPath: string): TranscriptStat | null
   /** The lock-acquisition budget in milliseconds. */
   lockBudgetMs: number
+  /** The resolved layered config (the markers, switches, and agent names). */
+  config: TurnstileConfig
 }
 
 /**
  * The capabilities digest stamped on every snapshot this profile builds:
- * one stable string naming the two-gate minimal profile, so a sink written
- * under a different profile shape is visible in the header.
+ * one stable string naming the minimal profile (two gates plus prompt
+ * admission and policy injection), so a sink written under a different
+ * profile shape is visible in the header.
  */
-export const CC_CAPABILITIES_DIGEST = "cc-minimal-1"
+export const CC_CAPABILITIES_DIGEST = "cc-minimal-2"
 
 /** The session gate state one cycle rebuilds and extends. */
-interface CcSessionState {
-  /** The approved plan file name ("" when nothing is approved). */
-  approvedPlan: string
+interface CcSessionState extends CcAdmissionState {
   /** The stop-continuation count so far. */
   stopContinuations: number
+  /** The unwaived reviewer dispatch count so far (the ensemble counter). */
+  reviewerDispatches: number
   /** The rows this cycle's gate earned. */
   newRows: CcRow[]
   /**
@@ -132,8 +140,11 @@ function captureOf(payload: ClaudeCodePayload): ReviewCapture {
  * Replays one sink row into the session state: a verdict row re-runs the
  * shared applier (fail-open delivery, invalid rows journaled) and restores
  * the approved plan name it captured; a stop-continuation row restores the
- * counter (max-wins, so a partial tail cannot lower it). Gate-credit and
- * unknown row types carry no gate state (forward-compatible replay).
+ * counter (max-wins, so a partial tail cannot lower it); the admission row
+ * families restore the pause flag, the approval, the waiver scope, the
+ * ensemble count, and the policy latch. Unknown row types carry no gate
+ * state (forward-compatible replay); every arm is lenient at the wire, so a
+ * wrong-typed field is ignored.
  * @param row The replayed row (lenient at the wire).
  * @param deps The enforcement deps.
  * @param state The session state being rebuilt.
@@ -146,14 +157,92 @@ function replayRow(row: CcRow, deps: EnforceDeps, state: CcSessionState): void {
   }
   if (row.type === "stop-continuation" && typeof row.count === "number") {
     state.stopContinuations = Math.max(state.stopContinuations, row.count)
+    return
+  }
+  if (row.type === "plan-review") replayPlanReviewRow(row, state)
+  else if (row.type === "plan") replayPlanApprovalRow(row, state)
+  else if (row.type === "waiver") replayWaiverRow(row, state)
+  else if (row.type === "ensemble") replayEnsembleRow(row, state)
+  else if (row.type === "policy") replayPolicyRow(row, state)
+}
+
+/**
+ * Replays one `plan-review` row: the pause arm sets the pending flag, the
+ * accept arm clears it, and the reject arm clears it with the task-retire
+ * analog (the approved plan and the policy-injection latch clear, so the
+ * next task's first prompt re-injects the head).
+ * @param row The replayed row (lenient at the wire).
+ * @param state The session state being rebuilt.
+ */
+function replayPlanReviewRow(row: CcRow, state: CcSessionState): void {
+  if (row.action === "pause") {
+    state.planReviewPending = true
+    return
+  }
+  if (row.action === "accept") {
+    state.planReviewPending = false
+    return
+  }
+  if (row.action === "reject") {
+    state.planReviewPending = false
+    state.approvedPlan = ""
+    state.policyInjected = false
   }
 }
 
 /**
+ * Replays one human-approval `plan` row: an APPROVE row with a non-empty
+ * plan name restores the approved plan; anything else restores nothing (the
+ * capture is journaled, the gate stays red).
+ * @param row The replayed row (lenient at the wire).
+ * @param state The session state being rebuilt.
+ */
+function replayPlanApprovalRow(row: CcRow, state: CcSessionState): void {
+  if (row.result !== "APPROVE") return
+  if (typeof row.plan === "string" && row.plan !== "") state.approvedPlan = row.plan
+}
+
+/**
+ * Replays one `waiver` row: a stages array restores the live waiver scope
+ * (string entries only; a wrong-typed entry is dropped, lenient at the
+ * wire).
+ * @param row The replayed row (lenient at the wire).
+ * @param state The session state being rebuilt.
+ */
+function replayWaiverRow(row: CcRow, state: CcSessionState): void {
+  if (!Array.isArray(row.stages)) return
+  state.waiverStages = row.stages.filter((s): s is string => typeof s === "string")
+}
+
+/**
+ * Replays one `ensemble` row: a numeric count restores the reviewer dispatch
+ * counter max-wins, so a partial tail cannot lower it.
+ * @param row The replayed row (lenient at the wire).
+ * @param state The session state being rebuilt.
+ */
+function replayEnsembleRow(row: CcRow, state: CcSessionState): void {
+  if (typeof row.count !== "number") return
+  state.reviewerDispatches = Math.max(state.reviewerDispatches, row.count)
+}
+
+/**
+ * Replays one `policy` row: an `injected: true` row restores the
+ * policy-injection latch, so a restart never re-injects the head.
+ * @param row The replayed row (lenient at the wire).
+ * @param state The session state being rebuilt.
+ */
+function replayPolicyRow(row: CcRow, state: CcSessionState): void {
+  if (row.injected === true) state.policyInjected = true
+}
+
+/**
  * Runs the profile gate for one translated event against the rebuilt state.
- * The gate's credit and continuation seams persist their effects as sink
- * rows, so the next cycle's replay restores them; a verdict approval also
- * captures the sole decomposed plan's name at approval time.
+ * A session prompt runs the admission inside its own journal-and-allow
+ * guard; a before-phase tool dispatch arms the plan-review pause and counts
+ * the reviewer ensemble before the plan gate runs. The gate's credit and
+ * continuation seams persist their effects as sink rows, so the next cycle's
+ * replay restores them; a verdict approval also captures the sole decomposed
+ * plan's name at approval time.
  * @param event The translated harness event.
  * @param payload The host payload (for the review capture channels).
  * @param deps The enforcement deps.
@@ -166,11 +255,17 @@ function enforceEvent(
   deps: EnforceDeps,
   state: CcSessionState,
 ): GateVerdict {
+  if (event.kind === "session") return admitEvent(payload, deps, state)
   if (event.kind === "tool" && event.phase === "before") {
+    armPlanReview(payload, deps, state)
+    countEnsemble(payload, state)
     return planGate(event, {
       plansDir: deps.plansDir,
       approvedPlan: state.approvedPlan,
       targetAgent: subagentTypeOf(payload),
+      planReviewPending: state.planReviewPending,
+      planReviewAcceptMarker: deps.config.planReviewAcceptMarker,
+      planReviewRejectMarker: deps.config.planReviewRejectMarker,
       journalTelemetry: deps.journalTelemetry,
     })
   }
@@ -191,6 +286,74 @@ function enforceEvent(
     stopContinuationCap: deps.stopContinuationCap,
     journalTelemetry: deps.journalTelemetry,
   })
+}
+
+/**
+ * The admission arm for one session prompt: runs the admission inside a
+ * journal-and-allow guard (the backstop behind the admission module's own
+ * per-capture guards, because `runHookWithState` has no try/catch of its own
+ * and an escaping error would reach `cliVerdict`, which allows but journals
+ * nothing). On success the outcome's rows persist and a present context
+ * rides the allow verdict.
+ * @param payload The host payload (lenient at the wire).
+ * @param deps The enforcement deps.
+ * @param state The session state (mutated by the admission).
+ * @returns The allow verdict, carrying the policy head when injected.
+ */
+function admitEvent(
+  payload: ClaudeCodePayload,
+  deps: EnforceDeps,
+  state: CcSessionState,
+): GateVerdict {
+  try {
+    const outcome = admitPrompt(payload, state, {
+      config: deps.config,
+      plansDir: deps.plansDir,
+      journalTelemetry: deps.journalTelemetry,
+    })
+    state.newRows.push(...outcome.rows)
+    return outcome.context === undefined ? ALLOW : { action: "allow", context: outcome.context }
+  } catch (e) {
+    try {
+      deps.journalTelemetry({ type: "error", error: `claude-code admission: ${String(e)}` })
+    } catch {
+      // fail-open: a dead sink never breaks the admission backstop
+    }
+    return ALLOW
+  }
+}
+
+/**
+ * Arms the user plan-review pause at planner-dispatch time: a planner
+ * dispatch is the moment a plan-writing round begins. Inert unless
+ * `planUserReview` is on; a re-plan re-arms naturally (an already-pending
+ * flag journals nothing, mirroring the OpenCode `armPlanReviewBody`).
+ * @param payload The host payload (the dispatch target is read from it).
+ * @param deps The enforcement deps.
+ * @param state The session state (the pause flag is set).
+ */
+function armPlanReview(payload: ClaudeCodePayload, deps: EnforceDeps, state: CcSessionState): void {
+  if (subagentTypeOf(payload) !== "planner") return
+  if (!deps.config.planUserReview) return
+  if (state.planReviewPending) return
+  state.planReviewPending = true
+  state.newRows.push({ type: "plan-review", action: "pause" })
+}
+
+/**
+ * Counts one unwaived reviewer dispatch for the ensemble: the counter
+ * advances and an `ensemble` row journals the running count. A waived
+ * dispatch pushes nothing (waived dispatches never satisfy the ensemble; the
+ * waiver row is already the audit record).
+ * @param payload The host payload (the dispatch target is read from it).
+ * @param state The session state (the counter is read and advanced).
+ */
+function countEnsemble(payload: ClaudeCodePayload, state: CcSessionState): void {
+  const agent = subagentTypeOf(payload)
+  if (!CC_REVIEWER_AGENTS.has(agent)) return
+  if (ensembleWaived(agent, state)) return
+  state.reviewerDispatches += 1
+  state.newRows.push({ type: "ensemble", agent, count: state.reviewerDispatches })
 }
 
 /**
@@ -277,7 +440,11 @@ function enforceWithState(
   )
   opts.capabilitiesDigest = CC_CAPABILITIES_DIGEST
   const state: CcSessionState = {
+    planReviewPending: false,
     approvedPlan: "",
+    waiverStages: null,
+    policyInjected: false,
+    reviewerDispatches: 0,
     stopContinuations: 0,
     newRows: [],
     verdict: ALLOW,

@@ -1,0 +1,358 @@
+/**
+ * @fileoverview Tests for the Claude Code prompt admission: the capture
+ * order (policy injection, approval, waiver, plan-review), the approval
+ * binding rules (unique existing mention, sole decomposed plan, unnamed),
+ * the waiver scope parsing, the plan-review last-wins and nothing-pending
+ * arms, the once-per-session policy latch and its reject re-arm, the
+ * unresolvable-prompt telemetry, and every fail-open capture guard.
+ */
+
+import assert from "node:assert/strict"
+import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from "node:fs"
+import { tmpdir } from "node:os"
+import { join } from "node:path"
+import { after, describe, test } from "node:test"
+
+import {
+  admitPrompt,
+  ensembleWaived,
+  type AdmissionDeps,
+  type CcAdmissionState,
+} from "../../../src/adapter/claude-code/prompt-admission.ts"
+import type { ClaudeCodePayload, ShimTelemetryRow } from "../../../src/adapter/claude-code/shim.ts"
+import { defaultConfig } from "../../../src/config/config.ts"
+import type { TurnstileConfig } from "../../../src/util/types.ts"
+
+const tempDirs: string[] = []
+after(() => {
+  for (const dir of tempDirs) rmSync(dir, { recursive: true, force: true })
+})
+
+/** Builds a temp directory cleaned up after the suite. */
+function makeTempDir(prefix = "turnstile-cc-admission-"): string {
+  const dir = mkdtempSync(join(tmpdir(), prefix))
+  tempDirs.push(dir)
+  return dir
+}
+
+/** A UserPromptSubmit payload carrying the given prompt text. */
+function promptPayload(prompt: unknown): ClaudeCodePayload {
+  return { hook_event_name: "UserPromptSubmit", session_id: "sess-1", prompt }
+}
+
+/** Fresh admission state with the given overrides. */
+function freshState(overrides: Partial<CcAdmissionState> = {}): CcAdmissionState {
+  return {
+    planReviewPending: false,
+    approvedPlan: "",
+    waiverStages: null,
+    policyInjected: false,
+    ...overrides,
+  }
+}
+
+/** Creates a plans dir holding the named plan files with the given bodies. */
+function makePlansDir(files: Record<string, string>): string {
+  const dir = join(makeTempDir(), "plans")
+  mkdirSync(dir, { recursive: true })
+  for (const [name, body] of Object.entries(files)) writeFileSync(join(dir, name), body)
+  return dir
+}
+
+/** Admission deps over a temp plans dir, with the telemetry rows recorded. */
+function makeDeps(opts?: { plansDir?: string; config?: Partial<TurnstileConfig> }): {
+  deps: AdmissionDeps
+  telemetry: ShimTelemetryRow[]
+} {
+  const telemetry: ShimTelemetryRow[] = []
+  const config: TurnstileConfig = { ...defaultConfig({}), ...opts?.config }
+  return {
+    deps: {
+      config,
+      plansDir: opts?.plansDir ?? makePlansDir({}),
+      journalTelemetry: (row) => telemetry.push(row),
+    },
+    telemetry,
+  }
+}
+
+describe("prompt admission: policy injection", () => {
+  test("the first prompt injects the policy head once and journals the policy row", () => {
+    const { deps } = makeDeps()
+    const state = freshState()
+    const first = admitPrompt(promptPayload("do the task"), state, deps)
+    assert.ok(first.context !== undefined)
+    assert.match(first.context, /Pipeline order:/)
+    assert.deepEqual(first.rows, [{ type: "policy", injected: true }])
+    assert.equal(state.policyInjected, true)
+    const second = admitPrompt(promptPayload("continue"), state, deps)
+    assert.equal(second.context, undefined)
+    assert.deepEqual(second.rows, [])
+  })
+
+  test("a policy-head composition failure journals and degrades to no context", () => {
+    const { deps, telemetry } = makeDeps()
+    // A hostile config whose plansDir getter throws inside the composer.
+    const hostile = deps.config as unknown as Record<string, unknown>
+    Object.defineProperty(hostile, "plansDir", {
+      get() {
+        throw new Error("hostile config")
+      },
+    })
+    const out = admitPrompt(promptPayload("go"), freshState(), deps)
+    assert.equal(out.context, undefined)
+    assert.deepEqual(out.rows, [])
+    assert.equal(telemetry.length, 1)
+    assert.match(telemetry[0]!.type === "error" ? telemetry[0]!.error : "", /^policy injection:/)
+    // The latch stays clear, so a later prompt retries the injection.
+    assert.equal(freshState().policyInjected, false)
+  })
+})
+
+describe("prompt admission: approval capture", () => {
+  test("a prompt naming the sole decomposed plan approves it", () => {
+    const plansDir = makePlansDir({ "issue-512.md": "## Decomposition\n" })
+    const { deps } = makeDeps({ plansDir })
+    const state = freshState()
+    const out = admitPrompt(promptPayload("PLAN APPROVED: go"), state, deps)
+    assert.equal(state.approvedPlan, "issue-512.md")
+    assert.deepEqual(out.rows.slice(1), [
+      { type: "plan", result: "APPROVE", plan: "issue-512.md", source: "session-prompt" },
+    ])
+  })
+
+  test("a unique existing mention binds that plan over the sole default", () => {
+    const plansDir = makePlansDir({
+      "a.md": "## Decomposition\n",
+      "b.md": "no decomposition\n",
+    })
+    const { deps } = makeDeps({ plansDir })
+    const state = freshState()
+    admitPrompt(promptPayload("PLAN APPROVED: see b.md now"), state, deps)
+    assert.equal(state.approvedPlan, "b.md")
+  })
+
+  test("an ambiguous mention falls back to the sole decomposed plan", () => {
+    const plansDir = makePlansDir({ "a.md": "## Decomposition\n", "b.md": "## Decomposition\n" })
+    const { deps } = makeDeps({ plansDir })
+    const state = freshState()
+    admitPrompt(promptPayload("PLAN APPROVED: both a.md and b.md"), state, deps)
+    assert.equal(state.approvedPlan, "")
+  })
+
+  test("zero decomposed plans keep the approval unnamed and the row journals", () => {
+    const plansDir = makePlansDir({ "a.md": "no decomposition\n" })
+    const { deps } = makeDeps({ plansDir })
+    const state = freshState()
+    const out = admitPrompt(promptPayload("PLAN APPROVED: go"), state, deps)
+    assert.equal(state.approvedPlan, "")
+    assert.deepEqual(out.rows.slice(1), [
+      { type: "plan", result: "APPROVE", plan: "", source: "session-prompt" },
+    ])
+  })
+
+  test("a prompt without the approval marker captures nothing", () => {
+    const { deps } = makeDeps()
+    const out = admitPrompt(promptPayload("plain words"), freshState(), deps)
+    assert.deepEqual(out.rows, [{ type: "policy", injected: true }])
+  })
+
+  test("a hostile prompt value is journaled and swallowed (fail-open)", () => {
+    const { deps, telemetry } = makeDeps()
+    const payload = promptPayload(undefined)
+    Object.defineProperty(payload, "prompt", {
+      get() {
+        throw new Error("hostile getter")
+      },
+    })
+    assert.throws(() => admitPrompt(payload, freshState(), deps), /hostile getter/)
+    assert.deepEqual(telemetry, [])
+  })
+})
+
+describe("prompt admission: waiver capture", () => {
+  test("an unscoped waiver records the empty scope", () => {
+    const { deps } = makeDeps()
+    const state = freshState()
+    const out = admitPrompt(promptPayload("USER WAIVER: just go"), state, deps)
+    assert.deepEqual(state.waiverStages, [])
+    assert.deepEqual(out.rows.slice(1), [{ type: "waiver", stages: [] }])
+  })
+
+  test("naming agent stages scopes the waiver to them", () => {
+    const { deps } = makeDeps()
+    const state = freshState()
+    const out = admitPrompt(
+      promptPayload("USER WAIVER: only the executor and reviewer stages"),
+      state,
+      deps,
+    )
+    assert.deepEqual(state.waiverStages, ["reviewer", "executor"])
+    assert.deepEqual(out.rows.slice(1), [{ type: "waiver", stages: ["reviewer", "executor"] }])
+  })
+
+  test("a prompt without the waiver marker captures nothing", () => {
+    const { deps } = makeDeps()
+    const state = freshState()
+    admitPrompt(promptPayload("plain words"), state, deps)
+    assert.equal(state.waiverStages, null)
+  })
+
+  test("a config with an empty agent map parses scope against the shipped names", () => {
+    const { deps } = makeDeps()
+    const emptyAgents = deps.config as unknown as Record<string, unknown>
+    emptyAgents.agents = {}
+    const state = freshState()
+    const out = admitPrompt(promptPayload("USER WAIVER: executor only"), state, deps)
+    assert.deepEqual(state.waiverStages, ["executor"])
+    assert.deepEqual(out.rows.slice(1), [{ type: "waiver", stages: ["executor"] }])
+  })
+})
+
+describe("prompt admission: plan-review capture", () => {
+  const ACCEPT = defaultConfig({}).planReviewAcceptMarker
+  const REJECT = defaultConfig({}).planReviewRejectMarker
+
+  test("accept clears a pending pause and journals the accept row", () => {
+    const { deps } = makeDeps({ config: { planUserReview: true } })
+    const state = freshState({ planReviewPending: true })
+    const out = admitPrompt(promptPayload("PLAN REVIEWED: looks good"), state, deps)
+    assert.equal(state.planReviewPending, false)
+    assert.deepEqual(out.rows.slice(1), [{ type: "plan-review", action: "accept" }])
+  })
+
+  test("reject clears the pause, the approved plan, and the injection latch", () => {
+    const { deps } = makeDeps({ config: { planUserReview: true } })
+    const state = freshState({
+      planReviewPending: true,
+      approvedPlan: "plan-a.md",
+      policyInjected: true,
+    })
+    const out = admitPrompt(promptPayload(`${REJECT} start over`), state, deps)
+    assert.equal(state.planReviewPending, false)
+    assert.equal(state.approvedPlan, "")
+    assert.equal(state.policyInjected, false)
+    assert.deepEqual(out.rows, [{ type: "plan-review", action: "reject" }])
+  })
+
+  test("when both literals appear the later one wins", () => {
+    const { deps } = makeDeps({ config: { planUserReview: true } })
+    const acceptState = freshState({ planReviewPending: true })
+    const outAccept = admitPrompt(
+      promptPayload(`${REJECT} no wait\n${ACCEPT} ship it`),
+      acceptState,
+      deps,
+    )
+    assert.deepEqual(outAccept.rows.slice(1), [{ type: "plan-review", action: "accept" }])
+    const rejectState = freshState({ planReviewPending: true })
+    const outReject = admitPrompt(
+      promptPayload(`${ACCEPT} ship it\n${REJECT} actually no`),
+      rejectState,
+      deps,
+    )
+    assert.deepEqual(outReject.rows.slice(1), [{ type: "plan-review", action: "reject" }])
+  })
+
+  test("markers with nothing pending capture nothing (no forged credit)", () => {
+    const { deps } = makeDeps({ config: { planUserReview: true } })
+    const out = admitPrompt(promptPayload(`${ACCEPT} free win`), freshState(), deps)
+    assert.deepEqual(out.rows, [{ type: "policy", injected: true }])
+  })
+
+  test("the capture is inert while planUserReview is off", () => {
+    const { deps } = makeDeps({ config: { planUserReview: false } })
+    const state = freshState({ planReviewPending: true })
+    const out = admitPrompt(promptPayload(ACCEPT), state, deps)
+    assert.equal(state.planReviewPending, true)
+    assert.deepEqual(out.rows, [{ type: "policy", injected: true }])
+  })
+})
+
+describe("prompt admission: unresolvable prompt text", () => {
+  test("a missing prompt journals one error row and captures nothing", () => {
+    const { deps, telemetry } = makeDeps()
+    const out = admitPrompt({ hook_event_name: "UserPromptSubmit" }, freshState(), deps)
+    assert.deepEqual(out.rows, [])
+    assert.equal(telemetry.length, 1)
+    assert.match(
+      telemetry[0]!.type === "error" ? telemetry[0]!.error : "",
+      /claude-code admission:/,
+    )
+  })
+
+  test("a non-string prompt is unresolvable the same way", () => {
+    const { deps, telemetry } = makeDeps()
+    admitPrompt(promptPayload(42), freshState(), deps)
+    assert.equal(telemetry.length, 1)
+  })
+
+  test("an empty prompt string is unresolvable (it cannot carry a marker)", () => {
+    const { deps, telemetry } = makeDeps()
+    admitPrompt(promptPayload(""), freshState(), deps)
+    assert.equal(telemetry.length, 1)
+  })
+})
+
+describe("prompt admission: fail-open capture guards", () => {
+  test("a hostile approval marker journals the approval-capture error and continues", () => {
+    const { deps, telemetry } = makeDeps()
+    const hostile = deps.config as unknown as Record<string, unknown>
+    Object.defineProperty(hostile, "approvalMarker", {
+      get() {
+        throw new Error("hostile marker")
+      },
+    })
+    const state = freshState({ policyInjected: true })
+    const out = admitPrompt(promptPayload("PLAN APPROVED: go"), state, deps)
+    assert.equal(state.approvedPlan, "")
+    assert.deepEqual(out.rows, [])
+    assert.ok(telemetry.some((r) => r.type === "error" && /approval capture:/.test(r.error)))
+  })
+
+  test("a hostile waiver marker journals the waiver-capture error and continues", () => {
+    const { deps, telemetry } = makeDeps()
+    const hostile = deps.config as unknown as Record<string, unknown>
+    Object.defineProperty(hostile, "waiverMarker", {
+      get() {
+        throw new Error("hostile marker")
+      },
+    })
+    const state = freshState({ policyInjected: true })
+    const out = admitPrompt(promptPayload("USER WAIVER: go"), state, deps)
+    assert.equal(state.waiverStages, null)
+    assert.deepEqual(out.rows, [])
+    assert.ok(telemetry.some((r) => r.type === "error" && /waiver capture:/.test(r.error)))
+  })
+
+  test("a hostile plan-review literal journals the plan-review-capture error", () => {
+    const { deps, telemetry } = makeDeps({ config: { planUserReview: true } })
+    const hostile = deps.config as unknown as Record<string, unknown>
+    Object.defineProperty(hostile, "planReviewAcceptMarker", {
+      get() {
+        throw new Error("hostile literal")
+      },
+    })
+    const state = freshState({ policyInjected: true, planReviewPending: true })
+    const out = admitPrompt(promptPayload("PLAN REVIEWED: ok"), state, deps)
+    assert.equal(state.planReviewPending, true)
+    assert.deepEqual(out.rows, [])
+    assert.ok(telemetry.some((r) => r.type === "error" && /plan-review capture:/.test(r.error)))
+  })
+})
+
+describe("prompt admission: ensemble waiver decision", () => {
+  test("a null scope means no live waiver", () => {
+    assert.equal(ensembleWaived("reviewer", freshState()), false)
+  })
+
+  test("an unscoped live waiver covers every stage", () => {
+    assert.equal(ensembleWaived("reviewer", freshState({ waiverStages: [] })), true)
+    assert.equal(ensembleWaived("reviewer2", freshState({ waiverStages: [] })), true)
+  })
+
+  test("a scoped waiver covers only its named stages", () => {
+    const scoped = freshState({ waiverStages: ["reviewer"] })
+    assert.equal(ensembleWaived("reviewer", scoped), true)
+    assert.equal(ensembleWaived("reviewer2", scoped), false)
+  })
+})

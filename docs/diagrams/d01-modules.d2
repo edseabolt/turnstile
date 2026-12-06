@@ -19,7 +19,7 @@ adapter: "src/adapter/ — host-facing seam" {
   adaptercore: "core.ts\nhost-free gate core: HarnessEvent in\n(typed sessionReason, toolName,\ntoolOutputFidelity), GateVerdict out —\nroutes to the hook bodies, no host API"
   adapteropen: "opencode-adapter.ts\nOpenCode vendor adapter: v2 hook payloads\n↔ HarnessEvent/GateVerdict, fail-open tail"
   ccshim: "claude-code/shim.ts\nCC payload translation + agent_type\nshort-circuit, telemetry row shapes"
-  ccprofile: "claude-code/profile.ts\ntwo-gate profile: plan gate + review\ngate, verdict applier (invalid-verdict\nrows journaled fail-open)"
+  ccprofile: "claude-code/profile.ts + prompt-admission.ts\nminimal profile: plan gate + review gate,\nprompt admission captures, verdict applier\n(invalid-verdict rows journaled fail-open)"
   ccjournal: "claude-code/cc-journal.ts\nper-sessionKey sinks + rotation-bounded\ntelemetry sink (shared rotation primitives)"
   ccstate: "claude-code/state-cycle.ts\nsnapshot header + locked\nread-replay-modify-write cycle,\nlastSequence allocation (max-scan)"
   ccidentity: "claude-code/identity.ts\nsessionKey derivation, epoch,\ntranscript fingerprint, pending\ncontinuations"

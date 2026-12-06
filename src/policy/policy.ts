@@ -307,6 +307,37 @@ function questionSection(c: PolicyConfig): string {
 }
 
 /**
+ * Builds the Claude Code policy head: the same shared section builders the
+ * OpenCode injection uses, minus the three host-specific sections (the
+ * escalation permission prompt, the worktree/commit landing gate, and the
+ * OpenCode trace paths: none of them enforce on Claude Code, whose hook
+ * registration covers Task/write dispatches and stops only). The result must
+ * stay under the Claude Code additionalContext cap (10,000 chars): a longer
+ * head degrades to a 2,000-char preview and the injection is lost.
+ * @param c The resolved config slice the text interpolates.
+ * @returns The policy head: opening paragraph, blank line, one line per
+ *     included section.
+ */
+export function ccPolicyHeadFor(c: PolicyConfig): string {
+  return [
+    openingSection(),
+    [
+      pipelineOrderSection(c),
+      continuationSection(),
+      waiversSection(c),
+      planGateSection(c),
+      dispatchGateSection(c),
+      markerParsingSection(),
+      ensembleSection(c),
+      verificationSection(),
+      questionSection(c),
+      ...(c.planUserReview ? [planUserReviewSection(c)] : []),
+      ...(c.requirementsPhase ? [requirementsPhaseSection(c)] : []),
+    ].join("\n"),
+  ].join("\n\n")
+}
+
+/**
  * Builds the orchestrator policy injected into the parent session per task.
  *
  * One line per concern: the injected block is prepended to the model-facing

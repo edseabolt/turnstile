@@ -14,6 +14,8 @@ import { pathToFileURL } from "node:url"
 import type { Readable, Writable } from "node:stream"
 import { ALLOW } from "../../src/adapter/core.ts"
 import { BlockError } from "../../src/gates/gates.ts"
+import { defaultConfig, loadConfig } from "../../src/config/config.ts"
+import type { TurnstileConfig } from "../../src/util/types.ts"
 import {
   appendCcTelemetryRow,
   ccSessionSinkPath,
@@ -132,10 +134,34 @@ export function appendTelemetryRow(row: unknown, dir: string, bounds?: CcSinkBou
 }
 
 /**
+ * Resolves the layered config the CC adapter enforces against: the same
+ * config file the OpenCode plugin reads (one config source of truth for both
+ * hosts), found by walking up from the project directory the CC host names.
+ * Fail-open: a load failure (an unknown config key among them) appends one
+ * `error` telemetry row and falls back to the code defaults, so a broken
+ * config never blocks a hook.
+ * @param dir The telemetry directory the error row appends to.
+ * @returns The resolved config, or the defaults.
+ */
+export function resolveCcConfig(dir: string): TurnstileConfig {
+  try {
+    return loadConfig(process.env, undefined, process.env.CLAUDE_PROJECT_DIR ?? process.cwd())
+      .config
+  } catch (e) {
+    try {
+      appendTelemetryRow({ type: "error", error: `claude-code config: ${String(e)}` }, dir)
+    } catch {
+      // fail-open: a dead telemetry sink never breaks config resolution
+    }
+    return defaultConfig(process.env)
+  }
+}
+
+/**
  * Builds the production deps: telemetry rows append to the inline sink, and
  * the state-backed enforcement seams resolve against the same metrics root
- * (the per-session sink), the project's plans dir, and the environment's
- * cap and budget.
+ * (the per-session sink), the project's plans dir, the environment's
+ * cap and budget, and the layered config.
  * @param dir The telemetry directory to append under.
  * @returns The enforcement deps backed by the filesystem.
  */
@@ -148,6 +174,7 @@ export function defaultDeps(dir: string): EnforceDeps {
     readFinalAssistantMessage: readFinalAssistant,
     transcriptStat: statTranscript,
     lockBudgetMs: resolveShimBudgetMs(process.env),
+    config: resolveCcConfig(dir),
   }
 }
 
@@ -227,9 +254,11 @@ export async function cliVerdict(raw: string, deps: ShimDeps): Promise<GateVerdi
  * The live CLI body: reads stdin, resolves the verdict, and prints it. On a
  * block the CC contract applies: exit 2, the blocking JSON on stdout shaped
  * as `{"decision":"block","reason":<message>}` (the fields CC reads), and
- * the message on stderr (the channel CC surfaces for exit 2). The allow
- * path is unchanged: the verdict JSON on stdout, exit 0 (including the
- * fail-open allow).
+ * the message on stderr (the channel CC surfaces for exit 2). An allow
+ * carrying context prints the UserPromptSubmit injection shape
+ * (`hookSpecificOutput.additionalContext`), the channel CC reads model-facing
+ * context from. A context-less allow prints the plain verdict JSON (CC
+ * ignores unrecognized JSON keys on this surface; nothing is injected).
  * @param io The streams to read and write (defaults to the process's).
  * @param deps The shim deps to enforce with (defaults to the inline sink).
  * @returns The exit code the caller should apply.
@@ -248,6 +277,18 @@ export async function runCliLive(
     writeStdout(JSON.stringify({ decision: "block", reason: verdict.message }), io.output)
     writeStdout(`${verdict.message}\n`, io.error ?? process.stderr)
     return 2
+  }
+  if (verdict.action === "allow" && typeof verdict.context === "string") {
+    writeStdout(
+      JSON.stringify({
+        hookSpecificOutput: {
+          hookEventName: "UserPromptSubmit",
+          additionalContext: verdict.context,
+        },
+      }),
+      io.output,
+    )
+    return 0
   }
   writeStdout(JSON.stringify(verdict), io.output)
   return 0

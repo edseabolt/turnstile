@@ -1,24 +1,26 @@
 flow: {
   shape: sequence_diagram
   cc: "Claude Code\n(hook surfaces)"
-  entry: "claude-code/bin/turnstile-hook.ts\n(stdin payload in, verdict JSON out,\nblock = exit 2)"
+  entry: "claude-code/bin/turnstile-hook.ts\n(stdin payload in, verdict JSON out,\nblock = exit 2; allow + context →\nhookSpecificOutput.additionalContext)"
   shim: "src/adapter/claude-code/shim.ts\n(payload → HarnessEvent translation,\nagent_type short-circuit)"
   enforce: "src/adapter/claude-code/enforce.ts\n(locked state cycle)"
-  profile: "src/adapter/claude-code/profile.ts\n(two-gate profile)"
+  profile: "src/adapter/claude-code/profile.ts\n+ prompt-admission.ts\n(minimal profile: two gates,\nprompt admission, policy injection)"
   sinks: "Per-sessionKey sinks\n(cc-journal.ts / state-cycle.ts)" {
     shape: cylinder
   }
 
-  cc -> entry: "PreToolUse (Task / write tools),\nSubagentStop, Stop"
+  cc -> entry: "PreToolUse (Task / write tools),\nSubagentStop, Stop, UserPromptSubmit"
   entry -> shim: "spawn with shim budget\n(TURNSTILE_SHIM_BUDGET_MS)"
   shim -> shim: "agent_type outside the pipeline:\njournal unmatched-agent-type, allow\n(before any lock or state load)"
   shim -> enforce: "HarnessEvent in"
   enforce -> sinks: "locked read-replay-modify-write\nover the session's sink"
   enforce -> profile: "replayed gate state"
-  profile -> profile: "plan gate: deny an executor dispatch\nwhile a decomposed plan lacks approval"
+  profile -> profile: "plan gate: deny an executor dispatch\nwhile a decomposed plan lacks approval;\ndeny a plan-reviewer dispatch while\nthe user plan-review pause is pending"
   profile -> profile: "review gate: marker capture\n(30 KB band, transcript fallback),\nstop-continuation cap\n(TURNSTILE_CC_STOP_CONTINUATION_CAP)"
-  profile -> enforce: "GateVerdict out"
+  profile -> profile: "prompt admission: policy head once\nper session, PLAN APPROVED: / USER\nWAIVER: / plan-review captures\n(fail-open, never blocks)"
+  profile -> profile: "planner dispatch arms the pause;\nunwaived reviewer dispatch journals\nthe ensemble count (max-wins replay)"
+  profile -> enforce: "GateVerdict out (allow may carry\nthe policy head as context)"
   enforce -> sinks: "earned rows persist\nbefore the verdict returns"
   enforce -> shim: "verdict"
-  shim -> cc: "verdict JSON; block = exit 2\n({\"decision\":\"block\",\"reason\":…});\ninternal error fails open (exit 0)"
+  shim -> cc: "verdict JSON; block = exit 2\n({\"decision\":\"block\",\"reason\":…});\nallow + context →\nhookSpecificOutput.additionalContext;\ninternal error fails open (exit 0)"
 }

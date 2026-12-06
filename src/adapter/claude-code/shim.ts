@@ -6,7 +6,8 @@
  * journals an `unmatched-agent-type` telemetry row through the injected deps
  * and allows. The fail-open tail follows the adapter contract: internal errors
  * are journaled and the tool proceeds; only a deliberate
- * `BLOCKED by turnstile:` error propagates. The two-gate profile is wired in
+ * `BLOCKED by turnstile:` error propagates. The minimal profile (two gates
+ * plus prompt admission and policy injection) is wired in
  * by `enforce.ts` (`runHookWithState`), which reuses this module's
  * translation and short-circuit; this module's entry stays the
  * translation-only path for callers without state seams.
@@ -21,7 +22,10 @@ import type { GateVerdict, HarnessEvent } from "../core.ts"
  * reads are named; everything else passes through untouched inside `payload`.
  */
 export interface ClaudeCodePayload {
-  /** The hook surface that fired (e.g. `PreToolUse`, `SubagentStop`, `Stop`). */
+  /**
+   * The hook surface that fired (`PreToolUse`, `SubagentStop`, `Stop`, or
+   * `UserPromptSubmit`).
+   */
   hook_event_name?: unknown
   /** The tool being dispatched (PreToolUse only). */
   tool_name?: unknown
@@ -97,6 +101,14 @@ export const CONFIGURED_AGENT_NAMES: ReadonlySet<string> = new Set([
 ])
 
 /**
+ * The reviewer agent names the ensemble counter tracks (the shipped CC
+ * reviewer set). The CC profile is env/config-file only and has no
+ * `agents.reviewerSet` key, so the counter keys on these fixed names; a
+ * custom reviewer name dispatched on CC is not counted.
+ */
+export const CC_REVIEWER_AGENTS: ReadonlySet<string> = new Set(["reviewer", "reviewer2"])
+
+/**
  * Builds the harness tool event for a PreToolUse payload: a before-phase
  * dispatch of the named tool, no output yet.
  * @param payload The host payload (lenient at the wire).
@@ -145,6 +157,18 @@ function stopEvent(payload: ClaudeCodePayload): HarnessEvent {
 }
 
 /**
+ * Builds the harness session event for a UserPromptSubmit payload: a
+ * user-authored prompt. The session/prompt envelope is the honest kind, and
+ * the CC enforcement path routes it itself (the core's session routing is an
+ * OpenCode-wiring concern the CC adapter does not use).
+ * @param payload The host payload (lenient at the wire).
+ * @returns The harness envelope.
+ */
+function userPromptSubmitEvent(payload: ClaudeCodePayload): HarnessEvent {
+  return { kind: "session", sessionReason: "prompt", payload }
+}
+
+/**
  * Translates one Claude Code payload into the harness envelope. An
  * unrecognized hook surface translates to `null`; the caller journals and
  * allows (fail-open), never guessing a surface it does not know.
@@ -156,6 +180,7 @@ export function translatePayload(payload: ClaudeCodePayload): HarnessEvent | nul
   if (name === "PreToolUse") return preToolUseEvent(payload)
   if (name === "SubagentStop") return childResultEvent(payload)
   if (name === "Stop") return stopEvent(payload)
+  if (name === "UserPromptSubmit") return userPromptSubmitEvent(payload)
   return null
 }
 
