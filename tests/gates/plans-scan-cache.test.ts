@@ -129,3 +129,29 @@ test("plans-scan-cache: a chmod-unreadable plan throws instead of serving a stal
     fs.chmodSync(file, 0o644)
   }
 })
+
+test("plans-scan-cache: a shared cell never serves one dir's scan for another", () => {
+  // Two dirs whose files share a name, a byte size, and one explicit mtime
+  // have identical stat signatures; the cache identity must still tell the
+  // dirs apart, or the second dir receives the first dir's scan (its
+  // decomposition content included).
+  const stamp = new Date(1_700_000_000_000)
+  const dirA = scratchDir()
+  const dirB = scratchDir()
+  fs.writeFileSync(path.join(dirA, "plan.md"), "## Decomposition")
+  fs.writeFileSync(path.join(dirB, "plan.md"), "# Not Decomp    ")
+  fs.utimesSync(path.join(dirA, "plan.md"), stamp, stamp)
+  fs.utimesSync(path.join(dirB, "plan.md"), stamp, stamp)
+  const cache = createPlansScanCache(config())
+  const scanA = cache.get(dirA)
+  const scanB = cache.get(dirB)
+  assert.deepEqual([...scanA.decomp], ["plan.md"])
+  assert.deepEqual([...scanB.decomp], [])
+  assert.notEqual(scanB, scanA)
+  // Returning to dir A still reports A's own content (the single-entry cell
+  // rebuilds after a dir switch, but never serves B's scan for A).
+  const scanAAgain = cache.get(dirA)
+  assert.deepEqual([...scanAAgain.decomp], ["plan.md"])
+  assert.equal(scanAAgain.key, scanA.key)
+  assert.notEqual(scanAAgain, scanB)
+})
