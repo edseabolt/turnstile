@@ -2092,6 +2092,14 @@ function ccGreenTask(sid: string): Entry[] {
   ]
 }
 
+/** Restamps a built task's rows at a caller-chosen base timestamp, so two
+ * fixtures can differ in both session id and time (`ccGreenTask`'s stamps are
+ * fixed at 1..5 and cannot serve two sinks that must order against each
+ * other). The new stamp is spread last, so it wins over the row's own `ts`. */
+function restamp(rows: Entry[], base: number): Entry[] {
+  return rows.map((row, i) => ({ ...row, ts: new Date(base + i).toISOString() }))
+}
+
 test("evidence: a Claude Code task folds green from its family under the CC tree", () => {
   // docstring: the CC adapter's rows live in its own family tree; the fold
   // reads the two-gate profile (plan approval + gate credit + ensemble) and
@@ -2535,6 +2543,71 @@ test("evidence: a CC task under an explicit home emits and routes to the CC evid
       true,
       "the mirror lands in the explicit home's CC evidence dir",
     )
+  } finally {
+    rmSync(dir, { recursive: true, force: true })
+  }
+})
+
+test("evidence: latest picks the newest CC sink deterministically", () => {
+  // docstring: with two CC sinks in the global tail, latest resolves to the
+  // session owning the last journaled line, so the newer-stamped sink wins
+  // even though both filename order and write order point at the older one
+  // (cc-a sorts first and, written last, also carries the newest mtime), and
+  // the artifact names that CC task.
+  const dir = metricsDir()
+  try {
+    writeCcJournal(dir, join("sessions", "cc-z.jsonl"), restamp(ccGreenTask("cc-z"), 10_000))
+    writeCcJournal(dir, join("sessions", "cc-a.jsonl"), restamp(ccGreenTask("cc-a"), 1_000))
+    const doc = parseEvidence(runEvidence(dir, ["--format", "json"]).stdout)
+    assert.equal(doc.noTask, false)
+    assert.equal(doc.green, true)
+    assert.equal(
+      doc.journal.files.includes("cc-z.jsonl"),
+      true,
+      "the newest CC sink is in the read set",
+    )
+    const explicit = parseEvidence(runEvidence(dir, ["--task", "cc-z", "--format", "json"]).stdout)
+    assert.equal(doc.task, explicit.task, "latest names the same task as an explicit selection")
+  } finally {
+    rmSync(dir, { recursive: true, force: true })
+  }
+})
+
+test("evidence: latest resolves a CC task from the legacy CC subtree", () => {
+  // docstring: the legacy pre-rename CC tree is part of the global tail scan,
+  // so a CC-only journal written there still resolves as latest, not noTask.
+  const dir = metricsDir()
+  try {
+    const legacyCc = join(dir, "xdg", "opencode", "metrics", "claude-code", "sessions")
+    mkdirSync(legacyCc, { recursive: true })
+    writeFileSync(
+      join(legacyCc, "cc-legacy.jsonl"),
+      ccGreenTask("cc-legacy")
+        .map((l) => JSON.stringify(l))
+        .join("\n") + "\n",
+    )
+    const doc = parseEvidence(runEvidence(dir, ["--format", "json"]).stdout)
+    assert.equal(doc.green, true)
+    const explicit = parseEvidence(
+      runEvidence(dir, ["--task", "cc-legacy", "--format", "json"]).stdout,
+    )
+    assert.equal(doc.task, explicit.task, "latest names the same task as an explicit selection")
+  } finally {
+    rmSync(dir, { recursive: true, force: true })
+  }
+})
+
+test("evidence: a CC emitter id scopes latest to its own CC tree", () => {
+  // docstring: a well-shaped OPENCODE_SESSION_ID naming a CC session (with no
+  // OpenCode session anywhere) resolves that CC task through the same scoped
+  // tree read instead of degrading to noTask or a foreign task.
+  const dir = metricsDir()
+  try {
+    writeCcJournal(dir, join("sessions", "cc-1.jsonl"), ccGreenTask("cc-1"))
+    const doc = parseEvidence(runEvidence(dir, ["--format", "json"], { session: "cc-1" }).stdout)
+    assert.equal(doc.green, true)
+    const explicit = parseEvidence(runEvidence(dir, ["--task", "cc-1", "--format", "json"]).stdout)
+    assert.equal(doc.task, explicit.task, "the scoped run names the CC session's own task")
   } finally {
     rmSync(dir, { recursive: true, force: true })
   }
