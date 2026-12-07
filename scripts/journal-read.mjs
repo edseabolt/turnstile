@@ -33,16 +33,111 @@ export const DEFAULT_REPLAY_TAIL_LINES = 2000
 const DEFAULT_REVIEWER_AGENT = "reviewer"
 
 /**
- * Resolves the default metrics directory (standalone copy of the journaler
- * default; honors an absolute XDG_DATA_HOME or HOME).
+ * Resolves the default metrics home (standalone one-line copy of
+ * `defaultMetricsDir` in src/journal/journal.ts, the canonical source; the
+ * pair is checked by test). The home is the parent directory shared by both
+ * harnesses: OpenCode journals nest under `<home>/opencode` and Claude Code
+ * journals under `<home>/claude-code`. Honors an absolute XDG_DATA_HOME or
+ * HOME; anything relative falls back to the OS-provided value.
  * @param {Record<string, string | undefined>} env Environment to consult.
- * @returns {string} The absolute default metrics directory.
+ * @returns {string} The absolute default metrics home.
  */
 export function defaultMetricsDir(env) {
   const abs = (v) => (typeof v === "string" && path.isAbsolute(v) ? v : undefined)
   const home = abs(env.HOME) ?? os.homedir()
   const base = abs(env.XDG_DATA_HOME) ?? path.join(home, ".local/share")
+  return path.join(base, "turnstile")
+}
+
+/**
+ * Resolves the pre-rename default metrics root (standalone one-line copy of
+ * `legacyDefaultMetricsDir` in src/journal/journal.ts, the canonical source;
+ * the pair is checked by test). Read fallback only: the read surfaces walk
+ * this tree so journals written by an older install stay visible; nothing
+ * writes here.
+ * @param {Record<string, string | undefined>} env Environment to consult.
+ * @returns {string} The absolute legacy default metrics directory.
+ */
+export function legacyDefaultMetricsDir(env) {
+  const abs = (v) => (typeof v === "string" && path.isAbsolute(v) ? v : undefined)
+  const home = abs(env.HOME) ?? os.homedir()
+  const base = abs(env.XDG_DATA_HOME) ?? path.join(home, ".local/share")
   return path.join(base, "opencode", "metrics")
+}
+
+/**
+ * Whether the metrics home came from an explicit source (the
+ * TURNSTILE_METRICS_DIR env or the config file's `metricsDir` key) rather
+ * than the default. The old explicit layout nested the OpenCode journals
+ * flat at the configured root, so the read side walks `<home>/sessions/`
+ * and `<home>/turnstile.jsonl` as a legacy fallback only while an explicit
+ * home is set.
+ * @param {Record<string, string | undefined>} env Environment to consult.
+ * @returns {boolean} True when the home is explicitly configured.
+ */
+export function isExplicitHome(env) {
+  if (typeof env.TURNSTILE_METRICS_DIR === "string" && env.TURNSTILE_METRICS_DIR) return true
+  const config = loadConfigFile(env)
+  return !!(config && typeof config.metricsDir === "string" && config.metricsDir)
+}
+
+/**
+ * The metrics home behind an OpenCode family root. The nesting rule makes
+ * the family root `<home>/opencode` (env and config homes nest identically),
+ * so the home is always the root's parent directory.
+ * @param {string} metricsDir The resolved OpenCode family root.
+ * @returns {string} The parent metrics home.
+ */
+function homeOfFamilyRoot(metricsDir) {
+  return path.dirname(metricsDir)
+}
+
+/**
+ * Lists the per-tree `sessions/` directories the read side walks, in the
+ * fixed resolution order: the resolved OpenCode family, the resolved Claude
+ * Code family, the old-default OpenCode tree, the old-default Claude Code
+ * tree, and — only when the home came from an explicit source — the old
+ * explicit flat OpenCode layout. A path appearing twice (a legacy root equal
+ * to a resolved root) is deduplicated, so each directory is visited once and
+ * reads are deterministic: a session id present in several trees resolves to
+ * the first tree in this order.
+ * @param {string} home The metrics home (the OpenCode family root's parent).
+ * @param {Record<string, string | undefined>} env Environment for the legacy
+ *     default tree and the explicit-source detection.
+ * @returns {string[]} Absolute paths of the sessions directories, fixed order.
+ */
+export function listSinkFamilies(home, env = process.env) {
+  const legacy = legacyDefaultMetricsDir(env)
+  const families = [
+    path.join(home, "opencode", "sessions"),
+    path.join(home, "claude-code", "sessions"),
+    path.join(legacy, "sessions"),
+    path.join(legacy, "claude-code", "sessions"),
+  ]
+  if (isExplicitHome(env)) families.push(path.join(home, "sessions"))
+  return [...new Set(families)]
+}
+
+/**
+ * Lists the shared journal files the read side walks across the trees: the
+ * resolved OpenCode family's `turnstile.jsonl`, the old-default tree's, and
+ * — only when the home came from an explicit source — the old explicit flat
+ * layout's. The Claude Code family has no shared `turnstile.jsonl` (its rows
+ * live in per-session sinks and the dedicated evidence sink), so it
+ * contributes none.
+ * @param {string} home The metrics home (the OpenCode family root's parent).
+ * @param {Record<string, string | undefined>} env Environment for the legacy
+ *     default tree and the explicit-source detection.
+ * @returns {string[]} Absolute paths of the shared journal files, fixed order.
+ */
+function listSharedJournals(home, env = process.env) {
+  const legacy = legacyDefaultMetricsDir(env)
+  const paths = [
+    path.join(home, "opencode", "turnstile.jsonl"),
+    path.join(legacy, "turnstile.jsonl"),
+  ]
+  if (isExplicitHome(env)) paths.push(path.join(home, "turnstile.jsonl"))
+  return [...new Set(paths)]
 }
 
 /**
@@ -91,13 +186,17 @@ function fileReviewerOf(config) {
 }
 
 /**
- * Resolves the metrics directory, tail bound, and reviewer agent name
- * (precedence env → file → default, mirroring config.ts). The reviewer key
+ * Resolves the metrics home, tail bound, and reviewer agent name (precedence
+ * env → file → default, mirroring config.ts). The returned `metricsDir` is
+ * the OpenCode family root (`<home>/opencode`): the home is the parent
+ * directory shared by both harnesses, and every consumer's
+ * `path.join(metricsDir, "turnstile.jsonl")` / `<metricsDir>/sessions`
+ * joins keep working unchanged against the family root. The reviewer key
  * is the timeline fold's need; surfaces that don't use it simply ignore it.
  * @param {NodeJS.ProcessEnv} env The process environment.
  * @param {number | null} tailFlag The `--tail` override, or null.
  * @returns {{ metricsDir: string, tailLines: number, reviewerAgent: string }}
- *     The resolved values.
+ *     The resolved values (`metricsDir` is the OpenCode family root).
  */
 export function resolveConfig(env, tailFlag) {
   const config = loadConfigFile(env)
@@ -107,8 +206,9 @@ export function resolveConfig(env, tailFlag) {
       : ""
   const fileDir =
     config && typeof config.metricsDir === "string" && config.metricsDir ? config.metricsDir : ""
+  const home = envDir || fileDir || defaultMetricsDir(env)
   return {
-    metricsDir: envDir || fileDir || defaultMetricsDir(env),
+    metricsDir: path.join(home, "opencode"),
     tailLines: tailFlag ?? resolveReplayTailLines(config?.replayTailLines),
     reviewerAgent: fileReviewerOf(config) || DEFAULT_REVIEWER_AGENT,
   }
@@ -230,22 +330,68 @@ export function parseLine(line) {
 }
 
 /**
- * Lists every per-session sink family in the sessions directory (current
- * files only; their rotated generations are walked by readFileGenerations).
- * Fail-open: a missing or unreadable sessions directory yields nothing.
- * @param {string} metricsDir The metrics directory.
+ * Lists every per-session sink family current file across all the trees the
+ * read side covers (the families from `listSinkFamilies`, in its fixed
+ * order; their rotated generations are walked by readFileGenerations).
+ * Fail-open: a missing or unreadable sessions directory contributes nothing.
+ * @param {string} metricsDir The resolved OpenCode family root.
  * @returns {string[]} Absolute paths of the current per-session files.
  */
 export function sessionSinkPaths(metricsDir) {
-  try {
-    return fs
-      .readdirSync(path.join(metricsDir, "sessions"))
-      .filter((name) => /\.jsonl$/.test(name) && !/\.jsonl\.\d+$/.test(name))
-      .sort()
-      .map((name) => path.join(metricsDir, "sessions", name))
-  } catch {
-    return [] // no sessions dir (legacy layout) or unreadable: shared file only
+  const home = homeOfFamilyRoot(metricsDir)
+  const paths = []
+  for (const dir of listSinkFamilies(home)) {
+    try {
+      for (const name of fs.readdirSync(dir)) {
+        if (/\.jsonl$/.test(name) && !/\.jsonl\.\d+$/.test(name)) {
+          paths.push(path.join(dir, name))
+        }
+      }
+    } catch {
+      // Absent or unreadable family tree: contributes nothing.
+    }
   }
+  return paths.sort()
+}
+
+/**
+ * Resolves every sessions directory that holds one session's sink family,
+ * in `listSinkFamilies`' fixed order (so the resolved OpenCode family sorts
+ * before a legacy tree on an id collision). A session whose rows straddle
+ * trees — written before a home rename, say — has its family in more than
+ * one directory, and a complete read must walk all of them; the fixed order
+ * decides emit routing, not read completeness.
+ * @param {string} metricsDir The resolved OpenCode family root.
+ * @param {string} sessionID The requested session ID.
+ * @returns {string[]} Absolute paths of the holding sessions directories,
+ *     fixed order; empty when no tree holds the family.
+ */
+export function familyDirsHolding(metricsDir, sessionID) {
+  const dirs = []
+  for (const dir of listSinkFamilies(homeOfFamilyRoot(metricsDir))) {
+    try {
+      const has = fs
+        .readdirSync(dir)
+        .some((n) => n === sessionID + ".jsonl" || n.startsWith(sessionID + ".jsonl."))
+      if (has) dirs.push(dir)
+    } catch {
+      // Absent or unreadable tree: try the next one.
+    }
+  }
+  return dirs
+}
+
+/**
+ * Resolves the sessions directories that hold one session's sink family,
+ * falling back to the resolved OpenCode family's sessions directory when no
+ * tree has the family (the read side always has a directory to probe).
+ * @param {string} metricsDir The resolved OpenCode family root.
+ * @param {string} sessionID The requested session ID.
+ * @returns {string[]} Absolute paths of the sessions directories, fixed order.
+ */
+function familyDirsFor(metricsDir, sessionID) {
+  const dirs = familyDirsHolding(metricsDir, sessionID)
+  return dirs.length > 0 ? dirs : [path.join(metricsDir, "sessions")]
 }
 
 /**
@@ -314,21 +460,22 @@ export function provEntriesOf(lines, tailLines) {
 
 /**
  * Reads the ledger-row lines (`prov:*` plus `gate`/`verdict`) for one
- * explicit session: its per-session sink
- * family plus the shared file filtered to that session. Fail-open:
- * unreadable files contribute nothing.
- * @param {string} metricsDir The metrics directory.
+ * explicit session: its per-session sink family (resolved across every tree
+ * in the fixed order) plus the shared files filtered to that session.
+ * Fail-open: unreadable files contribute nothing.
+ * @param {string} metricsDir The resolved OpenCode family root.
  * @param {string} sessionID The requested session ID.
  * @param {number} tailLines The tail bound in lines.
  * @returns {{ files: string[], lines: string[] }} The files read
  *     (oldest-first basenames) and the raw matching lines.
  */
 export function readSessionProvLines(metricsDir, sessionID, tailLines) {
-  const sessionBlocks = readFileGenerations(
-    path.join(metricsDir, "sessions", `${sessionID}.jsonl`),
-    tailLines,
+  const sessionBlocks = familyDirsFor(metricsDir, sessionID).flatMap((dir) =>
+    readFileGenerations(path.join(dir, `${sessionID}.jsonl`), tailLines),
   )
-  const sharedBlocks = readFileGenerations(path.join(metricsDir, "turnstile.jsonl"), tailLines)
+  const sharedBlocks = listSharedJournals(homeOfFamilyRoot(metricsDir)).flatMap((file) =>
+    readFileGenerations(file, tailLines),
+  )
   const sharedLines = sharedBlocks
     .flatMap((b) => b.lines)
     .filter((line) => {
@@ -336,17 +483,16 @@ export function readSessionProvLines(metricsDir, sessionID, tailLines) {
       return e !== null && e.sessionID === sessionID
     })
   return {
-    files: [...sessionBlocks, ...sharedBlocks].map((b) => b.name),
+    files: [...new Set([...sessionBlocks, ...sharedBlocks].map((b) => b.name))],
     lines: [...sessionBlocks.flatMap((b) => b.lines), ...sharedLines],
   }
 }
 
 /**
  * Reads the ledger-row lines (`prov:*` plus `gate`/`verdict`) across every
- * per-session sink plus the shared
- * file (the no-sessionID walk). Fail-open: unreadable files contribute
- * nothing.
- * @param {string} metricsDir The metrics directory.
+ * per-session sink in every tree plus the shared files (the no-sessionID
+ * walk). Fail-open: unreadable files contribute nothing.
+ * @param {string} metricsDir The resolved OpenCode family root.
  * @param {number} tailLines The tail bound in lines.
  * @returns {{ files: string[], lines: string[] }} The files read
  *     (oldest-first basenames) and the raw matching lines.
@@ -359,8 +505,10 @@ export function readAllProvLines(metricsDir, tailLines) {
     files.push(...blocks.map((b) => b.name))
     lines.push(...blocks.flatMap((b) => b.lines))
   }
-  const sharedBlocks = readFileGenerations(path.join(metricsDir, "turnstile.jsonl"), tailLines)
-  files.push(...sharedBlocks.map((b) => b.name))
+  const sharedBlocks = listSharedJournals(homeOfFamilyRoot(metricsDir)).flatMap((file) =>
+    readFileGenerations(file, tailLines),
+  )
+  files.push(...new Set(sharedBlocks.map((b) => b.name)))
   lines.push(...sharedBlocks.flatMap((b) => b.lines))
   return { files, lines }
 }
@@ -768,16 +916,58 @@ export function dedupeLines(lines) {
 }
 
 /**
- * Reads one session's journal tree: the session's per-session sink family,
- * the sink families of the child sessions its shared-file `child-edge` rows
- * name, and the shared file filtered to those sessions (parse-failed lines
- * dropped, fail-open). Merged lines are exact-deduped, `ts`-ordered
+ * Filters raw journal lines to those whose parsed `sessionID` is in `keep`
+ * (parse-failed lines dropped, fail-open).
+ * @param {string[]} lines Raw journal lines.
+ * @param {Set<string>} keep The session IDs to keep.
+ * @returns {string[]} The lines belonging to a kept session.
+ */
+function linesForSessions(lines, keep) {
+  return lines.filter((l) => {
+    const e = parseLine(l)
+    return e !== null && typeof e.sessionID === "string" && keep.has(e.sessionID)
+  })
+}
+
+/**
+ * Reads the Claude Code adapter's dedicated evidence sink (append-only emit
+ * rows carrying sessionID/ts stamps), filtered to the kept sessions and
+ * bounded by the replay tail.
+ * @param {string} home The metrics home.
+ * @param {Set<string>} keep The session IDs to keep.
+ * @param {number} tailLines The replay tail bound in lines.
+ * @returns {{blocks: {name: string, lines: string[]}[], lines: string[]}} The
+ *     file blocks read and the filtered lines.
+ */
+function ccEvidenceSinkRead(home, keep, tailLines) {
+  const blocks = readFileGenerations(
+    path.join(home, "claude-code", "evidence", "evidence.jsonl"),
+    tailLines,
+  )
+  return {
+    blocks,
+    lines: linesForSessions(
+      blocks.flatMap((b) => b.lines),
+      keep,
+    ),
+  }
+}
+
+/**
+ * Reads one session's journal tree: the session's per-session sink family
+ * (walked in EVERY tree that holds it, in `listSinkFamilies`' fixed order —
+ * a session whose rows straddle the resolved and a legacy tree is read
+ * completely, and the resolved family wins an id collision), the sink
+ * families of the child sessions its shared-file `child-edge` rows name, the
+ * shared files filtered to those sessions, and the Claude Code adapter's
+ * dedicated evidence sink filtered the same way (parse-failed lines dropped,
+ * fail-open). Merged lines are exact-deduped, `ts`-ordered
  * (missing/unparseable sorts oldest) — a quiet session's rows are not evicted
  * by a hot shared tail because its sink family is walked in full (rotation
- * already bounds it), while the shared file stays within the replay tail.
+ * already bounds it), while the shared files stay within the replay tail.
  * This is the one canonical tree read: the evidence and review surfaces both
  * scope their windows through it.
- * @param {string} metricsDir The resolved metrics directory.
+ * @param {string} metricsDir The resolved OpenCode family root.
  * @param {string} sessionID The requested parent session ID.
  * @param {number} tailLines The replay tail bound in lines to keep.
  * @returns {{ files: string[], lines: string[] }} The files read (oldest-first
@@ -785,36 +975,70 @@ export function dedupeLines(lines) {
  */
 export function readSessionTreeLines(metricsDir, sessionID, tailLines) {
   if (tailLines <= 0) return { files: [], lines: [] }
-  const sessionsDir = path.join(metricsDir, "sessions")
-  const sharedBlocks = readFileGenerations(path.join(metricsDir, "turnstile.jsonl"), tailLines)
+  const home = homeOfFamilyRoot(metricsDir)
+  const { sharedBlocks, keep } = sharedScope(home, sessionID, tailLines)
+  const sinkBlocks = sinkFamilyBlocks(home, metricsDir, keep)
   const sharedLines = sharedBlocks.flatMap((b) => b.lines)
-  const children = childIDsOf(
-    sharedLines.map(parseLine).filter((e) => e !== null),
-    sessionID,
-  )
-  const keep = new Set([sessionID, ...children])
-  const sinkBlocks = [sessionID, ...children].flatMap((id) =>
-    // The sink family is walked in full: it is the session's own record and
-    // rotation bounds it, so a hot shared tail can never evict these rows.
-    readFileGenerations(path.join(sessionsDir, id + ".jsonl"), Number.POSITIVE_INFINITY),
-  )
-  const inTree = sharedLines.filter((l) => {
-    const e = parseLine(l)
-    return e !== null && typeof e.sessionID === "string" && keep.has(e.sessionID)
-  })
-  // The shared file's contribution honors the replay tail (the sink family
+  const inTree = linesForSessions(sharedLines, keep)
+  const cc = ccEvidenceSinkRead(home, keep, tailLines)
+  // The shared files' contribution honors the replay tail (the sink family
   // does not — it is the session's own record, bounded by rotation).
-  const sharedTail = inTree.slice(-tailLines)
-  const lines = dedupeLines([...sinkBlocks.flatMap((b) => b.lines), ...sharedTail])
+  const lines = dedupeLines([
+    ...sinkBlocks.flatMap((b) => b.lines),
+    ...inTree.slice(-tailLines),
+    ...cc.lines.slice(-tailLines),
+  ])
   lines.sort((a, b) => {
     const ka = tsKey(a)
     const kb = tsKey(b)
     return ka === kb ? 0 : ka < kb ? -1 : 1
   })
   return {
-    files: [...sinkBlocks, ...sharedBlocks].map((b) => b.name),
+    files: [...new Set([...sinkBlocks, ...sharedBlocks, ...cc.blocks].map((b) => b.name))],
     lines,
   }
+}
+
+/**
+ * Reads the shared journal blocks for one session's tree and resolves the
+ * session set they scope: the session itself plus the child sessions its
+ * shared-file `child-edge` rows name.
+ * @param {string} home The metrics home.
+ * @param {string} sessionID The requested parent session ID.
+ * @param {number} tailLines The replay tail bound in lines.
+ * @returns {{ sharedBlocks: {name: string, lines: string[]}[], keep:
+ *     Set<string> }} The shared blocks read and the session IDs in scope.
+ */
+function sharedScope(home, sessionID, tailLines) {
+  const sharedBlocks = listSharedJournals(home).flatMap((file) =>
+    readFileGenerations(file, tailLines),
+  )
+  const sharedLines = sharedBlocks.flatMap((b) => b.lines)
+  const children = childIDsOf(
+    sharedLines.map(parseLine).filter((e) => e !== null),
+    sessionID,
+  )
+  return { sharedBlocks, keep: new Set([sessionID, ...children]) }
+}
+
+/**
+ * Reads the sink families of a set of sessions across every tree that holds
+ * them: each family is walked in full (it is the session's own record and
+ * rotation bounds it, so a hot shared tail can never evict these rows).
+ * @param {string} home The metrics home.
+ * @param {string} metricsDir The resolved OpenCode family root (the fallback
+ *     family dir's base when no tree holds a family).
+ * @param {Set<string>} ids The session IDs whose sink families to read.
+ * @returns {{name: string, lines: string[]}[]} The file blocks, walk order.
+ */
+function sinkFamilyBlocks(home, metricsDir, ids) {
+  const idList = [...ids]
+  const familyDirs = [...new Set(idList.flatMap((id) => familyDirsFor(metricsDir, id)))]
+  return familyDirs.flatMap((dir) =>
+    idList.flatMap((id) =>
+      readFileGenerations(path.join(dir, id + ".jsonl"), Number.POSITIVE_INFINITY),
+    ),
+  )
 }
 
 /**

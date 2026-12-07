@@ -18,7 +18,7 @@ import { createJournaler, type Journaler } from "../../src/journal/journal.ts"
 import { tmpDir } from "../support/helpers.ts"
 
 /** The shared journal file name inside a metrics dir. */
-const JOURNAL = "turnstile.jsonl"
+const JOURNAL = path.join("opencode", "turnstile.jsonl")
 
 /**
  * Writes lines to a file inside the metrics dir, creating parents.
@@ -143,7 +143,7 @@ test("a gate PASS evicted by the tail sets replayTruncated and journals the row"
 test("a verdict APPROVE skipped only by the global slice sets the flag and journals the row", () => {
   const metricsDir = tmpDir()
   writeLines(metricsDir, JOURNAL, [verdictLine("p1")])
-  writeLines(metricsDir, path.join("sessions", "p2.jsonl"), [observeLine("u", "p2")])
+  writeLines(metricsDir, path.join("opencode", "sessions", "p2.jsonl"), [observeLine("u", "p2")])
   const ledger = createLedger(path.join(metricsDir, JOURNAL), 64, 1)
   assert.equal(ledger.replayTruncated(), true, "the global slice evicted the APPROVE")
   assertTruncatedRow(metricsDir, 1)
@@ -222,7 +222,7 @@ test("the journaled row is replay-inert: a second boot folds nothing from it", (
 test("the replay-truncated row appends chained through the journaler when supplied", () => {
   const metricsDir = tmpDir()
   const journaler: Journaler = createJournaler({
-    metricsDir,
+    metricsDir: path.join(metricsDir, "opencode"),
     trace: false,
     maxBytes: 1024 * 1024,
     maxGenerations: 5,

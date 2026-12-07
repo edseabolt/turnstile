@@ -548,7 +548,7 @@ test("round cap: waivers neither count nor reset; the Nth unwaived dispatch is b
 test("journal replay restores a parent-keyed GATE: PASS across restarts", async () => {
   const metricsDir = tmpDir()
   fs.writeFileSync(
-    path.join(metricsDir, "turnstile.jsonl"),
+    path.join(metricsDir, "opencode", "turnstile.jsonl"),
     `${JSON.stringify({ ts: "t", type: "gate", sessionID: "p1", raw: "c1", result: "PASS" })}\n`,
   )
   const h = makeFakeHost()
@@ -570,7 +570,7 @@ test("journal replay restores a parent-keyed GATE: PASS across restarts", async 
 test("journal replay keeps a trailing GATE: FAIL red after an earlier PASS", async () => {
   const metricsDir = tmpDir()
   fs.writeFileSync(
-    path.join(metricsDir, "turnstile.jsonl"),
+    path.join(metricsDir, "opencode", "turnstile.jsonl"),
     `${JSON.stringify({ ts: "t", type: "gate", sessionID: "p1", raw: "c1", result: "PASS" })}\n` +
       `${JSON.stringify({ ts: "t", type: "gate", sessionID: "p1", raw: "c2", result: "FAIL" })}\n`,
   )
@@ -596,7 +596,7 @@ test("journal replay keeps a trailing GATE: FAIL red after an earlier PASS", asy
 test("legacy raw-keyed replay entries do not gate the parent session", async () => {
   const metricsDir = tmpDir()
   fs.writeFileSync(
-    path.join(metricsDir, "turnstile.jsonl"),
+    path.join(metricsDir, "opencode", "turnstile.jsonl"),
     `${JSON.stringify({ ts: "t", type: "gate", sessionID: "c-old", result: "PASS" })}\n`,
   )
   const h = makeFakeHost()
@@ -979,7 +979,7 @@ test("a new user prompt resets gate state", async () => {
 test("replayed GATE: PASS survives the first post-restart prompt", async () => {
   const metricsDir = tmpDir()
   fs.writeFileSync(
-    path.join(metricsDir, "turnstile.jsonl"),
+    path.join(metricsDir, "opencode", "turnstile.jsonl"),
     `${JSON.stringify({ ts: "t", type: "gate", sessionID: "p1", raw: "c1", result: "PASS" })}\n`,
   )
   const h = makeFakeHost()
@@ -1008,7 +1008,7 @@ test("replayed GATE: PASS survives the first post-restart prompt", async () => {
 test("replayed PASS survives exactly one prompt", async () => {
   const metricsDir = tmpDir()
   fs.writeFileSync(
-    path.join(metricsDir, "turnstile.jsonl"),
+    path.join(metricsDir, "opencode", "turnstile.jsonl"),
     `${JSON.stringify({ ts: "t", type: "gate", sessionID: "p1", raw: "c1", result: "PASS" })}\n`,
   )
   const h = makeFakeHost()
@@ -1038,7 +1038,7 @@ test("replayed PASS survives exactly one prompt", async () => {
 test("live GATE: FAIL after replay is not resurrected by the grace prompt", async () => {
   const metricsDir = tmpDir()
   fs.writeFileSync(
-    path.join(metricsDir, "turnstile.jsonl"),
+    path.join(metricsDir, "opencode", "turnstile.jsonl"),
     `${JSON.stringify({ ts: "t", type: "gate", sessionID: "p1", raw: "c1", result: "PASS" })}\n`,
   )
   const h = makeFakeHost()
@@ -1075,7 +1075,7 @@ test("replayed APPROVE survives the grace prompt and stamps", async () => {
   fs.mkdirSync(path.join(project, ".opencode", "plans"), { recursive: true })
   fs.writeFileSync(path.join(project, ".opencode", "plans", "plan.md"), "# P\n")
   const metricsDir = tmpDir()
-  const journalPath = path.join(metricsDir, "turnstile.jsonl")
+  const journalPath = path.join(metricsDir, "opencode", "turnstile.jsonl")
   fs.writeFileSync(
     journalPath,
     `${JSON.stringify({
@@ -1292,7 +1292,7 @@ test("event loop: child session.created events do not move the project dir", asy
 test("journal replay is LRU-capped: sessions beyond maxSessions are evicted", async () => {
   const metricsDir = tmpDir()
   fs.writeFileSync(
-    path.join(metricsDir, "turnstile.jsonl"),
+    path.join(metricsDir, "opencode", "turnstile.jsonl"),
     ["s1", "s2", "s3"]
       .map(
         (sid) => `${JSON.stringify({ ts: "t", type: "gate", sessionID: sid, result: "PASS" })}\n`,
@@ -1403,7 +1403,7 @@ test("trace file rotates with the same bound as the journal", async () => {
       input: { agent: "test-runner", prompt: `run tests ${i}` },
     }).catch(() => {})
   }
-  const tracePath = path.join(metricsDir, "gate-events.log")
+  const tracePath = path.join(metricsDir, "opencode", "gate-events.log")
   const gens = [1, 2].filter((g) => fs.existsSync(`${tracePath}.${g}`))
   assert.ok(gens.length >= 1, "expected at least one rotated trace generation")
   dispose()
@@ -1418,7 +1418,7 @@ test("journalRotateEveryEntries from config drives the rotation tick", async () 
     journalMaxGenerations: 2,
     journalRotateEveryEntries: 2,
   })
-  const journalPath = path.join(metricsDir, "turnstile.jsonl")
+  const journalPath = path.join(metricsDir, "opencode", "turnstile.jsonl")
   for (let i = 0; i < 3; i++) {
     await callTool(h, "execute.before", {
       tool: "task",
@@ -1859,7 +1859,7 @@ test("replay ignores non-gate entries and restores gate state from a mixed journ
   // A hand-written journal: a GATE: PASS that must restore state, plus a setup
   // and an error entry the replay filter must ignore.
   fs.writeFileSync(
-    path.join(metricsDir, "turnstile.jsonl"),
+    path.join(metricsDir, "opencode", "turnstile.jsonl"),
     [
       JSON.stringify({ ts: "t0", type: "gate", sessionID: "p1", raw: "c1", result: "PASS" }),
       JSON.stringify({
@@ -1894,10 +1894,10 @@ test("replay ignores non-gate entries and restores gate state from a mixed journ
 test("replay ignores continuation entries and restores nothing", () => {
   const metricsDir = tmpDir()
   fs.writeFileSync(
-    path.join(metricsDir, "turnstile.jsonl"),
+    path.join(metricsDir, "opencode", "turnstile.jsonl"),
     `${JSON.stringify({ ts: "t", type: "continuation", sessionID: "p1" })}\n`,
   )
-  const ledger = createLedger(path.join(metricsDir, "turnstile.jsonl"), 64, 2000)
+  const ledger = createLedger(path.join(metricsDir, "opencode", "turnstile.jsonl"), 64, 2000)
   assert.equal(ledger.peek("p1"), undefined, "no bucket minted from a continuation entry")
 })
 
@@ -2075,7 +2075,7 @@ test("a reviewer task-result verdict restores hasReviewApprove across a restart"
   assert.ok(verdict, "the verdict was journaled")
   assert.equal(verdict.source, "task-result")
   // The next boot restores the landing-gate approval from that verdict.
-  const ledger = createLedger(path.join(metricsDir, "turnstile.jsonl"), 64, 2000)
+  const ledger = createLedger(path.join(metricsDir, "opencode", "turnstile.jsonl"), 64, 2000)
   assert.equal(ledger.state("p1").hasReviewApprove, true, "replay restored hasReviewApprove")
   dispose()
 })
@@ -2089,7 +2089,7 @@ test("a reviewer task-result verdict BLOCK does not restore hasReviewApprove", a
     input: { agent: "reviewer", prompt: "review it" },
     result: { output: "VERDICT: BLOCK crit=0 high=0 med=0 low=0\n" },
   })
-  const ledger = createLedger(path.join(metricsDir, "turnstile.jsonl"), 64, 2000)
+  const ledger = createLedger(path.join(metricsDir, "opencode", "turnstile.jsonl"), 64, 2000)
   assert.equal(ledger.state("p1").hasReviewApprove, false, "a BLOCK verdict sets nothing")
   dispose()
 })
@@ -2115,7 +2115,7 @@ test("a streamed verdict does not restore hasReviewApprove", async () => {
   const verdict = journalEntries(metricsDir).find((l) => l.type === "verdict")
   assert.ok(verdict)
   assert.notEqual(verdict.source, "task-result", "the streamed verdict is not a task-result")
-  const ledger = createLedger(path.join(metricsDir, "turnstile.jsonl"), 64, 2000)
+  const ledger = createLedger(path.join(metricsDir, "opencode", "turnstile.jsonl"), 64, 2000)
   assert.equal(
     ledger.state("p1").hasReviewApprove,
     false,
@@ -2129,7 +2129,7 @@ test("a streamed verdict does not restore hasReviewApprove", async () => {
 test("replay restores hasReviewApprove and the grace prompt carries it once, then clears", () => {
   const metricsDir = tmpDir()
   fs.writeFileSync(
-    path.join(metricsDir, "turnstile.jsonl"),
+    path.join(metricsDir, "opencode", "turnstile.jsonl"),
     `${JSON.stringify({
       ts: "t",
       type: "verdict",
@@ -2140,7 +2140,7 @@ test("replay restores hasReviewApprove and the grace prompt carries it once, the
       source: "task-result",
     })}\n`,
   )
-  const ledger = createLedger(path.join(metricsDir, "turnstile.jsonl"), 64, 2000)
+  const ledger = createLedger(path.join(metricsDir, "opencode", "turnstile.jsonl"), 64, 2000)
   assert.equal(ledger.state("p1").hasReviewApprove, true, "replay restored hasReviewApprove")
   // Grace prompt: mergeAfterReplay carries the restart-sticky flag forward once.
   ledger.resetState("p1")
@@ -2157,7 +2157,7 @@ test("replay restores hasReviewApprove and the grace prompt carries it once, the
 test("grace prompt carries hasReviewApprove with its paired ensemble count, then clears", () => {
   const metricsDir = tmpDir()
   fs.writeFileSync(
-    path.join(metricsDir, "turnstile.jsonl"),
+    path.join(metricsDir, "opencode", "turnstile.jsonl"),
     [
       JSON.stringify({
         ts: "t",
@@ -2171,7 +2171,7 @@ test("grace prompt carries hasReviewApprove with its paired ensemble count, then
       JSON.stringify({ ts: "t", type: "ensemble", sessionID: "p1", agent: "reviewer", count: 2 }),
     ].join("\n") + "\n",
   )
-  const ledger = createLedger(path.join(metricsDir, "turnstile.jsonl"), 64, 2000)
+  const ledger = createLedger(path.join(metricsDir, "opencode", "turnstile.jsonl"), 64, 2000)
   assert.equal(ledger.state("p1").hasReviewApprove, true, "replay restored hasReviewApprove")
   // Grace prompt: the pair carries together.
   ledger.resetState("p1")
@@ -2189,7 +2189,7 @@ test("grace prompt carries hasReviewApprove with its paired ensemble count, then
 test("grace prompt carries the ensemble identities with their paired count, then clears", () => {
   const metricsDir = tmpDir()
   fs.writeFileSync(
-    path.join(metricsDir, "turnstile.jsonl"),
+    path.join(metricsDir, "opencode", "turnstile.jsonl"),
     [
       JSON.stringify({
         ts: "t",
@@ -2217,7 +2217,7 @@ test("grace prompt carries the ensemble identities with their paired count, then
       }),
     ].join("\n") + "\n",
   )
-  const ledger = createLedger(path.join(metricsDir, "turnstile.jsonl"), 64, 2000)
+  const ledger = createLedger(path.join(metricsDir, "opencode", "turnstile.jsonl"), 64, 2000)
   const restored = ledger.state("p1").reviewerEnsembleIdentities
   assert.deepEqual(restored, [
     { agent: "reviewer", model: "m1" },
@@ -2240,7 +2240,7 @@ test("grace prompt carries the ensemble identities with their paired count, then
 test("a trailing GATE: FAIL does not clear a restored hasReviewApprove", () => {
   const metricsDir = tmpDir()
   fs.writeFileSync(
-    path.join(metricsDir, "turnstile.jsonl"),
+    path.join(metricsDir, "opencode", "turnstile.jsonl"),
     [
       JSON.stringify({
         ts: "t0",
@@ -2254,7 +2254,7 @@ test("a trailing GATE: FAIL does not clear a restored hasReviewApprove", () => {
       JSON.stringify({ ts: "t1", type: "gate", sessionID: "p1", raw: "c1", result: "FAIL" }),
     ].join("\n") + "\n",
   )
-  const ledger = createLedger(path.join(metricsDir, "turnstile.jsonl"), 64, 2000)
+  const ledger = createLedger(path.join(metricsDir, "opencode", "turnstile.jsonl"), 64, 2000)
   assert.equal(ledger.state("p1").hasReviewApprove, true, "GATE: FAIL never clears the approval")
 })
 
@@ -2300,7 +2300,7 @@ test("the credited-approval trace is LRU-capped like the other session maps", ()
 test("replay restores no credit trace for a refusal-stamped verdict", () => {
   const metricsDir = tmpDir()
   fs.writeFileSync(
-    path.join(metricsDir, "turnstile.jsonl"),
+    path.join(metricsDir, "opencode", "turnstile.jsonl"),
     [
       JSON.stringify({
         ts: "t0",
@@ -2321,7 +2321,7 @@ test("replay restores no credit trace for a refusal-stamped verdict", () => {
       }),
     ].join("\n") + "\n",
   )
-  const ledger = createLedger(path.join(metricsDir, "turnstile.jsonl"), 64, 2000)
+  const ledger = createLedger(path.join(metricsDir, "opencode", "turnstile.jsonl"), 64, 2000)
   assert.equal(ledger.state("p1").hasReviewApprove, false, "the refusal suppresses the flag")
   assert.equal(ledger.hasCreditedApproval("p1"), false, "the refusal suppresses the trace")
 })
@@ -2334,7 +2334,7 @@ test("replay restores no credit trace for a refusal-stamped verdict", () => {
 test("replay stamps the credit trace on a human always-grant clear", () => {
   const metricsDir = tmpDir()
   fs.writeFileSync(
-    path.join(metricsDir, "turnstile.jsonl"),
+    path.join(metricsDir, "opencode", "turnstile.jsonl"),
     [
       JSON.stringify({
         ts: "t0",
@@ -2346,7 +2346,7 @@ test("replay stamps the credit trace on a human always-grant clear", () => {
       }),
     ].join("\n") + "\n",
   )
-  const ledger = createLedger(path.join(metricsDir, "turnstile.jsonl"), 64, 2000)
+  const ledger = createLedger(path.join(metricsDir, "opencode", "turnstile.jsonl"), 64, 2000)
   assert.equal(ledger.state("p1").hasReviewApprove, true, "the human clear restores the flag")
   assert.equal(ledger.hasCreditedApproval("p1"), true, "the human clear stamps the trace")
 })
@@ -2388,10 +2388,10 @@ test("grace prompt carries restored humanApproval and the waiver family forward,
   const metricsDir = tmpDir()
   // A journaled plan APPROVE restores hasPlanVerdict + the one-prompt grace.
   fs.writeFileSync(
-    path.join(metricsDir, "turnstile.jsonl"),
+    path.join(metricsDir, "opencode", "turnstile.jsonl"),
     `${JSON.stringify({ ts: "t", type: "plan", sessionID: "p1", result: "APPROVE" })}\n`,
   )
-  const ledger = createLedger(path.join(metricsDir, "turnstile.jsonl"), 64, 2000)
+  const ledger = createLedger(path.join(metricsDir, "opencode", "turnstile.jsonl"), 64, 2000)
   // Seed the journal-restored provenance value: the journal owns the
   // source; mergeAfterReplay must carry it across the grace prompt.
   const s = ledger.state("p1")
@@ -2437,7 +2437,7 @@ test("grace prompt carries restored humanApproval and the waiver family forward,
  *  nothing. */
 test("replay restores bound plan identity; legacy lines restore unbound; BLOCK restores nothing", () => {
   const metricsDir = tmpDir()
-  const journalPath = path.join(metricsDir, "turnstile.jsonl")
+  const journalPath = path.join(metricsDir, "opencode", "turnstile.jsonl")
   fs.writeFileSync(
     journalPath,
     [
@@ -2485,7 +2485,7 @@ test("replay restores bound plan identity; legacy lines restore unbound; BLOCK r
 test("grace prompt carries the bound plan identity; a full reset clears it", () => {
   const metricsDir = tmpDir()
   fs.writeFileSync(
-    path.join(metricsDir, "turnstile.jsonl"),
+    path.join(metricsDir, "opencode", "turnstile.jsonl"),
     `${JSON.stringify({
       ts: "t",
       type: "plan",
@@ -2495,7 +2495,7 @@ test("grace prompt carries the bound plan identity; a full reset clears it", () 
       planKey: "8ca9e20c4ddaf0c04dacd88a658c355434a2a575fc47adcfb636aa221cbda256",
     })}\n`,
   )
-  const ledger = createLedger(path.join(metricsDir, "turnstile.jsonl"), 64, 2000)
+  const ledger = createLedger(path.join(metricsDir, "opencode", "turnstile.jsonl"), 64, 2000)
   const s = ledger.state("p1")
   assert.equal(s.hasPlanVerdict, true)
   assert.equal(s.approvedPlan, "z-work.md")
@@ -2522,7 +2522,7 @@ test("grace prompt carries the bound plan identity; a full reset clears it", () 
  *  stamp, keeping the documented accept-once window. */
 test("replay restores the journaled plan signature; legacy and non-string fields restore unstamped", () => {
   const metricsDir = tmpDir()
-  const journalPath = path.join(metricsDir, "turnstile.jsonl")
+  const journalPath = path.join(metricsDir, "opencode", "turnstile.jsonl")
   fs.writeFileSync(
     journalPath,
     [
@@ -2555,7 +2555,7 @@ test("replay restores the journaled plan signature; legacy and non-string fields
 test("grace prompt carries the journaled plan signature; a full reset clears it", () => {
   const metricsDir = tmpDir()
   fs.writeFileSync(
-    path.join(metricsDir, "turnstile.jsonl"),
+    path.join(metricsDir, "opencode", "turnstile.jsonl"),
     `${JSON.stringify({
       ts: "t",
       type: "plan",
@@ -2564,7 +2564,7 @@ test("grace prompt carries the journaled plan signature; a full reset clears it"
       plansSig: "plan.md:abc",
     })}\n`,
   )
-  const ledger = createLedger(path.join(metricsDir, "turnstile.jsonl"), 64, 2000)
+  const ledger = createLedger(path.join(metricsDir, "opencode", "turnstile.jsonl"), 64, 2000)
   const s = ledger.state("p1")
   assert.equal(s.hasPlanVerdict, true)
   assert.equal(s.plansSignature, "plan.md:abc")
@@ -2797,7 +2797,7 @@ test("executor dispatch journals a fail-open error on an unreadable plan and doe
 test("journal replay restores a GATE: PASS from the previous generation alone", async () => {
   const metricsDir = tmpDir()
   fs.writeFileSync(
-    path.join(metricsDir, "turnstile.jsonl.1"),
+    path.join(metricsDir, "opencode", "turnstile.jsonl.1"),
     `${JSON.stringify({ ts: "t", type: "gate", sessionID: "p1", raw: "c1", result: "PASS" })}\n`,
   )
   const h = makeFakeHost()
@@ -2820,11 +2820,11 @@ test("journal replay restores a GATE: PASS from the previous generation alone", 
 test("journal replay: current-file entry wins over the previous generation for the same session", async () => {
   const metricsDir = tmpDir()
   fs.writeFileSync(
-    path.join(metricsDir, "turnstile.jsonl.1"),
+    path.join(metricsDir, "opencode", "turnstile.jsonl.1"),
     `${JSON.stringify({ ts: "t1", type: "gate", sessionID: "p1", raw: "c1", result: "PASS" })}\n`,
   )
   fs.writeFileSync(
-    path.join(metricsDir, "turnstile.jsonl"),
+    path.join(metricsDir, "opencode", "turnstile.jsonl"),
     `${JSON.stringify({ ts: "t2", type: "gate", sessionID: "p1", raw: "c2", result: "FAIL" })}\n`,
   )
   const h = makeFakeHost()
@@ -2850,11 +2850,11 @@ test("journal replay: current-file entry wins over the previous generation for t
 test("journal replay skips malformed lines in both generations and restores the valid PASS", async () => {
   const metricsDir = tmpDir()
   fs.writeFileSync(
-    path.join(metricsDir, "turnstile.jsonl.1"),
+    path.join(metricsDir, "opencode", "turnstile.jsonl.1"),
     `not json\n${JSON.stringify({ ts: "t", type: "gate", sessionID: "p1", raw: "c1", result: "PASS" })}\n`,
   )
   fs.writeFileSync(
-    path.join(metricsDir, "turnstile.jsonl"),
+    path.join(metricsDir, "opencode", "turnstile.jsonl"),
     `${JSON.stringify({ ts: "t", type: "gate", sessionID: "p1", raw: "c2", result: "PASS" })}\n`,
   )
   const h = makeFakeHost()
@@ -2890,7 +2890,7 @@ test("journal replay tail is bounded at 2000 lines across both generations", asy
       }),
     )
     .join("\n")
-  fs.writeFileSync(path.join(metricsDir, "turnstile.jsonl.1"), `${prior}\n`)
+  fs.writeFileSync(path.join(metricsDir, "opencode", "turnstile.jsonl.1"), `${prior}\n`)
   // current: 600 PASS for the filler, so pDropped's sole entry is dropped.
   const current = new Array(600)
     .fill(null)
@@ -2898,7 +2898,7 @@ test("journal replay tail is bounded at 2000 lines across both generations", asy
       JSON.stringify({ ts: "t", type: "gate", sessionID: "pFiller", raw: `d${i}`, result: "PASS" }),
     )
     .join("\n")
-  fs.writeFileSync(path.join(metricsDir, "turnstile.jsonl"), `${current}\n`)
+  fs.writeFileSync(path.join(metricsDir, "opencode", "turnstile.jsonl"), `${current}\n`)
   const h = makeFakeHost()
   const setup = turnstile(h.host, {
     env: isolatedEnv(metricsDir),
@@ -2926,7 +2926,7 @@ test("journal replay tail is bounded at 2000 lines across both generations", asy
  *  dropped session while keeping last-wins. */
 test("replay honors the configured replayTailLines (truncation + last-wins)", () => {
   const metricsDir = tmpDir()
-  const journal = path.join(metricsDir, "turnstile.jsonl")
+  const journal = path.join(metricsDir, "opencode", "turnstile.jsonl")
   fs.writeFileSync(
     journal,
     [
@@ -2949,7 +2949,7 @@ test("replay honors the configured replayTailLines (truncation + last-wins)", ()
 test("replayTailLines from config truncates the boot replay", async () => {
   const metricsDir = tmpDir()
   fs.writeFileSync(
-    path.join(metricsDir, "turnstile.jsonl"),
+    path.join(metricsDir, "opencode", "turnstile.jsonl"),
     [
       JSON.stringify({ ts: "t1", type: "gate", sessionID: "pOld", raw: "c1", result: "PASS" }),
       JSON.stringify({ ts: "t2", type: "gate", sessionID: "pNew", raw: "c2", result: "FAIL" }),
@@ -3020,9 +3020,9 @@ function bootGates(): {
   metricsDir: string
 } {
   const metricsDir = tmpDir()
-  const ledger = createLedger(path.join(metricsDir, "turnstile.jsonl"), 64, 2000)
+  const ledger = createLedger(path.join(metricsDir, "opencode", "turnstile.jsonl"), 64, 2000)
   const journaler = createJournaler({
-    metricsDir,
+    metricsDir: path.join(metricsDir, "opencode"),
     trace: false,
     maxBytes: 1e6,
     maxGenerations: 1,
@@ -3229,7 +3229,7 @@ test("enforce mode: a GATE: FAIL after an unverified PASS clears the unverified 
 test("replay: FAIL wins over a later unverified enforce PASS", async () => {
   const metricsDir = tmpDir()
   fs.writeFileSync(
-    path.join(metricsDir, "turnstile.jsonl"),
+    path.join(metricsDir, "opencode", "turnstile.jsonl"),
     `${JSON.stringify({ ts: "t", type: "gate", sessionID: "p1", result: "FAIL" })}\n` +
       `${JSON.stringify({
         ts: "t",
@@ -3484,7 +3484,7 @@ test("off mode: gate entries carry no verified/mode and no evidence entries are 
 /** Writes a journal file whose replayed gate entries restore state on boot. */
 function writeJournal(metricsDir: string, entries: Record<string, unknown>[]): void {
   fs.writeFileSync(
-    path.join(metricsDir, "turnstile.jsonl"),
+    path.join(metricsDir, "opencode", "turnstile.jsonl"),
     entries.map((e) => JSON.stringify({ ts: "t", ...e })).join("\n") + "\n",
   )
 }
@@ -3849,10 +3849,10 @@ test("child release is scoped to the reset parent, leaving other parents' childr
 test("replay ignores child-reset entries", () => {
   const metricsDir = tmpDir()
   fs.writeFileSync(
-    path.join(metricsDir, "turnstile.jsonl"),
+    path.join(metricsDir, "opencode", "turnstile.jsonl"),
     `${JSON.stringify({ ts: "t", type: "child-reset", sessionID: "p1", children: 1 })}\n`,
   )
-  const ledger = createLedger(path.join(metricsDir, "turnstile.jsonl"), 64, 2000)
+  const ledger = createLedger(path.join(metricsDir, "opencode", "turnstile.jsonl"), 64, 2000)
   const s = ledger.state("p1")
   assert.equal(s.hasGatePass, false, "child-reset restores no gate")
   assert.equal(s.hasPlanVerdict, false, "child-reset restores no plan verdict")

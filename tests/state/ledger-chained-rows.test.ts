@@ -34,7 +34,7 @@ function keyOf(c: string): string {
  * @returns The sidecar file path.
  */
 function sidecarPath(metricsDir: string): string {
-  return path.join(metricsDir, "approved-plans.jsonl")
+  return path.join(metricsDir, "opencode", "approved-plans.jsonl")
 }
 
 /**
@@ -57,7 +57,7 @@ function bootChained(
   },
 ): { journaler: Journaler; ledger: GateLedger } {
   const journaler = createJournaler({
-    metricsDir,
+    metricsDir: path.join(metricsDir, "opencode"),
     trace: false,
     maxBytes: opts?.maxBytes ?? 1024 * 1024,
     maxGenerations: 5,
@@ -86,7 +86,7 @@ function bootChained(
  * @returns The parsed rows, in file order.
  */
 function sharedRows(metricsDir: string): Array<Record<string, any>> {
-  const p = path.join(metricsDir, "turnstile.jsonl")
+  const p = path.join(metricsDir, "opencode", "turnstile.jsonl")
   return fs
     .readFileSync(p, "utf8")
     .trim()
@@ -111,7 +111,7 @@ function assertChained(row: Record<string, any>, label: string): void {
  *  the chain fields instead of the legacy unchained append. */
 test("replay-error rows are chained when the ledger is journaler-backed", () => {
   const metricsDir = tmpDir()
-  const journalPath = path.join(metricsDir, "turnstile.jsonl")
+  const journalPath = path.join(metricsDir, "opencode", "turnstile.jsonl")
   // The replay walk only reaches generation 1 when the current file exists;
   // a directory in its place makes the generation read fail (EISDIR).
   fs.writeFileSync(journalPath, `${JSON.stringify({ ts: "t", type: "gate" })}\n`)
@@ -182,7 +182,7 @@ test("the plan-rekey row is chained when the ledger is journaler-backed", () => 
   const project = tmpDir()
   // Learn the project scope by recording a probe with a legacy journaler-less
   // ledger, then read the scope back from the sidecar.
-  const probe = createLedger(path.join(metricsDir, "turnstile.jsonl"), 64, 2000)
+  const probe = createLedger(path.join(metricsDir, "opencode", "turnstile.jsonl"), 64, 2000)
   probe.recordPlanApprovalDurable("probe.md", keyOf("a"), project)
   const lines = fs.readFileSync(sidecarPath(metricsDir), "utf8").split("\n").filter(Boolean)
   const scope = (JSON.parse(lines[lines.length - 1]!) as { project: string }).project
@@ -216,7 +216,7 @@ test("journaler-backed error rows still rotation-tick", () => {
   fs.mkdirSync(`${sidecarPath(metricsDir)}.lock`) // every record journals one error row
   for (let i = 0; i < 3; i++) ledger.recordPlanApprovalDurable(`plan-${i}.md`, keyOf("a"), project)
   assert.equal(
-    fs.existsSync(path.join(metricsDir, "turnstile.jsonl.1")),
+    fs.existsSync(path.join(metricsDir, "opencode", "turnstile.jsonl.1")),
     true,
     "the shared journal rotated under the error-row burst",
   )
@@ -229,7 +229,7 @@ test("journaler-backed error rows still rotation-tick", () => {
 test("every row in a fresh journaler-backed journal carries a hash", () => {
   const metricsDir = tmpDir()
   const project = tmpDir()
-  const journalPath = path.join(metricsDir, "turnstile.jsonl")
+  const journalPath = path.join(metricsDir, "opencode", "turnstile.jsonl")
   fs.mkdirSync(`${sidecarPath(metricsDir)}.lock`)
   const { ledger } = bootChained(metricsDir, {
     lockTimeoutMs: 10,

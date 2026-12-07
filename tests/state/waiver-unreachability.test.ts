@@ -41,9 +41,9 @@ function bootGates(): {
   ledger: ReturnType<typeof createLedger>
 } {
   const metricsDir = tmpDir()
-  const ledger = createLedger(path.join(metricsDir, "turnstile.jsonl"), 64, 2000)
+  const ledger = createLedger(path.join(metricsDir, "opencode", "turnstile.jsonl"), 64, 2000)
   const journaler = createJournaler({
-    metricsDir,
+    metricsDir: path.join(metricsDir, "opencode"),
     trace: false,
     maxBytes: 1e6,
     maxGenerations: 1,

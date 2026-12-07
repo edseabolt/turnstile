@@ -181,7 +181,7 @@ test("snapshot: the question line renders PENDING only while a question is open"
  * @returns The journal path.
  */
 function writeJournal(metricsDir: string, lines: string[]): string {
-  const journalPath = path.join(metricsDir, "turnstile.jsonl")
+  const journalPath = path.join(metricsDir, "opencode", "turnstile.jsonl")
   fs.writeFileSync(journalPath, lines.join("\n") + "\n")
   return journalPath
 }
@@ -269,8 +269,9 @@ async function bootWith(config: Partial<TurnstileConfig>): Promise<{
  * @returns The replayed gate state bucket, or undefined.
  */
 function replayedState(metricsDir: string, sessionID: string): Record<string, unknown> | undefined {
-  return createLedger(path.join(metricsDir, "turnstile.jsonl"), 64, 2000).peek(sessionID) as
-    Record<string, unknown> | undefined
+  return createLedger(path.join(metricsDir, "opencode", "turnstile.jsonl"), 64, 2000).peek(
+    sessionID,
+  ) as Record<string, unknown> | undefined
 }
 
 test("executor QUESTION pauses the pipeline; the answer dispatch resumes it", async () => {

@@ -7,7 +7,6 @@
  * keeps the module importable by tests.
  */
 
-import { homedir } from "node:os"
 import { join } from "node:path"
 import { realpathSync } from "node:fs"
 import { pathToFileURL } from "node:url"
@@ -109,13 +108,15 @@ export function writeStdout(text: string, output: Writable): void {
 }
 
 /**
- * Resolves the inline telemetry directory under the shared metrics home.
- * Telemetry rows append to one rotation-bounded file here; the per-`sessionKey`
- * state sinks live under the same metrics root's `sessions/` directory.
- * @returns The telemetry directory path.
+ * The Claude Code family root inside the metrics home: the directory the
+ * inline telemetry sink and the per-`sessionKey` state sinks live under.
+ * `config.metricsDir` is the parent home shared by both harnesses; this
+ * one-line join is the single nesting rule for the Claude Code side.
+ * @param config The resolved config whose `metricsDir` is the home.
+ * @returns The absolute Claude Code family root.
  */
-export function telemetryDir(): string {
-  return join(homedir(), ".local", "share", "opencode", "metrics", "claude-code")
+export function ccMetricsRoot(config: TurnstileConfig): string {
+  return join(config.metricsDir, "claude-code")
 }
 
 /**
@@ -156,25 +157,30 @@ function surfaceConfigFallback(message: string): void {
  * config file the OpenCode plugin reads (one config source of truth for both
  * hosts), found by walking up from the project directory the CC host names.
  * Fail-open: a load failure (an unknown config key among them) appends one
- * `error` telemetry row, surfaces the fallback on stderr once per process,
- * and falls back to the code defaults, so a broken config never blocks a
- * hook.
- * @param dir The telemetry directory the error row appends to.
+ * `error` telemetry row to the family root computed from the fallback
+ * (default) config — the config does not exist yet, so the fallback's root
+ * is the only landable sink — surfaces the fallback on stderr once per
+ * process, and falls back to the code defaults, so a broken config never
+ * blocks a hook.
  * @returns The resolved config, or the defaults.
  */
-export function resolveCcConfig(dir: string): TurnstileConfig {
+export function resolveCcConfig(): TurnstileConfig {
   try {
     return loadConfig(process.env, undefined, process.env.CLAUDE_PROJECT_DIR ?? process.cwd())
       .config
   } catch (e) {
     const message = String(e)
+    const fallback = defaultConfig(process.env)
     try {
-      appendTelemetryRow({ type: "error", error: `claude-code config: ${message}` }, dir)
+      appendTelemetryRow(
+        { type: "error", error: `claude-code config: ${message}` },
+        ccMetricsRoot(fallback),
+      )
     } catch {
       // fail-open: a dead telemetry sink never breaks config resolution
     }
     surfaceConfigFallback(message)
-    return defaultConfig(process.env)
+    return fallback
   }
 }
 
@@ -182,12 +188,14 @@ export function resolveCcConfig(dir: string): TurnstileConfig {
  * Builds the production deps: telemetry rows append to the inline sink, and
  * the state-backed enforcement seams resolve against the same metrics root
  * (the per-session sink), the project's plans dir, the environment's
- * cap and budget, and the layered config.
- * @param dir The telemetry directory to append under.
+ * cap and budget, and the layered config. The config resolves first and the
+ * family root derives from it, so an env or config `metricsDir` override
+ * moves both the telemetry sink and the state sinks together.
  * @returns The enforcement deps backed by the filesystem.
  */
-export function defaultDeps(dir: string): EnforceDeps {
-  const config = resolveCcConfig(dir)
+export function defaultDeps(): EnforceDeps {
+  const config = resolveCcConfig()
+  const dir = ccMetricsRoot(config)
   return {
     journalTelemetry: (row) => appendTelemetryRow(row, dir),
     sinkPath: (sessionKey) => ccSessionSinkPath(dir, sessionKey),
@@ -292,7 +300,7 @@ export async function runCliLive(
     output: Writable
     error?: Writable
   } = { input: process.stdin, output: process.stdout, error: process.stderr },
-  deps: ShimDeps = defaultDeps(telemetryDir()),
+  deps: ShimDeps = defaultDeps(),
 ): Promise<number> {
   const raw = await readStdin(io.input)
   const verdict = await cliVerdict(raw, deps)

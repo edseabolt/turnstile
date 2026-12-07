@@ -633,7 +633,7 @@ test("summary-mode totals include the rollup: flush precedes the summary journal
     sessionSummary: "on",
   })
   fs.appendFileSync(
-    path.join(metricsDir, "turnstile.jsonl"),
+    path.join(metricsDir, "opencode", "turnstile.jsonl"),
     JSON.stringify({ type: "gate", sessionID: "p1", result: "PASS" }) + "\n",
   )
   await pushStepEnded(fake, "p1")

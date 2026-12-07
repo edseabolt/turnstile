@@ -40,7 +40,9 @@ type Entry = Record<string, any>
 
 /** Creates a fresh temp metrics dir, returned so the test can remove it. */
 function metricsDir(): string {
-  return mkdtempSync(join(tmpdir(), "turnstile-prov-verify-test-"))
+  const dir = mkdtempSync(join(tmpdir(), "turnstile-prov-verify-test-"))
+  mkdirSync(join(dir, "opencode"), { recursive: true })
+  return dir
 }
 
 /**
@@ -51,7 +53,11 @@ function metricsDir(): string {
  */
 function runProv(dir: string, args: string[] = []) {
   return spawnSync(process.execPath, [provScript, ...args], {
-    env: { ...process.env, TURNSTILE_METRICS_DIR: dir },
+    env: {
+      ...process.env,
+      TURNSTILE_METRICS_DIR: dir,
+      XDG_DATA_HOME: join(dir, "xdg"),
+    },
     encoding: "utf8",
   })
 }
@@ -78,7 +84,7 @@ function seedChainedEpochs(
   counts: number[],
 ): { root: string; head: string; epoch: number }[] {
   mkdirSync(dir, { recursive: true })
-  const file = join(dir, "turnstile.jsonl")
+  const file = join(dir, "opencode", "turnstile.jsonl")
   const lines: string[] = []
   let prevHash = ""
   let seq = 0
@@ -125,7 +131,7 @@ function seedChainedJournal(
  * @param ref The epoch ref to anchor (root/head plus its epoch).
  */
 function appendAnchor(dir: string, ref: { root: string; head: string; epoch: number }): void {
-  const file = join(dir, "anchors.jsonl")
+  const file = join(dir, "opencode", "anchors.jsonl")
   const lines = existsSync(file) ? readLines(file) : []
   lines.push(
     JSON.stringify({
@@ -146,7 +152,7 @@ function appendAnchor(dir: string, ref: { root: string; head: string; epoch: num
  * @param ref The epoch ref to anchor (root/head plus its epoch).
  */
 function seedAnchors(dir: string, ref: { root: string; head: string; epoch: number }): void {
-  writeFileSync(join(dir, "anchors.jsonl"), "")
+  writeFileSync(join(dir, "opencode", "anchors.jsonl"), "")
   appendAnchor(dir, ref)
 }
 
@@ -167,7 +173,7 @@ test("prov --verify exits 1 with the first broken link on a tampered journal", (
   const dir = metricsDir()
   try {
     seedChainedJournal(dir, 2)
-    const file = join(dir, "turnstile.jsonl")
+    const file = join(dir, "opencode", "turnstile.jsonl")
     const lines = readLines(file)
     const first = JSON.parse(lines[0]!) as Entry
     lines[0] = JSON.stringify({ ...first, type: "edited" })
@@ -201,7 +207,7 @@ test("prov --verify exits 1 when an anchored epoch is absent from the journal", 
     // Hand-truncate within retained history: drop epoch 1's rows. The
     // retained fold still vouches for epoch 0, so the chain is ok and the
     // stale anchored epoch is reported as absent instead.
-    const file = join(dir, "turnstile.jsonl")
+    const file = join(dir, "opencode", "turnstile.jsonl")
     writeFileSync(file, readLines(file).slice(0, 2).join("\n") + "\n")
     const r = runProv(dir, ["--verify"])
     assert.equal(code(r), 1)
@@ -268,7 +274,7 @@ test("prov --verify --json emits a broken chain envelope and exits 1", () => {
   const dir = metricsDir()
   try {
     seedChainedJournal(dir, 2)
-    const file = join(dir, "turnstile.jsonl")
+    const file = join(dir, "opencode", "turnstile.jsonl")
     const lines = readLines(file)
     const first = JSON.parse(lines[0]!) as Entry
     lines[0] = JSON.stringify({ ...first, type: "edited" })

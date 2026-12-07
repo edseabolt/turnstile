@@ -73,7 +73,9 @@ function ensembleBlocks(metricsDir: string): Array<Record<string, any>> {
 
 /** Reads a session's replayed ledger state from a boot's metrics dir. */
 function replayState(metricsDir: string, sessionID: string) {
-  return createLedger(path.join(metricsDir, "turnstile.jsonl"), 64, 2000).state(sessionID)
+  return createLedger(path.join(metricsDir, "opencode", "turnstile.jsonl"), 64, 2000).state(
+    sessionID,
+  )
 }
 
 /**

@@ -38,7 +38,9 @@ type Entry = Record<string, any>
 
 /** Creates a fresh temp metrics dir, returned so the test can remove it. */
 function metricsDir(): string {
-  return mkdtempSync(join(tmpdir(), "turnstile-review-test-"))
+  const dir = mkdtempSync(join(tmpdir(), "turnstile-review-test-"))
+  mkdirSync(join(dir, "opencode"), { recursive: true })
+  return dir
 }
 
 /**
@@ -50,7 +52,11 @@ function metricsDir(): string {
  */
 function runReview(dir: string, args: string[] = [], cwd?: string) {
   return spawnSync(process.execPath, [reviewScript, ...args], {
-    env: { ...process.env, TURNSTILE_METRICS_DIR: dir },
+    env: {
+      ...process.env,
+      TURNSTILE_METRICS_DIR: dir,
+      XDG_DATA_HOME: join(dir, "xdg"),
+    },
     encoding: "utf8",
     cwd,
   })
@@ -73,9 +79,12 @@ function code(res: { status: number | null; exitCode?: number | null }): number 
  * @param generation Omit for the current file; a number writes `.jsonl.<n>`.
  */
 function writeSessionJournal(dir: string, sessionID: string, lines: Entry[], generation?: number) {
-  mkdirSync(join(dir, "sessions"), { recursive: true })
+  mkdirSync(join(dir, "opencode", "sessions"), { recursive: true })
   const name = generation === undefined ? `${sessionID}.jsonl` : `${sessionID}.jsonl.${generation}`
-  writeFileSync(join(dir, "sessions", name), lines.map((l) => JSON.stringify(l)).join("\n") + "\n")
+  writeFileSync(
+    join(dir, "opencode", "sessions", name),
+    lines.map((l) => JSON.stringify(l)).join("\n") + "\n",
+  )
 }
 
 /**
@@ -84,7 +93,10 @@ function writeSessionJournal(dir: string, sessionID: string, lines: Entry[], gen
  * @param lines The journal entries, oldest-first.
  */
 function writeSharedJournal(dir: string, lines: Entry[]) {
-  writeFileSync(join(dir, "turnstile.jsonl"), lines.map((l) => JSON.stringify(l)).join("\n") + "\n")
+  writeFileSync(
+    join(dir, "opencode", "turnstile.jsonl"),
+    lines.map((l) => JSON.stringify(l)).join("\n") + "\n",
+  )
 }
 
 /**
@@ -221,7 +233,7 @@ test("renders the full bundle with per-item evidence and writes nothing", () => 
   try {
     writePlan(plansDir, "feat.md")
     writeSessionJournal(dir, "ses1", fullFixture())
-    const before = readFileSync(join(dir, "sessions", "ses1.jsonl"), "utf8")
+    const before = readFileSync(join(dir, "opencode", "sessions", "ses1.jsonl"), "utf8")
     const r = runReview(dir, ["ses1", "--plans-dir", plansDir])
     assert.equal(code(r), 0)
     assert.match(r.stdout, /# turnstile review: ses1/)
@@ -250,7 +262,7 @@ test("renders the full bundle with per-item evidence and writes nothing", () => 
     assert.match(r.stdout, /final credit: yes/)
     assert.match(r.stdout, /continuation recovery=true/)
     // No-write assertion: the journal bytes are byte-identical after the run.
-    const after = readFileSync(join(dir, "sessions", "ses1.jsonl"), "utf8")
+    const after = readFileSync(join(dir, "opencode", "sessions", "ses1.jsonl"), "utf8")
     assert.equal(after, before)
   } finally {
     rmSync(dir, { recursive: true, force: true })
@@ -326,7 +338,7 @@ test("rows from rotated generations and gzip archives appear in the window", () 
       ],
       1,
     )
-    writeArchive(dir, join(dir, "sessions", "ses1.jsonl"), "ses1.jsonl.3.gz", [
+    writeArchive(dir, join(dir, "opencode", "sessions", "ses1.jsonl"), "ses1.jsonl.3.gz", [
       {
         ts: "2026-01-01T10:00:00Z",
         type: "plan",
@@ -458,9 +470,9 @@ test("CLI surface: --help, unknown flag, malformed session ID, malformed lines",
     assert.equal(code(malformed), 2)
     assert.match(malformed.stderr, /unknown or malformed session id "bad id!"/)
 
-    mkdirSync(join(dir, "sessions"), { recursive: true })
+    mkdirSync(join(dir, "opencode", "sessions"), { recursive: true })
     writeFileSync(
-      join(dir, "sessions", "ses1.jsonl"),
+      join(dir, "opencode", "sessions", "ses1.jsonl"),
       "{not json\n" +
         JSON.stringify({
           ts: "2026-01-01T10:00:00Z",

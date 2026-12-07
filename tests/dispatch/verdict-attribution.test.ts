@@ -894,7 +894,7 @@ test("a replayed approval stays independent from a self-keyed fix for a new pare
   const metricsDir = tmpDir()
   // Seed a journal-replayed plan approval for an OLD parent (p1).
   fs.writeFileSync(
-    path.join(metricsDir, "turnstile.jsonl"),
+    path.join(metricsDir, "opencode", "turnstile.jsonl"),
     JSON.stringify({ ts: "t", type: "plan", sessionID: "p1", result: "APPROVE", marker: APPROVE }) +
       "\n",
   )

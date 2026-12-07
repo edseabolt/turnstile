@@ -39,7 +39,7 @@ interface ContentionOpts {
  */
 function baseOpts(metricsDir: string): ContentionOpts {
   return {
-    metricsDir,
+    metricsDir: path.join(metricsDir, "opencode"),
     trace: false,
     maxBytes: 5 * 1024 * 1024,
     maxGenerations: 5,
@@ -91,7 +91,7 @@ function lockNames(dir: string): string[] {
 
 test("two journalers on one metrics dir never fork the chain or lose rows", () => {
   const metricsDir = tmpDir()
-  const file = path.join(metricsDir, "turnstile.jsonl")
+  const file = path.join(metricsDir, "opencode", "turnstile.jsonl")
   const events: string[] = []
   // Writer A degrades instantly (timeoutMs 0): inside B's critical section
   // it cannot take the lock B holds, so it appends unlocked — exactly the
@@ -103,7 +103,7 @@ test("two journalers on one metrics dir never fork the chain or lose rows", () =
       events.push("seam-enter")
       assert.equal(fs.existsSync(`${file}.lock`), true, "B holds the lock in the seam")
       assert.deepEqual(
-        lockNames(metricsDir),
+        lockNames(path.join(metricsDir, "opencode")),
         ["turnstile.jsonl.lock"],
         "exactly one lock exists during the critical section",
       )
@@ -134,7 +134,7 @@ test("two journalers on one metrics dir never fork the chain or lose rows", () =
  *  completion instead of degrading around it. */
 test("two journalers acquire the append lock in turn without degradation", () => {
   const metricsDir = tmpDir()
-  const file = path.join(metricsDir, "turnstile.jsonl")
+  const file = path.join(metricsDir, "opencode", "turnstile.jsonl")
   const seams: string[] = []
   /**
    * Builds a seam observing one writer's critical section: the writer must
@@ -145,7 +145,7 @@ test("two journalers acquire the append lock in turn without degradation", () =>
   const observe = (writer: string) => () => {
     seams.push(writer)
     assert.deepEqual(
-      lockNames(metricsDir),
+      lockNames(path.join(metricsDir, "opencode")),
       ["turnstile.jsonl.lock"],
       `${writer} holds the only lock in its critical section`,
     )
@@ -172,7 +172,7 @@ test("two journalers acquire the append lock in turn without degradation", () =>
 
 test("an unavailable append lock degrades to an unlocked append with a journaled warning", () => {
   const metricsDir = tmpDir()
-  const file = path.join(metricsDir, "turnstile.jsonl")
+  const file = path.join(metricsDir, "opencode", "turnstile.jsonl")
   const j = createJournaler({ ...baseOpts(metricsDir), lockTimeoutMs: 0 })
   fs.mkdirSync(`${file}.lock`) // held fresh by "another process"
   assert.doesNotThrow(() => j.journal({ kind: "gate" }))
@@ -186,7 +186,7 @@ test("an unavailable append lock degrades to an unlocked append with a journaled
 
 test("a stale append lock is stolen and the steal is journaled", () => {
   const metricsDir = tmpDir()
-  const file = path.join(metricsDir, "turnstile.jsonl")
+  const file = path.join(metricsDir, "opencode", "turnstile.jsonl")
   const j = createJournaler(baseOpts(metricsDir))
   const lock = `${file}.lock`
   fs.mkdirSync(lock)
@@ -215,6 +215,6 @@ test("an unwritable metrics dir never escapes journal() under tamper evidence", 
 test("a file blocking the sink's parent path never escapes journal()", () => {
   const metricsDir = tmpDir()
   const j = createJournaler({ ...baseOpts(metricsDir), perSession: true, sinkFor: () => "p1" })
-  fs.writeFileSync(path.join(metricsDir, "sessions"), "") // blocks mkdir (EEXIST)
+  fs.writeFileSync(path.join(metricsDir, "opencode", "sessions"), "") // blocks mkdir (EEXIST)
   assert.doesNotThrow(() => j.journal({ kind: "gate", sessionID: "p1" }))
 })

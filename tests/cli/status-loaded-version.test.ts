@@ -35,7 +35,9 @@ type Entry = Record<string, any>
 
 /** Creates a fresh temp metrics dir, returned so the test can remove it. */
 function metricsDir(): string {
-  return mkdtempSync(join(tmpdir(), "turnstile-status-loaded-test-"))
+  const dir = mkdtempSync(join(tmpdir(), "turnstile-status-loaded-test-"))
+  mkdirSync(join(dir, "opencode"), { recursive: true })
+  return dir
 }
 
 /**
@@ -49,6 +51,7 @@ function runStatus(dir: string, args: string[] = []) {
     env: {
       ...process.env,
       TURNSTILE_METRICS_DIR: dir,
+      XDG_DATA_HOME: join(dir, "xdg"),
       // Pin the host-config probe off the real ~/.config/opencode/cli.json so
       // the autoaccept advisory never leaks into an assertion unexpectedly.
       TURNSTILE_CLI_CONFIG: join(dir, "absent-cli.json"),
@@ -69,7 +72,7 @@ function code(res: { status: number | null; exitCode?: number | null }): number 
 
 /** Writes a journal file (current or a rotated generation) from JSONL lines. */
 function writeJournal(dir: string, file: string, lines: Entry[]): void {
-  writeFileSync(join(dir, file), lines.map((l) => JSON.stringify(l)).join("\n") + "\n")
+  writeFileSync(join(dir, "opencode", file), lines.map((l) => JSON.stringify(l)).join("\n") + "\n")
 }
 
 /**
@@ -253,6 +256,7 @@ function runStatusWithMalformedInstalled(dir: string, args: string[] = []) {
     env: {
       ...process.env,
       TURNSTILE_METRICS_DIR: dir,
+      XDG_DATA_HOME: join(dir, "xdg"),
       TURNSTILE_CLI_CONFIG: join(dir, "absent-cli.json"),
     },
     encoding: "utf8",
@@ -276,7 +280,7 @@ test("omits the report when the installed version is not parseable semver", () =
 test("an empty journal directory reports nothing and exits 0", () => {
   const dir = metricsDir()
   try {
-    mkdirSync(join(dir, "sessions"), { recursive: true })
+    mkdirSync(join(dir, "opencode", "sessions"), { recursive: true })
     const res = runStatus(dir)
     assert.equal(code(res), 0)
     assert.doesNotMatch(res.stdout, /loaded plugin:/)

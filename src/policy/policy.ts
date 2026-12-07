@@ -155,12 +155,13 @@ function worktreeCommitSection(): string {
 
 /**
  * Trace line: the human-readable dispatch/verdict trace and the JSONL
- * journal, at the configured metrics directory.
- * @param c The resolved config slice (metrics directory).
+ * journal, at the OpenCode family root inside the configured metrics home.
+ * @param c The resolved config slice (metrics home).
  * @returns The trace line.
  */
 function traceSection(c: PolicyConfig): string {
-  return `Trace (works with the plugin off): append every dispatch/verdict to ${c.metricsDir}/gate-events.log as \`YYYY-MM-DD HH:MM | agent | event | detail\` (session-bound lines carry an optional trailing \` | <sessionID>\` segment). The plugin also writes ${c.metricsDir}/turnstile.jsonl ({ts,sessionID,type,...}; per-session copies live under ${c.metricsDir}/sessions/<parentID>.jsonl); read: grep/glob/rg first, whole-file reads last.`
+  const dir = `${c.metricsDir}/opencode`
+  return `Trace (works with the plugin off): append every dispatch/verdict to ${dir}/gate-events.log as \`YYYY-MM-DD HH:MM | agent | event | detail\` (session-bound lines carry an optional trailing \` | <sessionID>\` segment). The plugin also writes ${dir}/turnstile.jsonl ({ts,sessionID,type,...}; per-session copies live under ${dir}/sessions/<parentID>.jsonl); read: grep/glob/rg first, whole-file reads last.`
 }
 
 /**

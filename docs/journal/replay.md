@@ -49,7 +49,10 @@ I/O stays bounded by the retained-generation sizes, never the full
 with live sessions; see [the retention note](rotation.md)). Archived
 generations (`journalArchiveGenerations`, default 5) sit outside this
 envelope and are not read by replay (replay needs only `replayTailLines`)
-but are read by verify and the CLI surfaces.
+but are read by verify and the CLI surfaces. The evidence and review
+surfaces walk both harnesses' sink trees and both Claude Code roots (the
+resolved and the legacy default), so a task's rows are found wherever the
+adapter wrote them.
 
 The journal is treated as untrusted data on the read side. A line folds
 into the last-wins maps only if its `sessionID` passes the replay ID-shape

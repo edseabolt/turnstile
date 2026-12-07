@@ -17,6 +17,7 @@ import * as path from "node:path"
 import {
   callHook,
   emit,
+  familyRoot,
   importPlugin,
   isolatedEnv,
   makeFakeHost,
@@ -142,8 +143,10 @@ async function boot(treeRoot, configExtra = {}, seedLines = []) {
   const metricsDir = tmpMetricsDir()
   if (seedLines.length > 0) {
     const { writeFileSync, mkdirSync } = await import("node:fs")
-    writeFileSync(path.join(metricsDir, "turnstile.jsonl"), seedLines.join("\n") + "\n")
-    mkdirSync(path.join(metricsDir, "sessions"), { recursive: true })
+    const root = familyRoot(metricsDir)
+    mkdirSync(root, { recursive: true })
+    writeFileSync(path.join(root, "turnstile.jsonl"), seedLines.join("\n") + "\n")
+    mkdirSync(path.join(root, "sessions"), { recursive: true })
   }
   const project = tmpProjectDir()
   const prevCwd = process.cwd()

@@ -184,7 +184,7 @@ test("concurrent dispatches match each delivery against its own prompt", async (
  *  without a drop, a crash, or any gate-state change. */
 test("dispatch-tamper is replay-tolerant", () => {
   const metricsDir = tmpDir()
-  const journalPath = path.join(metricsDir, "turnstile.jsonl")
+  const journalPath = path.join(metricsDir, "opencode", "turnstile.jsonl")
   fs.writeFileSync(
     journalPath,
     JSON.stringify({

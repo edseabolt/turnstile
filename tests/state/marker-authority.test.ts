@@ -630,7 +630,11 @@ test("wiring: a gate marker inside a user prompt mints nothing", async () => {
       0,
       "no suppressed row either: the channel is never scanned, not denied",
     )
-    const restored = createLedger(path.join(metricsDir, "turnstile.jsonl"), 64, 2000).state("p1")
+    const restored = createLedger(
+      path.join(metricsDir, "opencode", "turnstile.jsonl"),
+      64,
+      2000,
+    ).state("p1")
     assert.equal(restored.hasGatePass, false, "the gate stays red")
   } finally {
     dispose()

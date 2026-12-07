@@ -11,7 +11,7 @@
 
 import { evictTo } from "../util/bounded.ts"
 import * as os from "node:os"
-import { loadConfig } from "../config/config.ts"
+import { loadConfig, opencodeMetricsDir } from "../config/config.ts"
 import { sha256Hex16 } from "../journal/chain.ts"
 import { createJournaler, type Journaler } from "../journal/journal.ts"
 import {
@@ -1853,7 +1853,7 @@ function buildCoreJournaler(st: CoreState): void {
   // back to the session when a child's edge is not yet resolved; both files
   // are read by replay, so nothing is lost.
   st.journaler = createJournaler({
-    metricsDir: st.config.metricsDir,
+    metricsDir: opencodeMetricsDir(st.config),
     trace: st.config.trace,
     maxBytes: st.config.journalMaxBytes,
     maxGenerations: st.config.journalMaxGenerations,

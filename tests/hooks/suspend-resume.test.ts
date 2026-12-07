@@ -20,6 +20,22 @@ import { createPermissionHooks } from "../../src/hooks/hooks-permission.ts"
 import { createLedger } from "../../src/state/ledger.ts"
 import { worktreeFingerprint } from "../../src/state/fingerprint.ts"
 import { defaultConfig, mergeConfig } from "../../src/config/config.ts"
+
+/**
+ * Reads and parses a journal file at an exact path (the journaler's own
+ * `journalPath`, which already includes the family root).
+ * @param journalPath The absolute journal file path.
+ * @returns Parsed journal entries (empty when the file does not exist).
+ */
+function readJournalFile(journalPath: string): Array<Record<string, any>> {
+  if (!fs.existsSync(journalPath)) return []
+  return fs
+    .readFileSync(journalPath, "utf8")
+    .trim()
+    .split("\n")
+    .filter(Boolean)
+    .map((line) => JSON.parse(line) as Record<string, any>)
+}
 import type { TurnstileConfig } from "../../src/util/types.ts"
 import { turnstile } from "../../opencode/turnstile.ts"
 import {
@@ -108,7 +124,7 @@ async function bootWithPlan(
  * @returns The journal path.
  */
 function writeJournal(metricsDir: string, lines: string[]): string {
-  const journalPath = path.join(metricsDir, "turnstile.jsonl")
+  const journalPath = path.join(metricsDir, "opencode", "turnstile.jsonl")
   fs.writeFileSync(journalPath, lines.join("\n") + "\n")
   return journalPath
 }
@@ -222,9 +238,9 @@ test("suspend: allowSuspend:false refuses the OFF marker with a surfaced diagnos
  *  the `action:"off"` entry, and the skip notice, and no credit survives on
  *  the bucket. */
 test("suspend: PLAN APPROVED + OFF in one prompt clears last, no credit survives", () => {
-  const { ctx } = coreWith({})
+  const { ctx, metricsDir } = coreWith({})
   ctx.admitPrompt("p1", { text: `PLAN APPROVED: ok\n${OFF} go manual` }, "")
-  const dir = path.dirname(ctx.journaler.journalPath)
+  const dir = metricsDir
   const plan = journalEntries(dir).filter((e) => e.type === "plan")
   const stripped = journalEntries(dir)
     .filter((e) => e.type === "suspended")
@@ -276,9 +292,9 @@ test("suspend: allowSuspend:false refuses the ON marker without touching ledger 
  *  the `action:"off"` entry, and a waiver skip notice (the marker-agnostic
  *  extension of the approval skip notice), and no waiver credit survives. */
 test("suspend: USER WAIVER + OFF in one prompt clears last, skip notice journaled", () => {
-  const { ctx } = coreWith({})
+  const { ctx, metricsDir } = coreWith({})
   ctx.admitPrompt("p1", { text: `USER WAIVER: my call\n${OFF} go manual` }, "")
-  const dir = path.dirname(ctx.journaler.journalPath)
+  const dir = metricsDir
   const errors = journalEntries(dir).filter((e) => e.type === "error")
   assert.ok(
     errors.some((e) => e.error === "waiver capture skipped: prompt also suspended the gate"),
@@ -560,7 +576,7 @@ test("suspend: a read-budget block is suppressed while suspended", async () => {
 test("suspend: an OFF without registered children journals no child-reset", () => {
   const { ctx } = coreWith({})
   ctx.admitPrompt("p1", { text: `${OFF} pause` }, "")
-  const resets = journalEntries(ctx.journaler.journalPath).filter((e) => e.type === "child-reset")
+  const resets = readJournalFile(ctx.journaler.journalPath).filter((e) => e.type === "child-reset")
   assert.equal(resets.length, 0)
 })
 

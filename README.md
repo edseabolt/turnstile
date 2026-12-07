@@ -412,7 +412,7 @@ To confirm what a machine is actually running, read the newest `setup` row in
 the journal; it stamps the plugin version and load time:
 
 ```sh
-grep '"type":"setup"' ~/.local/share/opencode/metrics/turnstile.jsonl | tail -1
+grep '"type":"setup"' ~/.local/share/turnstile/opencode/turnstile.jsonl | tail -1
 ```
 
 If that row's version is older than the installed package, a process still
@@ -507,7 +507,10 @@ completion.
 
 The journal is per-machine; your teammates never see it. Turn the last
 task's evidence into a shareable artifact: derived counts, canonical marker
-lines, and shas, never session IDs or prompts:
+lines, and shas, never session IDs or prompts. Claude Code adapter sessions
+are included: the evidence surface walks both harnesses' journal trees, and
+the Claude Code metrics root follows the same `TURNSTILE_METRICS_DIR` env
+or config `metricsDir` key as the OpenCode side:
 
     npx opencode-turnstile evidence --task latest --out .turnstile/evidence.json
 
@@ -601,7 +604,7 @@ shared policy builders and kept under the 10,000-char cap. With
 plan-reviewer dispatch until the user's own prompt carries the accept or
 reject literal. Reviewer dispatches journal a running ensemble count so the
 reviewer `<n>/2` state stays meaningful. State lives per session under
-`~/.local/share/opencode/metrics/claude-code/`, guarded by a pidfile lock.
+`~/.local/share/turnstile/claude-code/`, guarded by a pidfile lock.
 The adapter reads the same layered configuration as the OpenCode plugin
 (`~/.config/opencode/turnstile.json`, project file, env), so the configured
 markers, caps, and switches apply on both hosts unchanged.

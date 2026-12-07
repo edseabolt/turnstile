@@ -130,8 +130,8 @@ function appendRow(
 
 test("verifyJournalChain reports ok across families with anchored refs", async () => {
   const metricsDir = tmpDir()
-  const shared = path.join(metricsDir, "turnstile.jsonl")
-  const session = path.join(metricsDir, "sessions", "p1.jsonl")
+  const shared = path.join(metricsDir, "opencode", "turnstile.jsonl")
+  const session = path.join(metricsDir, "opencode", "sessions", "p1.jsonl")
   const s1 = { seq: 0, prevHash: "" }
   const s2 = { seq: 0, prevHash: "" }
   const r1 = appendRow(shared, s1, { type: "a" })
@@ -154,7 +154,7 @@ test("verifyJournalChain reports ok across families with anchored refs", async (
     head: r2.hash,
     ts: "2026-01-01T00:00:00.000Z",
   })
-  const anchors = path.join(metricsDir, "anchors.jsonl")
+  const anchors = path.join(metricsDir, "opencode", "anchors.jsonl")
   const { sink } = fileSink(anchors)
   sink.publish({
     sink: "test-sink",
@@ -165,7 +165,10 @@ test("verifyJournalChain reports ok across families with anchored refs", async (
     ts: "2026-01-01T00:00:01.000Z",
   })
   // The p1 family's epoch is unanchored: report not-ok, shared anchored.
-  const report = await verifyJournalChain({ metricsDir, sinks: [sink] })
+  const report = await verifyJournalChain({
+    metricsDir: path.join(metricsDir, "opencode"),
+    sinks: [sink],
+  })
   assert.equal(report.families.length, 2)
   assert.ok(report.families.every((f) => f.verdict.status === "ok"))
   assert.equal(report.refs.length, 2)
@@ -176,7 +179,7 @@ test("verifyJournalChain reports ok across families with anchored refs", async (
 
 test("verifyJournalChain reports the first broken link of a tampered family", async () => {
   const metricsDir = tmpDir()
-  const shared = path.join(metricsDir, "turnstile.jsonl")
+  const shared = path.join(metricsDir, "opencode", "turnstile.jsonl")
   const s1 = { seq: 0, prevHash: "" }
   appendRow(shared, s1, { type: "a" })
   appendRow(shared, s1, { type: "b" })
@@ -185,7 +188,10 @@ test("verifyJournalChain reports the first broken link of a tampered family", as
   const first = JSON.parse(lines[0]!) as Record<string, unknown>
   lines[0] = JSON.stringify({ ...first, type: "edited" })
   fs.writeFileSync(shared, lines.join("\n") + "\n")
-  const report = await verifyJournalChain({ metricsDir, sinks: [] })
+  const report = await verifyJournalChain({
+    metricsDir: path.join(metricsDir, "opencode"),
+    sinks: [],
+  })
   assert.equal(report.ok, false)
   const sharedVerdict = report.families.find((f) => f.source === "shared")!
   assert.equal(sharedVerdict.verdict.status, "broken")
@@ -194,7 +200,7 @@ test("verifyJournalChain reports the first broken link of a tampered family", as
 
 test("verifyJournalChain reports an epoch root mismatch", async () => {
   const metricsDir = tmpDir()
-  const shared = path.join(metricsDir, "turnstile.jsonl")
+  const shared = path.join(metricsDir, "opencode", "turnstile.jsonl")
   const s1 = { seq: 0, prevHash: "" }
   const r1 = appendRow(shared, s1, { type: "a" })
   appendRow(shared, s1, {
@@ -206,7 +212,10 @@ test("verifyJournalChain reports an epoch root mismatch", async () => {
     head: r1.hash,
     ts: "2026-01-01T00:00:00.000Z",
   })
-  const report = await verifyJournalChain({ metricsDir, sinks: [] })
+  const report = await verifyJournalChain({
+    metricsDir: path.join(metricsDir, "opencode"),
+    sinks: [],
+  })
   assert.equal(report.ok, false)
   const sharedVerdict = report.families.find((f) => f.source === "shared")!
   assert.equal(sharedVerdict.verdict.status, "broken")
@@ -215,13 +224,16 @@ test("verifyJournalChain reports an epoch root mismatch", async () => {
 
 test("verifyJournalChain tolerates missing files, malformed lines, and non-object rows", async () => {
   const metricsDir = tmpDir()
-  const shared = path.join(metricsDir, "turnstile.jsonl")
+  const shared = path.join(metricsDir, "opencode", "turnstile.jsonl")
   fs.mkdirSync(metricsDir, { recursive: true })
   fs.writeFileSync(
     shared,
     ["not json", JSON.stringify([1, 2]), JSON.stringify({ ts: 5, type: "x" }), ""].join("\n"),
   )
-  const report = await verifyJournalChain({ metricsDir, sinks: [] })
+  const report = await verifyJournalChain({
+    metricsDir: path.join(metricsDir, "opencode"),
+    sinks: [],
+  })
   // The malformed lines are inert; the row without a hash starts the window.
   assert.equal(report.families[0]!.verdict.status, "ok")
   assert.equal(report.refs.length, 0)
@@ -237,15 +249,18 @@ test("verifyJournalChain tolerates an unreadable family file", async () => {
   // A directory at the family path makes readFileSync throw (EISDIR), the
   // only portable way to hit the read-failure arm (chmod is ineffective for
   // root on macOS).
-  fs.mkdirSync(path.join(metricsDir, "turnstile.jsonl"), { recursive: true })
-  const report = await verifyJournalChain({ metricsDir, sinks: [] })
+  fs.mkdirSync(path.join(metricsDir, "opencode", "turnstile.jsonl"), { recursive: true })
+  const report = await verifyJournalChain({
+    metricsDir: path.join(metricsDir, "opencode"),
+    sinks: [],
+  })
   assert.equal(report.families[0]!.verdict.status, "ok")
   assert.equal(report.refs.length, 0)
 })
 
 test("verifyJournalChain folds across rotation generations oldest-first", async () => {
   const metricsDir = tmpDir()
-  const shared = path.join(metricsDir, "turnstile.jsonl")
+  const shared = path.join(metricsDir, "opencode", "turnstile.jsonl")
   const s1 = { seq: 0, prevHash: "" }
   // Two rows rotate into .1 (small maxBytes is irrelevant here — seed the
   // generation file directly), then two more in the current file.
@@ -262,14 +277,17 @@ test("verifyJournalChain folds across rotation generations oldest-first", async 
     head: s1.prevHash,
     ts: "2026-01-01T00:00:00.000Z",
   })
-  const report = await verifyJournalChain({ metricsDir, sinks: [] })
+  const report = await verifyJournalChain({
+    metricsDir: path.join(metricsDir, "opencode"),
+    sinks: [],
+  })
   assert.equal(report.families[0]!.verdict.status, "ok")
   assert.equal(report.refs.length, 1)
 })
 
 test("verifyJournalChain honors a raised maxGenerations across seven generations", async () => {
   const metricsDir = tmpDir()
-  const shared = path.join(metricsDir, "turnstile.jsonl")
+  const shared = path.join(metricsDir, "opencode", "turnstile.jsonl")
   const s1 = { seq: 0, prevHash: "" }
   // One data row per generation file .7..1, then the epoch commit in the
   // current file spanning all seven rows: only a verify threaded the same
@@ -294,12 +312,19 @@ test("verifyJournalChain honors a raised maxGenerations across seven generations
   const first = JSON.parse(tampered[0]!) as Record<string, unknown>
   tampered[0] = JSON.stringify({ ...first, type: "edited" })
   fs.writeFileSync(`${shared}.6`, tampered.join("\n") + "\n")
-  const raised = await verifyJournalChain({ metricsDir, sinks: [], maxGenerations: 7 })
+  const raised = await verifyJournalChain({
+    metricsDir: path.join(metricsDir, "opencode"),
+    sinks: [],
+    maxGenerations: 7,
+  })
   assert.equal(raised.families[0]!.verdict.status, "broken")
   assert.match((raised.families[0]!.verdict as { detail: string }).detail, /hash mismatch/)
   // The default (5) folds only .5..current: the pruned-window trust root
   // makes that partial fold pass, but the tampered row is never read.
-  const deflt = await verifyJournalChain({ metricsDir, sinks: [] })
+  const deflt = await verifyJournalChain({
+    metricsDir: path.join(metricsDir, "opencode"),
+    sinks: [],
+  })
   assert.equal(deflt.families[0]!.verdict.status, "ok")
 })
 
@@ -310,7 +335,7 @@ test("verify stays ok after rotation prunes the oldest generation", async () => 
     journalArchiveGenerations: 0,
     journalRotateEveryEntries: 1,
   } as Partial<TurnstileConfig>)
-  const anchors = path.join(metricsDir, "anchors.jsonl")
+  const anchors = path.join(metricsDir, "opencode", "anchors.jsonl")
   const { sink } = fileSink(anchors)
   ctx.journaler.bindAnchorSinks([sink])
   // Enough padded entries to rotate several times: with maxGenerations 3
@@ -324,17 +349,21 @@ test("verify stays ok after rotation prunes the oldest generation", async () => 
   }
   ctx.journaler.anchor("task-complete")
   await new Promise((resolve) => setTimeout(resolve, 20))
-  const shared = path.join(metricsDir, "turnstile.jsonl")
+  const shared = path.join(metricsDir, "opencode", "turnstile.jsonl")
   assert.ok(fs.existsSync(`${shared}.3`), "rotations produced generation files")
   assert.ok(fs.existsSync(anchors), "anchors published across the pruning boundary")
-  const report = await verifyJournalChain({ metricsDir, sinks: [sink], maxGenerations: 3 })
+  const report = await verifyJournalChain({
+    metricsDir: path.join(metricsDir, "opencode"),
+    sinks: [sink],
+    maxGenerations: 3,
+  })
   assert.equal(report.families[0]!.verdict.status, "ok")
   assert.equal(report.ok, true)
 })
 
 test("a torn final line is repaired by separation and verify stays ok", async () => {
   const { ctx, metricsDir } = coreWith({ epochEntries: 512 })
-  const shared = path.join(metricsDir, "turnstile.jsonl")
+  const shared = path.join(metricsDir, "opencode", "turnstile.jsonl")
   fs.mkdirSync(metricsDir, { recursive: true })
   // A crash mid-append: the last line has no trailing newline.
   fs.writeFileSync(shared, '{"ts":"2026-01-01T00:00:00.000Z","type":"gate","sessionID":"p')
@@ -350,7 +379,10 @@ test("a torn final line is repaired by separation and verify stays ok", async ()
   const lines2 = fs.readFileSync(shared, "utf8").split("\n").filter(Boolean)
   assert.equal(lines2.length, 3)
   assert.equal(typeof (JSON.parse(lines2[2]!) as Record<string, unknown>)["hash"], "string")
-  const report = await verifyJournalChain({ metricsDir, sinks: [] })
+  const report = await verifyJournalChain({
+    metricsDir: path.join(metricsDir, "opencode"),
+    sinks: [],
+  })
   assert.equal(report.ok, true)
   // A chained-looking row without a seq also makes the tail scan unusable;
   // the next append falls back to the full reseed and still lands (the
@@ -372,7 +404,7 @@ test("a torn final line is repaired by separation and verify stays ok", async ()
 
 test("session idle fires the session-end anchor and publishes the pending ref", async () => {
   const { ctx, metricsDir } = coreWith({ epochEntries: 512, verifyOnSessionEnd: false })
-  const { sink, refs } = fileSink(path.join(metricsDir, "anchors.jsonl"))
+  const { sink, refs } = fileSink(path.join(metricsDir, "opencode", "anchors.jsonl"))
   ctx.journaler.bindAnchorSinks([sink])
   // One journaled row leaves a partial epoch; the session-end anchor closes
   // it and publishes the ref even with verifyOnSessionEnd off.
@@ -386,7 +418,9 @@ test("session idle fires the session-end anchor and publishes the pending ref", 
 
 test("a throwing sink at session end journals the publish error and never throws", async () => {
   const { ctx, metricsDir } = coreWith({ epochEntries: 1, verifyOnSessionEnd: true })
-  ctx.journaler.bindAnchorSinks([fileSink(path.join(metricsDir, "anchors.jsonl"), true).sink])
+  ctx.journaler.bindAnchorSinks([
+    fileSink(path.join(metricsDir, "opencode", "anchors.jsonl"), true).sink,
+  ])
   // The awaited session-end publish fails; the error is journaled
   // fail-open and the idle handler completes (the verify then reports the
   // ref unanchored, since nothing was published).
@@ -401,7 +435,7 @@ test("a throwing sink at session end journals the publish error and never throws
 
 test("session-end verify counts refs the awaited session-end anchor published", async () => {
   const { ctx, metricsDir } = coreWith({ epochEntries: 1, verifyOnSessionEnd: true })
-  const anchors = path.join(metricsDir, "anchors.jsonl")
+  const anchors = path.join(metricsDir, "opencode", "anchors.jsonl")
   const { sink } = fileSink(anchors)
   ctx.journaler.bindAnchorSinks([sink])
   // The verify reads the sinks resolved at setup; point it at the same store
@@ -421,7 +455,7 @@ test("session-end verify counts refs the awaited session-end anchor published", 
 test("interleaved journaler instances on a shared directory keep one chain", async () => {
   const metricsDir = tmpDir()
   const opts = (): Parameters<typeof createJournaler>[0] => ({
-    metricsDir,
+    metricsDir: path.join(metricsDir, "opencode"),
     trace: false,
     maxBytes: 5 * 1024 * 1024,
     maxGenerations: 5,
@@ -442,7 +476,10 @@ test("interleaved journaler instances on a shared directory keep one chain", asy
   a.journal({ type: "f" })
   // The chain folds as one continuous sequence with all three epochs intact
   // (refs are unanchored by design here — no sinks are bound).
-  const report = await verifyJournalChain({ metricsDir, sinks: [] })
+  const report = await verifyJournalChain({
+    metricsDir: path.join(metricsDir, "opencode"),
+    sinks: [],
+  })
   assert.equal(report.families[0]!.verdict.status, "ok")
   assert.equal(report.refs.length, 3)
   // The resynced writer continues the family's monotonic epoch numbering.
@@ -464,7 +501,11 @@ test("verify stays ok when an epoch window straddles a pruned generation", async
   for (let i = 0; i < 10; i++) {
     ctx.journaler.journal({ type: "gate", n: i })
   }
-  const report = await verifyJournalChain({ metricsDir, sinks: [], maxGenerations: 3 })
+  const report = await verifyJournalChain({
+    metricsDir: path.join(metricsDir, "opencode"),
+    sinks: [],
+    maxGenerations: 3,
+  })
   assert.equal(report.families[0]!.verdict.status, "ok")
   assert.ok(report.refs.length >= 1)
 })
@@ -473,14 +514,17 @@ test("verify reports an anchored epoch absent from the journal", async () => {
   const metricsDir = tmpDir()
   fs.mkdirSync(metricsDir, { recursive: true })
   // A malformed anchor store fails open: nothing absent, verify ok.
-  fs.writeFileSync(path.join(metricsDir, "anchors.jsonl"), "not json\n")
-  const clean = await verifyJournalChain({ metricsDir, sinks: [] })
+  fs.writeFileSync(path.join(metricsDir, "opencode", "anchors.jsonl"), "not json\n")
+  const clean = await verifyJournalChain({
+    metricsDir: path.join(metricsDir, "opencode"),
+    sinks: [],
+  })
   assert.equal(clean.ok, true)
   assert.equal(clean.absentAnchored.length, 0)
   // A retained anchor naming an epoch the surviving journal no longer
   // contains (its generation was pruned or deleted) must not verify ok.
   fs.writeFileSync(
-    path.join(metricsDir, "anchors.jsonl"),
+    path.join(metricsDir, "opencode", "anchors.jsonl"),
     JSON.stringify({
       sink: "session-state",
       source: "shared",
@@ -490,7 +534,10 @@ test("verify reports an anchored epoch absent from the journal", async () => {
       ts: "t",
     }) + "\n",
   )
-  const report = await verifyJournalChain({ metricsDir, sinks: [] })
+  const report = await verifyJournalChain({
+    metricsDir: path.join(metricsDir, "opencode"),
+    sinks: [],
+  })
   assert.equal(report.ok, false)
   assert.deepEqual(report.absentAnchored, ["anchored epoch shared#5 absent from journal"])
 })
@@ -501,7 +548,7 @@ test("session-end verify reports an anchored epoch absent from the journal", asy
   // An anchor retains an epoch the (empty) journal no longer contains: the
   // session-end verdict carries the absent-epoch detail, not "unanchored".
   fs.writeFileSync(
-    path.join(metricsDir, "anchors.jsonl"),
+    path.join(metricsDir, "opencode", "anchors.jsonl"),
     JSON.stringify({
       sink: "session-state",
       source: "shared",
@@ -520,10 +567,10 @@ test("session-end verify reports an anchored epoch absent from the journal", asy
 
 test("the append-time head resync falls back to a full reseed on hostile tails", async () => {
   const metricsDir = tmpDir()
-  const shared = path.join(metricsDir, "turnstile.jsonl")
+  const shared = path.join(metricsDir, "opencode", "turnstile.jsonl")
   fs.mkdirSync(metricsDir, { recursive: true })
   const opts = (): Parameters<typeof createJournaler>[0] => ({
-    metricsDir,
+    metricsDir: path.join(metricsDir, "opencode"),
     trace: false,
     maxBytes: 5 * 1024 * 1024,
     maxGenerations: 5,
@@ -580,7 +627,7 @@ test("the append-time head resync falls back to a full reseed on hostile tails",
 test("a restarted journaler continues the family epoch index after rotation", async () => {
   const metricsDir = tmpDir()
   const opts = (): Parameters<typeof createJournaler>[0] => ({
-    metricsDir,
+    metricsDir: path.join(metricsDir, "opencode"),
     trace: false,
     maxBytes: 200,
     maxGenerations: 3,
@@ -591,7 +638,7 @@ test("a restarted journaler continues the family epoch index after rotation", as
   })
   const maxEpoch = (): number => {
     let max = -1
-    const files = [path.join(metricsDir, "turnstile.jsonl")]
+    const files = [path.join(metricsDir, "opencode", "turnstile.jsonl")]
     for (const gen of [1, 2, 3]) files.push(`${files[0]}.${gen}`)
     for (const f of files) {
       try {
@@ -627,12 +674,16 @@ test("epoch indices stay unique across rotation pruning with anchors", async () 
     journalArchiveGenerations: 0,
     journalRotateEveryEntries: 1,
   } as Partial<TurnstileConfig>)
-  const { sink } = fileSink(path.join(metricsDir, "anchors.jsonl"))
+  const { sink } = fileSink(path.join(metricsDir, "opencode", "anchors.jsonl"))
   ctx.journaler.bindAnchorSinks([sink])
   for (let i = 0; i < 30; i++) ctx.journaler.journal({ type: "gate", n: i })
   ctx.journaler.anchor("task-complete")
   await new Promise((resolve) => setTimeout(resolve, 20))
-  const report = await verifyJournalChain({ metricsDir, sinks: [sink], maxGenerations: 3 })
+  const report = await verifyJournalChain({
+    metricsDir: path.join(metricsDir, "opencode"),
+    sinks: [sink],
+    maxGenerations: 3,
+  })
   const keys = report.refs.map((r) => `${r.source}#${r.epoch}`)
   assert.equal(new Set(keys).size, keys.length, "no duplicate source#epoch in the fold")
   assert.equal(report.ok, true)
@@ -640,9 +691,9 @@ test("epoch indices stay unique across rotation pruning with anchors", async () 
 
 test("a corrupt epoch tail reseeds from the max committed index", async () => {
   const metricsDir = tmpDir()
-  const shared = path.join(metricsDir, "turnstile.jsonl")
+  const shared = path.join(metricsDir, "opencode", "turnstile.jsonl")
   const opts = (): Parameters<typeof createJournaler>[0] => ({
-    metricsDir,
+    metricsDir: path.join(metricsDir, "opencode"),
     trace: false,
     maxBytes: 5 * 1024 * 1024,
     maxGenerations: 5,
@@ -684,13 +735,16 @@ test("a corrupt epoch tail reseeds from the max committed index", async () => {
     .map((r) => r["epoch"] as number)
   assert.deepEqual(epochs, [0, 1, 2])
   // The fold correctly breaks at the corrupt row itself.
-  const report = await verifyJournalChain({ metricsDir, sinks: [] })
+  const report = await verifyJournalChain({
+    metricsDir: path.join(metricsDir, "opencode"),
+    sinks: [],
+  })
   assert.equal(report.families[0]!.verdict.status, "broken")
 })
 
 test("a retained anchored epoch with a foreign root reports a root mismatch", async () => {
   const metricsDir = tmpDir()
-  const shared = path.join(metricsDir, "turnstile.jsonl")
+  const shared = path.join(metricsDir, "opencode", "turnstile.jsonl")
   const s1 = { seq: 0, prevHash: "" }
   const r1 = appendRow(shared, s1, { type: "a" })
   appendRow(shared, s1, {
@@ -706,7 +760,7 @@ test("a retained anchored epoch with a foreign root reports a root mismatch", as
   // The anchor names the retained index but a root no retained commit
   // carries — the reforged-commit signature, distinct from absence.
   fs.writeFileSync(
-    path.join(metricsDir, "anchors.jsonl"),
+    path.join(metricsDir, "opencode", "anchors.jsonl"),
     JSON.stringify({
       sink: "session-state",
       source: "shared",
@@ -716,7 +770,10 @@ test("a retained anchored epoch with a foreign root reports a root mismatch", as
       ts: "2026-01-01T00:00:01.000Z",
     }) + "\n",
   )
-  const report = await verifyJournalChain({ metricsDir, sinks: [] })
+  const report = await verifyJournalChain({
+    metricsDir: path.join(metricsDir, "opencode"),
+    sinks: [],
+  })
   assert.equal(report.ok, false)
   assert.deepEqual(report.absentAnchored, [
     "anchored epoch shared#0 root mismatch (reforged commit?)",
@@ -725,7 +782,7 @@ test("a retained anchored epoch with a foreign root reports a root mismatch", as
 
 test("hand-deletion of an anchored retained epoch still reports absent", async () => {
   const metricsDir = tmpDir()
-  const shared = path.join(metricsDir, "turnstile.jsonl")
+  const shared = path.join(metricsDir, "opencode", "turnstile.jsonl")
   const s1 = { seq: 0, prevHash: "" }
   const r1 = appendRow(shared, s1, { type: "a" })
   appendRow(shared, s1, {
@@ -748,7 +805,7 @@ test("hand-deletion of an anchored retained epoch still reports absent", async (
     ts: "2026-01-01T00:00:00.000Z",
   })
   fs.mkdirSync(metricsDir, { recursive: true })
-  const anchors = path.join(metricsDir, "anchors.jsonl")
+  const anchors = path.join(metricsDir, "opencode", "anchors.jsonl")
   for (const epoch of [0, 1]) {
     fs.appendFileSync(
       anchors,
@@ -767,14 +824,17 @@ test("hand-deletion of an anchored retained epoch still reports absent", async (
   // matches nothing at or above the lowest retained index → absent.
   const kept = fs.readFileSync(shared, "utf8").split("\n").slice(0, 2)
   fs.writeFileSync(shared, kept.join("\n") + "\n")
-  const report = await verifyJournalChain({ metricsDir, sinks: [] })
+  const report = await verifyJournalChain({
+    metricsDir: path.join(metricsDir, "opencode"),
+    sinks: [],
+  })
   assert.equal(report.ok, false)
   assert.deepEqual(report.absentAnchored, ["anchored epoch shared#1 absent from journal"])
 })
 
 test("a task retire under tamper evidence journals the epoch and publishes fail-open", async () => {
   const { ctx, metricsDir } = coreWith({ epochEntries: 512 })
-  const anchors = path.join(metricsDir, "anchors.jsonl")
+  const anchors = path.join(metricsDir, "opencode", "anchors.jsonl")
   const { sink, refs } = fileSink(anchors)
   ctx.journaler.bindAnchorSinks([sink])
   ctx.journaler.journal({ type: "gate", sessionID: "p1" })
@@ -788,7 +848,7 @@ test("a task retire under tamper evidence journals the epoch and publishes fail-
 
 test("a throwing sink at task retire journals anchor-publish and the pipeline continues", async () => {
   const { ctx, metricsDir } = coreWith({ epochEntries: 1 })
-  const { sink } = fileSink(path.join(metricsDir, "anchors.jsonl"), true)
+  const { sink } = fileSink(path.join(metricsDir, "opencode", "anchors.jsonl"), true)
   ctx.journaler.bindAnchorSinks([sink])
   ctx.journaler.journal({ type: "gate", sessionID: "p1" })
   assert.doesNotThrow(() => ctx.journaler.anchor("task-complete", "p1"))
@@ -827,7 +887,7 @@ test("session-end verify journals chain-verify when enabled and nothing when off
 test("session-end verify journals a failing verdict and toasts on a broken chain", async () => {
   const metricsDir = tmpDir()
   // Seed a tampered shared journal: two chained rows with the first edited.
-  const shared = path.join(metricsDir, "turnstile.jsonl")
+  const shared = path.join(metricsDir, "opencode", "turnstile.jsonl")
   const s1 = { seq: 0, prevHash: "" }
   const append = (entry: Record<string, unknown>): void => {
     const ts = "2026-01-01T00:00:00.000Z"

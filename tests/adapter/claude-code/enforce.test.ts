@@ -132,11 +132,16 @@ function seedSinkRows(
 /** Reads a session sink's rows (header excluded). */
 function sinkRows(metricsDir: string, sessionKey: string): Array<Record<string, unknown>> {
   const file = join(metricsDir, "sessions", `${sessionKey}.jsonl`)
-  return readFileSync(file, "utf8")
-    .split("\n")
-    .slice(1)
-    .filter((line) => line.trim() !== "")
-    .map((line) => JSON.parse(line))
+  return (
+    readFileSync(file, "utf8")
+      .split("\n")
+      .slice(1)
+      .filter((line) => line.trim() !== "")
+      .map((line) => JSON.parse(line) as Record<string, unknown>)
+      // The cycle stamps every new row with the session key and wall-clock ts;
+      // assertions below are field-scoped, so the volatile fields are dropped.
+      .map(({ sessionID: _s, ts: _t, ...rest }) => rest)
+  )
 }
 
 const GATE_PASS = "GATE: PASS tests=3 passed=3 failed=0"
@@ -961,12 +966,12 @@ describe("production deps factory", () => {
       `${JSON.stringify({ message: { role: "user", content: "hi" } })}\n` +
         `${JSON.stringify({ message: { role: "assistant", content: "GATE: PASS tests=1 passed=1 failed=0" } })}\n`,
     )
-    const deps = defaultDeps(dir)
+    const deps = defaultDeps()
     assert.match(deps.readFinalAssistantMessage(transcript) ?? "", /GATE: PASS/)
   })
 
   test("readFinalAssistantMessage yields null for an unreadable file", () => {
-    const deps = defaultDeps(makeTempDir())
+    const deps = defaultDeps()
     assert.equal(deps.readFinalAssistantMessage(join(makeTempDir(), "missing.jsonl")), null)
   })
 

@@ -499,7 +499,7 @@ test("a continuation carry keeps the engagement armed with no drop row", async (
 test("replay: a journaled engagement:true row restores the armed state", async () => {
   const metricsDir = tmpDir()
   fs.writeFileSync(
-    path.join(metricsDir, "turnstile.jsonl"),
+    path.join(metricsDir, "opencode", "turnstile.jsonl"),
     `${JSON.stringify({ ts: "t", type: "engagement", sessionID: "p1", engaged: true, reason: "dispatch-request" })}\n`,
   )
   const { h, dispose } = await boot({ metricsDir })
@@ -519,7 +519,7 @@ test("replay: a journaled engagement:true row restores the armed state", async (
 test("replay: a journaled engagement:false row restores dormancy", async () => {
   const metricsDir = tmpDir()
   fs.writeFileSync(
-    path.join(metricsDir, "turnstile.jsonl"),
+    path.join(metricsDir, "opencode", "turnstile.jsonl"),
     [
       JSON.stringify({ ts: "t1", type: "engagement", sessionID: "p1", engaged: true }),
       JSON.stringify({ ts: "t2", type: "engagement", sessionID: "p1", engaged: false }),
@@ -540,7 +540,7 @@ test("replay: a journaled engagement:false row restores dormancy", async () => {
 test("replay: a hostile non-boolean engaged field is sanitized to dormant", async () => {
   const metricsDir = tmpDir()
   fs.writeFileSync(
-    path.join(metricsDir, "turnstile.jsonl"),
+    path.join(metricsDir, "opencode", "turnstile.jsonl"),
     `${JSON.stringify({ ts: "t", type: "engagement", sessionID: "p1", engaged: "yes" })}\n`,
   )
   const { h, dispose } = await boot({ metricsDir })

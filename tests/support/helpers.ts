@@ -301,12 +301,16 @@ export function makeFakeHost(opts?: {
 }
 
 /**
- * Creates a fresh temp directory for a test's metrics or project files.
+ * Creates a fresh temp directory for a test's metrics or project files. The
+ * OpenCode family root (`opencode/`) is pre-created so tests can write
+ * journal fixtures under it without a separate mkdir.
  * @param prefix Name prefix for the directory.
  * @returns The absolute temp directory path.
  */
 export function tmpDir(prefix = "turnstile-test-"): string {
-  return fs.mkdtempSync(path.join(os.tmpdir(), prefix))
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), prefix))
+  fs.mkdirSync(path.join(dir, "opencode"), { recursive: true })
+  return dir
 }
 
 /**
@@ -330,9 +334,10 @@ export function isolatedEnv(dir: string): Record<string, string> {
 }
 
 /**
- * Reads and parses the JSONL journal of a metrics directory.
- * @param metricsDir The metrics directory.
- * @param relative Journal file path relative to the metrics dir (defaults
+ * Reads and parses the JSONL journal of a metrics home's OpenCode family
+ * root.
+ * @param metricsDir The metrics home (the config `metricsDir` value).
+ * @param relative Journal file path relative to the family root (defaults
  *     to the shared `turnstile.jsonl`; pass `sessions/<id>.jsonl` for a
  *     per-session sink).
  * @returns Parsed journal entries (empty when the file does not exist).
@@ -341,7 +346,7 @@ export function journalEntries(
   metricsDir: string,
   relative = "turnstile.jsonl",
 ): Array<Record<string, any>> {
-  const p = path.join(metricsDir, relative)
+  const p = path.join(metricsDir, "opencode", relative)
   if (!fs.existsSync(p)) return []
   return fs
     .readFileSync(p, "utf8")
@@ -394,7 +399,7 @@ export async function callPermission(h: FakeHost, name: string, event: unknown):
  * @returns Trace file contents, or "" when the file does not exist.
  */
 export function traceText(metricsDir: string): string {
-  const p = path.join(metricsDir, "gate-events.log")
+  const p = path.join(metricsDir, "opencode", "gate-events.log")
   return fs.existsSync(p) ? fs.readFileSync(p, "utf8") : ""
 }
 

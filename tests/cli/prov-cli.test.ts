@@ -37,7 +37,9 @@ type Entry = Record<string, any>
 
 /** Creates a fresh temp metrics dir, returned so the test can remove it. */
 function metricsDir(): string {
-  return mkdtempSync(join(tmpdir(), "turnstile-prov-test-"))
+  const dir = mkdtempSync(join(tmpdir(), "turnstile-prov-test-"))
+  mkdirSync(join(dir, "opencode"), { recursive: true })
+  return dir
 }
 
 /**
@@ -48,7 +50,11 @@ function metricsDir(): string {
  */
 function runProv(dir: string, args: string[] = []) {
   return spawnSync(process.execPath, [provScript, ...args], {
-    env: { ...process.env, TURNSTILE_METRICS_DIR: dir },
+    env: {
+      ...process.env,
+      TURNSTILE_METRICS_DIR: dir,
+      XDG_DATA_HOME: join(dir, "xdg"),
+    },
     encoding: "utf8",
   })
 }
@@ -71,9 +77,12 @@ function code(res: { status: number | null; exitCode?: number | null }): number 
  * @param generation Omit for the current file; a number writes `.jsonl.<n>`.
  */
 function writeSessionJournal(dir: string, sessionID: string, lines: Entry[], generation?: number) {
-  mkdirSync(join(dir, "sessions"), { recursive: true })
+  mkdirSync(join(dir, "opencode", "sessions"), { recursive: true })
   const name = generation === undefined ? `${sessionID}.jsonl` : `${sessionID}.jsonl.${generation}`
-  writeFileSync(join(dir, "sessions", name), lines.map((l) => JSON.stringify(l)).join("\n") + "\n")
+  writeFileSync(
+    join(dir, "opencode", "sessions", name),
+    lines.map((l) => JSON.stringify(l)).join("\n") + "\n",
+  )
 }
 
 /**
@@ -82,7 +91,10 @@ function writeSessionJournal(dir: string, sessionID: string, lines: Entry[], gen
  * @param lines The journal entries, oldest-first.
  */
 function writeSharedJournal(dir: string, lines: Entry[]) {
-  writeFileSync(join(dir, "turnstile.jsonl"), lines.map((l) => JSON.stringify(l)).join("\n") + "\n")
+  writeFileSync(
+    join(dir, "opencode", "turnstile.jsonl"),
+    lines.map((l) => JSON.stringify(l)).join("\n") + "\n",
+  )
 }
 
 test("renders ledger rows from a sink seeded with prov and gate rows", () => {
@@ -432,9 +444,9 @@ test("a journal with no ledger rows exits 0 with no output", () => {
 test("malformed lines are skipped", () => {
   const dir = metricsDir()
   try {
-    mkdirSync(join(dir, "sessions"), { recursive: true })
+    mkdirSync(join(dir, "opencode", "sessions"), { recursive: true })
     writeFileSync(
-      join(dir, "sessions", "ses1.jsonl"),
+      join(dir, "opencode", "sessions", "ses1.jsonl"),
       [
         "not json at all",
         JSON.stringify({
@@ -494,7 +506,11 @@ test("the prov subcommand is routed from the CLI router", () => {
   const dir = metricsDir()
   try {
     const cli = spawnSync(process.execPath, [join(repoRoot, "bin", "cli.mjs"), "prov"], {
-      env: { ...process.env, TURNSTILE_METRICS_DIR: dir },
+      env: {
+        ...process.env,
+        TURNSTILE_METRICS_DIR: dir,
+        XDG_DATA_HOME: join(dir, "xdg"),
+      },
       encoding: "utf8",
     })
     assert.equal(code(cli), 0)
@@ -513,12 +529,12 @@ test("archived generations are read after the live ones, oldest-first", () => {
     writeSessionJournal(dir, "ses1", [
       { ts: "2026-01-01T10:00:20Z", type: "prov:stated", sessionID: "ses1", text: "newest" },
     ])
-    mkdirSync(join(dir, "sessions", "archive"), { recursive: true })
+    mkdirSync(join(dir, "opencode", "sessions", "archive"), { recursive: true })
     const archived = [
       { ts: "2026-01-01T10:00:05Z", type: "prov:stated", sessionID: "ses1", text: "archived" },
     ]
     writeFileSync(
-      join(dir, "sessions", "archive", "ses1.jsonl.1.000000000000001-000.gz"),
+      join(dir, "opencode", "sessions", "archive", "ses1.jsonl.1.000000000000001-000.gz"),
       gzipSync(Buffer.from(archived.map((l) => JSON.stringify(l)).join("\n") + "\n")),
     )
     const r = runProv(dir, ["ses1", "--tail", "10"])

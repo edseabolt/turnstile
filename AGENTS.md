@@ -220,7 +220,7 @@ stated feature; devDependencies are tooling only.)
 - Fail-open by design: every hook body is guarded; internal errors are
   journaled, never block tool calls. Only deliberate `BLOCKED by turnstile:`
   errors throw. Keep that distinction when editing hooks.
-- Journal replay: `GATE: PASS` entries from `~/.local/share/opencode/metrics/turnstile.jsonl`
+- Journal replay: `GATE: PASS` entries from `~/.local/share/turnstile/opencode/turnstile.jsonl`
   and the per-session `sessions/<parentID>.jsonl` sinks restore gate state on
   restart (the newest `replayTailLines` lines, default
   2000, walked across journal generations newest-first and merged
@@ -256,7 +256,10 @@ stated feature; devDependencies are tooling only.)
 
 ## Operational notes
 
-- Journals live outside the repo at `~/.local/share/opencode/metrics/`
+- Journals live outside the repo at `~/.local/share/turnstile/` (the
+  metrics home; the OpenCode family nests under `opencode/`, the Claude
+  Code adapter's under `claude-code/`; the pre-rename
+  `~/.local/share/opencode/metrics` trees stay readable as a fallback).
   (`turnstile.jsonl` and each `sessions/<parentID>.jsonl` rotate at 5 MB,
   5 generations per file). Retention is bounded: each journal family is
   (1 current + 5 generations) × 5 MB ≈ ~30 MB, so the two families together

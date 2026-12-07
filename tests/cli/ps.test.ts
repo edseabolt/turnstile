@@ -32,7 +32,9 @@ type Entry = Record<string, any>
 
 /** Creates a fresh temp metrics dir, returned so the test can remove it. */
 function metricsDir(): string {
-  return mkdtempSync(join(tmpdir(), "turnstile-ps-test-"))
+  const dir = mkdtempSync(join(tmpdir(), "turnstile-ps-test-"))
+  mkdirSync(join(dir, "opencode"), { recursive: true })
+  return dir
 }
 
 /**
@@ -43,7 +45,11 @@ function metricsDir(): string {
  */
 function runPs(dir: string, args: string[] = []) {
   return spawnSync(process.execPath, [psScript, ...args], {
-    env: { ...process.env, TURNSTILE_METRICS_DIR: dir },
+    env: {
+      ...process.env,
+      TURNSTILE_METRICS_DIR: dir,
+      XDG_DATA_HOME: join(dir, "xdg"),
+    },
     encoding: "utf8",
   })
 }
@@ -65,9 +71,9 @@ function code(res: { status: number | null; exitCode?: number | null }): number 
  * @param lines The journal entries, oldest-first.
  */
 function writeSessionJournal(dir: string, sessionID: string, lines: Entry[]) {
-  mkdirSync(join(dir, "sessions"), { recursive: true })
+  mkdirSync(join(dir, "opencode", "sessions"), { recursive: true })
   writeFileSync(
-    join(dir, "sessions", `${sessionID}.jsonl`),
+    join(dir, "opencode", "sessions", `${sessionID}.jsonl`),
     lines.map((l) => JSON.stringify(l)).join("\n") + "\n",
   )
 }
@@ -146,7 +152,7 @@ test("no args defaults to the most recent per-session sink by mtime", () => {
       },
     ])
     const past = new Date(Date.now() - 60_000)
-    utimesSync(join(dir, "sessions", "old.jsonl"), past, past)
+    utimesSync(join(dir, "opencode", "sessions", "old.jsonl"), past, past)
     const r = runPs(dir, [])
     assert.match(r.stdout, /pipeline ps new\b/)
     assert.doesNotMatch(r.stdout, /pipeline ps old\b/)
@@ -264,8 +270,8 @@ test("a malformed session id exits 2 with a message", () => {
 test("a --json runtime read error emits the journal-read envelope and exits 1", () => {
   const dir = metricsDir()
   try {
-    mkdirSync(join(dir, "sessions"), { recursive: true })
-    const sink = join(dir, "sessions", "ses1.jsonl")
+    mkdirSync(join(dir, "opencode", "sessions"), { recursive: true })
+    const sink = join(dir, "opencode", "sessions", "ses1.jsonl")
     writeFileSync(sink, "")
     chmodSync(sink, 0o000)
     const r = runPs(dir, ["ses1", "--json"])
@@ -277,7 +283,7 @@ test("a --json runtime read error emits the journal-read envelope and exits 1", 
     assert.equal(typeof doc.error.message, "string")
     assert.equal(doc.data, null)
   } finally {
-    chmodSync(join(dir, "sessions", "ses1.jsonl"), 0o644)
+    chmodSync(join(dir, "opencode", "sessions", "ses1.jsonl"), 0o644)
     rmSync(dir, { recursive: true, force: true })
   }
 })
@@ -449,7 +455,7 @@ test("a legacy shared-file-only layout resolves the session from the shared jour
   try {
     // No sessions/ dir: the journalPerSession:false legacy layout.
     writeFileSync(
-      join(dir, "turnstile.jsonl"),
+      join(dir, "opencode", "turnstile.jsonl"),
       [
         {
           ts: "2026-01-01T10:00:00Z",
@@ -560,9 +566,9 @@ test("an empty metrics dir prints the no-journal note and exits 0", () => {
 test("malformed journal lines are skipped and the rest renders", () => {
   const dir = metricsDir()
   try {
-    mkdirSync(join(dir, "sessions"), { recursive: true })
+    mkdirSync(join(dir, "opencode", "sessions"), { recursive: true })
     writeFileSync(
-      join(dir, "sessions", "ses1.jsonl"),
+      join(dir, "opencode", "sessions", "ses1.jsonl"),
       "{not json\n" +
         JSON.stringify({
           ts: "2026-01-01T10:00:00Z",

@@ -42,7 +42,9 @@ type Entry = Record<string, any>
 
 /** Creates a fresh temp metrics dir, returned so the test can remove it. */
 function metricsDir(): string {
-  return mkdtempSync(join(tmpdir(), "turnstile-prov-views-test-"))
+  const dir = mkdtempSync(join(tmpdir(), "turnstile-prov-views-test-"))
+  mkdirSync(join(dir, "opencode"), { recursive: true })
+  return dir
 }
 
 /**
@@ -54,7 +56,12 @@ function metricsDir(): string {
  */
 function runViews(dir: string, args: string[] = [], extraEnv: Record<string, string> = {}) {
   return spawnSync(process.execPath, [viewsScript, ...args], {
-    env: { ...process.env, TURNSTILE_METRICS_DIR: dir, ...extraEnv },
+    env: {
+      ...process.env,
+      TURNSTILE_METRICS_DIR: dir,
+      XDG_DATA_HOME: join(dir, "xdg"),
+      ...extraEnv,
+    },
     encoding: "utf8",
   })
 }
@@ -77,9 +84,12 @@ function code(res: { status: number | null; exitCode?: number | null }): number 
  * @param generation Omit for the current file; a number writes `.jsonl.<n>`.
  */
 function writeSessionJournal(dir: string, sessionID: string, lines: Entry[], generation?: number) {
-  mkdirSync(join(dir, "sessions"), { recursive: true })
+  mkdirSync(join(dir, "opencode", "sessions"), { recursive: true })
   const name = generation === undefined ? `${sessionID}.jsonl` : `${sessionID}.jsonl.${generation}`
-  writeFileSync(join(dir, "sessions", name), lines.map((l) => JSON.stringify(l)).join("\n") + "\n")
+  writeFileSync(
+    join(dir, "opencode", "sessions", name),
+    lines.map((l) => JSON.stringify(l)).join("\n") + "\n",
+  )
 }
 
 /**
@@ -88,7 +98,10 @@ function writeSessionJournal(dir: string, sessionID: string, lines: Entry[], gen
  * @param lines The journal entries, oldest-first.
  */
 function writeSharedJournal(dir: string, lines: Entry[]) {
-  writeFileSync(join(dir, "turnstile.jsonl"), lines.map((l) => JSON.stringify(l)).join("\n") + "\n")
+  writeFileSync(
+    join(dir, "opencode", "turnstile.jsonl"),
+    lines.map((l) => JSON.stringify(l)).join("\n") + "\n",
+  )
 }
 
 /**
@@ -627,7 +640,11 @@ test("the prov-views subcommand is routed from the CLI router", () => {
   const dir = metricsDir()
   try {
     const cli = spawnSync(process.execPath, [join(repoRoot, "bin", "cli.mjs"), "prov-views"], {
-      env: { ...process.env, TURNSTILE_METRICS_DIR: dir },
+      env: {
+        ...process.env,
+        TURNSTILE_METRICS_DIR: dir,
+        XDG_DATA_HOME: join(dir, "xdg"),
+      },
       encoding: "utf8",
     })
     assert.equal(code(cli), 0)

@@ -329,7 +329,7 @@ test("plan gate: an absolute plansDir blocks the executor decomposition check", 
   fs.writeFileSync(path.join(absPlans, "plan.md"), "# P\n## Decomposition\n- chunk-1\n")
   const metricsDir = tmpDir()
   const journaler = createJournaler({
-    metricsDir,
+    metricsDir: path.join(metricsDir, "opencode"),
     trace: false,
     maxBytes: 1e6,
     maxGenerations: 1,
@@ -352,7 +352,7 @@ test("plan gate: journal replay restores plan approval", async () => {
   fs.mkdirSync(path.join(project, ".opencode", "plans"), { recursive: true })
   fs.writeFileSync(path.join(project, ".opencode", "plans", "plan.md"), "# P\n")
   const metricsDir = tmpDir()
-  const journalPath = path.join(metricsDir, "turnstile.jsonl")
+  const journalPath = path.join(metricsDir, "opencode", "turnstile.jsonl")
   fs.writeFileSync(
     journalPath,
     JSON.stringify({ ts: "t", type: "plan", sessionID: "p1", result: "APPROVE", marker: APPROVE }) +
@@ -901,7 +901,7 @@ test("plan gate: replayed approval stamps then invalidates on edit", async () =>
   fs.mkdirSync(path.join(project, ".opencode", "plans"), { recursive: true })
   fs.writeFileSync(path.join(project, ".opencode", "plans", "plan.md"), "# P\n")
   const metricsDir = tmpDir()
-  const journalPath = path.join(metricsDir, "turnstile.jsonl")
+  const journalPath = path.join(metricsDir, "opencode", "turnstile.jsonl")
   fs.writeFileSync(
     journalPath,
     JSON.stringify({ ts: "t", type: "plan", sessionID: "p1", result: "APPROVE", marker: APPROVE }) +
@@ -1080,7 +1080,7 @@ test("plan gate: an offline plan edit invalidates the replayed approval", async 
   assert.notEqual(preSig, "", "the pre-edit signature is a real dir key")
   const metricsDir = tmpDir()
   fs.writeFileSync(
-    path.join(metricsDir, "turnstile.jsonl"),
+    path.join(metricsDir, "opencode", "turnstile.jsonl"),
     JSON.stringify({
       ts: "t",
       type: "plan",
@@ -1129,7 +1129,7 @@ test("plan gate: a matching replayed signature passes and re-stamps idempotently
   assert.notEqual(sig, "", "the signature is a real dir key")
   const metricsDir = tmpDir()
   fs.writeFileSync(
-    path.join(metricsDir, "turnstile.jsonl"),
+    path.join(metricsDir, "opencode", "turnstile.jsonl"),
     JSON.stringify({
       ts: "t",
       type: "plan",
@@ -1178,7 +1178,7 @@ test("plan gate: a replayed stamp mismatches when the dir changes shape", async 
   fs.mkdirSync(plansDir, { recursive: true })
   const metricsDir = tmpDir()
   fs.writeFileSync(
-    path.join(metricsDir, "turnstile.jsonl"),
+    path.join(metricsDir, "opencode", "turnstile.jsonl"),
     JSON.stringify({
       ts: "t",
       type: "plan",
@@ -1214,7 +1214,7 @@ test("plan gate: a replayed stamp mismatches when the dir changes shape", async 
   const sig = dirSignature(project2)
   const metricsDir2 = tmpDir()
   fs.writeFileSync(
-    path.join(metricsDir2, "turnstile.jsonl"),
+    path.join(metricsDir2, "opencode", "turnstile.jsonl"),
     JSON.stringify({
       ts: "t",
       type: "plan",
@@ -1324,7 +1324,7 @@ test("plan gate: a field-less replayed prompt approval stays accept-once after a
   fs.writeFileSync(planPath, "# P\n")
   const metricsDir = tmpDir()
   fs.writeFileSync(
-    path.join(metricsDir, "turnstile.jsonl"),
+    path.join(metricsDir, "opencode", "turnstile.jsonl"),
     JSON.stringify({
       ts: "t",
       type: "plan",
@@ -1505,7 +1505,7 @@ test("plan gate: plansSignature is a content signature (name:sha256hex)", async 
   const metricsDir = tmpDir()
   const config = { ...defaultConfig(process.env), metricsDir }
   const journaler = createJournaler({
-    metricsDir,
+    metricsDir: path.join(metricsDir, "opencode"),
     trace: false,
     maxBytes: 5 * 1024 * 1024,
     maxGenerations: 5,
@@ -1838,7 +1838,7 @@ function bootUnitPlans(planFiles: Record<string, string>): {
   }
   const metricsDir = tmpDir()
   const journaler = createJournaler({
-    metricsDir,
+    metricsDir: path.join(metricsDir, "opencode"),
     trace: false,
     maxBytes: 5 * 1024 * 1024,
     maxGenerations: 5,
@@ -2542,7 +2542,7 @@ test("multi-plan: journal replay restores the bound identity; a legacy line rest
   const planKey = createHash("sha256").update(fs.readFileSync(workPath)).digest("hex")
   const metricsDir = tmpDir()
   fs.writeFileSync(
-    path.join(metricsDir, "turnstile.jsonl"),
+    path.join(metricsDir, "opencode", "turnstile.jsonl"),
     JSON.stringify({
       ts: "t",
       type: "plan",
@@ -2576,7 +2576,7 @@ test("multi-plan: journal replay restores the bound identity; a legacy line rest
   fs.writeFileSync(path.join(plansDir2, "z-work.md"), "# Z\nplain\n")
   const metricsDir2 = tmpDir()
   fs.writeFileSync(
-    path.join(metricsDir2, "turnstile.jsonl"),
+    path.join(metricsDir2, "opencode", "turnstile.jsonl"),
     JSON.stringify({ ts: "t", type: "plan", sessionID: "p1", result: "APPROVE" }) + "\n",
   )
   const h2 = makeFakeHost()
@@ -2768,7 +2768,7 @@ test("plan gate: a durable approval survives replay aging with an empty journal"
     restore()
   }
   // The journal no longer carries the APPROVE line: replay restores nothing.
-  fs.rmSync(path.join(metricsDir, "turnstile.jsonl"), { force: true })
+  fs.rmSync(path.join(metricsDir, "opencode", "turnstile.jsonl"), { force: true })
   await restartOver(metricsDir, project, sidecar, async (h2) => {
     await execDispatch(h2, "p1", "implement plan.md")
   })
@@ -2874,7 +2874,7 @@ test("plan gate: an edited plan is pending despite its durable record", async ()
   }
   // The offline edit + the aged-out journal: only the stale record remains.
   fs.writeFileSync(path.join(project, ".opencode", "plans", "plan.md"), "# P revised\n")
-  fs.rmSync(path.join(metricsDir, "turnstile.jsonl"), { force: true })
+  fs.rmSync(path.join(metricsDir, "opencode", "turnstile.jsonl"), { force: true })
   await restartOver(metricsDir, project, sidecar, async (h2) => {
     await assert.rejects(
       () => execDispatch(h2, "p1", "implement plan.md"),
@@ -2908,15 +2908,17 @@ test("plan gate: a legacy whole-file-keyed record covers an unchanged plan and i
   // Record the spec approval through the first ledger, then rewind the
   // sidecar record to the pre-3.5 shape: the whole-file key, untagged.
   ledger.recordPlanApprovalDurable("plan.md", specKey, project)
-  const sidecar = path.join(metricsDir, "approved-plans.jsonl")
-  const scope = (JSON.parse(fs.readFileSync(sidecar, "utf8").trim()) as { project: string }).project
+  const legacySidecar = path.join(metricsDir, "approved-plans.jsonl")
+  const scope = (JSON.parse(fs.readFileSync(legacySidecar, "utf8").trim()) as { project: string })
+    .project
+  const sidecar = path.join(metricsDir, "opencode", "approved-plans.jsonl")
   fs.writeFileSync(
     sidecar,
     `${JSON.stringify({ name: "plan.md", key: wholeKey, project: scope })}\n`,
   )
   // A fresh ledger over the same metrics dir (the production wiring: the
   // ledger's journal is the journaler's turnstile.jsonl).
-  const ledger2 = createLedger(path.join(metricsDir, "turnstile.jsonl"), 64, 2000)
+  const ledger2 = createLedger(path.join(metricsDir, "opencode", "turnstile.jsonl"), 64, 2000)
   assert.deepEqual(gates.planGateStatus(project, ledger2, "p1", "implement plan.md"), {
     red: false,
   })
@@ -2966,7 +2968,7 @@ test("plan gate: a legacy sidecar record admits an unchanged plan after a restar
     sidecar,
     `${JSON.stringify({ name: "plan.md", key: wholeKey, project: scope })}\n`,
   )
-  fs.rmSync(path.join(metricsDir, "turnstile.jsonl"), { force: true })
+  fs.rmSync(path.join(metricsDir, "opencode", "turnstile.jsonl"), { force: true })
   await restartOver(metricsDir, project, sidecar, async (h2) => {
     // No review round: the legacy record's whole-file match admits the dispatch.
     await execDispatch(h2, "p1", "implement plan.md")
@@ -3092,7 +3094,7 @@ test("plan gate: a deleted-and-replaced plan is pending under its replacement", 
   const plansDir = path.join(project, ".opencode", "plans")
   fs.rmSync(path.join(plansDir, "plan.md"))
   fs.writeFileSync(path.join(plansDir, "new-plan.md"), "# N\nreplacement body\n")
-  fs.rmSync(path.join(metricsDir, "turnstile.jsonl"), { force: true })
+  fs.rmSync(path.join(metricsDir, "opencode", "turnstile.jsonl"), { force: true })
   await restartOver(metricsDir, project, sidecar, async (h2) => {
     await assert.rejects(
       () => execDispatch(h2, "p1", "do the work"),
@@ -3123,7 +3125,7 @@ test("plan gate: a human PLAN APPROVED approval is not durable across an aged-ou
     restore()
   }
   // The approval ages out: the journal no longer carries the APPROVE line.
-  fs.rmSync(path.join(metricsDir, "turnstile.jsonl"), { force: true })
+  fs.rmSync(path.join(metricsDir, "opencode", "turnstile.jsonl"), { force: true })
   await restartOver(metricsDir, project, sidecar, async (h2) => {
     await assert.rejects(
       () => execDispatch(h2, "p1", "implement plan.md"),

@@ -38,6 +38,18 @@ export const CONFIG_PATH: string = path.join(os.homedir(), ".config", "opencode"
 /** Project-local config file path, relative to a repository directory. */
 export const PROJECT_CONFIG_RELPATH: string = path.join(".opencode", "turnstile.json")
 
+/**
+ * The OpenCode family root inside the metrics home: the directory the
+ * OpenCode journals, session sinks, archive, and trace live in (flat
+ * inside). `config.metricsDir` is the parent home shared by both harnesses;
+ * this one-line join is the single nesting rule for the OpenCode side.
+ * @param config The resolved config whose `metricsDir` is the home.
+ * @returns The absolute OpenCode family root.
+ */
+export function opencodeMetricsDir(config: TurnstileConfig): string {
+  return path.join(config.metricsDir, "opencode")
+}
+
 /** Environment variable names honored by the env layer. */
 export const ENV_KEYS = {
   trace: "TURNSTILE_TRACE",
@@ -479,19 +491,19 @@ export function mergeConfig(
 }
 
 /**
- * Journals a config warning to the metrics directory the resolved config
- * carries when it is absolute, else to the env-resolved directory. Used
- * only for problems detected before the real journaler exists, so the sink
- * follows the same directory the journaler will use and tests injecting a
- * temp `metricsDir` stay off the user journal. The injected
- * TURNSTILE_METRICS_DIR is honored only when absolute, mirroring the
- * default-metrics-dir contract: a relative or empty value falls through to
- * the absolute default directory.
+ * Journals a config warning to the OpenCode family root inside the metrics
+ * home the resolved config carries when it is absolute, else to the
+ * env-resolved home. Used only for problems detected before the real
+ * journaler exists, so the sink follows the same directory the journaler
+ * will use and tests injecting a temp `metricsDir` stay off the user
+ * journal. The injected TURNSTILE_METRICS_DIR is honored only when
+ * absolute, mirroring the default-metrics-dir contract: a relative or
+ * empty value falls through to the absolute default home.
  * @param error The warning/error text.
  * @param env Environment providing TURNSTILE_METRICS_DIR / XDG_DATA_HOME.
- * @param resolvedMetricsDir The resolved config's metrics dir, preferred
+ * @param resolvedMetricsDir The resolved config's metrics home, preferred
  *     when absolute (a relative value keeps the env/default fallback so a
- *     relative-metricsDir warning itself lands in the default directory).
+ *     relative-metricsDir warning itself lands in the default home).
  */
 export function journalConfigError(
   error: string,
@@ -506,7 +518,9 @@ export function journalConfigError(
     abs(process.env[ENV_KEYS.metricsDir]) ??
     defaultMetricsDir({ ...process.env, ...env })
   appendLine(
-    path.join(metricsDir, "turnstile.jsonl"),
+    // The OpenCode family root inside the home: the same one-line join
+    // `opencodeMetricsDir` applies to a resolved config.
+    path.join(metricsDir, "opencode", "turnstile.jsonl"),
     JSON.stringify({ ts: new Date().toISOString(), type: "error", error }),
   )
 }

@@ -3,7 +3,8 @@
 ![Journal and replay](../images/d05-persistence.svg)
 
 The journal is the plugin's only persistence edge. It lives outside the
-repo at `~/.local/share/opencode/metrics/`. The store is a shared
+repo at `~/.local/share/turnstile/` (the OpenCode family under
+`opencode/`). The store is a shared
 `turnstile.jsonl` plus a per-session `sessions/<parentID>.jsonl` sink
 (`journalPerSession`, default on). `gate-events.log` (trace only),
 `anchors.jsonl`, and `approved-plans.jsonl` sit beside them. Retention is
@@ -54,7 +55,7 @@ mechanics, and the tamper-evidence hash chain.
 ## Claude Code journal family
 
 The Claude Code adapter keeps its own journal family beside the OpenCode
-one, under `~/.local/share/opencode/metrics/claude-code/`:
+one, under `~/.local/share/turnstile/claude-code/`:
 
 - **Per-`sessionKey` state sinks**: `sessions/<sessionKey>.jsonl`, one per
   Claude Code session. The first line of the current file is the snapshot

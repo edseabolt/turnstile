@@ -609,7 +609,7 @@ describe("Claude Code config resolution", () => {
     process.env.TURNSTILE_CONFIG = file
     process.env.TURNSTILE_METRICS_DIR = join(dir, "metrics")
     try {
-      assert.equal(resolveCcConfig(dir).planUserReview, true)
+      assert.equal(resolveCcConfig().planUserReview, true)
     } finally {
       restoreEnv("TURNSTILE_CONFIG", prevConfig)
       restoreEnv("TURNSTILE_METRICS_DIR", prevMetrics)
@@ -634,24 +634,29 @@ describe("Claude Code config resolution", () => {
     })
     Object.defineProperty(process, "stderr", { value: stderr, configurable: true })
     try {
-      const config = resolveCcConfig(dir)
+      const config = resolveCcConfig()
       // The defaults carry planUserReview: false, so the fallback held.
       assert.equal(config.planUserReview, false)
-      const telemetryDir = join(dir, "telemetry.jsonl")
-      const rows = readFileSync(telemetryDir, "utf8")
+      const telemetryFile = join(
+        // The env override is absolute, so the error row lands at that home's
+        // OpenCode family root's shared journal.
+        dir,
+        "metrics",
+        "opencode",
+        "turnstile.jsonl",
+      )
+      const rows = readFileSync(telemetryFile, "utf8")
         .split("\n")
         .filter((line) => line.trim() !== "")
         .map((line) => JSON.parse(line) as { type?: string; error?: string })
-      const errors = rows.filter(
-        (r) => r.type === "error" && /claude-code config:/.test(r.error ?? ""),
-      )
+      const errors = rows.filter((r) => r.type === "error" && /unknown key/.test(r.error ?? ""))
       assert.equal(errors.length, 1)
       // One stderr line names the problem and the fallback; a second failed
       // load in the same process stays silent (once-per-process latch).
       const afterFirst = errChunks.join("")
       assert.match(afterFirst, /config load failed/)
       assert.match(afterFirst, /default configuration is in effect/)
-      resolveCcConfig(dir)
+      resolveCcConfig()
       assert.equal(errChunks.join(""), afterFirst)
     } finally {
       Object.defineProperty(process, "stderr", {

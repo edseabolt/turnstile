@@ -15,7 +15,7 @@ import * as fs from "node:fs"
 import * as path from "node:path"
 import { fileURLToPath } from "node:url"
 
-import { configDigest } from "../config/config.ts"
+import { configDigest, opencodeMetricsDir } from "../config/config.ts"
 import { resolveAnchorSinks } from "../journal/anchor.ts"
 import {
   openCodePermissionEvaluate,
@@ -240,7 +240,11 @@ function writeSetupHeartbeat(
     compat,
     ...(edgesRestored > 0 ? { edgesRestored } : {}),
     ...(ctx.config.trace
-      ? { trace: true, agents: ctx.config.agents, metricsDir: ctx.config.metricsDir }
+      ? {
+          trace: true,
+          agents: ctx.config.agents,
+          metricsDir: opencodeMetricsDir(ctx.config),
+        }
       : {}),
   })
 }
@@ -443,7 +447,7 @@ async function runSetup(
 async function bindAnchorSinks(ctx: TurnstileContext): Promise<void> {
   try {
     const { sinks, warnings } = await resolveAnchorSinks(ctx.config.tamperEvidence.anchor, {
-      metricsDir: ctx.config.metricsDir,
+      metricsDir: opencodeMetricsDir(ctx.config),
       projectDir: ctx.currentProjectDir(""),
     })
     for (const warning of warnings) {

@@ -37,7 +37,7 @@ import {
  * @returns The journal path.
  */
 function writeJournal(metricsDir: string, lines: string[]): string {
-  const journalPath = path.join(metricsDir, "turnstile.jsonl")
+  const journalPath = path.join(metricsDir, "opencode", "turnstile.jsonl")
   fs.writeFileSync(journalPath, lines.join("\n") + "\n")
   return journalPath
 }
@@ -107,7 +107,13 @@ test("observeSummaryEntry builds the end-of-period marker shape", () => {
  *  admission — the `observed` total increments exactly once per session. */
 test("observePhase stamps observe then enforce and never re-counts a stamped session", () => {
   const metricsDir = tmpDir()
-  const ledger = createLedger(path.join(metricsDir, "turnstile.jsonl"), 64, 2000, undefined, 2)
+  const ledger = createLedger(
+    path.join(metricsDir, "opencode", "turnstile.jsonl"),
+    64,
+    2000,
+    undefined,
+    2,
+  )
   assert.deepEqual(
     ledger.observePhase("s1"),
     { phase: "observe", isNew: true, completed: false },
@@ -139,7 +145,13 @@ test("observePhase stamps observe then enforce and never re-counts a stamped ses
  *  reports `off` and stamps nothing (the default path stays byte-identical). */
 test("observePhase reports off for a zero period and an empty session ID", () => {
   const metricsDir = tmpDir()
-  const disabled = createLedger(path.join(metricsDir, "turnstile.jsonl"), 64, 2000, undefined, 0)
+  const disabled = createLedger(
+    path.join(metricsDir, "opencode", "turnstile.jsonl"),
+    64,
+    2000,
+    undefined,
+    0,
+  )
   assert.deepEqual(
     disabled.observePhase("s1"),
     { phase: "off", isNew: false, completed: false },
@@ -150,7 +162,13 @@ test("observePhase reports off for a zero period and an empty session ID", () =>
     { observed: 0, wouldBlocks: 0, pendingSummary: false },
     "an off period stamps no totals",
   )
-  const enabled = createLedger(path.join(metricsDir, "turnstile.jsonl"), 64, 2000, undefined, 2)
+  const enabled = createLedger(
+    path.join(metricsDir, "opencode", "turnstile.jsonl"),
+    64,
+    2000,
+    undefined,
+    2,
+  )
   assert.deepEqual(
     enabled.observePhase(""),
     { phase: "off", isNew: false, completed: false },
@@ -163,7 +181,13 @@ test("observePhase reports off for a zero period and an empty session ID", () =>
  *  set for an empty session ID. */
 test("noteWouldBlock increments the total and re-records the session", () => {
   const metricsDir = tmpDir()
-  const ledger = createLedger(path.join(metricsDir, "turnstile.jsonl"), 64, 2000, undefined, 2)
+  const ledger = createLedger(
+    path.join(metricsDir, "opencode", "turnstile.jsonl"),
+    64,
+    2000,
+    undefined,
+    2,
+  )
   ledger.observePhase("s1")
   assert.deepEqual(
     ledger.noteWouldBlock("s1"),
@@ -193,7 +217,13 @@ test("noteWouldBlock increments the total and re-records the session", () => {
  *  false, and a completed ledger is true. */
 test("observeCounts pendingSummary tracks the period boundary", () => {
   const metricsDir = tmpDir()
-  const ledger = createLedger(path.join(metricsDir, "turnstile.jsonl"), 64, 2000, undefined, 2)
+  const ledger = createLedger(
+    path.join(metricsDir, "opencode", "turnstile.jsonl"),
+    64,
+    2000,
+    undefined,
+    2,
+  )
   assert.equal(
     ledger.observeCounts().pendingSummary,
     false,
@@ -775,7 +805,7 @@ test("the completing session enforces and the first string-output delivery surfa
       "the first line carries the exact period totals",
     )
     assert.ok(
-      out.includes(path.join(metricsDir, "turnstile.jsonl")),
+      out.includes(path.join(metricsDir, "opencode", "turnstile.jsonl")),
       "the journal-path line is present",
     )
     assert.ok(out.endsWith("body"), "the original output is preserved")

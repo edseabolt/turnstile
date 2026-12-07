@@ -149,7 +149,7 @@ function makeGates(metricsDir: string): {
   ledger: ReturnType<typeof createLedger>
 } {
   const journaler = createJournaler({
-    metricsDir,
+    metricsDir: path.join(metricsDir, "opencode"),
     trace: false,
     maxBytes: 1_000_000,
     maxGenerations: 5,
@@ -1093,7 +1093,7 @@ test("replay: a session-prompt PLAN APPROVE restores across restart with grace",
   fs.mkdirSync(path.join(project, ".opencode", "plans"), { recursive: true })
   fs.writeFileSync(path.join(project, ".opencode", "plans", "plan.md"), "# P\n")
   const metricsDir = tmpDir()
-  const journalPath = path.join(metricsDir, "turnstile.jsonl")
+  const journalPath = path.join(metricsDir, "opencode", "turnstile.jsonl")
   fs.writeFileSync(
     journalPath,
     `${JSON.stringify({
@@ -2000,7 +2000,7 @@ test("status-inert: the three permission sub-kinds leave the PERM counters untou
   const dir = tmpDir()
   try {
     fs.writeFileSync(
-      path.join(dir, "turnstile.jsonl"),
+      path.join(dir, "opencode", "turnstile.jsonl"),
       [
         JSON.stringify({
           ts: "t",

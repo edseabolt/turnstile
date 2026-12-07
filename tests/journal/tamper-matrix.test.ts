@@ -119,8 +119,10 @@ function code(res: { status: number | null; exitCode?: number | null }): number 
  */
 async function buildHonestJournal(): Promise<string> {
   const dir = mkdtempSync(join(tmpdir(), "turnstile-tamper-matrix-"))
-  const journaler = createJournaler({ metricsDir: dir, ...JOURNALER_OPTIONS })
-  journaler.bindAnchorSinks([sessionStateSink({ metricsDir: dir, projectDir: dir })])
+  const journaler = createJournaler({ metricsDir: join(dir, "opencode"), ...JOURNALER_OPTIONS })
+  journaler.bindAnchorSinks([
+    sessionStateSink({ metricsDir: join(dir, "opencode"), projectDir: dir }),
+  ])
   for (let i = 0; i < 10; i++) {
     journaler.journal({ type: "gate", sessionID: "p1", result: "PASS", i })
   }
@@ -135,7 +137,7 @@ async function buildHonestJournal(): Promise<string> {
  * @returns The existing file paths, oldest-first.
  */
 function familyPaths(dir: string): string[] {
-  const file = join(dir, "turnstile.jsonl")
+  const file = join(dir, "opencode", "turnstile.jsonl")
   const paths: string[] = []
   for (let gen = 5; gen >= 1; gen--) {
     if (existsSync(`${file}.${gen}`)) paths.push(`${file}.${gen}`)
@@ -288,7 +290,7 @@ function reforgeAll(dir: string): void {
  * @param dir The metrics directory.
  */
 async function appendTailRows(dir: string): Promise<void> {
-  const journaler = createJournaler({ metricsDir: dir, ...JOURNALER_OPTIONS })
+  const journaler = createJournaler({ metricsDir: join(dir, "opencode"), ...JOURNALER_OPTIONS })
   journaler.journal({ type: "gate", sessionID: "p1", result: "PASS", i: 10 })
   journaler.journal({ type: "gate", sessionID: "p1", result: "PASS", i: 11 })
 }
@@ -366,13 +368,15 @@ function buildGenesisLines(): string[] {
  * @param dir The metrics directory.
  */
 async function truncateAndContinue(dir: string): Promise<void> {
-  const file = join(dir, "turnstile.jsonl")
+  const file = join(dir, "opencode", "turnstile.jsonl")
   for (let gen = 1; gen <= 5; gen++) rmSync(`${file}.${gen}`, { force: true })
   rmSync(file, { force: true })
   const genesis = buildGenesisLines()
   writeFileSync(file, genesis.join("\n") + "\n")
-  const journaler = createJournaler({ metricsDir: dir, ...JOURNALER_OPTIONS })
-  journaler.bindAnchorSinks([sessionStateSink({ metricsDir: dir, projectDir: dir })])
+  const journaler = createJournaler({ metricsDir: join(dir, "opencode"), ...JOURNALER_OPTIONS })
+  journaler.bindAnchorSinks([
+    sessionStateSink({ metricsDir: join(dir, "opencode"), projectDir: dir }),
+  ])
   journaler.journal({ type: "gate", sessionID: "p1", result: "PASS", i: 100 })
   await journaler.anchorAsync("task-complete")
 }
@@ -495,10 +499,13 @@ for (const row of ROWS) {
 test("tamper matrix row 0: the honest journal spans rotation generations and multiple epochs", async () => {
   const dir = await buildHonestJournal()
   try {
-    assert.ok(existsSync(join(dir, "turnstile.jsonl.1")), "a rotation generation exists")
+    assert.ok(
+      existsSync(join(dir, "opencode", "turnstile.jsonl.1")),
+      "a rotation generation exists",
+    )
     const report = await verifyJournalChain({
-      metricsDir: dir,
-      sinks: [sessionStateSink({ metricsDir: dir, projectDir: dir })],
+      metricsDir: join(dir, "opencode"),
+      sinks: [sessionStateSink({ metricsDir: join(dir, "opencode"), projectDir: dir })],
     })
     assert.equal(report.ok, true)
     assert.ok(report.refs.length >= 2, "at least two committed epochs")
@@ -515,8 +522,8 @@ test("tamper matrix row 6: the reforged chain folds ok and fails only via the an
   try {
     reforgeAll(dir)
     const report = await verifyJournalChain({
-      metricsDir: dir,
-      sinks: [sessionStateSink({ metricsDir: dir, projectDir: dir })],
+      metricsDir: join(dir, "opencode"),
+      sinks: [sessionStateSink({ metricsDir: join(dir, "opencode"), projectDir: dir })],
     })
     assert.ok(
       report.families.every((f) => f.verdict.status === "ok"),
@@ -533,14 +540,16 @@ test("tamper matrix row 8: the fresh chain folds clean and re-anchors without ma
   try {
     await truncateAndContinue(dir)
     const report = await verifyJournalChain({
-      metricsDir: dir,
-      sinks: [sessionStateSink({ metricsDir: dir, projectDir: dir })],
+      metricsDir: join(dir, "opencode"),
+      sinks: [sessionStateSink({ metricsDir: join(dir, "opencode"), projectDir: dir })],
     })
     assert.ok(
       report.families.every((f) => f.verdict.status === "ok"),
       "the post-truncation chain folds clean",
     )
-    const anchors = readFileSync(join(dir, "anchors.jsonl"), "utf8").split("\n").filter(Boolean)
+    const anchors = readFileSync(join(dir, "opencode", "anchors.jsonl"), "utf8")
+      .split("\n")
+      .filter(Boolean)
     assert.equal(anchors.length, 4, "the original three refs plus the fresh epoch-1 ref")
     // All three previously anchored epochs (0, 1, 2) are positively flagged:
     // the fresh chain retains epochs 0 and 1 with different roots (root
@@ -578,8 +587,8 @@ test("tamper matrix row 9: the forged-epoch chain folds broken at the epoch root
   try {
     forgeEpochRoot(dir)
     const report = await verifyJournalChain({
-      metricsDir: dir,
-      sinks: [sessionStateSink({ metricsDir: dir, projectDir: dir })],
+      metricsDir: join(dir, "opencode"),
+      sinks: [sessionStateSink({ metricsDir: join(dir, "opencode"), projectDir: dir })],
     })
     assert.equal(report.ok, false)
     const shared = report.families.find((f) => f.source === "shared")
@@ -744,18 +753,18 @@ test("a plugin anchor sink participates in verification and can fail it", async 
     writeFileSync(mod, NEGATIVE_CONTROL_SINK_MJS)
     const { sinks, warnings } = await resolveAnchorSinks(
       [{ plugin: pathToFileURL(mod).href, options: {} }],
-      { metricsDir: dir, projectDir: dir },
+      { metricsDir: join(dir, "opencode"), projectDir: dir },
     )
     assert.deepEqual(warnings, [])
     assert.equal(sinks.length, 1)
     const sink = sinks[0]!
     // Before the plugin publishes anything, its mismatch verdict fails the
     // full verify — the extension point participates in verification.
-    const before = await verifyJournalChain({ metricsDir: dir, sinks: [sink] })
+    const before = await verifyJournalChain({ metricsDir: join(dir, "opencode"), sinks: [sink] })
     assert.equal(before.ok, false)
     const errors = await publishRefs([sink], before.refs)
     assert.deepEqual(errors, [])
-    const after = await verifyJournalChain({ metricsDir: dir, sinks: [sink] })
+    const after = await verifyJournalChain({ metricsDir: join(dir, "opencode"), sinks: [sink] })
     assert.equal(after.ok, true, "the plugin vouches for the refs it published")
     const { weakest } = await verifyAnchors([sink], [{ ...before.refs[0]!, head: "f".repeat(64) }])
     assert.equal(weakest[0]!.domain, null, "a mismatched head is unanchored")

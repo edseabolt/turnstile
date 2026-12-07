@@ -20,7 +20,7 @@ import { verifyReplayFamily } from "../../src/state/replay-verify.ts"
 import { tmpDir } from "../support/helpers.ts"
 
 /** The shared journal file name inside a metrics dir. */
-const JOURNAL = "turnstile.jsonl"
+const JOURNAL = path.join("opencode", "turnstile.jsonl")
 
 /**
  * Creates a chained journaler over a temp metrics dir: tamper evidence on,
@@ -37,7 +37,7 @@ function chainedJournaler(
   epochEntries = 512,
 ): ReturnType<typeof createJournaler> {
   return createJournaler({
-    metricsDir,
+    metricsDir: path.join(metricsDir, "opencode"),
     trace: false,
     maxBytes,
     maxGenerations: 5,
@@ -104,7 +104,7 @@ test("honest chained rows restore with verification on", () => {
     undefined,
     0,
     "reviewer",
-    path.join(metricsDir, "sessions"),
+    path.join(metricsDir, "opencode", "sessions"),
     journaler,
     true,
   )
@@ -123,7 +123,7 @@ test("forged unchained PASS row does not restore the gate and journals an unveri
     undefined,
     0,
     "reviewer",
-    path.join(metricsDir, "sessions"),
+    path.join(metricsDir, "opencode", "sessions"),
     journaler,
     true,
   )
@@ -165,7 +165,7 @@ test("legacy unchained rows are excluded when verification runs", () => {
     undefined,
     0,
     "reviewer",
-    path.join(metricsDir, "sessions"),
+    path.join(metricsDir, "opencode", "sessions"),
     chainedJournaler(metricsDir),
     true,
   )
@@ -205,7 +205,7 @@ test("broken chain excludes the tail of its family and journals the fold detail"
     undefined,
     0,
     "reviewer",
-    path.join(metricsDir, "sessions"),
+    path.join(metricsDir, "opencode", "sessions"),
     journaler,
     true,
   )
@@ -237,7 +237,7 @@ test("chain verification spans rotation generations", () => {
     undefined,
     0,
     "reviewer",
-    path.join(metricsDir, "sessions"),
+    path.join(metricsDir, "opencode", "sessions"),
     journaler,
     true,
   )
@@ -264,7 +264,7 @@ test("forged row in a session sink is excluded; the shared file still replays", 
     undefined,
     0,
     "reviewer",
-    path.join(metricsDir, "sessions"),
+    path.join(metricsDir, "opencode", "sessions"),
     perSession,
     true,
   )
@@ -313,7 +313,7 @@ test("a broken chain without a journaler journals the detail on the legacy fallb
     undefined,
     0,
     "reviewer",
-    path.join(metricsDir, "sessions"),
+    path.join(metricsDir, "opencode", "sessions"),
     undefined,
     true,
   )

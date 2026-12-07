@@ -151,12 +151,25 @@ export function isolatedEnv(metricsDir) {
 }
 
 /**
- * Reads and parses a metrics dir's shared JSONL journal.
- * @param {string} metricsDir The metrics dir.
+ * The OpenCode family root inside a driver's metrics home. A configured
+ * `metricsDir` is the parent home shared by both harnesses; the OpenCode
+ * journal tree nests one level down (`<home>/opencode`, flat inside) — the
+ * same single nesting rule as `opencodeMetricsDir` in `src/config/config.ts`.
+ * @param {string} metricsDir The metrics home the driver booted the tree with.
+ * @returns {string} The OpenCode family root.
+ */
+export function familyRoot(metricsDir) {
+  return path.join(metricsDir, "opencode")
+}
+
+/**
+ * Reads and parses a metrics home's shared JSONL journal (at the OpenCode
+ * family root the booted tree writes to).
+ * @param {string} metricsDir The metrics home.
  * @returns {Array<Object>} Parsed entries (empty when absent).
  */
 export function readJournal(metricsDir) {
-  const p = path.join(metricsDir, "turnstile.jsonl")
+  const p = path.join(familyRoot(metricsDir), "turnstile.jsonl")
   if (!fs.existsSync(p)) return []
   return fs
     .readFileSync(p, "utf8")

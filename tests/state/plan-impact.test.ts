@@ -104,7 +104,7 @@ async function bootImpact(
   const metricsDir = tmpDir()
   if (opts.bindPlan) {
     fs.writeFileSync(
-      path.join(metricsDir, "turnstile.jsonl"),
+      path.join(metricsDir, "opencode", "turnstile.jsonl"),
       JSON.stringify({
         ts: "t",
         type: "plan",
@@ -417,7 +417,7 @@ test("plan-impact: gate-tier bash classifies by command text, telemetry tier doe
  */
 test("plan-impact: replay folds the row inertly", () => {
   const metricsDir = tmpDir()
-  const journalPath = path.join(metricsDir, "turnstile.jsonl")
+  const journalPath = path.join(metricsDir, "opencode", "turnstile.jsonl")
   fs.writeFileSync(
     journalPath,
     JSON.stringify({
@@ -450,7 +450,7 @@ test("plan-impact: a throwing classification journals and proceeds to the hands-
   fs.mkdirSync(path.join(project, ".opencode", "plans"), { recursive: true })
   fs.writeFileSync(path.join(project, ".opencode", "plans", "plan.md"), PLAN_BODY)
   fs.writeFileSync(
-    path.join(metricsDir, "turnstile.jsonl"),
+    path.join(metricsDir, "opencode", "turnstile.jsonl"),
     JSON.stringify({ ts: "t", type: "plan", sessionID: "p1", result: "APPROVE", plan: "plan.md" }) +
       "\n",
   )
