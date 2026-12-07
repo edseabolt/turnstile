@@ -976,16 +976,9 @@ function ccEvidenceSinkRead(home, keep, tailLines) {
 export function readSessionTreeLines(metricsDir, sessionID, tailLines) {
   if (tailLines <= 0) return { files: [], lines: [] }
   const home = homeOfFamilyRoot(metricsDir)
-  const sharedBlocks = listSharedJournals(home).flatMap((file) =>
-    readFileGenerations(file, tailLines),
-  )
-  const sharedLines = sharedBlocks.flatMap((b) => b.lines)
-  const children = childIDsOf(
-    sharedLines.map(parseLine).filter((e) => e !== null),
-    sessionID,
-  )
-  const keep = new Set([sessionID, ...children])
+  const { sharedBlocks, keep } = sharedScope(home, sessionID, tailLines)
   const sinkBlocks = sinkFamilyBlocks(home, metricsDir, keep)
+  const sharedLines = sharedBlocks.flatMap((b) => b.lines)
   const inTree = linesForSessions(sharedLines, keep)
   const cc = ccEvidenceSinkRead(home, keep, tailLines)
   // The shared files' contribution honors the replay tail (the sink family
@@ -1004,6 +997,28 @@ export function readSessionTreeLines(metricsDir, sessionID, tailLines) {
     files: [...new Set([...sinkBlocks, ...sharedBlocks, ...cc.blocks].map((b) => b.name))],
     lines,
   }
+}
+
+/**
+ * Reads the shared journal blocks for one session's tree and resolves the
+ * session set they scope: the session itself plus the child sessions its
+ * shared-file `child-edge` rows name.
+ * @param {string} home The metrics home.
+ * @param {string} sessionID The requested parent session ID.
+ * @param {number} tailLines The replay tail bound in lines.
+ * @returns {{ sharedBlocks: {name: string, lines: string[]}[], keep:
+ *     Set<string> }} The shared blocks read and the session IDs in scope.
+ */
+function sharedScope(home, sessionID, tailLines) {
+  const sharedBlocks = listSharedJournals(home).flatMap((file) =>
+    readFileGenerations(file, tailLines),
+  )
+  const sharedLines = sharedBlocks.flatMap((b) => b.lines)
+  const children = childIDsOf(
+    sharedLines.map(parseLine).filter((e) => e !== null),
+    sessionID,
+  )
+  return { sharedBlocks, keep: new Set([sessionID, ...children]) }
 }
 
 /**

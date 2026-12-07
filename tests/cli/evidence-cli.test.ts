@@ -31,7 +31,15 @@ import * as crypto from "node:crypto"
 import { test } from "node:test"
 import assert from "node:assert/strict"
 import { spawnSync } from "node:child_process"
-import { mkdtempSync, mkdirSync, rmSync, readFileSync, writeFileSync, existsSync } from "node:fs"
+import {
+  mkdtempSync,
+  mkdirSync,
+  rmSync,
+  readFileSync,
+  writeFileSync,
+  existsSync,
+  symlinkSync,
+} from "node:fs"
 import { tmpdir } from "node:os"
 import { dirname, join } from "node:path"
 import { fileURLToPath } from "node:url"
@@ -2218,6 +2226,143 @@ test("evidence: an emit for a legacy-only task writes to the resolved roots only
     assert.equal(existsSync(join(dir, "opencode", "sessions", "old-1", "evidence.json")), true)
   } finally {
     rmSync(dir, { recursive: true, force: true })
+  }
+})
+
+test("evidence: an emit repairs a torn sink tail before appending", () => {
+  // docstring: a sink whose last line lacks a trailing newline (a prior
+  // crash mid-append) gets one separating newline before the emit row, so
+  // both rows parse on their own afterwards.
+  const dir = metricsDir()
+  try {
+    writeCcJournal(dir, join("sessions", "cc-1.jsonl"), ccGreenTask("cc-1"))
+    const sinkDir = join(dir, "claude-code", "evidence")
+    mkdirSync(sinkDir, { recursive: true })
+    const torn = JSON.stringify({
+      ts: new Date(1).toISOString(),
+      type: "evidence",
+      event: "emit",
+      sessionID: "cc-1",
+    })
+    writeFileSync(join(sinkDir, "evidence.jsonl"), torn)
+    const out = join(dir, "e.json")
+    assert.equal(code(runEvidence(dir, ["--task", "cc-1", "--out", out])), 0)
+    const rows = readFileSync(join(sinkDir, "evidence.jsonl"), "utf8")
+      .split("\n")
+      .filter(Boolean)
+      .map((l) => JSON.parse(l) as Entry)
+    assert.equal(rows.length, 2, "the torn row and the new emit row are separate lines")
+    assert.equal(rows[0]?.ts === new Date(1).toISOString(), true)
+  } finally {
+    rmSync(dir, { recursive: true, force: true })
+  }
+})
+
+test("evidence: an emit refuses to append through a symlinked sink", () => {
+  // docstring: a symlinked evidence sink is never appended to (the canonical
+  // append contract): the row is dropped with a stderr note, the artifact
+  // still emits, and the mirror is skipped (the artifact never lands in a
+  // family tree its emit row did not reach).
+  const dir = metricsDir()
+  try {
+    writeCcJournal(dir, join("sessions", "cc-1.jsonl"), ccGreenTask("cc-1"))
+    const sinkDir = join(dir, "claude-code", "evidence")
+    mkdirSync(sinkDir, { recursive: true })
+    const target = join(dir, "hostile-target.jsonl")
+    writeFileSync(target, "")
+    symlinkSync(target, join(sinkDir, "evidence.jsonl"))
+    const out = join(dir, "e.json")
+    const res = runEvidence(dir, ["--task", "cc-1", "--out", out])
+    assert.equal(code(res), 0, "the artifact emit is unaffected by the refusal")
+    assert.equal(existsSync(out), true, "the artifact is written")
+    assert.equal(readFileSync(target, "utf8"), "", "the symlink target is untouched")
+    assert.match(res.stderr ?? "", /refusing to append to a non-regular sink/)
+    assert.equal(
+      existsSync(join(sinkDir, "cc-1")),
+      false,
+      "no mirror is written when the emit row never landed",
+    )
+  } finally {
+    rmSync(dir, { recursive: true, force: true })
+  }
+})
+
+test("evidence: a failed emit append still writes the artifact but skips the mirror", () => {
+  // docstring: when the emit append fails (here: the sink's directory path
+  // is occupied by a file), the artifact is still emitted, the mirror is
+  // skipped entirely, and the failure surfaces as one stderr note.
+  const dir = metricsDir()
+  try {
+    writeCcJournal(dir, join("sessions", "cc-1.jsonl"), ccGreenTask("cc-1"))
+    // Occupying the evidence sink's directory path makes the emit's
+    // on-demand mkdir fail, so the append (and thus the routing) fails.
+    writeFileSync(join(dir, "claude-code", "evidence"), "not a directory")
+    const out = join(dir, "e.json")
+    const res = runEvidence(dir, ["--task", "cc-1", "--out", out])
+    assert.equal(code(res), 0, "the artifact emit is unaffected by the append failure")
+    assert.equal(existsSync(out), true, "the artifact is written")
+    assert.match(res.stderr ?? "", /could not journal the emit event/)
+    assert.equal(
+      existsSync(join(dir, "claude-code", "evidence", "cc-1")),
+      false,
+      "no mirror is written when the emit append failed",
+    )
+  } finally {
+    rmSync(dir, { recursive: true, force: true })
+  }
+})
+
+test("evidence: a CC emit rotates the evidence sink past a small configured bound", () => {
+  // docstring: the CC evidence sink rotates under the same size bounds as
+  // the session sinks: a sink seeded past a small configured journalMaxBytes
+  // is renamed to its first generation by the emit, and the emit row lands
+  // in the fresh current file.
+  const dir = metricsDir()
+  const cfgDir = metricsDir()
+  try {
+    const cfgPath = join(cfgDir, "turnstile.json")
+    writeFileSync(cfgPath, JSON.stringify({ journalMaxBytes: 200 }))
+    writeCcJournal(dir, join("sessions", "cc-1.jsonl"), ccGreenTask("cc-1"))
+    const sinkDir = join(dir, "claude-code", "evidence")
+    mkdirSync(sinkDir, { recursive: true })
+    const big = {
+      ts: new Date(1).toISOString(),
+      type: "evidence",
+      event: "emit",
+      sessionID: "cc-1",
+      pad: "x".repeat(300),
+    }
+    writeFileSync(join(sinkDir, "evidence.jsonl"), JSON.stringify(big) + "\n")
+    const out = join(dir, "e.json")
+    const res = spawnSync(process.execPath, [evidenceScript, "--task", "cc-1", "--out", out], {
+      env: {
+        ...process.env,
+        OPENCODE_SESSION_ID: "",
+        TURNSTILE_METRICS_DIR: dir,
+        TURNSTILE_CONFIG: cfgPath,
+        XDG_DATA_HOME: join(dir, "xdg"),
+      },
+      encoding: "utf8",
+    })
+    assert.equal(code(res), 0)
+    assert.equal(
+      existsSync(join(sinkDir, "evidence.jsonl.1")),
+      true,
+      "the oversized sink rotated into its first generation",
+    )
+    const current = readFileSync(join(sinkDir, "evidence.jsonl"), "utf8")
+    const rows = current
+      .split("\n")
+      .filter(Boolean)
+      .map((l) => JSON.parse(l) as Entry)
+    assert.equal(
+      rows.filter((r) => r.type === "evidence" && r.event === "emit" && r.pad === undefined).length,
+      1,
+      "the fresh emit row is the current file's only unpadded row",
+    )
+  } finally {
+    rmSync(dir, { recursive: true, force: true })
+    rmSync(cfgDir, { recursive: true, force: true })
   }
 })
 

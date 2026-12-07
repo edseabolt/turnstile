@@ -1171,11 +1171,14 @@ function basePath(p) {
  * bytes are co-located with the journal that produced them. Best-effort and
  * fail-open: a failure writes one stderr note and never affects the exit
  * code.
- * @param {string} mirrorDir The family directory to mirror under.
+ * @param {string | null} mirrorDir The family directory to mirror under, or
+ *     null when the emit append failed (the mirror is skipped: an artifact
+ *     must never land in a family tree its emit row did not reach).
  * @param {string} sessionID The task's parent session ID.
  * @param {Record<string, unknown>} doc The document to mirror.
  */
 function mirrorArtifact(mirrorDir, sessionID, doc) {
+  if (mirrorDir === null) return
   try {
     const mirror = path.join(mirrorDir, sessionID, "evidence.json")
     fs.mkdirSync(path.dirname(mirror), { recursive: true })
@@ -1196,7 +1199,8 @@ function mirrorArtifact(mirrorDir, sessionID, doc) {
  * @param {string} out The `--out` path.
  * @param {string} format The `--format` value.
  * @param {Record<string, unknown>} doc The document to write.
- * @param {string} mirrorDir The family directory to mirror under.
+ * @param {string | null} mirrorDir The family directory to mirror under, or
+ *     null to skip the mirror (the emit append failed).
  * @param {string | null} sessionID The task's parent session ID, or null.
  * @returns {Promise<number>} The process exit code (0 written, 1 on failure).
  */
@@ -1318,7 +1322,8 @@ function journalEmit(roots, sessionID) {
       roots.rotate.maxGenerations,
       roots.rotate.archiveGenerations,
     )
-    fs.appendFileSync(routing.sink, JSON.stringify(row) + "\n")
+    const appended = appendEmitRow(routing.sink, JSON.stringify(row))
+    if (!appended) return null
   } catch (e) {
     process.stderr.write(
       `evidence: could not journal the emit event: ${e instanceof Error ? e.message : String(e)}\n`,
@@ -1326,6 +1331,48 @@ function journalEmit(roots, sessionID) {
     return null
   }
   return routing
+}
+
+/**
+ * Appends one emit row to a sink, replicating the canonical `appendLine`
+ * contract (src/journal/journal-sinks.ts): a torn final line (no trailing
+ * newline, left by a crash mid-append) is separated with one `\n` first so
+ * the new row always parses on its own, and a non-regular sink (a symlink,
+ * directory, or FIFO) is never appended to. Fail-open: a refusal or repair
+ * failure never throws — the caller's artifact emit is unaffected; the
+ * boolean result lets the caller skip the mirror when the row never landed.
+ * @param {string} sink Path of the sink file to append to.
+ * @param {string} text The row text (a trailing newline is added).
+ * @returns {boolean} True when the row was appended.
+ */
+function appendEmitRow(sink, text) {
+  if (!isRegularFile(sink)) {
+    process.stderr.write(`evidence: refusing to append to a non-regular sink: ${sink}\n`)
+    return false
+  }
+  try {
+    let size = 0
+    try {
+      size = fs.statSync(sink).size
+    } catch {
+      // missing sink: nothing to repair; the append creates it
+    }
+    if (size > 0) {
+      const fd = fs.openSync(sink, "r")
+      try {
+        const last = Buffer.alloc(1)
+        fs.readSync(fd, last, 0, 1, size - 1)
+        if (last[0] !== 0x0a) fs.appendFileSync(sink, "\n")
+      } finally {
+        fs.closeSync(fd)
+      }
+    }
+    fs.appendFileSync(sink, text + "\n")
+    return true
+  } catch {
+    // a failed repair or append never blocks the artifact emit
+    return false
+  }
 }
 
 /**
@@ -1430,7 +1477,7 @@ async function main(argv) {
       return emit(
         flags,
         buildDoc(taskWindow(scoped, taskArg, bar), taskArg),
-        routing?.mirrorDir ?? path.join(ocRoot, "sessions"),
+        routing?.mirrorDir ?? null,
         taskArg,
       )
     }
@@ -1481,7 +1528,7 @@ async function main(argv) {
       const reread = readSessionTreeLines(ocRoot, taskSid, replayTailLines)
       if (reread.lines.length > 0) window = taskWindow(reread, taskSid, bar)
       const doc = buildDoc(window, taskSid)
-      return emit(flags, doc, routing?.mirrorDir ?? path.join(ocRoot, "sessions"), taskSid)
+      return emit(flags, doc, routing?.mirrorDir ?? null, taskSid)
     }
     const doc = buildDoc(window, taskSid)
     const { mirrorDir } = resolveEmitRouting(home, ocRoot, ccRoot, taskSid)
@@ -1551,7 +1598,7 @@ async function main(argv) {
     const reread = readSessionTreeLines(ocRoot, taskSid, replayTailLines)
     if (reread.lines.length > 0) window = taskWindow(reread, taskSid, bar)
     const doc = buildDoc(window, taskSid)
-    return emit(flags, doc, routing?.mirrorDir ?? path.join(ocRoot, "sessions"), taskSid)
+    return emit(flags, doc, routing?.mirrorDir ?? null, taskSid)
   }
   const doc = buildDoc(window, taskSid)
   const { mirrorDir } = resolveEmitRouting(home, ocRoot, ccRoot, taskSid)
@@ -1580,7 +1627,9 @@ async function emitDegraded(flags, doc, mirrorDir) {
  * written with `--out` is also mirrored beside the session's sink.
  * @param {{ out: string | null, format: string }} flags The parsed flags.
  * @param {Record<string, unknown>} doc The document.
- * @param {string} mirrorDir The family directory to mirror under.
+ * @param {string | null} mirrorDir The family directory to mirror under, or
+ *     null when the emit append failed or no routing resolved (the mirror is
+ *     skipped; the artifact itself still writes).
  * @param {string | null} sessionID The task's parent session ID, or null for
  *     a degraded document (which mirrors nothing).
  * @returns {Promise<number>} The process exit code.
