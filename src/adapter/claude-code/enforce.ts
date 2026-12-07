@@ -46,6 +46,7 @@ import { loadCcState, type CcRow, type CycleContext, runStateCycle } from "./sta
 import {
   CC_REVIEWER_AGENTS,
   agentTypeOf,
+  resolveStage,
   shortCircuit,
   translatePayload,
   type ClaudeCodePayload,
@@ -81,6 +82,8 @@ export interface EnforceDeps {
   lockBudgetMs: number
   /** The resolved layered config (the markers, switches, and agent names). */
   config: TurnstileConfig
+  /** The stage names the short-circuit and dispatch comparisons match against. */
+  stageNames: ReadonlySet<string>
 }
 
 /**
@@ -108,15 +111,18 @@ interface CcSessionState extends CcAdmissionState {
 
 /**
  * Reads the dispatch's target subagent type: the PreToolUse Task payload's
- * `tool_input.subagent_type`, or "" when the payload names none.
+ * `tool_input.subagent_type`, or "" when the payload names none. A
+ * `turnstile:<stage>` type resolves to its configured stage, so the
+ * downstream bare-name comparisons see the pipeline stage.
  * @param payload The host payload (lenient at the wire).
- * @returns The target subagent type, or "".
+ * @param stageNames The configured stage-name set.
+ * @returns The resolved target subagent type, or "".
  */
-function subagentTypeOf(payload: ClaudeCodePayload): string {
+function subagentTypeOf(payload: ClaudeCodePayload, stageNames: ReadonlySet<string>): string {
   const input = payload.tool_input
   if (typeof input !== "object" || input === null) return ""
   const target = (input as { subagent_type?: unknown }).subagent_type
-  return typeof target === "string" ? target : ""
+  return typeof target === "string" ? resolveStage(target, stageNames) : ""
 }
 
 /**
@@ -281,7 +287,7 @@ function enforceEvent(
     return planGate(event, {
       plansDir: deps.plansDir,
       approvedPlan: state.approvedPlan,
-      targetAgent: subagentTypeOf(payload),
+      targetAgent: subagentTypeOf(payload, deps.stageNames),
       planReviewPending: state.planReviewPending,
       planReviewAcceptMarker: deps.config.planReviewAcceptMarker,
       planReviewRejectMarker: deps.config.planReviewRejectMarker,
@@ -329,7 +335,7 @@ function reviewEvent(
     stopContinuationCap: deps.stopContinuationCap,
     journalTelemetry: deps.journalTelemetry,
   })
-  armStopDemand(capture, credited, payload, state)
+  armStopDemand(capture, credited, payload, deps, state)
   return verdict
 }
 
@@ -350,22 +356,26 @@ function clearStopDemand(state: CcSessionState): void {
  * earned no credit leaves its marker owed, so the next marker-less stop
  * re-prompts. A stop surface, a credited capture, or an already-armed
  * demand journals nothing (mirrors `armPlanReview`). The arm row records
- * the payload's agent type as the stage when it names one, for diagnosis
- * only (replay ignores it).
+ * the payload's resolved agent type as the stage when it names one, for
+ * diagnosis only (replay ignores it); a namespaced type resolves to the
+ * bare stage, identical to the bare dispatch.
  * @param capture The review capture (the surface is read from it).
  * @param credited True when the capture earned its marker's credit.
  * @param payload The host payload (the agent type is read from it).
+ * @param deps The enforcement deps (the stage-name resolution source).
  * @param state The session state (the demand flag is set).
  */
 function armStopDemand(
   capture: ReviewCapture,
   credited: boolean,
   payload: ClaudeCodePayload,
+  deps: EnforceDeps,
   state: CcSessionState,
 ): void {
   if (capture.isStop === true || credited || state.stopDemandPending) return
   state.stopDemandPending = true
-  const stage = agentTypeOf(payload)
+  const raw = agentTypeOf(payload)
+  const stage = raw === undefined ? undefined : resolveStage(raw, deps.stageNames)
   state.newRows.push(
     stage === undefined
       ? { type: "stop-demand", action: "arm" }
@@ -418,7 +428,7 @@ function admitEvent(
  * @param state The session state (the pause flag is set).
  */
 function armPlanReview(payload: ClaudeCodePayload, deps: EnforceDeps, state: CcSessionState): void {
-  if (subagentTypeOf(payload) !== "planner") return
+  if (subagentTypeOf(payload, deps.stageNames) !== "planner") return
   if (!deps.config.planUserReview) return
   if (state.planReviewPending) return
   state.planReviewPending = true
@@ -451,7 +461,7 @@ function isCountedReviewer(deps: EnforceDeps, agent: string): boolean {
  * @param state The session state (the counter is read and advanced).
  */
 function countEnsemble(payload: ClaudeCodePayload, deps: EnforceDeps, state: CcSessionState): void {
-  const agent = subagentTypeOf(payload)
+  const agent = subagentTypeOf(payload, deps.stageNames)
   if (!isCountedReviewer(deps, agent)) return
   if (ensembleWaived(agent, state)) return
   state.reviewerDispatches += 1

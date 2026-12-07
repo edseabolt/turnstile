@@ -21,7 +21,7 @@ import {
   ccSessionSinkPath,
 } from "../../src/adapter/claude-code/cc-journal.ts"
 import type { CcSinkBounds } from "../../src/adapter/claude-code/cc-journal.ts"
-import { runHook } from "../../src/adapter/claude-code/shim.ts"
+import { runHook, stageNamesOf } from "../../src/adapter/claude-code/shim.ts"
 import type { ClaudeCodePayload, ShimDeps } from "../../src/adapter/claude-code/shim.ts"
 import {
   finalAssistantMessage,
@@ -187,6 +187,7 @@ export function resolveCcConfig(dir: string): TurnstileConfig {
  * @returns The enforcement deps backed by the filesystem.
  */
 export function defaultDeps(dir: string): EnforceDeps {
+  const config = resolveCcConfig(dir)
   return {
     journalTelemetry: (row) => appendTelemetryRow(row, dir),
     sinkPath: (sessionKey) => ccSessionSinkPath(dir, sessionKey),
@@ -195,7 +196,8 @@ export function defaultDeps(dir: string): EnforceDeps {
     readFinalAssistantMessage: readFinalAssistant,
     transcriptStat: statTranscript,
     lockBudgetMs: resolveShimBudgetMs(process.env),
-    config: resolveCcConfig(dir),
+    config,
+    stageNames: stageNamesOf(config),
   }
 }
 
