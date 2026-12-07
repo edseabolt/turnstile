@@ -23,7 +23,7 @@ import {
   statTranscript,
   type EnforceDeps,
 } from "../../../src/adapter/claude-code/enforce.ts"
-import type { ClaudeCodePayload } from "../../../src/adapter/claude-code/shim.ts"
+import { stageNamesOf, type ClaudeCodePayload } from "../../../src/adapter/claude-code/shim.ts"
 import type { ShimTelemetryRow } from "../../../src/adapter/claude-code/shim.ts"
 import { defaultConfig } from "../../../src/config/config.ts"
 import type { TurnstileConfig } from "../../../src/util/types.ts"
@@ -57,6 +57,7 @@ function makeDeps(opts?: {
   const metricsDir = join(makeTempDir(), "metrics")
   mkdirSync(metricsDir, { recursive: true })
   const { rows, seam } = recordingTelemetry()
+  const config = { ...defaultConfig({}), ...opts?.config }
   const deps: EnforceDeps = {
     journalTelemetry: seam,
     sinkPath:
@@ -70,7 +71,8 @@ function makeDeps(opts?: {
       }),
     transcriptStat: () => ({ size: 10, mtimeMs: 1 }),
     lockBudgetMs: 5000,
-    config: { ...defaultConfig({}), ...opts?.config },
+    config,
+    stageNames: stageNamesOf(config),
   }
   return { deps, telemetry: rows, metricsDir }
 }
@@ -158,6 +160,48 @@ describe("enforcement wiring: plan gate", () => {
     assert.deepEqual(runHookWithState(payload, deps), { action: "allow" })
   })
 
+  test("blocks a namespaced executor dispatch while a decomposed plan lacks approval", () => {
+    const { deps } = makeDeps({ plansDir: makePlansDir("## Decomposition\n") })
+    const payload = {
+      hook_event_name: "PreToolUse",
+      session_id: "sess-1",
+      tool_name: "Task",
+      tool_input: { subagent_type: "turnstile:executor", prompt: "p" },
+    }
+    const verdict = runHookWithState(payload, deps)
+    assert.equal(verdict.action, "block")
+    if (verdict.action === "block") assert.equal(verdict.gate, "plan-gate")
+  })
+
+  test("allows a namespaced plan-reviewer dispatch while the gate is red", () => {
+    const { deps } = makeDeps({ plansDir: makePlansDir("## Decomposition\n") })
+    const payload = {
+      hook_event_name: "PreToolUse",
+      session_id: "sess-1",
+      tool_name: "Task",
+      tool_input: { subagent_type: "turnstile:plan-reviewer", prompt: "review the plan" },
+    }
+    assert.deepEqual(runHookWithState(payload, deps), { action: "allow" })
+  })
+
+  test("a config-renamed agent name matches through the derived stage set", () => {
+    const { deps, telemetry } = makeDeps({
+      plansDir: makePlansDir("## Decomposition\n"),
+      config: { agents: { ...defaultConfig({}).agents, executor: "impl" } },
+    })
+    const payload = {
+      hook_event_name: "PreToolUse",
+      session_id: "sess-1",
+      tool_name: "Task",
+      tool_input: { subagent_type: "impl", prompt: "p" },
+    }
+    // The config-derived name passes the short-circuit without an unmatched
+    // row (the config-values side of the union). The plan gate's bare-name
+    // comparison is unchanged behavior, so the dispatch itself allows.
+    assert.deepEqual(runHookWithState(payload, deps), { action: "allow" })
+    assert.deepEqual(telemetry, [])
+  })
+
   test("allows a dispatch whose tool_input names no subagent type", () => {
     const { deps } = makeDeps({ plansDir: makePlansDir("## Decomposition\n") })
     const noField = {
@@ -229,6 +273,20 @@ describe("enforcement wiring: review gate", () => {
     assert.deepEqual(runHookWithState(childStopPayload("no marker here"), deps), {
       action: "allow",
     })
+    assert.deepEqual(sinkRows(metricsDir, "sess-1"), [
+      { type: "stop-demand", action: "arm", stage: "executor" },
+    ])
+  })
+
+  test("a namespaced child result arms the stop demand with the bare stage", () => {
+    const { deps, metricsDir } = makeDeps()
+    const payload = {
+      hook_event_name: "SubagentStop",
+      session_id: "sess-1",
+      agent_type: "turnstile:executor",
+      tool_response: "no marker",
+    }
+    assert.deepEqual(runHookWithState(payload, deps), { action: "allow" })
     assert.deepEqual(sinkRows(metricsDir, "sess-1"), [
       { type: "stop-demand", action: "arm", stage: "executor" },
     ])
@@ -449,6 +507,18 @@ describe("enforcement wiring: fail-open paths", () => {
     assert.deepEqual(verdict, { action: "allow" })
     assert.deepEqual(seen, [])
     assert.deepEqual(telemetry, [{ type: "unmatched-agent-type", agentType: "nobody" }])
+    // A namespaced unknown type takes the same unmatched branch: the raw
+    // string (namespace kept) journals, and the sink is never consulted.
+    const namespaced = runHookWithState(
+      { hook_event_name: "Stop", session_id: "s", agent_type: "turnstile:nobody" },
+      deps,
+    )
+    assert.deepEqual(namespaced, { action: "allow" })
+    assert.deepEqual(seen, [])
+    assert.deepEqual(telemetry, [
+      { type: "unmatched-agent-type", agentType: "nobody" },
+      { type: "unmatched-agent-type", agentType: "turnstile:nobody" },
+    ])
   })
 
   test("an unrecognized hook surface journals and allows", () => {
@@ -614,6 +684,14 @@ describe("enforcement wiring: user plan review", () => {
     assert.deepEqual(sinkRows(metricsDir, "sess-1"), [{ type: "plan-review", action: "pause" }])
   })
 
+  test("a namespaced planner dispatch arms the pause identically", () => {
+    const { deps, metricsDir } = makeDeps({ config: { planUserReview: true } })
+    assert.deepEqual(runHookWithState(dispatchPayload("turnstile:planner"), deps), {
+      action: "allow",
+    })
+    assert.deepEqual(sinkRows(metricsDir, "sess-1"), [{ type: "plan-review", action: "pause" }])
+  })
+
   test("the pause arming is inert while planUserReview is off or already pending", () => {
     const { deps, metricsDir } = makeDeps({ config: { planUserReview: false } })
     runHookWithState(dispatchPayload("planner"), deps)
@@ -700,6 +778,15 @@ describe("enforcement wiring: reviewer ensemble counting", () => {
     const { deps, metricsDir } = makeDeps()
     runHookWithState(dispatchPayload("reviewer"), deps)
     runHookWithState(dispatchPayload("reviewer2"), deps)
+    assert.deepEqual(
+      sinkRows(metricsDir, "sess-1").filter((r) => r.type === "ensemble"),
+      [{ type: "ensemble", agent: "reviewer", count: 1 }],
+    )
+  })
+
+  test("a namespaced reviewer dispatch counts toward the ensemble identically", () => {
+    const { deps, metricsDir } = makeDeps({ config: { agents: bothReviewers() } })
+    runHookWithState(dispatchPayload("turnstile:reviewer"), deps)
     assert.deepEqual(
       sinkRows(metricsDir, "sess-1").filter((r) => r.type === "ensemble"),
       [{ type: "ensemble", agent: "reviewer", count: 1 }],

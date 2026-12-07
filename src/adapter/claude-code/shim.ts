@@ -4,7 +4,9 @@
  * envelope and applies the `agent_type` short-circuit. The short-circuit runs
  * before any lock or state load: an `agent_type` matching no configured name
  * journals an `unmatched-agent-type` telemetry row through the injected deps
- * and allows. The fail-open tail follows the adapter contract: internal errors
+ * and allows. The match is namespace-aware: a `turnstile:<stage>` type
+ * (the plugin's own namespace) resolves to its configured stage first.
+ * The fail-open tail follows the adapter contract: internal errors
  * are journaled and the tool proceeds; only a deliberate
  * `BLOCKED by turnstile:` error propagates. The minimal profile (two gates
  * plus prompt admission and policy injection) is wired in
@@ -16,6 +18,7 @@
 import { BlockError } from "../../gates/gates.ts"
 import { ALLOW } from "../core.ts"
 import type { GateVerdict, HarnessEvent } from "../core.ts"
+import type { TurnstileConfig } from "../../util/types.ts"
 
 /**
  * A Claude Code hook payload, lenient at the wire: only the fields the shim
@@ -82,12 +85,19 @@ export type ShimTelemetryRow =
 export interface ShimDeps {
   /** Appends one telemetry row to the family-wide telemetry sink (telemetry.jsonl). */
   journalTelemetry(row: ShimTelemetryRow): void
+  /**
+   * The stage names the short-circuit matches against; absent falls back
+   * to the shipped `CONFIGURED_AGENT_NAMES` (the translation-only path).
+   */
+  stageNames?: ReadonlySet<string>
 }
 
 /**
  * The agent types the pipeline configures. An `agent_type` outside this set
  * is not a pipeline child: the shim journals and allows without taking the
- * lock or loading state.
+ * lock or loading state. This is the shipped `claude-code/agents/*.md`
+ * registration set; the short-circuit's full match set is derived by
+ * {@link stageNamesOf}.
  */
 export const CONFIGURED_AGENT_NAMES: ReadonlySet<string> = new Set([
   "planner",
@@ -99,6 +109,41 @@ export const CONFIGURED_AGENT_NAMES: ReadonlySet<string> = new Set([
   "reviewer2",
   "debugger",
 ])
+
+/** The plugin namespace Claude Code prefixes to the pipeline subagents. */
+export const CC_PLUGIN_NAMESPACE = "turnstile"
+
+/**
+ * The stage names the short-circuit matches against: the shipped pipeline
+ * names unioned with the configured agent names (`config.agents` string
+ * values, the same source the OpenCode dispatch guard reads). The union
+ * keeps every shipped registration name (config.agents alone omits
+ * reviewer2) and honors renamed agents.
+ * @param config The resolved layered config.
+ * @returns The stage-name set.
+ */
+export function stageNamesOf(config: TurnstileConfig): ReadonlySet<string> {
+  return new Set([
+    ...CONFIGURED_AGENT_NAMES,
+    ...Object.values(config.agents).filter((v): v is string => typeof v === "string"),
+  ])
+}
+
+/**
+ * Resolves a namespaced agent type to its pipeline stage: a type of the
+ * form `turnstile:<stage>` (the plugin's own namespace) resolves to
+ * `<stage>` when the stage is configured; any other type, including a
+ * configured stage under a foreign namespace, returns unchanged.
+ * @param agentType The raw agent type from the payload.
+ * @param stageNames The configured stage-name set.
+ * @returns The resolved stage, or the input unchanged.
+ */
+export function resolveStage(agentType: string, stageNames: ReadonlySet<string>): string {
+  const prefix = `${CC_PLUGIN_NAMESPACE}:`
+  if (!agentType.startsWith(prefix)) return agentType
+  const stage = agentType.slice(prefix.length)
+  return stageNames.has(stage) ? stage : agentType
+}
 
 /**
  * The shipped CC reviewer names, the ensemble counter's fallback membership
@@ -205,9 +250,10 @@ export function agentTypeOf(payload: ClaudeCodePayload): string | undefined {
 
 /**
  * The agent-type short-circuit, shared by every enforcement path: an
- * `agent_type` matching no configured name is not a pipeline child, so the
- * payload journals the telemetry row and allows before any lock or state
- * load. Exported so the state-backed enforcement path reuses the exact
+ * `agent_type` matching no configured stage after namespace resolution is
+ * not a pipeline child, so the payload journals the telemetry row (with the
+ * raw type, so diagnosis keeps the namespace) and allows before any lock or
+ * state load. Exported so the state-backed enforcement path reuses the exact
  * decision and row shape instead of duplicating it.
  * @param payload The host payload (lenient at the wire).
  * @param deps The injected host-facing seams.
@@ -215,7 +261,10 @@ export function agentTypeOf(payload: ClaudeCodePayload): string | undefined {
  */
 export function shortCircuit(payload: ClaudeCodePayload, deps: ShimDeps): GateVerdict | null {
   const agentType = agentTypeOf(payload)
-  if (agentType !== undefined && !CONFIGURED_AGENT_NAMES.has(agentType)) {
+  if (agentType === undefined) return null
+  const stageNames = deps.stageNames ?? CONFIGURED_AGENT_NAMES
+  const stage = resolveStage(agentType, stageNames)
+  if (!stageNames.has(stage)) {
     deps.journalTelemetry({ type: "unmatched-agent-type", agentType })
     return ALLOW
   }

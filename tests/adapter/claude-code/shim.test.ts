@@ -16,7 +16,9 @@ import { after, describe, test } from "node:test"
 import { BlockError } from "../../../src/gates/gates.ts"
 import {
   CONFIGURED_AGENT_NAMES,
+  resolveStage,
   runHook,
+  stageNamesOf,
   translatePayload,
 } from "../../../src/adapter/claude-code/shim.ts"
 import type {
@@ -24,6 +26,7 @@ import type {
   ShimDeps,
   ShimTelemetryRow,
 } from "../../../src/adapter/claude-code/shim.ts"
+import { defaultConfig } from "../../../src/config/config.ts"
 import {
   SHIM_BUDGET_MS,
   appendTelemetryRow,
@@ -145,6 +148,65 @@ describe("agent_type short-circuit", () => {
     )
     assert.deepEqual(verdict, { action: "allow" })
     assert.deepEqual(deps.rows, [])
+  })
+
+  test("a namespaced configured type falls through to enforcement without journaling", async () => {
+    const deps = makeFakeDeps()
+    const verdict = await runHook(
+      {
+        hook_event_name: "PreToolUse",
+        tool_name: "Task",
+        tool_input: { subagent_type: "turnstile:planner" },
+      },
+      deps,
+    )
+    assert.deepEqual(verdict, { action: "allow" })
+    assert.deepEqual(deps.rows, [])
+  })
+
+  test("a namespaced unknown type journals the raw type", async () => {
+    const deps = makeFakeDeps()
+    const verdict = await runHook(
+      {
+        hook_event_name: "PreToolUse",
+        tool_name: "Task",
+        agent_type: "turnstile:nobody",
+      },
+      deps,
+    )
+    assert.deepEqual(verdict, { action: "allow" })
+    assert.deepEqual(deps.rows, [{ type: "unmatched-agent-type", agentType: "turnstile:nobody" }])
+  })
+
+  test("a configured stage under a foreign namespace stays unmatched", async () => {
+    const deps = makeFakeDeps()
+    const verdict = await runHook(
+      {
+        hook_event_name: "PreToolUse",
+        tool_name: "Task",
+        agent_type: "other:executor",
+      },
+      deps,
+    )
+    assert.deepEqual(verdict, { action: "allow" })
+    assert.deepEqual(deps.rows, [{ type: "unmatched-agent-type", agentType: "other:executor" }])
+  })
+
+  test("resolveStage resolves only the plugin namespace's configured stages", () => {
+    const names = CONFIGURED_AGENT_NAMES
+    assert.equal(resolveStage("executor", names), "executor")
+    assert.equal(resolveStage("turnstile:executor", names), "executor")
+    assert.equal(resolveStage("turnstile:nobody", names), "turnstile:nobody")
+    assert.equal(resolveStage("turnstile:", names), "turnstile:")
+    assert.equal(resolveStage("other:executor", names), "other:executor")
+    assert.equal(resolveStage("a:turnstile:executor", names), "a:turnstile:executor")
+  })
+
+  test("stageNamesOf unions the shipped names with the config's string values", () => {
+    const names = stageNamesOf(defaultConfig({}))
+    assert.ok(names.has("reviewer2")) // shipped, not a config.agents value
+    assert.ok(names.has("executor"))
+    assert.equal(names.has("bareOutput"), false) // array values excluded
   })
 })
 

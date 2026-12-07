@@ -364,7 +364,15 @@ The shim (`src/adapter/claude-code/shim.ts`) translates the payload into the
 same host-free `HarnessEvent` envelope the OpenCode adapter uses, so the
 enforcement behavior is adapter-independent. An `agent_type` outside the
 configured pipeline names journals an `unmatched-agent-type` telemetry row
-and allows before any lock or state load. The minimal profile (two gates
+and allows before any lock or state load. The match is namespace-aware: a
+type of the form `turnstile:<stage>` (the plugin's own namespace, the
+`name` in `claude-code/.claude-plugin/plugin.json`) resolves to `<stage>`
+when `<stage>` is a configured pipeline name, so a namespaced dispatch
+(`turnstile:executor`) runs the same gates as the bare name; a configured
+stage under any other namespace stays unmatched. The configured set is the
+shipped pipeline names (`CONFIGURED_AGENT_NAMES`) unioned with the
+configured agent names (the `config.agents` values, the set the OpenCode
+dispatch guard reads). The minimal profile (two gates
 plus prompt admission and policy injection,
 `src/adapter/claude-code/profile.ts` and
 `src/adapter/claude-code/prompt-admission.ts`) enforces the plan gate on

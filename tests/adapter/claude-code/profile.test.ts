@@ -29,6 +29,7 @@ import type {
   ReviewGateDeps,
 } from "../../../src/adapter/claude-code/profile.ts"
 import type { HarnessEvent } from "../../../src/adapter/core.ts"
+import { stageNamesOf } from "../../../src/adapter/claude-code/shim.ts"
 import type { ShimTelemetryRow } from "../../../src/adapter/claude-code/shim.ts"
 import type { EnforceDeps } from "../../../src/adapter/claude-code/enforce.ts"
 import { defaultConfig } from "../../../src/config/config.ts"
@@ -571,6 +572,7 @@ describe("CLI block mapping", () => {
       transcriptStat: () => ({ size: 10, mtimeMs: 1 }),
       lockBudgetMs: 5000,
       config: defaultConfig({}),
+      stageNames: stageNamesOf(defaultConfig({})),
     }
     const input = new PassThrough()
     input.end(
