@@ -439,7 +439,12 @@ export interface TurnstileContext {
    * when one is given. Returns true only when the reminder was actually
    * sent.
    */
-  retryMarker(child: string, agent: string, priorOutput?: string): Promise<boolean>
+  retryMarker(
+    child: string,
+    agent: string,
+    priorOutput?: string,
+    nearMisses?: readonly string[],
+  ): Promise<boolean>
   // ── methods ───────────────────────────────────────────────────────────────
   /** Binds the host session API for resolveParent. */
   bindHost(session: Host["session"]): void
@@ -760,11 +765,17 @@ interface CoreState {
     agent: string,
     used: number,
     outcome: "exhausted" | "skipped-no-api",
+    nearMisses?: readonly string[],
   ): false
   /** See {@link planEchoTextBody}. */
   planEchoText(sessionID: string): string
   /** See {@link retryMarker}. */
-  retryMarker(child: string, agent: string, priorOutput?: string): Promise<boolean>
+  retryMarker(
+    child: string,
+    agent: string,
+    priorOutput?: string,
+    nearMisses?: readonly string[],
+  ): Promise<boolean>
   /** See {@link bumpPromptFires}. */
   bumpPromptFires(): void
   /** See {@link nextTaskDeliverySeq}. */
@@ -1782,8 +1793,16 @@ function noteRetrySkipped(
   agent: string,
   used: number,
   outcome: "exhausted" | "skipped-no-api",
+  nearMisses: readonly string[] = [],
 ): false {
-  st.journaler.journal({ type: "marker-retry", sessionID: child, agent, attempt: used, outcome })
+  st.journaler.journal({
+    type: "marker-retry",
+    sessionID: child,
+    agent,
+    attempt: used,
+    outcome,
+    ...(nearMisses.length > 0 ? { nearMiss: nearMisses } : {}),
+  })
   return false
 }
 
@@ -1792,14 +1811,22 @@ async function retryMarker(
   child: string,
   agent: string,
   priorOutput = "",
+  nearMisses: readonly string[] = [],
 ): Promise<boolean> {
   if (st.config.agentMarkerRetry === 0) return false
   const used = st.markerRetries.get(child) ?? 0
   if (used >= st.config.agentMarkerRetry)
-    return st.noteRetrySkipped(child, agent, used, "exhausted")
+    return st.noteRetrySkipped(child, agent, used, "exhausted", nearMisses)
   if (typeof st.hostSessionRef.current?.prompt !== "function")
     return st.noteRetrySkipped(child, agent, used, "skipped-no-api")
-  const text = markerRetryPrompt(st.config.agents, agent, st.gateRe, st.verdictRe, priorOutput)
+  const text = markerRetryPrompt(
+    st.config.agents,
+    agent,
+    st.gateRe,
+    st.verdictRe,
+    priorOutput,
+    nearMisses,
+  )
   st.journaler.journal({
     type: "marker-retry",
     sessionID: child,
@@ -1807,6 +1834,7 @@ async function retryMarker(
     attempt: used,
     outcome: "prompted",
     textHash: sha256Hex16(text),
+    ...(nearMisses.length > 0 ? { nearMiss: nearMisses } : {}),
   })
   st.markerRetries.set(child, used + 1)
   evictTo(st.markerRetries, MAX_TRACKED_MARKER_RETRIES)

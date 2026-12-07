@@ -280,6 +280,95 @@ test("retry prompt omits the tail block when only marker lines remain", () => {
   assert.doesNotMatch(prompt, /```/)
 })
 
+/** A bare-output delivery carrying a marker-shaped but unparsable line gets
+ *  a retry prompt that quotes the de-tokenized line against the required
+ *  placeholder format (derived from the canonical constants, never the
+ *  child's digits presented as orchestrator-supplied counts). */
+test("retry prompt quotes the near-miss line against the required format", async () => {
+  const { h, dispose } = await boot()
+  try {
+    await callTool(h, "execute.after", {
+      tool: "task",
+      sessionID: "c1",
+      input: { agent: "test-runner" },
+      result: { output: "GATE: PASS passed=3 failed=0 tests=3" },
+    })
+    const p = h.sessionPrompts[0]!
+    assert.match(p.text, /you wrote: `gate: PASS passed=3 failed=0 tests=3`/)
+    assert.match(p.text, /required format: `GATE: PASS tests=<n> passed=<n> failed=<n>`/)
+    assert.match(p.text, /did not parse/)
+  } finally {
+    dispose()
+  }
+})
+
+/** With agentMarkerRetry: 0 the retry never fires, but the journaled
+ *  violation still carries the near-miss lines so the diagnostic surface
+ *  exists even when the retry is disabled. */
+test("violation entry carries nearMiss even with agentMarkerRetry: 0", async () => {
+  const { h, dispose, metricsDir } = await boot({ agentMarkerRetry: 0 })
+  try {
+    await callTool(h, "execute.after", {
+      tool: "task",
+      sessionID: "c1",
+      input: { agent: "test-runner" },
+      result: { output: "GATE: PASS passed=3 failed=0 tests=3" },
+    })
+    const violations = journalEntries(metricsDir).filter((l) => l.type === "violation")
+    assert.equal(violations.length, 1)
+    assert.deepEqual(violations[0]!.nearMiss, ["GATE: PASS passed=3 failed=0 tests=3"])
+  } finally {
+    dispose()
+  }
+})
+
+/** The prompted and exhausted marker-retry rows carry nearMiss when the
+ *  delivery had near misses; a plain bare delivery (no token) journals rows
+ *  without the field, and its violation carries none either. */
+test("prompted and exhausted marker-retry rows carry nearMiss only when present", async () => {
+  const { h, dispose, metricsDir } = await boot()
+  try {
+    const nearMissOutput = "GATE: PASS passed=3 failed=0 tests=3"
+    await callTool(h, "execute.after", {
+      tool: "task",
+      sessionID: "c1",
+      input: { agent: "reviewer" },
+      result: { output: nearMissOutput },
+    })
+    await callTool(h, "execute.after", {
+      tool: "task",
+      sessionID: "c1",
+      input: { agent: "reviewer" },
+      result: { output: nearMissOutput },
+    })
+    const retries = journalEntries(metricsDir).filter((l) => l.type === "marker-retry")
+    assert.deepEqual(
+      retries.map((l) => l.outcome),
+      ["prompted", "exhausted"],
+    )
+    assert.deepEqual(retries[0]!.nearMiss, [nearMissOutput])
+    assert.deepEqual(retries[1]!.nearMiss, [nearMissOutput])
+    const violation = journalEntries(metricsDir).find((l) => l.type === "violation")
+    assert.deepEqual(violation!.nearMiss, [nearMissOutput])
+  } finally {
+    dispose()
+  }
+  const plain = await boot()
+  try {
+    await deliverBare(plain.h, "reviewer", "c1")
+    await deliverBare(plain.h, "reviewer", "c1")
+    const rows = journalEntries(plain.metricsDir).filter((l) => l.type === "marker-retry")
+    assert.ok(
+      rows.every((l) => l.nearMiss === undefined),
+      "plain rows carry no nearMiss",
+    )
+    const violation = journalEntries(plain.metricsDir).find((l) => l.type === "violation")
+    assert.equal(violation!.nearMiss, undefined, "plain violation carries no nearMiss")
+  } finally {
+    plain.dispose()
+  }
+})
+
 /** The prompted marker-retry row carries textHash: the sha256-16 of the
  *  exact retry prompt text sent to the child (injection provenance). */
 test("prompted marker-retry row carries the injected text hash", async () => {

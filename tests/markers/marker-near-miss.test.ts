@@ -18,7 +18,13 @@ import * as fs from "node:fs"
 import * as path from "node:path"
 
 import { turnstile } from "../../opencode/turnstile.ts"
-import { findMarkerNearMisses, formatNearMissDiagnostics } from "../../src/markers/markers.ts"
+import {
+  findAgentMarkerNearMisses,
+  findMarkerNearMisses,
+  formatNearMissDiagnostics,
+  GATE_RE,
+  VERDICT_RE,
+} from "../../src/markers/markers.ts"
 import {
   callSession,
   callTool,
@@ -277,6 +283,63 @@ test("near-miss renderer pins the header, hit lines, and truncation tail", () =>
   const untruncated = formatNearMissDiagnostics(four, "/tmp/journal.jsonl", 10)
   assert.ok(untruncated.includes(`- found "FOUND3"`), "an explicit cap shows all hits")
   assert.ok(!untruncated.includes("more; see the journal"), "no tail under the cap")
+})
+
+// ---------------------------------------------------------------------------
+// Unit: the agent-marker near-miss detector (bare-output deliveries)
+// ---------------------------------------------------------------------------
+
+/** The agent near-miss detector flags a GATE-token line that fails the strict
+ *  regex (reordered keys) while skipping a canonical parsable line and plain
+ *  prose, in first-seen order. */
+test("agent near-miss detector flags reordered keys and skips parsable lines", () => {
+  const out =
+    "ran tests\n" +
+    "GATE: PASS passed=3 failed=0 tests=3\n" +
+    "GATE: PASS tests=3 passed=3 failed=0\n" +
+    "no token here"
+  assert.deepEqual(findAgentMarkerNearMisses(out, GATE_RE, VERDICT_RE), [
+    "GATE: PASS passed=3 failed=0 tests=3",
+  ])
+})
+
+/** A VERDICT-token line that fails the strict regex is flagged the same way;
+ *  a canonical VERDICT line parses and is skipped. */
+test("agent near-miss detector flags unparsable VERDICT-token lines", () => {
+  const out =
+    "VERDICT: APPROVE crit=0 high=0 med=0\n" + "VERDICT: APPROVE crit=0 high=0 med=0 low=0"
+  assert.deepEqual(findAgentMarkerNearMisses(out, GATE_RE, VERDICT_RE), [
+    "VERDICT: APPROVE crit=0 high=0 med=0",
+  ])
+})
+
+/** Repeated identical near-miss lines dedupe to one hit; the cap truncates
+ *  distinct hits (default 3, explicit cap honored). */
+test("agent near-miss detector dedupes repeats and caps distinct hits", () => {
+  const dup = "GATE: PASS passed=1 failed=0 tests=1\nGATE: PASS passed=1 failed=0 tests=1"
+  assert.deepEqual(findAgentMarkerNearMisses(dup, GATE_RE, VERDICT_RE), [
+    "GATE: PASS passed=1 failed=0 tests=1",
+  ])
+  const five = [
+    "GATE: PASS a=1",
+    "GATE: PASS b=2",
+    "VERDICT: APPROVE c=3",
+    "VERDICT: APPROVE d=4",
+    "GATE: PASS e=5",
+  ].join("\n")
+  assert.equal(findAgentMarkerNearMisses(five, GATE_RE, VERDICT_RE).length, 3)
+  assert.equal(findAgentMarkerNearMisses(five, GATE_RE, VERDICT_RE, 5).length, 5)
+})
+
+/** Plain prose, token-free text, and empty input yield no hits; lines are
+ *  trimmed and blank lines skipped. */
+test("agent near-miss detector returns empty for prose, token-free, and empty text", () => {
+  assert.deepEqual(findAgentMarkerNearMisses("", GATE_RE, VERDICT_RE), [])
+  assert.deepEqual(findAgentMarkerNearMisses("plain prose\nmore prose", GATE_RE, VERDICT_RE), [])
+  assert.deepEqual(findAgentMarkerNearMisses("gate: PASS tests=1", GATE_RE, VERDICT_RE), [])
+  assert.deepEqual(findAgentMarkerNearMisses("  GATE: PASS tests=1  \n\n  ", GATE_RE, VERDICT_RE), [
+    "GATE: PASS tests=1",
+  ])
 })
 
 // ---------------------------------------------------------------------------
