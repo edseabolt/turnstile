@@ -389,7 +389,7 @@ async function bootIdle(
  */
 function seedJournal(metricsDir: string, entries: Array<Record<string, unknown>>): void {
   fs.appendFileSync(
-    path.join(metricsDir, "turnstile.jsonl"),
+    path.join(metricsDir, "opencode", "turnstile.jsonl"),
     entries.map((e) => JSON.stringify(e)).join("\n") + "\n",
   )
 }
@@ -400,9 +400,9 @@ const seedActive = (metricsDir: string): void =>
 
 /** Seeds a per-session sink with the active-session fixture for `p1`. */
 const seedActiveSessionSink = (metricsDir: string): void => {
-  fs.mkdirSync(path.join(metricsDir, "sessions"), { recursive: true })
+  fs.mkdirSync(path.join(metricsDir, "opencode", "sessions"), { recursive: true })
   fs.appendFileSync(
-    path.join(metricsDir, "sessions", "p1.jsonl"),
+    path.join(metricsDir, "opencode", "sessions", "p1.jsonl"),
     [...activeEntries("p1"), pass("p1")].map((e) => JSON.stringify(e)).join("\n") + "\n",
   )
 }

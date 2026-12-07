@@ -77,7 +77,9 @@ function parseStatus(stdout: string): StatusJSON {
 
 /** Creates a fresh temp metrics dir, returned so the test can remove it. */
 function metricsDir(): string {
-  return mkdtempSync(join(tmpdir(), "turnstile-status-test-"))
+  const dir = mkdtempSync(join(tmpdir(), "turnstile-status-test-"))
+  mkdirSync(join(dir, "opencode"), { recursive: true })
+  return dir
 }
 
 /**
@@ -124,9 +126,10 @@ function oSession(obj: StatusJSON, id: string): StatusSession {
   return s
 }
 
-/** Writes a journal file (current or a rotated generation) from JSONL lines. */
+/** Writes a journal file (current or a rotated generation) under the
+ * OpenCode family root of the pinned metrics home. */
 function writeJournal(dir: string, file: string, lines: Entry[]): void {
-  writeFileSync(join(dir, file), lines.map((l) => JSON.stringify(l)).join("\n") + "\n")
+  writeFileSync(join(dir, "opencode", file), lines.map((l) => JSON.stringify(l)).join("\n") + "\n")
 }
 
 /** Builds a journal entry with a monotonic ISO timestamp. */
@@ -253,7 +256,7 @@ const GEN0: Entry[] = [
 test("flag restoration matches ledger.ts replay: trailing FAIL wins and enforce unverified PASS never flips", () => {
   const dir = metricsDir()
   try {
-    const journalPath = join(dir, "turnstile.jsonl")
+    const journalPath = join(dir, "opencode", "turnstile.jsonl")
     writeJournal(dir, "turnstile.jsonl", TRAILING_FAIL)
     const res = runStatus(dir, ["--json"])
     assert.equal(code(res), 0)
@@ -275,7 +278,7 @@ test("flag restoration matches ledger.ts replay: trailing FAIL wins and enforce 
 test("reads the .1 generation and current file, with replay-tail window parity", () => {
   const dir = metricsDir()
   try {
-    const journalPath = join(dir, "turnstile.jsonl")
+    const journalPath = join(dir, "opencode", "turnstile.jsonl")
     // sp-split flips green in .1 (flag unverified PASS + plan APPROVE) then the
     // current file drives it red with a trailing FAIL — so .1 must be read and
     // the tail bound holds across both files.
@@ -299,7 +302,7 @@ test("reads the .1 generation and current file, with replay-tail window parity",
 test("walks back through all retained generations, oldest-first, until the tail bound is met", () => {
   const dir = metricsDir()
   try {
-    const journalPath = join(dir, "turnstile.jsonl")
+    const journalPath = join(dir, "opencode", "turnstile.jsonl")
     // sp-deep only goes green in the .2 generation; .1 and the current file
     // carry filler for a different session, so surfacing sp-deep proves the
     // walk went back past .1, not just current + .1.
@@ -439,7 +442,7 @@ test("an invalid config replayTailLines falls back silently to the default tail"
 test("verifying kinds restore green: plain PASS, flag unverified PASS, and legacy field-less PASS", () => {
   const dir = metricsDir()
   try {
-    const journalPath = join(dir, "turnstile.jsonl")
+    const journalPath = join(dir, "opencode", "turnstile.jsonl")
     writeJournal(dir, "turnstile.jsonl", [
       line(1, {
         type: "gate",
@@ -500,7 +503,7 @@ test("verifying kinds restore green: plain PASS, flag unverified PASS, and legac
 test("plan approval state: session-prompt approval restores plan gate and is surfaced", () => {
   const dir = metricsDir()
   try {
-    const journalPath = join(dir, "turnstile.jsonl")
+    const journalPath = join(dir, "opencode", "turnstile.jsonl")
     writeJournal(dir, "turnstile.jsonl", [
       line(1, {
         type: "plan",
@@ -739,7 +742,7 @@ test("absent journal file exits 0 with a 'no journal yet' note (table and json)"
 test("malformed journal lines are skipped, valid sessions still aggregate", () => {
   const dir = metricsDir()
   try {
-    const journalPath = join(dir, "turnstile.jsonl")
+    const journalPath = join(dir, "opencode", "turnstile.jsonl")
     writeJournal(dir, "turnstile.jsonl", [
       line(1, {
         type: "gate",
@@ -831,7 +834,7 @@ test("observe-mode entries fold last-wins into the header line and leave the jso
   try {
     const cfgPath = join(cfgDir, "turnstile.json")
     writeFileSync(cfgPath, JSON.stringify({ observeSessions: 2 }))
-    const journalPath = join(dir, "turnstile.jsonl")
+    const journalPath = join(dir, "opencode", "turnstile.jsonl")
     writeJournal(dir, "turnstile.jsonl", [
       line(1, {
         type: "gate",
@@ -971,7 +974,7 @@ test("plan-rekey rows render the re-key advisory line and leave the json shape u
     assert.equal(code(json), 0)
     const obj = parseStatus(json.stdout)
     assert.ok(!("rekeys" in obj), "the json shape carries no rekey state")
-    assertReplayParity(obj, join(dir, "turnstile.jsonl"))
+    assertReplayParity(obj, join(dir, "opencode", "turnstile.jsonl"))
   } finally {
     rmSync(dir, { recursive: true, force: true })
   }
@@ -1067,7 +1070,7 @@ test("a journal without observe entries renders byte-identically despite a confi
     const res = runStatusWithConfig(dir, cfgPath)
     assert.equal(code(res), 0)
     const out = res.stdout.split("\n")
-    assert.equal(out[0], `turnstile status — ${join(dir, "turnstile.jsonl")}`)
+    assert.equal(out[0], `turnstile status — ${join(dir, "opencode", "turnstile.jsonl")}`)
     assert.equal(out[1], "SESSION  GATE  PLAN  VERDICT  WV  DIS  MNT  BLK  PERM  REL  SUS  SCOPE")
     assert.ok(!res.stdout.includes("observe:"), "no observe line renders")
   } finally {
@@ -1083,7 +1086,7 @@ test("a journal without observe entries renders byte-identically despite a confi
 test("suspended entries fold last-wins into the suspension flag and SUS column", () => {
   const dir = metricsDir()
   try {
-    const journalPath = join(dir, "turnstile.jsonl")
+    const journalPath = join(dir, "opencode", "turnstile.jsonl")
     writeJournal(dir, "turnstile.jsonl", [
       line(1, { type: "suspended", sessionID: "sp-sus", action: "off" }),
       line(2, {
@@ -1138,7 +1141,7 @@ test("suspended entries fold last-wins into the suspension flag and SUS column",
 test("status counts suppressed marker rows per session, skips replay drops, and renders the footer", () => {
   const dir = metricsDir()
   try {
-    const journalPath = join(dir, "turnstile.jsonl")
+    const journalPath = join(dir, "opencode", "turnstile.jsonl")
     writeJournal(dir, "turnstile.jsonl", [
       line(1, {
         type: "suppressed",
@@ -1268,10 +1271,13 @@ test("status counts distinct plan and reviewer waiver events", () => {
   const dir = metricsDir()
   try {
     const plan = line(1, { type: "plan", result: "WAIVED", sessionID: "p1" })
-    const sessionsDir = join(dir, "sessions")
-    mkdirSync(sessionsDir)
+    const sessionsDir = join(dir, "opencode", "sessions")
+    mkdirSync(sessionsDir, { recursive: true })
     const permissionAsk = line(7, { type: "permission", action: "ask", sessionID: "p1" })
-    writeJournal(sessionsDir, "p1.jsonl", [plan, permissionAsk])
+    writeFileSync(
+      join(sessionsDir, "p1.jsonl"),
+      [plan, permissionAsk].map((l) => JSON.stringify(l)).join("\n") + "\n",
+    )
     writeJournal(dir, "turnstile.jsonl", [
       plan,
       line(2, { type: "gate", result: "WAIVED", sessionID: "p2", scope: "test" }),
@@ -1375,7 +1381,10 @@ async function serveJson(body: string, status = 200) {
  * @param latest The cached latest version.
  */
 function seedFreshCache(dir: string, latest: string): void {
-  writeFileSync(join(dir, "update-check.json"), JSON.stringify({ fetchedAt: Date.now(), latest }))
+  writeFileSync(
+    join(dir, "opencode", "update-check.json"),
+    JSON.stringify({ fetchedAt: Date.now(), latest }),
+  )
 }
 
 test("status --check-updates reports a newer version from the registry stub", async () => {
@@ -1450,7 +1459,7 @@ test("status --check-updates on a registry error reports checked with no cache w
     }
     assert.equal(parsed.data.update.checked, true)
     assert.ok(parsed.data.update.error)
-    assert.equal(existsSync(join(dir, "update-check.json")), false)
+    assert.equal(existsSync(join(dir, "opencode", "update-check.json")), false)
   } finally {
     await stub.close()
     rmSync(dir, { recursive: true, force: true })
@@ -1464,7 +1473,7 @@ test("status --check-updates table mode appends a failure line without a trailin
     // Table mode with sessions: the failure note renders as the last line,
     // never a blank line dangling after it.
     writeFileSync(
-      join(dir, "turnstile.jsonl"),
+      join(dir, "opencode", "turnstile.jsonl"),
       `${JSON.stringify({ type: "gate", result: "PASS", sessionID: "s1", mode: "flag" })}\n`,
     )
     const res = await runStatusAsync(dir, ["--check-updates"], {

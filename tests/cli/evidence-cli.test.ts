@@ -111,6 +111,9 @@ function runEvidence(dir: string, args: string[] = [], opts: { session?: string 
       ...(opts.session !== undefined ? { OPENCODE_SESSION_ID: opts.session } : {}),
       TURNSTILE_METRICS_DIR: dir,
       TURNSTILE_CONFIG: join(dir, "absent-config.json"),
+      // Sandbox the XDG data home so the legacy-default read fallbacks resolve
+      // into the fixture dir (absent) instead of the real user journals.
+      XDG_DATA_HOME: join(dir, "xdg"),
     },
     encoding: "utf8",
   })
@@ -125,9 +128,10 @@ function code(res: { status: number | null; exitCode?: number | null }): number 
   return res.status ?? res.exitCode ?? -1
 }
 
-/** Writes a journal file (current or a rotated generation) from JSONL lines. */
+/** Writes a journal file (current or a rotated generation) under the
+ * OpenCode family root of the pinned metrics home. */
 function writeJournal(dir: string, file: string, lines: Entry[]): void {
-  const target = join(dir, file)
+  const target = join(dir, "opencode", file)
   mkdirSync(dirname(target), { recursive: true })
   writeFileSync(target, lines.map((l) => JSON.stringify(l)).join("\n") + "\n")
 }
@@ -318,7 +322,7 @@ test("evidence: a scoped-latest emit with --out writes the emitter's task artifa
     assert.equal(written.task, taskHandle("sp-out"), "the emitter's own task is written")
     assert.equal(written.noTask, false)
     // The emit row landed in the task's tree (its per-session sink).
-    const sink = readFileSync(join(dir, "sessions", "sp-out.jsonl"), "utf8")
+    const sink = readFileSync(join(dir, "opencode", "sessions", "sp-out.jsonl"), "utf8")
     const emitRow = sink
       .split("\n")
       .filter(Boolean)
@@ -683,6 +687,7 @@ test("evidence: the reviewer bar is the ensemble size, not the dispatch cap", ()
         OPENCODE_SESSION_ID: "",
         TURNSTILE_METRICS_DIR: dir,
         TURNSTILE_CONFIG: cfgPath,
+        XDG_DATA_HOME: join(dir, "xdg"),
       },
       encoding: "utf8",
     })
@@ -723,6 +728,7 @@ test("evidence: advise mode sets the bar at one reviewer APPROVE", () => {
         OPENCODE_SESSION_ID: "",
         TURNSTILE_METRICS_DIR: dir,
         TURNSTILE_CONFIG: cfgPath,
+        XDG_DATA_HOME: join(dir, "xdg"),
       },
       encoding: "utf8",
     })
@@ -916,7 +922,7 @@ test("evidence: zero near-misses renders no extra and a degraded doc carries 0",
     const md = runEvidence(dir, ["--format", "markdown"]).stdout
     assert.doesNotMatch(md, /near-misses/)
     writeFileSync(
-      join(dir, "turnstile.jsonl"),
+      join(dir, "opencode", "turnstile.jsonl"),
       JSON.stringify({ ts: new Date(1).toISOString(), type: "gate", result: "PASS" }) + "\n",
     )
     const empty = parseEvidence(runEvidence(dir, ["--format", "json"]).stdout)
@@ -1233,6 +1239,7 @@ test("evidence: the replay-tail bound limits the folded window", () => {
           OPENCODE_SESSION_ID: "",
           TURNSTILE_METRICS_DIR: dir,
           TURNSTILE_CONFIG: cfgPath,
+          XDG_DATA_HOME: join(dir, "xdg"),
         },
         encoding: "utf8",
       },
@@ -1270,7 +1277,7 @@ test("evidence: malformed and hostile lines are skipped or degraded", () => {
       }),
     ])
     // Append raw garbage that is not even JSON.
-    const p = join(dir, "turnstile.jsonl")
+    const p = join(dir, "opencode", "turnstile.jsonl")
     writeFileSync(p, readFileSync(p, "utf8") + "{not json\n42\n")
     const res = runEvidence(dir, ["--task", "sp-h", "--format", "json"])
     assert.equal(code(res), 0)
@@ -1451,7 +1458,12 @@ test("evidence: the evidence subcommand is routed from the CLI router", () => {
       process.execPath,
       [join(repoRoot, "bin", "cli.mjs"), "evidence", "--format", "json"],
       {
-        env: { ...process.env, OPENCODE_SESSION_ID: "", TURNSTILE_METRICS_DIR: dir },
+        env: {
+          ...process.env,
+          OPENCODE_SESSION_ID: "",
+          TURNSTILE_METRICS_DIR: dir,
+          XDG_DATA_HOME: join(dir, "xdg"),
+        },
         encoding: "utf8",
       },
     )
@@ -1607,7 +1619,7 @@ function taskHandle(sessionID: string): string {
  * @returns The parsed rows, file order.
  */
 function readJournalLines(dir: string, file: string): Entry[] {
-  return readFileSync(join(dir, file), "utf8")
+  return readFileSync(join(dir, "opencode", file), "utf8")
     .split("\n")
     .filter(Boolean)
     .map((l) => JSON.parse(l) as Entry)
@@ -1686,7 +1698,7 @@ test("evidence: task documents carry emittedAt; degraded docs carry an empty one
     // session ID, so the latest selector degrades to noTask (an explicit
     // unknown id would be an input error, exit 2).
     writeFileSync(
-      join(dir, "turnstile.jsonl"),
+      join(dir, "opencode", "turnstile.jsonl"),
       JSON.stringify({ ts: new Date(1).toISOString(), type: "gate", result: "PASS" }) + "\n",
     )
     const empty = parseEvidence(runEvidence(dir, ["--format", "json"]).stdout)
@@ -1781,7 +1793,12 @@ test("evidence: an unchained emit row leaves a chained journal verifiable", () =
     // chained row plus the unchained emit row — the emit row did not fork
     // the hash chain.
     const v = spawnSync(process.execPath, [join(repoRoot, "scripts", "prov.mjs"), "--verify"], {
-      env: { ...process.env, OPENCODE_SESSION_ID: "", TURNSTILE_METRICS_DIR: dir },
+      env: {
+        ...process.env,
+        OPENCODE_SESSION_ID: "",
+        TURNSTILE_METRICS_DIR: dir,
+        XDG_DATA_HOME: join(dir, "xdg"),
+      },
       encoding: "utf8",
     })
     assert.equal(code(v), 0, v.stdout)
@@ -1839,6 +1856,7 @@ test("evidence: a quiet session's rows are not evicted by a hot shared tail", ()
           OPENCODE_SESSION_ID: "",
           TURNSTILE_METRICS_DIR: dir,
           TURNSTILE_CONFIG: cfgPath,
+          XDG_DATA_HOME: join(dir, "xdg"),
         },
         encoding: "utf8",
       },
@@ -1965,13 +1983,17 @@ test("evidence: --out mirrors the artifact beside the session sink", () => {
     const p = join(dir, "e.json")
     const res = runEvidence(dir, ["--task", "sp-mir", "--out", p])
     assert.equal(code(res), 0, `stderr: ${res.stderr}`)
-    const mirror = join(dir, "sessions", "sp-mir", "evidence.json")
+    const mirror = join(dir, "opencode", "sessions", "sp-mir", "evidence.json")
     assert.equal(readFileSync(mirror, "utf8"), readFileSync(p, "utf8"), "same bytes")
     // A degraded (noTask) document mirrors nothing.
     const p2 = join(dir, "e2.json")
     runEvidence(dir, ["--task", "latest", "--out", p2])
     assert.equal(code(res), 0)
-    assert.equal(existsSync(join(dir, "sessions", "latest")), false, "no mirror for noTask")
+    assert.equal(
+      existsSync(join(dir, "opencode", "sessions", "latest")),
+      false,
+      "no mirror for noTask",
+    )
   } finally {
     rmSync(dir, { recursive: true, force: true })
   }
@@ -1984,7 +2006,7 @@ test("evidence: a failed mirror write degrades to a stderr note with exit 0", ()
   try {
     writeJournal(dir, join("sessions", "sp-mir2.jsonl"), greenTask("sp-mir2"))
     // A file where the mirror directory must be created blocks mkdir.
-    writeFileSync(join(dir, "sessions", "sp-mir2"), "not a dir")
+    writeFileSync(join(dir, "opencode", "sessions", "sp-mir2"), "not a dir")
     const p = join(dir, "e.json")
     const res = runEvidence(dir, ["--task", "sp-mir2", "--out", p])
     assert.equal(code(res), 0, "the exit code is unaffected")
@@ -2024,6 +2046,350 @@ test("evidence: the noJournal document also carries a real generatedAt", () => {
     assert.ok(!Number.isNaN(at), "generatedAt parses as ISO-8601")
     assert.ok(Math.abs(Date.now() - at) < 60_000, "within a minute of the run")
     assert.notEqual(obj.generatedAt, "1970-01-01T00:00:00.000Z")
+  } finally {
+    rmSync(dir, { recursive: true, force: true })
+  }
+})
+
+/** Writes a journal file under the Claude Code family root of the pinned
+ * metrics home (the CC tree nests beside, not under, the OpenCode root). */
+function writeCcJournal(dir: string, file: string, lines: Entry[]): void {
+  const target = join(dir, "claude-code", file)
+  mkdirSync(dirname(target), { recursive: true })
+  writeFileSync(target, lines.map((l) => JSON.stringify(l)).join("\n") + "\n")
+}
+
+/** Builds a stamped Claude Code row (the adapter's state cycle stamps these). */
+function ccRow(ts: number, entry: Entry): Entry {
+  return { ts: new Date(ts).toISOString(), sessionID: "cc-1", ...entry }
+}
+
+/** Builds a green two-gate Claude Code task's rows (plan + credit + ensemble). */
+function ccGreenTask(sid: string): Entry[] {
+  return [
+    ccRow(1, { type: "plan", sessionID: sid, result: "APPROVE", source: "session-prompt" }),
+    ccRow(2, {
+      type: "verdict",
+      sessionID: sid,
+      marker: "VERDICT: APPROVE crit=0 high=0 med=0 low=0",
+      source: "task-result",
+    }),
+    ccRow(3, { type: "ensemble", sessionID: sid, agent: "reviewer", count: 1 }),
+    ccRow(4, { type: "ensemble", sessionID: sid, agent: "reviewer", count: 2 }),
+    ccRow(5, {
+      type: "gate-credit",
+      sessionID: sid,
+      marker: "GATE: PASS tests=0 passed=0 failed=0",
+    }),
+  ]
+}
+
+test("evidence: a Claude Code task folds green from its family under the CC tree", () => {
+  // docstring: the CC adapter's rows live in its own family tree; the fold
+  // reads the two-gate profile (plan approval + gate credit + ensemble) and
+  // reports green with no test verification claimed.
+  const dir = metricsDir()
+  try {
+    writeCcJournal(dir, join("sessions", "cc-1.jsonl"), ccGreenTask("cc-1"))
+    const doc = parseEvidence(runEvidence(dir, ["--task", "cc-1", "--format", "json"]).stdout)
+    assert.equal(doc.green, true)
+    assert.equal(doc.tests.exitZeroRuns, 0)
+    assert.equal(doc.tests.verified, null)
+    assert.equal(
+      doc.journal.files.includes("cc-1.jsonl"),
+      true,
+      "the CC sink family is in the read set",
+    )
+  } finally {
+    rmSync(dir, { recursive: true, force: true })
+  }
+})
+
+test("evidence: a gate-credit row with a hostile marker folds PASS with no marker", () => {
+  // docstring: the credit row is only recorded with the canonical marker, so
+  // a non-matching marker still sets the PASS but degrades the marker to null
+  // (the published artifact never carries free text).
+  const dir = metricsDir()
+  try {
+    writeCcJournal(dir, join("sessions", "cc-h.jsonl"), [
+      ccRow(1, { type: "plan", sessionID: "cc-h", result: "APPROVE", source: "session-prompt" }),
+      ccRow(2, { type: "ensemble", sessionID: "cc-h", agent: "reviewer", count: 1 }),
+      ccRow(3, { type: "gate-credit", sessionID: "cc-h", marker: "GATE: PASS free text" }),
+    ])
+    const doc = parseEvidence(runEvidence(dir, ["--task", "cc-h", "--format", "json"]).stdout)
+    assert.equal(doc.tests.result, "PASS")
+    assert.equal(doc.tests.marker, null)
+  } finally {
+    rmSync(dir, { recursive: true, force: true })
+  }
+})
+
+test("evidence: a Claude Code waiver row counts into the waiver total", () => {
+  // docstring: the CC adapter's waiver row (a bare `{type:"waiver"}` shape)
+  // folds into the same cumulative waiver counter the OpenCode rows use.
+  const dir = metricsDir()
+  try {
+    writeCcJournal(dir, join("sessions", "cc-w.jsonl"), [
+      ...ccGreenTask("cc-w"),
+      ccRow(6, { type: "waiver", sessionID: "cc-w", stages: ["plan"] }),
+    ])
+    const doc = parseEvidence(runEvidence(dir, ["--task", "cc-w", "--format", "json"]).stdout)
+    assert.equal(doc.waivers, 1)
+  } finally {
+    rmSync(dir, { recursive: true, force: true })
+  }
+})
+
+test("evidence: an emit for a CC task appends to the evidence sink and mirrors beside it", () => {
+  // docstring: a CC task's emit row routes to the dedicated append-only CC
+  // evidence sink (never a CC state sink), and the artifact mirrors under the
+  // CC evidence directory.
+  const dir = metricsDir()
+  try {
+    const sink = join("sessions", "cc-1.jsonl")
+    writeCcJournal(dir, sink, ccGreenTask("cc-1"))
+    const before = readFileSync(join(dir, "claude-code", sink), "utf8")
+    const out = join(dir, "e.json")
+    const res = runEvidence(dir, ["--task", "cc-1", "--out", out])
+    assert.equal(code(res), 0)
+    const emitSink = readFileSync(join(dir, "claude-code", "evidence", "evidence.jsonl"), "utf8")
+    const rows = emitSink
+      .split("\n")
+      .filter(Boolean)
+      .map((l) => JSON.parse(l) as Entry)
+    assert.equal(
+      rows.filter((r) => r.type === "evidence" && r.event === "emit" && r.sessionID === "cc-1")
+        .length,
+      1,
+      "exactly one emit row in the CC evidence sink",
+    )
+    assert.equal(
+      readFileSync(join(dir, "claude-code", sink), "utf8"),
+      before,
+      "the CC state sink is byte-identical after the emit",
+    )
+    assert.equal(
+      existsSync(join(dir, "claude-code", "evidence", "cc-1", "evidence.json")),
+      true,
+      "the mirror lands beside the CC evidence sink",
+    )
+    assert.equal(
+      code(runEvidence(dir, ["--validate", out])),
+      0,
+      "the emitted CC artifact passes --validate",
+    )
+  } finally {
+    rmSync(dir, { recursive: true, force: true })
+  }
+})
+
+test("evidence: an emit for a legacy-only task writes to the resolved roots only", () => {
+  // docstring: a task whose family exists only in a legacy tree still emits,
+  // but the emit row and mirror land in the corresponding resolved family
+  // root; the legacy tree stays byte-unchanged (writes never go there).
+  const dir = metricsDir()
+  try {
+    const legacy = join(dir, "xdg", "opencode", "metrics")
+    mkdirSync(join(legacy, "sessions"), { recursive: true })
+    const rows = greenTask("old-1")
+    writeFileSync(
+      join(legacy, "sessions", "old-1.jsonl"),
+      rows.map((l) => JSON.stringify(l)).join("\n") + "\n",
+    )
+    const before = readFileSync(join(legacy, "sessions", "old-1.jsonl"), "utf8")
+    const out = join(dir, "e.json")
+    const res = runEvidence(dir, ["--task", "old-1", "--out", out])
+    assert.equal(code(res), 0)
+    assert.equal(
+      readFileSync(join(legacy, "sessions", "old-1.jsonl"), "utf8"),
+      before,
+      "the legacy tree is byte-unchanged",
+    )
+    const resolvedSink = readFileSync(join(dir, "opencode", "sessions", "old-1.jsonl"), "utf8")
+    const emitRows = resolvedSink
+      .split("\n")
+      .filter(Boolean)
+      .map((l) => JSON.parse(l) as Entry)
+    assert.equal(
+      emitRows.filter((r) => r.type === "evidence" && r.event === "emit").length,
+      1,
+      "the emit row lands in the resolved OpenCode family's session sink",
+    )
+    assert.equal(existsSync(join(dir, "opencode", "sessions", "old-1", "evidence.json")), true)
+  } finally {
+    rmSync(dir, { recursive: true, force: true })
+  }
+})
+
+test("evidence: a Claude Code task under the legacy CC subtree folds and emits", () => {
+  // docstring: the legacy default tree's claude-code/sessions subtree is a
+  // read fallback, and an emit for such a task routes to the resolved CC
+  // evidence sink (the legacy CC family never receives writes).
+  const dir = metricsDir()
+  try {
+    const legacyCc = join(dir, "xdg", "opencode", "metrics", "claude-code", "sessions")
+    mkdirSync(legacyCc, { recursive: true })
+    writeFileSync(
+      join(legacyCc, "cc-old.jsonl"),
+      ccGreenTask("cc-old")
+        .map((l) => JSON.stringify(l))
+        .join("\n") + "\n",
+    )
+    const doc = parseEvidence(runEvidence(dir, ["--task", "cc-old", "--format", "json"]).stdout)
+    assert.equal(doc.green, true)
+    const out = join(dir, "e.json")
+    assert.equal(code(runEvidence(dir, ["--task", "cc-old", "--out", out])), 0)
+    assert.equal(
+      existsSync(join(dir, "claude-code", "evidence", "evidence.jsonl")),
+      true,
+      "the emit row routes to the resolved CC evidence sink",
+    )
+    assert.equal(
+      existsSync(join(legacyCc, "evidence")),
+      false,
+      "the legacy CC subtree receives no writes",
+    )
+  } finally {
+    rmSync(dir, { recursive: true, force: true })
+  }
+})
+
+test("evidence: latest resolves a CC session from the merged global tail", () => {
+  // docstring: with no emitter id, the global tail scan covers both trees, so
+  // a CC-only journal still resolves the task.
+  const dir = metricsDir()
+  try {
+    writeCcJournal(dir, join("sessions", "cc-1.jsonl"), ccGreenTask("cc-1"))
+    const doc = parseEvidence(runEvidence(dir, ["--format", "json"]).stdout)
+    assert.equal(doc.noTask, false)
+    assert.equal(doc.green, true)
+  } finally {
+    rmSync(dir, { recursive: true, force: true })
+  }
+})
+
+test("evidence: an id present in both trees folds both families' rows", () => {
+  // docstring: reads walk every tree holding the session's family, so a
+  // session whose rows straddle trees is read completely; the fixed order
+  // decides emit routing, not read completeness.
+  const dir = metricsDir()
+  try {
+    writeJournal(dir, join("sessions", "dup.jsonl"), greenTask("dup"))
+    writeCcJournal(dir, join("sessions", "dup.jsonl"), ccGreenTask("dup"))
+    const doc = parseEvidence(runEvidence(dir, ["--task", "dup", "--format", "json"]).stdout)
+    assert.equal(doc.green, true)
+    assert.equal(
+      doc.journal.files.includes("dup.jsonl"),
+      true,
+      "both families' basenames are identical, so the name appears once",
+    )
+    // Both families' rows are in the window (exact-deduped): the line count
+    // is the sum of the two tasks' rows.
+    assert.equal(doc.journal.lines, greenTask("dup").length + ccGreenTask("dup").length)
+  } finally {
+    rmSync(dir, { recursive: true, force: true })
+  }
+})
+
+test("evidence: rows straddling the legacy and resolved trees fold completely", () => {
+  // docstring: a session whose sink rows were written across a home rename
+  // has its family in more than one tree; the read walks every tree holding
+  // the family, so the plan approval in the legacy tree and the gate credit
+  // in the resolved tree fold into one green document.
+  const dir = metricsDir()
+  try {
+    const legacy = join(dir, "xdg", "opencode", "metrics")
+    mkdirSync(join(legacy, "sessions"), { recursive: true })
+    writeFileSync(
+      join(legacy, "sessions", "straddle.jsonl"),
+      greenTask("straddle")
+        .slice(0, 2)
+        .map((l) => JSON.stringify(l))
+        .join("\n") + "\n",
+    )
+    writeJournal(dir, join("sessions", "straddle.jsonl"), greenTask("straddle").slice(2))
+    const doc = parseEvidence(runEvidence(dir, ["--task", "straddle", "--format", "json"]).stdout)
+    assert.equal(doc.green, true, `plan and gate credit both fold: ${JSON.stringify(doc.plan)}`)
+    assert.equal(doc.journal.lines, greenTask("straddle").length)
+  } finally {
+    rmSync(dir, { recursive: true, force: true })
+  }
+})
+
+test("evidence: a legacy-default-tree-only fixture still emits green", () => {
+  // docstring: journals written by an older install (the pre-rename default
+  // root) stay visible through the read fallback, with no error and no rows
+  // from the resolved roots.
+  const dir = metricsDir()
+  try {
+    const legacy = join(dir, "xdg", "opencode", "metrics")
+    mkdirSync(join(legacy, "sessions"), { recursive: true })
+    writeFileSync(
+      join(legacy, "sessions", "old-1.jsonl"),
+      greenTask("old-1")
+        .map((l) => JSON.stringify(l))
+        .join("\n") + "\n",
+    )
+    const doc = parseEvidence(runEvidence(dir, ["--task", "old-1", "--format", "json"]).stdout)
+    assert.equal(doc.green, true)
+    assert.equal(
+      doc.journal.files.includes("old-1.jsonl"),
+      true,
+      "the legacy tree's sink family is in the read set",
+    )
+  } finally {
+    rmSync(dir, { recursive: true, force: true })
+  }
+})
+
+test("evidence: an explicit-home legacy flat layout still emits", () => {
+  // docstring: with an explicit home, the old flat layout (shared journal and
+  // sessions dir directly at the root) is walked as a read fallback.
+  const dir = metricsDir()
+  try {
+    mkdirSync(join(dir, "sessions"), { recursive: true })
+    writeFileSync(
+      join(dir, "sessions", "flat-1.jsonl"),
+      greenTask("flat-1")
+        .map((l) => JSON.stringify(l))
+        .join("\n") + "\n",
+    )
+    writeFileSync(
+      join(dir, "turnstile.jsonl"),
+      greenTask("flat-1")
+        .map((l) => JSON.stringify(l))
+        .join("\n") + "\n",
+    )
+    const doc = parseEvidence(runEvidence(dir, ["--task", "flat-1", "--format", "json"]).stdout)
+    assert.equal(doc.green, true)
+  } finally {
+    rmSync(dir, { recursive: true, force: true })
+  }
+})
+
+test("evidence: a CC task under an explicit home emits and routes to the CC evidence sink", () => {
+  // docstring: the explicit-home CC layout (sinks directly under
+  // `<home>/claude-code/sessions`) is walked, and its emit routes to the
+  // dedicated evidence sink beside it.
+  const dir = metricsDir()
+  try {
+    mkdirSync(join(dir, "claude-code", "sessions"), { recursive: true })
+    writeFileSync(
+      join(dir, "claude-code", "sessions", "ccx.jsonl"),
+      ccGreenTask("ccx")
+        .map((l) => JSON.stringify(l))
+        .join("\n") + "\n",
+    )
+    const doc = parseEvidence(runEvidence(dir, ["--task", "ccx", "--format", "json"]).stdout)
+    assert.equal(doc.green, true)
+    const out = join(dir, "e.json")
+    const res = runEvidence(dir, ["--task", "ccx", "--out", out])
+    assert.equal(code(res), 0)
+    assert.equal(
+      existsSync(join(dir, "claude-code", "evidence", "ccx", "evidence.json")),
+      true,
+      "the mirror lands in the explicit home's CC evidence dir",
+    )
   } finally {
     rmSync(dir, { recursive: true, force: true })
   }

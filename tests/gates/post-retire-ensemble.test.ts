@@ -106,7 +106,9 @@ function entriesOf(metricsDir: string, type: string): Array<Record<string, any>>
 
 /** Reads a session's replayed ledger state from a boot's metrics dir. */
 function replayState(metricsDir: string, sessionID: string) {
-  return createLedger(path.join(metricsDir, "turnstile.jsonl"), 64, 2000).state(sessionID)
+  return createLedger(path.join(metricsDir, "opencode", "turnstile.jsonl"), 64, 2000).state(
+    sessionID,
+  )
 }
 
 /** A post-retire reviewer dispatch re-arms the ensemble metering: after the
@@ -232,7 +234,7 @@ test("interrupted-review recovery is untouched when no post-retire dispatch fire
     // A journaled interrupted review: bound plan approval, green gate carrying
     // the worktree fingerprint, one counted dispatch, then the retire.
     fs.writeFileSync(
-      path.join(metricsDir, "turnstile.jsonl"),
+      path.join(metricsDir, "opencode", "turnstile.jsonl"),
       [
         JSON.stringify({
           ts: "t",

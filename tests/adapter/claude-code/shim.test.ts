@@ -30,13 +30,13 @@ import { defaultConfig } from "../../../src/config/config.ts"
 import {
   SHIM_BUDGET_MS,
   appendTelemetryRow,
+  ccMetricsRoot,
   defaultDeps,
   hookVerdict,
   isDirectInvocation,
   main,
   readStdin,
   resolveShimBudgetMs,
-  telemetryDir,
   writeStdout,
 } from "../../../claude-code/bin/turnstile-hook.ts"
 
@@ -59,6 +59,16 @@ function makeFakeDeps(): ShimDeps & {
 /** Builds a temp directory cleaned up after the suite. */
 function makeTempDir(): string {
   return mkdtempSync(join(tmpdir(), "turnstile-cc-shim-"))
+}
+
+/**
+ * Restores one environment variable after a test mutated it.
+ * @param key The env var name.
+ * @param prev The prior value, or undefined when it was unset.
+ */
+function restoreEnv(key: string, prev: string | undefined): void {
+  if (prev === undefined) delete process.env[key]
+  else process.env[key] = prev
 }
 
 const tempDirs: string[] = []
@@ -445,16 +455,25 @@ describe("CLI plumbing", () => {
 })
 
 describe("inline telemetry sink", () => {
-  test("telemetryDir resolves under the shared metrics home", () => {
-    assert.match(telemetryDir(), /opencode[\\/]metrics[\\/]claude-code$/)
+  test("ccMetricsRoot nests the claude-code family under the metrics home", () => {
+    const config = defaultConfig({})
+    config.metricsDir = join(makeTempDir(), "m")
+    tempDirs.push(config.metricsDir)
+    assert.equal(ccMetricsRoot(config), join(config.metricsDir, "claude-code"))
   })
 
-  test("defaultDeps appends telemetry rows as JSON lines", () => {
-    const dir = join(makeTempDir(), "nested", "telemetry")
-    tempDirs.push(dir)
-    defaultDeps(dir).journalTelemetry({ type: "unmatched-agent-type", agentType: "nobody" })
-    const lines = readTelemetryLines(dir)
-    assert.deepEqual(lines, [{ type: "unmatched-agent-type", agentType: "nobody" }])
+  test("defaultDeps appends telemetry rows as JSON lines under the resolved root", () => {
+    const home = makeTempDir()
+    tempDirs.push(home)
+    const prev = process.env.TURNSTILE_METRICS_DIR
+    process.env.TURNSTILE_METRICS_DIR = home
+    try {
+      defaultDeps().journalTelemetry({ type: "unmatched-agent-type", agentType: "nobody" })
+      const lines = readTelemetryLines(join(home, "claude-code"))
+      assert.deepEqual(lines, [{ type: "unmatched-agent-type", agentType: "nobody" }])
+    } finally {
+      restoreEnv("TURNSTILE_METRICS_DIR", prev)
+    }
   })
 
   test("a telemetry write failure never throws", () => {

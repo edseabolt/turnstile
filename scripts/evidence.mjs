@@ -18,7 +18,11 @@
 // The journal file is `turnstile.jsonl`; its rotated generations
 // (`${journal}.1`, `.2`, …) are walked newest-first with an early stop, so the
 // `replayTailLines` replay tail (default 2000) holds across all retained
-// generations — replay parity with src/state/ledger.ts. The task window is scoped
+// generations — replay parity with src/state/ledger.ts. The walk also covers
+// the Claude Code adapter's per-session sinks under its family root and the
+// pre-rename legacy layouts under the opencode data directory (and the old
+// flat explicit-root layout); CC rows carry `sessionID`/`ts` stamps written
+// by the adapter's state cycle. The task window is scoped
 // to the task's session tree: its per-session sink, the child sinks its
 // `child-edge` rows name, and the shared file filtered to those sessions —
 // another session's journal activity can neither enter the artifact nor
@@ -54,8 +58,17 @@ import * as crypto from "node:crypto"
 import * as fs from "node:fs"
 import * as os from "node:os"
 import * as path from "node:path"
+import * as zlib from "node:zlib"
 
-import { parseLine, readSessionTreeLines, tsKey } from "./journal-read.mjs"
+import {
+  familyDirsHolding,
+  isExplicitHome,
+  legacyDefaultMetricsDir,
+  listSinkFamilies,
+  parseLine,
+  readSessionTreeLines,
+  tsKey,
+} from "./journal-read.mjs"
 import { emitJson, emitJsonError, runWithRuntimeGuard } from "./envelope.mjs"
 
 const USAGE = `Usage: opencode-turnstile evidence [--task <session|latest>] [--format json|markdown]
@@ -101,6 +114,112 @@ const REVIEW_ENSEMBLE_SIZE = 2
  * bar is one.
  */
 const DEFAULT_REVIEW_ENSEMBLE = "enforce"
+
+/**
+ * The default rotation bounds (src/config/config.ts `journalMaxBytes`,
+ * `journalMaxGenerations`, `journalArchiveGenerations`). A configured value
+ * in the config file overrides each; the CC evidence sink rotates under the
+ * same bounds as the session sinks.
+ */
+const DEFAULT_ROTATE = {
+  maxBytes: 5 * 1024 * 1024,
+  maxGenerations: 5,
+  archiveGenerations: 5,
+}
+
+/**
+ * Rotates a journal file when it grows past the size limit, keeping at most
+ * `maxGenerations` numbered generations; when `archiveGenerations` is
+ * positive the outgoing final generation is gzip-archived before the prune.
+ * Standalone copy of `rotateIfLarge` in src/journal/journal-sinks.ts (the
+ * canonical source; this script cannot import TS source) — the DRY pair is
+ * pinned by tests/cli/script-defaults.test.ts. A symlinked journal file or
+ * generation is never renamed into the generation chain. Silent on failure.
+ * @param {string} file Path of the journal file to check and rotate.
+ * @param {number} maxBytes Rotation threshold in bytes.
+ * @param {number} maxGenerations Number of numbered generations to keep.
+ * @param {number} archiveGenerations Archived generations kept; 0 = off.
+ * @returns {void}
+ */
+function rotateIfLarge(file, maxBytes, maxGenerations, archiveGenerations) {
+  try {
+    if (fs.statSync(file).size <= maxBytes) return
+    const oldest = `${file}.${maxGenerations}`
+    if (archiveGenerations > 0) archiveGeneration(oldest, archiveGenerations)
+    try {
+      fs.unlinkSync(oldest)
+    } catch {
+      // no generation at the limit yet; nothing to prune
+    }
+    for (let gen = maxGenerations - 1; gen >= 1; gen--) {
+      try {
+        if (!isRegularFile(`${file}.${gen}`)) continue
+        fs.renameSync(`${file}.${gen}`, `${file}.${gen + 1}`)
+      } catch {
+        // missing generation: skip; lower generations still shift correctly
+      }
+    }
+    if (!isRegularFile(file)) return
+    fs.renameSync(file, `${file}.1`)
+  } catch {
+    // missing file or stat failure: nothing to rotate
+  }
+}
+
+/**
+ * Gzip-archives one outgoing generation into `<dir>/archive/` next to its
+ * journal, then prunes archives beyond the keep bound. Standalone copy of
+ * `archiveGeneration` in src/journal/journal-sinks.ts. Silent on failure:
+ * archiving must never break rotation.
+ * @param {string} gen Path of the outgoing generation file.
+ * @param {number} keep Maximum number of archives to retain.
+ * @returns {void}
+ */
+function archiveGeneration(gen, keep) {
+  try {
+    if (!isRegularFile(gen)) return
+    const text = fs.readFileSync(gen, "utf8")
+    const dir = path.join(path.dirname(gen), "archive")
+    const base = path.basename(gen)
+    fs.mkdirSync(dir, { recursive: true })
+    const ts = String(Date.now()).padStart(15, "0")
+    let seq = 0
+    let target = path.join(dir, `${base}.${ts}-${String(seq).padStart(3, "0")}.gz`)
+    while (fs.existsSync(target)) {
+      seq++
+      target = path.join(dir, `${base}.${ts}-${String(seq).padStart(3, "0")}.gz`)
+    }
+    fs.writeFileSync(target, zlib.gzipSync(text))
+    const archives = fs
+      .readdirSync(dir)
+      .filter((name) => name.startsWith(`${base}.`) && name.endsWith(".gz"))
+      .sort()
+    for (const stale of archives.slice(0, Math.max(0, archives.length - keep))) {
+      try {
+        fs.unlinkSync(path.join(dir, stale))
+      } catch {
+        // already gone: nothing to prune
+      }
+    }
+  } catch {
+    // archiving must never break rotation
+  }
+}
+
+/**
+ * Whether a path is a regular file (or absent, so an append would create
+ * one): a symlink is never rotated into a generation chain. Standalone copy
+ * of `isRegularFile` in src/journal/journal-sinks.ts, without the cache.
+ * @param {string} file The path to check.
+ * @returns {boolean} True when the path is a regular file or absent.
+ */
+function isRegularFile(file) {
+  try {
+    return fs.lstatSync(file).isFile()
+  } catch {
+    return true // missing file: not a symlink; the append creates it
+  }
+}
 
 /**
  * Host session-ID alphabet, length-capped. Mirrors the canonical constant in
@@ -158,17 +277,20 @@ const JOURNAL_FILE_OK = /^[A-Za-z0-9][A-Za-z0-9._-]{0,63}\.jsonl(?:\.\d+)?$/
 const FORBIDDEN_KEYS = new Set(["sessionID", "raw", "command", "description", "waiver", "error"])
 
 /**
- * Resolves the default metrics directory (copy of the journaler default so the
- * standalone script needs no TS source). Honors an absolute XDG_DATA_HOME or
+ * Resolves the default metrics home (standalone one-line copy of
+ * `defaultMetricsDir` in src/journal/journal.ts, the canonical source; the
+ * pair is checked by test). The home is the parent directory shared by both
+ * harnesses: OpenCode journals nest under `<home>/opencode` and Claude Code
+ * journals under `<home>/claude-code`. Honors an absolute XDG_DATA_HOME or
  * HOME; anything relative falls back to the OS-provided value.
  * @param {Record<string, string | undefined>} env Environment to consult.
- * @returns {string} The absolute default metrics directory.
+ * @returns {string} The absolute default metrics home.
  */
 function defaultMetricsDir(env) {
   const abs = (v) => (typeof v === "string" && path.isAbsolute(v) ? v : undefined)
   const home = abs(env.HOME) ?? os.homedir()
   const base = abs(env.XDG_DATA_HOME) ?? path.join(home, ".local/share")
-  return path.join(base, "opencode", "metrics")
+  return path.join(base, "turnstile")
 }
 
 /**
@@ -226,13 +348,15 @@ function ensembleBar(mode) {
 }
 
 /**
- * Resolves the metrics directory and the two config values the evidence
- * surface uses. The config file is parsed once (silently-failing, fail-open)
- * and always supplies the tail bound and the ensemble mode; the
- * TURNSTILE_METRICS_DIR env overrides only the metrics directory (precedence
- * env → file → default).
+ * Resolves the metrics home and the two config values the evidence surface
+ * uses. The config file is parsed once (silently-failing, fail-open) and
+ * always supplies the tail bound and the ensemble mode; the
+ * TURNSTILE_METRICS_DIR env overrides only the metrics home (precedence
+ * env → file → default). The resolved home is the parent directory shared by
+ * both harnesses; the family roots derive from it by the same one-line joins
+ * the TS helpers use (`opencodeMetricsDir` / `ccMetricsRoot`).
  * @param {NodeJS.ProcessEnv} env The process environment.
- * @returns {{ metricsDir: string, replayTailLines: number, reviewEnsemble: "enforce" | "advise" }} The resolved values.
+ * @returns {{ home: string, ocRoot: string, ccRoot: string, replayTailLines: number, reviewEnsemble: "enforce" | "advise" }} The resolved values.
  */
 function resolveConfig(env) {
   const config = loadConfigFile(env)
@@ -242,11 +366,20 @@ function resolveConfig(env) {
       : ""
   const fileDir =
     config && typeof config.metricsDir === "string" && config.metricsDir ? config.metricsDir : ""
-  const metricsDir = envDir || fileDir || defaultMetricsDir(env)
+  const home = envDir || fileDir || defaultMetricsDir(env)
+  const positive = (v) => (typeof v === "number" && Number.isFinite(v) && v > 0 ? v : null)
   return {
-    metricsDir,
+    home,
+    ocRoot: path.join(home, "opencode"),
+    ccRoot: path.join(home, "claude-code"),
     replayTailLines: resolveReplayTailLines(config?.replayTailLines),
     reviewEnsemble: resolveReviewEnsemble(config?.reviewEnsemble),
+    rotate: {
+      maxBytes: positive(config?.journalMaxBytes) ?? DEFAULT_ROTATE.maxBytes,
+      maxGenerations: positive(config?.journalMaxGenerations) ?? DEFAULT_ROTATE.maxGenerations,
+      archiveGenerations:
+        positive(config?.journalArchiveGenerations) ?? DEFAULT_ROTATE.archiveGenerations,
+    },
   }
 }
 
@@ -278,39 +411,45 @@ function readFileGenerations(file, tailLines) {
 }
 
 /**
- * Reads the journal's retained generations as a single oldest-first line
- * stream: a newest-first generation walk over `turnstile.jsonl`, then the
- * same walk over every `sessions/` file family (every directory entry maps
- * to its family root — `p1.jsonl.2` roots at `p1.jsonl` — and the set of
- * roots is deduplicated, so each generation is visited exactly once by its
- * own family's walk, including a fully rotated family whose current file is
- * absent). The merged lines are ordered by their `ts` field
- * (missing/unparseable sorts oldest) and the global tail is kept, so the
- * stream satisfies the `replayTailLines` tail bound. Silently tolerates
- * missing generations and an unreadable sessions dir.
- * @param {string} journalPath Absolute path of `turnstile.jsonl`.
- * @param {string} sessionsDir Absolute path of the per-session journal dir.
+ * Reads the journals' retained generations as a single oldest-first line
+ * stream across every tree the read side covers: the shared `turnstile.jsonl`
+ * files (resolved OpenCode family, old-default tree, and — with an explicit
+ * home — the old explicit flat layout), the Claude Code adapter's dedicated
+ * evidence sink, and every `sessions/` file family from `listSinkFamilies`'
+ * fixed order (every directory entry maps to its family root — `p1.jsonl.2`
+ * roots at `p1.jsonl` — and the set of roots is deduplicated, so each
+ * generation is visited exactly once by its own family's walk, including a
+ * fully rotated family whose current file is absent). The merged lines are
+ * ordered by their `ts` field (missing/unparseable sorts oldest) and the
+ * global tail is kept, so the stream satisfies the `replayTailLines` tail
+ * bound. Silently tolerates missing generations and unreadable directories.
+ * @param {string} home The resolved metrics home.
  * @param {number} tailLines The replay tail bound in lines to keep.
  * @returns {{ files: string[], lines: string[] }} The files read (oldest-first
  *     basenames) and their tail-bounded lines, oldest-first.
  */
-function readJournal(journalPath, sessionsDir, tailLines) {
+function readJournal(home, tailLines) {
   if (tailLines <= 0) return { files: [], lines: [] }
-  const blocks = readFileGenerations(journalPath, tailLines)
-  let sessionFiles = []
-  try {
-    sessionFiles = [
-      ...new Set(
-        fs
-          .readdirSync(sessionsDir)
-          .filter((name) => /\.jsonl(\.\d+)?$/.test(name))
-          .map((name) => path.join(sessionsDir, name.replace(/(\.\d+)+$/, ""))),
-      ),
-    ]
-  } catch {
-    // No sessions dir (legacy layout) or unreadable: read the shared file only.
+  const legacy = legacyDefaultMetricsDir(process.env)
+  const sharedFiles = [
+    path.join(home, "opencode", "turnstile.jsonl"),
+    path.join(legacy, "turnstile.jsonl"),
+    path.join(home, "claude-code", "evidence", "evidence.jsonl"),
+  ]
+  if (isExplicitHome(process.env)) sharedFiles.push(path.join(home, "turnstile.jsonl"))
+  const blocks = sharedFiles.flatMap((file) => readFileGenerations(file, tailLines))
+  const familyRoots = new Set()
+  for (const dir of listSinkFamilies(home)) {
+    try {
+      for (const name of fs.readdirSync(dir)) {
+        if (/\.jsonl(\.\d+)?$/.test(name))
+          familyRoots.add(path.join(dir, name.replace(/(\.\d+)+$/, "")))
+      }
+    } catch {
+      // Absent or unreadable family tree: contributes nothing.
+    }
   }
-  for (const file of sessionFiles) blocks.push(...readFileGenerations(file, tailLines))
+  for (const file of familyRoots) blocks.push(...readFileGenerations(file, tailLines))
   const lines = blocks.flatMap((b) => b.lines)
   lines.sort((a, b) => {
     const ka = tsKey(a)
@@ -459,6 +598,20 @@ function foldTask(acc) {
       } else if (result === "WAIVED") {
         waivers++
       }
+    } else if (type === "gate-credit") {
+      // The Claude Code adapter's review-gate credit row: it is recorded only
+      // with a canonical `GATE: PASS tests=…` marker, so it folds like a gate
+      // PASS. A non-matching marker sets the PASS but no marker (the tests
+      // section's marker stays null).
+      gateResult = "PASS"
+      if (typeof e.marker === "string" && MARKER_OK.test(e.marker)) {
+        gateMarker = e.marker
+        gateTs = typeof e.ts === "string" ? e.ts : ""
+      }
+    } else if (type === "waiver") {
+      // The Claude Code adapter's waiver row (`{type:"waiver", stages}`); the
+      // OpenCode rows keep their `result:"WAIVED"` branches above.
+      waivers++
     } else if (type === "plan") {
       if (result === "APPROVE" || result === "BLOCK" || result === "STALE") {
         planResult = result
@@ -1012,17 +1165,19 @@ function basePath(p) {
 }
 
 /**
- * Mirrors the artifact JSON to `sessions/<sessionID>/evidence.json` beside the
- * session's sink, so the published bytes are co-located with the journal that
- * produced them. Best-effort and fail-open: a failure writes one stderr note
- * and never affects the exit code.
- * @param {string} metricsDir The resolved metrics directory.
+ * Mirrors the artifact JSON to `<mirrorDir>/<sessionID>/evidence.json` beside
+ * the family the emit actually used (the OpenCode family's sessions dir, or
+ * the Claude Code adapter's dedicated evidence directory), so the published
+ * bytes are co-located with the journal that produced them. Best-effort and
+ * fail-open: a failure writes one stderr note and never affects the exit
+ * code.
+ * @param {string} mirrorDir The family directory to mirror under.
  * @param {string} sessionID The task's parent session ID.
  * @param {Record<string, unknown>} doc The document to mirror.
  */
-function mirrorArtifact(metricsDir, sessionID, doc) {
+function mirrorArtifact(mirrorDir, sessionID, doc) {
   try {
-    const mirror = path.join(metricsDir, "sessions", sessionID, "evidence.json")
+    const mirror = path.join(mirrorDir, sessionID, "evidence.json")
     fs.mkdirSync(path.dirname(mirror), { recursive: true })
     fs.writeFileSync(mirror, JSON.stringify(doc, null, 2) + "\n")
   } catch (e) {
@@ -1036,16 +1191,16 @@ function mirrorArtifact(metricsDir, sessionID, doc) {
  * Writes the document per `--out`/`--format`, creating the destination
  * directory. For a `.json` out path the sibling `.md` is written too (the
  * posted body); otherwise only the requested format is written. A task
- * document (`task !== null`) is additionally mirrored beside the session's
- * sink; a degraded document mirrors nothing.
+ * document (`task !== null`) is additionally mirrored beside the family the
+ * emit used; a degraded document mirrors nothing.
  * @param {string} out The `--out` path.
  * @param {string} format The `--format` value.
  * @param {Record<string, unknown>} doc The document to write.
- * @param {string} metricsDir The resolved metrics directory.
+ * @param {string} mirrorDir The family directory to mirror under.
  * @param {string | null} sessionID The task's parent session ID, or null.
  * @returns {Promise<number>} The process exit code (0 written, 1 on failure).
  */
-async function writeOut(out, format, doc, metricsDir, sessionID) {
+async function writeOut(out, format, doc, mirrorDir, sessionID) {
   try {
     const dir = path.dirname(out)
     fs.mkdirSync(dir, { recursive: true })
@@ -1058,7 +1213,7 @@ async function writeOut(out, format, doc, metricsDir, sessionID) {
       const text = format === "json" ? JSON.stringify(doc, null, 2) + "\n" : render(doc) + "\n"
       fs.writeFileSync(out, text)
     }
-    if (doc.task !== null && sessionID !== null) mirrorArtifact(metricsDir, sessionID, doc)
+    if (doc.task !== null && sessionID !== null) mirrorArtifact(mirrorDir, sessionID, doc)
     return 0
   } catch (e) {
     process.stderr.write(`cannot write ${out}: ${e instanceof Error ? e.message : String(e)}\n`)
@@ -1067,39 +1222,110 @@ async function writeOut(out, format, doc, metricsDir, sessionID) {
 }
 
 /**
- * Appends one unchained `event:"emit"` journal row for an artifact write. The
- * row routes to the task's session sink (`sessions/<sid>.jsonl`) when the
- * sessions dir holds a family root for that id, else the shared
- * `turnstile.jsonl` — mirroring how the task's other rows route. The row is
- * the unchained legacy shape (no `hash` field), so it is inert to the hash
- * chain and to the host's chain seeding. Fail-open: an append failure writes
- * a one-line stderr note and the artifact is still emitted (without a fresh
- * `emittedAt`).
- * @param {string} metricsDir The resolved metrics directory.
+ * Resolves the emit routing for one task: the first tree in the fixed
+ * resolution order whose sessions directory holds the session's sink family
+ * wins. Writes go to the resolved family roots only: a family found in a
+ * legacy tree routes to the corresponding resolved root (a legacy Claude
+ * Code family to the resolved CC evidence sink, a legacy or explicit-flat
+ * OpenCode family to the resolved OpenCode session sink). A family in a
+ * resolved Claude Code tree routes to the dedicated append-only CC evidence
+ * sink — a CC state sink is never touched by an emit. A task with no family
+ * anywhere routes to its adapter's resolved family root: CC when the
+ * evidence sink already carries the task's rows, otherwise the OpenCode
+ * shared sink (rows live there going forward).
+ * @param {string} home The resolved metrics home.
+ * @param {string} ocRoot The resolved OpenCode family root.
+ * @param {string} ccRoot The resolved Claude Code family root.
  * @param {string} sessionID The task's parent session ID.
- * @returns {string} The row's ISO timestamp (the value folded into
- *     `emittedAt` when the append succeeded).
+ * @returns {{ sink: string, mirrorDir: string }} The sink to append the emit
+ *     row to and the family directory to mirror under.
  */
-function journalEmit(metricsDir, sessionID) {
-  const row = { ts: new Date().toISOString(), type: "evidence", event: "emit", sessionID }
-  let sink = path.join(metricsDir, "turnstile.jsonl")
-  try {
-    const sessionsDir = path.join(metricsDir, "sessions")
-    const hasFamily = fs
-      .readdirSync(sessionsDir)
-      .some((name) => name === sessionID + ".jsonl" || name.startsWith(sessionID + ".jsonl."))
-    if (hasFamily) sink = path.join(sessionsDir, sessionID + ".jsonl")
-  } catch {
-    // No sessions dir (legacy layout) or unreadable: the shared file is the sink.
+function resolveEmitRouting(home, ocRoot, ccRoot, sessionID) {
+  const ccEvidenceDir = path.join(ccRoot, "evidence")
+  const ccTarget = { sink: path.join(ccEvidenceDir, "evidence.jsonl"), mirrorDir: ccEvidenceDir }
+  const ocSessions = path.join(ocRoot, "sessions")
+  const ocTarget = { sink: path.join(ocSessions, sessionID + ".jsonl"), mirrorDir: ocSessions }
+  const legacy = legacyDefaultMetricsDir(process.env)
+  const ccSessions = new Set([
+    path.join(ccRoot, "sessions"),
+    path.join(legacy, "claude-code", "sessions"),
+  ])
+  const legacyOcSessions = new Set([path.join(legacy, "sessions")])
+  if (isExplicitHome(process.env)) legacyOcSessions.add(path.join(home, "sessions"))
+  const dirs = familyDirsHolding(ocRoot, sessionID)
+  if (dirs.length > 0) {
+    const dir = dirs[0]
+    if (ccSessions.has(dir)) return ccTarget
+    if (legacyOcSessions.has(dir)) return ocTarget
+    return { sink: path.join(dir, sessionID + ".jsonl"), mirrorDir: dir }
   }
+  return noFamilyRouting(ccTarget, ocRoot, sessionID)
+}
+
+/**
+ * Resolves the emit routing for a task whose sink family exists in no tree:
+ * the CC evidence sink wins when it already carries the task's rows (a CC
+ * task's emit rows live there going forward), otherwise the OpenCode shared
+ * sink.
+ * @param {{ sink: string, mirrorDir: string }} ccTarget The resolved CC
+ *     evidence-sink routing.
+ * @param {string} ocRoot The resolved OpenCode family root.
+ * @param {string} sessionID The task's parent session ID.
+ * @returns {{ sink: string, mirrorDir: string }} The routing.
+ */
+function noFamilyRouting(ccTarget, ocRoot, sessionID) {
   try {
-    fs.appendFileSync(sink, JSON.stringify(row) + "\n")
+    const rows = fs.readFileSync(ccTarget.sink, "utf8").split("\n").filter(Boolean)
+    const hasRows = rows.some((l) => {
+      const e = parseLine(l)
+      return e !== null && e.sessionID === sessionID
+    })
+    if (hasRows) return ccTarget
+  } catch {
+    // No evidence sink yet: the OpenCode shared sink is the fallback.
+  }
+  return { sink: path.join(ocRoot, "turnstile.jsonl"), mirrorDir: path.join(ocRoot, "sessions") }
+}
+
+/**
+ * Appends one unchained `event:"emit"` journal row for an artifact write.
+ * The row routes beside the task's existing rows (see resolveEmitRouting):
+ * an OpenCode family's session sink or shared file, or — for a Claude Code
+ * task — the dedicated append-only CC evidence sink, never a CC state sink.
+ * The sink is rotated under the same size bounds as the session sinks
+ * before the append (see rotateIfLarge below), so the CC evidence sink never
+ * grows unbounded. The row is the unchained legacy shape (no `hash` field),
+ * so it is inert to the hash chain and to the host's chain seeding.
+ * Fail-open: an append failure writes a one-line stderr note and the
+ * artifact is still emitted (without a fresh `emittedAt`).
+ * @param {{ home: string, ocRoot: string, ccRoot: string, rotate: {maxBytes:
+ *     number, maxGenerations: number, archiveGenerations: number} }} roots
+ *     The resolved metrics home, family roots, and rotation bounds.
+ * @param {string} sessionID The task's parent session ID.
+ * @returns {{ sink: string, mirrorDir: string } | null} The routing the emit
+ *     used (the mirror target), or null when the append failed.
+ */
+function journalEmit(roots, sessionID) {
+  const row = { ts: new Date().toISOString(), type: "evidence", event: "emit", sessionID }
+  const routing = resolveEmitRouting(roots.home, roots.ocRoot, roots.ccRoot, sessionID)
+  try {
+    // The CC evidence sink may not exist yet (first CC emit): its directory is
+    // created on demand, matching the fail-open append contract.
+    fs.mkdirSync(path.dirname(routing.sink), { recursive: true })
+    rotateIfLarge(
+      routing.sink,
+      roots.rotate.maxBytes,
+      roots.rotate.maxGenerations,
+      roots.rotate.archiveGenerations,
+    )
+    fs.appendFileSync(routing.sink, JSON.stringify(row) + "\n")
   } catch (e) {
     process.stderr.write(
       `evidence: could not journal the emit event: ${e instanceof Error ? e.message : String(e)}\n`,
     )
+    return null
   }
-  return row.ts
+  return routing
 }
 
 /**
@@ -1166,7 +1392,9 @@ async function main(argv) {
     return 0
   }
 
-  const { metricsDir, replayTailLines, reviewEnsemble } = resolveConfig(process.env)
+  const { home, ocRoot, ccRoot, replayTailLines, reviewEnsemble, rotate } = resolveConfig(
+    process.env,
+  )
   const bar = ensembleBar(reviewEnsemble)
   // The emitter's session id, when the host provides a well-shaped one. An
   // absent or ill-shaped value is null (fail-open: `latest` falls back to the
@@ -1179,13 +1407,13 @@ async function main(argv) {
     return runValidate(flags.validate)
   }
 
-  const journalPath = path.join(metricsDir, "turnstile.jsonl")
+  const roots = { home, ocRoot, ccRoot, rotate }
   const taskArg = flags.task ?? "latest"
 
   // An explicit task reads only that session's tree — no global scan — so a
   // quiet session's rows are emitted even when a hot shared tail evicted them.
   if (taskArg !== "latest") {
-    let scoped = readSessionTreeLines(metricsDir, taskArg, replayTailLines)
+    let scoped = readSessionTreeLines(ocRoot, taskArg, replayTailLines)
     if (scoped.lines.length === 0) {
       // An explicit id that names no session is an input error, not an empty
       // result: it fails loudly so a mistyped id is never mistaken for "no task".
@@ -1197,17 +1425,24 @@ async function main(argv) {
     // the emit row is inside the folded window and `journal.head` reflects
     // the post-append tail.
     if (flags.out !== null) {
-      journalEmit(metricsDir, taskArg)
-      scoped = readSessionTreeLines(metricsDir, taskArg, replayTailLines)
+      const routing = journalEmit(roots, taskArg)
+      scoped = readSessionTreeLines(ocRoot, taskArg, replayTailLines)
+      return emit(
+        flags,
+        buildDoc(taskWindow(scoped, taskArg, bar), taskArg),
+        routing?.mirrorDir ?? path.join(ocRoot, "sessions"),
+        taskArg,
+      )
     }
-    return emit(flags, buildDoc(taskWindow(scoped, taskArg, bar), taskArg), metricsDir, taskArg)
+    const { mirrorDir } = resolveEmitRouting(home, ocRoot, ccRoot, taskArg)
+    return emit(flags, buildDoc(taskWindow(scoped, taskArg, bar), taskArg), mirrorDir, taskArg)
   }
 
   // With a well-shaped emitter id, `latest` is scoped to the emitting
   // session's own tree: another session's rows are never picked up, and a
   // session with no journaled rows emits `noTask` rather than a foreign task.
   if (emitter !== null) {
-    const scoped = readSessionTreeLines(metricsDir, emitter, replayTailLines)
+    const scoped = readSessionTreeLines(ocRoot, emitter, replayTailLines)
     if (scoped.lines.length === 0) {
       const doc = emptyDoc({
         noJournal: false,
@@ -1221,7 +1456,7 @@ async function main(argv) {
       // artifact with a red, task-null document. Print to stdout instead: the
       // caller sees the honest noTask signal, and the artifact file is left
       // byte-unchanged. The explicit `--task` path is untouched.
-      return emitDegraded(flags, doc, metricsDir)
+      return emitDegraded(flags, doc, ocRoot)
     }
     // The emitter is normally the parent; keep the `child-edge` parent
     // resolution for parity with the global path (the fold rows are
@@ -1240,25 +1475,20 @@ async function main(argv) {
         break
       }
     }
-    let window = taskWindow(
-      readSessionTreeLines(metricsDir, taskSid, replayTailLines),
-      taskSid,
-      bar,
-    )
+    let window = taskWindow(readSessionTreeLines(ocRoot, taskSid, replayTailLines), taskSid, bar)
     if (flags.out !== null) {
-      journalEmit(metricsDir, taskSid)
-      const reread = readSessionTreeLines(metricsDir, taskSid, replayTailLines)
+      const routing = journalEmit(roots, taskSid)
+      const reread = readSessionTreeLines(ocRoot, taskSid, replayTailLines)
       if (reread.lines.length > 0) window = taskWindow(reread, taskSid, bar)
+      const doc = buildDoc(window, taskSid)
+      return emit(flags, doc, routing?.mirrorDir ?? path.join(ocRoot, "sessions"), taskSid)
     }
     const doc = buildDoc(window, taskSid)
-    return emit(flags, doc, metricsDir, taskSid)
+    const { mirrorDir } = resolveEmitRouting(home, ocRoot, ccRoot, taskSid)
+    return emit(flags, doc, mirrorDir, taskSid)
   }
 
-  const { files, lines } = readJournal(
-    journalPath,
-    path.join(metricsDir, "sessions"),
-    replayTailLines,
-  )
+  const { files, lines } = readJournal(home, replayTailLines)
 
   if (files.length === 0) {
     const doc = emptyDoc({
@@ -1269,7 +1499,7 @@ async function main(argv) {
       head: null,
       expected: bar,
     })
-    return emitDegraded(flags, doc, metricsDir)
+    return emitDegraded(flags, doc, ocRoot)
   }
 
   const bySession = new Map()
@@ -1302,7 +1532,7 @@ async function main(argv) {
           : "sha256:" + crypto.createHash("sha256").update(head).digest("hex").slice(0, 12),
       expected: bar,
     })
-    return emitDegraded(flags, doc, metricsDir)
+    return emitDegraded(flags, doc, ocRoot)
   }
 
   const sid = last.sid
@@ -1312,17 +1542,20 @@ async function main(argv) {
   // freshness signal. An unresolved id (no edge row) is used as-is.
   const taskSid = parentOf.get(sid) ?? sid
   // The window is scoped to the task's session tree, not the global walk.
-  let window = taskWindow(readSessionTreeLines(metricsDir, taskSid, replayTailLines), taskSid, bar)
+  let window = taskWindow(readSessionTreeLines(ocRoot, taskSid, replayTailLines), taskSid, bar)
   // An artifact write journals one emit event, then the tree is re-read so
   // the emit row is inside the folded window and `journal.head` reflects the
   // post-append tail. The task selection stays from the global read.
   if (flags.out !== null) {
-    journalEmit(metricsDir, taskSid)
-    const reread = readSessionTreeLines(metricsDir, taskSid, replayTailLines)
+    const routing = journalEmit(roots, taskSid)
+    const reread = readSessionTreeLines(ocRoot, taskSid, replayTailLines)
     if (reread.lines.length > 0) window = taskWindow(reread, taskSid, bar)
+    const doc = buildDoc(window, taskSid)
+    return emit(flags, doc, routing?.mirrorDir ?? path.join(ocRoot, "sessions"), taskSid)
   }
   const doc = buildDoc(window, taskSid)
-  return emit(flags, doc, metricsDir, taskSid)
+  const { mirrorDir } = resolveEmitRouting(home, ocRoot, ccRoot, taskSid)
+  return emit(flags, doc, mirrorDir, taskSid)
 }
 
 /**
@@ -1332,12 +1565,13 @@ async function main(argv) {
  * caller sees the honest degraded signal and the artifact stays byte-unchanged.
  * @param {{ out: string | null, format: string }} flags The parsed flags.
  * @param {Record<string, unknown>} doc The degraded document.
- * @param {string} metricsDir The resolved metrics directory.
+ * @param {string} mirrorDir The family directory a task emit would mirror
+ *     under (unused by a degraded document, which mirrors nothing).
  * @returns {Promise<number>} The process exit code.
  */
-async function emitDegraded(flags, doc, metricsDir) {
-  if (flags.out !== null) return emit({ ...flags, out: null }, doc, metricsDir, null)
-  return emit(flags, doc, metricsDir, null)
+async function emitDegraded(flags, doc, mirrorDir) {
+  if (flags.out !== null) return emit({ ...flags, out: null }, doc, mirrorDir, null)
+  return emit(flags, doc, mirrorDir, null)
 }
 
 /**
@@ -1346,13 +1580,13 @@ async function emitDegraded(flags, doc, metricsDir) {
  * written with `--out` is also mirrored beside the session's sink.
  * @param {{ out: string | null, format: string }} flags The parsed flags.
  * @param {Record<string, unknown>} doc The document.
- * @param {string} metricsDir The resolved metrics directory.
+ * @param {string} mirrorDir The family directory to mirror under.
  * @param {string | null} sessionID The task's parent session ID, or null for
  *     a degraded document (which mirrors nothing).
  * @returns {Promise<number>} The process exit code.
  */
-async function emit(flags, doc, metricsDir, sessionID) {
-  if (flags.out !== null) return writeOut(flags.out, flags.format, doc, metricsDir, sessionID)
+async function emit(flags, doc, mirrorDir, sessionID) {
+  if (flags.out !== null) return writeOut(flags.out, flags.format, doc, mirrorDir, sessionID)
   if (flags.format === "json") {
     // Stdout only: the envelope wraps the artifact doc, whose own
     // schema/generatedAt stay inside `data`. `--out` writes keep the bare

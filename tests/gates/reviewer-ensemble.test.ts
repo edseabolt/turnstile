@@ -357,7 +357,7 @@ test("a human always-grant survives restart via the clearing entry", async () =>
     await waitUntil(() =>
       journalEntries(metricsDir).some((e) => e.type === "permission" && e.decision === "always"),
     )
-    const ledger = createLedger(path.join(metricsDir, "turnstile.jsonl"), 64, 2000)
+    const ledger = createLedger(path.join(metricsDir, "opencode", "turnstile.jsonl"), 64, 2000)
     assert.equal(
       ledger.state("p1").hasReviewApprove,
       true,
@@ -423,7 +423,7 @@ test("a post-grant APPROVE delivery at a smaller count keeps the human release",
     )
     // Fresh replay: the human's clearing entry still wins, so the release
     // survives the post-grant delivery.
-    const ledger = createLedger(path.join(metricsDir, "turnstile.jsonl"), 64, 2000)
+    const ledger = createLedger(path.join(metricsDir, "opencode", "turnstile.jsonl"), 64, 2000)
     assert.equal(
       ledger.state("p1").hasReviewApprove,
       true,
@@ -439,13 +439,13 @@ test("a post-grant APPROVE delivery at a smaller count keeps the human release",
 test("replay restores the ensemble count with grace, carried one prompt", () => {
   const metricsDir = tmpDir()
   fs.writeFileSync(
-    path.join(metricsDir, "turnstile.jsonl"),
+    path.join(metricsDir, "opencode", "turnstile.jsonl"),
     [
       JSON.stringify({ ts: "t", type: "gate", sessionID: "p1", result: "PASS" }),
       JSON.stringify({ ts: "t", type: "ensemble", sessionID: "p1", agent: "reviewer", count: 1 }),
     ].join("\n") + "\n",
   )
-  const ledger = createLedger(path.join(metricsDir, "turnstile.jsonl"), 64, 2000)
+  const ledger = createLedger(path.join(metricsDir, "opencode", "turnstile.jsonl"), 64, 2000)
   const s = ledger.state("p1")
   assert.equal(s.reviewerDispatches, 1, "replay restores the ensemble count")
   assert.equal(s.replayGrace, true, "a restored flag tags grace alongside the count")
@@ -462,7 +462,7 @@ test("replay restores the ensemble count with grace, carried one prompt", () => 
 test("replay skips malformed ensemble entries and honors latest-wins", () => {
   const metricsDir = tmpDir()
   fs.writeFileSync(
-    path.join(metricsDir, "turnstile.jsonl"),
+    path.join(metricsDir, "opencode", "turnstile.jsonl"),
     [
       JSON.stringify({ ts: "t", type: "gate", sessionID: "p1", result: "PASS" }),
       JSON.stringify({ ts: "t", type: "ensemble", sessionID: "p1", agent: "reviewer", count: 1 }),
@@ -472,7 +472,7 @@ test("replay skips malformed ensemble entries and honors latest-wins", () => {
       JSON.stringify({ ts: "t", type: "ensemble", sessionID: "p1", agent: "reviewer", count: 2 }),
     ].join("\n") + "\n",
   )
-  const ledger = createLedger(path.join(metricsDir, "turnstile.jsonl"), 64, 2000)
+  const ledger = createLedger(path.join(metricsDir, "opencode", "turnstile.jsonl"), 64, 2000)
   const s = ledger.state("p1")
   assert.equal(s.reviewerDispatches, 2, "the last valid count wins over malformed entries")
   assert.equal(s.replayGrace, true, "a restored gate still tags grace")
@@ -483,10 +483,10 @@ test("replay skips malformed ensemble entries and honors latest-wins", () => {
 test("an ensemble entry in the .1 generation tail replays, clamped to the ensemble size", () => {
   const metricsDir = tmpDir()
   fs.writeFileSync(
-    path.join(metricsDir, "turnstile.jsonl.1"),
+    path.join(metricsDir, "opencode", "turnstile.jsonl.1"),
     `${JSON.stringify({ ts: "t", type: "ensemble", sessionID: "p1", agent: "reviewer", count: 3 })}\n`,
   )
-  const ledger = createLedger(path.join(metricsDir, "turnstile.jsonl"), 64, 2000)
+  const ledger = createLedger(path.join(metricsDir, "opencode", "turnstile.jsonl"), 64, 2000)
   assert.equal(
     ledger.state("p1").reviewerDispatches,
     2,
@@ -501,7 +501,7 @@ test("replay suppresses a refused APPROVE and restores a credited one", () => {
   {
     const metricsDir = tmpDir()
     fs.writeFileSync(
-      path.join(metricsDir, "turnstile.jsonl"),
+      path.join(metricsDir, "opencode", "turnstile.jsonl"),
       [
         JSON.stringify({
           ts: "t",
@@ -522,7 +522,7 @@ test("replay suppresses a refused APPROVE and restores a credited one", () => {
         }),
       ].join("\n") + "\n",
     )
-    const ledger = createLedger(path.join(metricsDir, "turnstile.jsonl"), 64, 2000)
+    const ledger = createLedger(path.join(metricsDir, "opencode", "turnstile.jsonl"), 64, 2000)
     const s = ledger.state("p1")
     assert.equal(s.hasReviewApprove, false, "a refused APPROVE is not restored")
     assert.equal(s.reviewerDispatches, 1, "the count is still restored")
@@ -531,7 +531,7 @@ test("replay suppresses a refused APPROVE and restores a credited one", () => {
   {
     const metricsDir = tmpDir()
     fs.writeFileSync(
-      path.join(metricsDir, "turnstile.jsonl"),
+      path.join(metricsDir, "opencode", "turnstile.jsonl"),
       [
         JSON.stringify({
           ts: "t",
@@ -545,14 +545,14 @@ test("replay suppresses a refused APPROVE and restores a credited one", () => {
         JSON.stringify({ ts: "t", type: "ensemble", sessionID: "p1", agent: "reviewer", count: 2 }),
       ].join("\n") + "\n",
     )
-    const ledger = createLedger(path.join(metricsDir, "turnstile.jsonl"), 64, 2000)
+    const ledger = createLedger(path.join(metricsDir, "opencode", "turnstile.jsonl"), 64, 2000)
     assert.equal(ledger.state("p1").hasReviewApprove, true, "a count-2 APPROVE restores")
   }
   // Refused then cleared: the last entry clears, so the verdict restores.
   {
     const metricsDir = tmpDir()
     fs.writeFileSync(
-      path.join(metricsDir, "turnstile.jsonl"),
+      path.join(metricsDir, "opencode", "turnstile.jsonl"),
       [
         JSON.stringify({
           ts: "t",
@@ -581,7 +581,7 @@ test("replay suppresses a refused APPROVE and restores a credited one", () => {
         }),
       ].join("\n") + "\n",
     )
-    const ledger = createLedger(path.join(metricsDir, "turnstile.jsonl"), 64, 2000)
+    const ledger = createLedger(path.join(metricsDir, "opencode", "turnstile.jsonl"), 64, 2000)
     assert.equal(
       ledger.state("p1").hasReviewApprove,
       true,
@@ -597,7 +597,7 @@ test("replay suppresses a refused APPROVE and restores a credited one", () => {
 test("a refusedApprove stamp at the credited count still suppresses the verdict", () => {
   const metricsDir = tmpDir()
   fs.writeFileSync(
-    path.join(metricsDir, "turnstile.jsonl"),
+    path.join(metricsDir, "opencode", "turnstile.jsonl"),
     [
       JSON.stringify({
         ts: "t",
@@ -618,7 +618,7 @@ test("a refusedApprove stamp at the credited count still suppresses the verdict"
       }),
     ].join("\n") + "\n",
   )
-  const ledger = createLedger(path.join(metricsDir, "turnstile.jsonl"), 64, 2000)
+  const ledger = createLedger(path.join(metricsDir, "opencode", "turnstile.jsonl"), 64, 2000)
   const s = ledger.state("p1")
   assert.equal(s.hasReviewApprove, false, "a refused APPROVE at the credited count is not restored")
   assert.equal(s.reviewerDispatches, 2, "the count is still restored")
@@ -629,10 +629,10 @@ test("a refusedApprove stamp at the credited count still suppresses the verdict"
 test("an ensemble-only entry restores the count without grace", () => {
   const metricsDir = tmpDir()
   fs.writeFileSync(
-    path.join(metricsDir, "turnstile.jsonl"),
+    path.join(metricsDir, "opencode", "turnstile.jsonl"),
     `${JSON.stringify({ ts: "t", type: "ensemble", sessionID: "p1", agent: "reviewer", count: 1 })}\n`,
   )
-  const ledger = createLedger(path.join(metricsDir, "turnstile.jsonl"), 64, 2000)
+  const ledger = createLedger(path.join(metricsDir, "opencode", "turnstile.jsonl"), 64, 2000)
   const s = ledger.state("p1")
   assert.equal(s.reviewerDispatches, 1, "the bare count is restored")
   assert.equal(s.replayGrace, false, "no flag restored means no grace tagged")
@@ -881,7 +881,7 @@ test("a no-input delivery credit survives replay and one grace prompt", async ()
     await greenGate(h, "p1")
     await dispatchReviewers(h, "p1")
     await deliverStructured(h, "p1", "c1", `${APPROVE}\n`)
-    const ledger = createLedger(path.join(metricsDir, "turnstile.jsonl"), 64, 2000)
+    const ledger = createLedger(path.join(metricsDir, "opencode", "turnstile.jsonl"), 64, 2000)
     assert.equal(ledger.state("p1").hasReviewApprove, true, "replay restores the credit")
     // Grace prompt: the restored flag carries exactly one reset.
     ledger.resetState("p1")
@@ -1052,7 +1052,7 @@ test("a no-input plan-reviewer APPROVE attributes through the session record", a
     assert.equal(plan.sessionID, "p1", "the plan entry keys on the resolved parent")
     assert.equal(plan.result, "APPROVE")
     assert.equal(plan.source, "task-result")
-    const ledger = createLedger(path.join(metricsDir, "turnstile.jsonl"), 64, 2000)
+    const ledger = createLedger(path.join(metricsDir, "opencode", "turnstile.jsonl"), 64, 2000)
     assert.equal(
       ledger.state("p1").hasPlanVerdict,
       true,
@@ -1260,6 +1260,6 @@ function ledgerState(
 ): {
   hasReviewApprove: boolean
 } {
-  const ledger = createLedger(path.join(metricsDir, "turnstile.jsonl"), 64, 2000)
+  const ledger = createLedger(path.join(metricsDir, "opencode", "turnstile.jsonl"), 64, 2000)
   return { hasReviewApprove: ledger.state(sessionID).hasReviewApprove }
 }

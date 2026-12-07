@@ -1,6 +1,35 @@
 # Journal file layout
 
-## File layout
+## The metrics home
+
+The metrics home is a parent directory shared by both harnesses. The
+default is `~/.local/share/turnstile` (`$XDG_DATA_HOME/turnstile` when
+`XDG_DATA_HOME` is set absolutely). The OpenCode journals nest under
+`<home>/opencode/` and the Claude Code adapter's journals under
+`<home>/claude-code/`, flat inside each. An explicit
+`TURNSTILE_METRICS_DIR` or config `metricsDir` value is the same parent
+home and nests identically; a relative value is ignored and the default
+applies.
+
+Reads cover more than writes, on the standalone CLI surfaces only (the
+`evidence`, `review`, `status`, `stats`, and `prov` commands). Besides the
+resolved family roots, those commands walk the pre-rename default trees
+under `$XDG_DATA_HOME/opencode/metrics` (defaulting to
+`~/.local/share/opencode/metrics`; both its `opencode/` and `claude-code/`
+subtrees) so journals written by an older install stay visible, and, only
+while an explicit home is set, the old flat explicit layout
+(`<home>/sessions/`, `<home>/turnstile.jsonl`). Runtime replay and verify
+do not fall back: they read the resolved family root only, so removing
+`XDG_DATA_HOME` from the environment strands the legacy trees for the CLI
+surfaces the same way an explicit-root change strands an explicit home.
+Writes go to the resolved family roots only; there is no one-time
+migration. For reads, a session id present in several trees is read from
+every tree that holds it (a session whose rows straddle a rename folds
+completely); for emit routing, the first tree in the fixed order wins:
+resolved OpenCode, resolved Claude Code, old-default OpenCode, old-default
+Claude Code, old explicit flat.
+
+## OpenCode family layout (`<home>/opencode/`)
 
 - **`turnstile.jsonl`**: the shared, always-on audit trail. Entries without
   a resolvable parent sessionID land here.

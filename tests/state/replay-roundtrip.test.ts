@@ -19,7 +19,7 @@ import { REVIEW_ENSEMBLE_SIZE } from "../../src/state/state.ts"
 import { tmpDir } from "../support/helpers.ts"
 
 /** The shared journal file name inside a metrics dir. */
-const JOURNAL = "turnstile.jsonl"
+const JOURNAL = path.join("opencode", "turnstile.jsonl")
 
 /**
  * Writes lines to a file inside the metrics dir, creating parents.
@@ -161,7 +161,7 @@ test("replay restores mixed history across both sinks field-by-field", () => {
     verdictLine("p1"),
     observeLine("2026-01-01T00:00:00.000Z", "pObs", 1),
   ])
-  writeLines(metricsDir, path.join("sessions", "p1.jsonl"), [
+  writeLines(metricsDir, path.join("opencode", "sessions", "p1.jsonl"), [
     ensembleLine("p1", REVIEW_ENSEMBLE_SIZE),
     observeLine("2026-01-01T00:00:01.000Z", "pObs", 2),
   ])
@@ -172,7 +172,7 @@ test("replay restores mixed history across both sinks field-by-field", () => {
     undefined,
     2,
     "reviewer",
-    path.join(metricsDir, "sessions"),
+    path.join(metricsDir, "opencode", "sessions"),
   )
   assertMixedBucket(ledger, "p1")
   assert.deepEqual(

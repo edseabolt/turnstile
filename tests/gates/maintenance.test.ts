@@ -541,7 +541,7 @@ test("plan keying: a spec-region edit invalidates the bound approval (plan-edite
   const gates = createGates(
     defaultConfig(),
     createJournaler({
-      metricsDir,
+      metricsDir: path.join(metricsDir, "opencode"),
       trace: false,
       maxBytes: 1_000_000,
       maxGenerations: 1,

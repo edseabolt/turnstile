@@ -29,7 +29,7 @@ function chainedJournaler(opts?: {
 }): { j: ReturnType<typeof createJournaler>; metricsDir: string } {
   const metricsDir = tmpDir()
   const j = createJournaler({
-    metricsDir,
+    metricsDir: path.join(metricsDir, "opencode"),
     trace: false,
     maxBytes: opts?.maxBytes ?? 5 * 1024 * 1024,
     maxGenerations: 5,
@@ -94,7 +94,7 @@ test("chained rows carry seq, prevHash, and a verifiable hash", () => {
   const { j, metricsDir } = chainedJournaler()
   j.journal({ type: "gate", sessionID: "p1" })
   j.journal({ type: "verdict", sessionID: "p1" })
-  const rows = readRows(path.join(metricsDir, "sessions", "p1.jsonl"))
+  const rows = readRows(path.join(metricsDir, "opencode", "sessions", "p1.jsonl"))
   assert.equal(rows.length, 2)
   assert.equal(rows[0]!.seq, 0)
   assert.equal(rows[0]!.prevHash, "")
@@ -113,7 +113,7 @@ test("chained rows carry seq, prevHash, and a verifiable hash", () => {
 test("disabled tamper evidence reproduces the legacy unchained row shape", () => {
   const metricsDir = tmpDir()
   const j = createJournaler({
-    metricsDir,
+    metricsDir: path.join(metricsDir, "opencode"),
     trace: false,
     maxBytes: 5 * 1024 * 1024,
     maxGenerations: 5,
@@ -123,16 +123,16 @@ test("disabled tamper evidence reproduces the legacy unchained row shape", () =>
     tamper: { enabled: false, epochEntries: 512 },
   })
   j.journal({ type: "gate", sessionID: "p1" })
-  const row = readRows(path.join(metricsDir, "turnstile.jsonl"))[0]!
+  const row = readRows(path.join(metricsDir, "opencode", "turnstile.jsonl"))[0]!
   assert.deepEqual(Object.keys(row).sort(), ["sessionID", "ts", "type"])
   // anchor() is a no-op when disabled: no rows, no throw.
   j.anchor("task-complete", "p1")
-  assert.equal(readRows(path.join(metricsDir, "turnstile.jsonl")).length, 1)
+  assert.equal(readRows(path.join(metricsDir, "opencode", "turnstile.jsonl")).length, 1)
 })
 
 test("an epoch closes every epochEntries data rows with a chained chain-epoch row", () => {
   const { j, metricsDir } = chainedJournaler({ epochEntries: 2 })
-  const file = path.join(metricsDir, "turnstile.jsonl")
+  const file = path.join(metricsDir, "opencode", "turnstile.jsonl")
   j.journal({ type: "a" })
   j.journal({ type: "b" })
   j.journal({ type: "c" })
@@ -152,7 +152,7 @@ test("an epoch closes every epochEntries data rows with a chained chain-epoch ro
 
 test("the chain continues across rotation generations", () => {
   const { j, metricsDir } = chainedJournaler({ maxBytes: 400, rotateEveryEntries: 2 })
-  const file = path.join(metricsDir, "turnstile.jsonl")
+  const file = path.join(metricsDir, "opencode", "turnstile.jsonl")
   for (let i = 0; i < 5; i++) j.journal({ type: "tick", i })
   // Walk the family oldest-first: numbered generations .5..\.1, then current.
   const parts: Array<Record<string, any>[]> = []
@@ -173,8 +173,8 @@ test("per-family chains are independent", () => {
   const { j, metricsDir } = chainedJournaler({ epochEntries: 1 })
   j.journal({ type: "shared-row" })
   j.journal({ type: "session-row", sessionID: "p1" })
-  const shared = readRows(path.join(metricsDir, "turnstile.jsonl"))
-  const session = readRows(sessionJournalPath(metricsDir, "p1"))
+  const shared = readRows(path.join(metricsDir, "opencode", "turnstile.jsonl"))
+  const session = readRows(sessionJournalPath(path.join(metricsDir, "opencode"), "p1"))
   assert.equal(shared[0]!.seq, 0)
   assert.equal(session[0]!.seq, 0)
   assert.equal(shared[0]!.prevHash, "")
@@ -194,7 +194,7 @@ test("anchor() closes a partial epoch and publishes the pending refs", async () 
   j.journal({ type: "a" })
   j.journal({ type: "b" })
   j.anchor("task-complete", "p1")
-  const rows = readRows(path.join(metricsDir, "turnstile.jsonl"))
+  const rows = readRows(path.join(metricsDir, "opencode", "turnstile.jsonl"))
   const epoch = rows[2]!
   assert.equal(epoch.type, "chain-epoch")
   assert.equal(epoch.count, 2)
@@ -215,7 +215,7 @@ test("a throwing anchor sink journals an anchor-publish error and never throws",
   j.journal({ type: "a" })
   j.anchor("task-complete")
   await new Promise((resolve) => setTimeout(resolve, 10))
-  const rows = readRows(path.join(metricsDir, "turnstile.jsonl"))
+  const rows = readRows(path.join(metricsDir, "opencode", "turnstile.jsonl"))
   const errors = rows.filter((r) => r.type === "error")
   assert.equal(errors.length, 1)
   assert.match(String(errors[0]!.error), /^anchor-publish: recording: Error: sink exploded/)
@@ -225,7 +225,7 @@ test("anchor() with no bound sinks keeps the refs pending without error", () => 
   const { j, metricsDir } = chainedJournaler({ epochEntries: 1 })
   j.journal({ type: "a" })
   j.anchor("task-complete")
-  const rows = readRows(path.join(metricsDir, "turnstile.jsonl"))
+  const rows = readRows(path.join(metricsDir, "opencode", "turnstile.jsonl"))
   assert.equal(rows.filter((r) => r.type === "error").length, 0)
   assert.equal(rows.filter((r) => r.type === "chain-epoch").length, 1)
 })
@@ -234,9 +234,9 @@ test("anchor() with no unanchored rows closes nothing new", () => {
   const { j, metricsDir } = chainedJournaler({ epochEntries: 2 })
   j.journal({ type: "a" })
   j.journal({ type: "b" }) // epoch closes on cadence; window empty
-  const before = readRows(path.join(metricsDir, "turnstile.jsonl")).length
+  const before = readRows(path.join(metricsDir, "opencode", "turnstile.jsonl")).length
   j.anchor("session-end")
-  const after = readRows(path.join(metricsDir, "turnstile.jsonl")).length
+  const after = readRows(path.join(metricsDir, "opencode", "turnstile.jsonl")).length
   assert.equal(after, before)
 })
 
@@ -247,7 +247,7 @@ test("anchor() with no unanchored rows closes nothing new", () => {
  *  @returns The new journaler. */
 function restartedJournaler(metricsDir: string, epochEntries: number) {
   return createJournaler({
-    metricsDir,
+    metricsDir: path.join(metricsDir, "opencode"),
     trace: false,
     maxBytes: 5 * 1024 * 1024,
     maxGenerations: 5,
@@ -293,7 +293,7 @@ test("a restarted journaler continues the chain instead of forking it", () => {
   j.journal({ type: "verdict", sessionID: "p1" })
   const j2 = restartedJournaler(metricsDir, 512)
   j2.journal({ type: "gate", sessionID: "p1" })
-  const rows = readFamily(sessionJournalPath(metricsDir, "p1"))
+  const rows = readFamily(sessionJournalPath(path.join(metricsDir, "opencode"), "p1"))
   assert.equal(rows.length, 3)
   assert.equal(rows[2]!.seq, 2)
   assert.equal(rows[2]!.prevHash, rows[1]!.hash)
@@ -302,7 +302,7 @@ test("a restarted journaler continues the chain instead of forking it", () => {
 
 test("a restarted journaler recovers the epoch window and index", () => {
   const { j, metricsDir } = chainedJournaler({ epochEntries: 3 })
-  const file = path.join(metricsDir, "turnstile.jsonl")
+  const file = path.join(metricsDir, "opencode", "turnstile.jsonl")
   j.journal({ type: "a" })
   j.journal({ type: "b" }) // partial epoch 0: two data rows on disk
   const j2 = restartedJournaler(metricsDir, 3)
@@ -319,7 +319,7 @@ test("a restarted journaler recovers the epoch window and index", () => {
 
 test("a restarted journaler seeds across a committed epoch and malformed lines", () => {
   const { j, metricsDir } = chainedJournaler({ epochEntries: 1 })
-  const file = path.join(metricsDir, "turnstile.jsonl")
+  const file = path.join(metricsDir, "opencode", "turnstile.jsonl")
   j.journal({ type: "a" }) // closes epoch 0 on cadence
   // Corrupt the family with a malformed line and an unchained legacy row:
   // seeding must skip both and still continue from the last chained row.
@@ -338,7 +338,7 @@ test("a restarted journaler seeds across a committed epoch and malformed lines",
 test("a journaler over a fresh directory starts the chain at zero", () => {
   const { j, metricsDir } = chainedJournaler()
   j.journal({ type: "gate", sessionID: "p1" })
-  const rows = readFamily(sessionJournalPath(metricsDir, "p1"))
+  const rows = readFamily(sessionJournalPath(path.join(metricsDir, "opencode"), "p1"))
   assert.equal(rows[0]!.seq, 0)
   assert.equal(rows[0]!.prevHash, "")
   assert.equal(foldChain(toParsed(rows), "p1").status, "ok")
@@ -347,7 +347,7 @@ test("a journaler over a fresh directory starts the chain at zero", () => {
 test("an entry carrying its own ts hashes under the row's displayed ts", () => {
   const { j, metricsDir } = chainedJournaler()
   j.journal({ type: "gate", sessionID: "p1", ts: "1999-01-01T00:00:00.000Z" })
-  const rows = readFamily(sessionJournalPath(metricsDir, "p1"))
+  const rows = readFamily(sessionJournalPath(path.join(metricsDir, "opencode"), "p1"))
   assert.equal(rows.length, 1)
   assert.notEqual(rows[0]!.ts, "1999-01-01T00:00:00.000Z")
   assert.equal(

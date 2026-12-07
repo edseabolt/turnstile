@@ -38,7 +38,9 @@ type Entry = Record<string, any>
 
 /** Creates a fresh temp metrics dir, returned so the test can remove it. */
 function metricsDir(): string {
-  return mkdtempSync(join(tmpdir(), "turnstile-prov-scoped-test-"))
+  const dir = mkdtempSync(join(tmpdir(), "turnstile-prov-scoped-test-"))
+  mkdirSync(join(dir, "opencode"), { recursive: true })
+  return dir
 }
 
 /**
@@ -49,7 +51,11 @@ function metricsDir(): string {
  */
 function runProv(dir: string, args: string[] = []) {
   return spawnSync(process.execPath, [provScript, ...args], {
-    env: { ...process.env, TURNSTILE_METRICS_DIR: dir },
+    env: {
+      ...process.env,
+      TURNSTILE_METRICS_DIR: dir,
+      XDG_DATA_HOME: join(dir, "xdg"),
+    },
     encoding: "utf8",
   })
 }
@@ -79,7 +85,7 @@ function seedProvFamily(
   counts: number[],
   text: string,
 ): { root: string; head: string; epoch: number }[] {
-  const file = join(dir, name)
+  const file = join(dir, "opencode", name)
   mkdirSync(dirname(file), { recursive: true })
   const lines: string[] = []
   let prevHash = ""
@@ -131,7 +137,7 @@ type Ref = { root: string; head: string; epoch: number }
  * @param root Overrides the anchored root (for the root-mismatch fixture).
  */
 function appendAnchor(dir: string, source: string, ref: Ref, root?: string): void {
-  const file = join(dir, "anchors.jsonl")
+  const file = join(dir, "opencode", "anchors.jsonl")
   const lines = existsSync(file) ? readLines(file) : []
   lines.push(
     JSON.stringify({
@@ -210,7 +216,7 @@ test("a mutated prov row is localized to row and epoch", () => {
   try {
     const refs = seedProvEpochs(dir)
     seedAnchorsAll(dir, refs)
-    const file = join(dir, "sessions", "ses1.jsonl")
+    const file = join(dir, "opencode", "sessions", "ses1.jsonl")
     const lines = readLines(file)
     const first = JSON.parse(lines[0]!) as Entry
     lines[0] = JSON.stringify({ ...first, text: "forged" })
@@ -236,7 +242,7 @@ test("a mutated prov row is localized in human output too", () => {
   try {
     const refs = seedProvEpochs(dir)
     seedAnchorsAll(dir, refs)
-    const file = join(dir, "sessions", "ses1.jsonl")
+    const file = join(dir, "opencode", "sessions", "ses1.jsonl")
     const lines = readLines(file)
     const first = JSON.parse(lines[0]!) as Entry
     lines[0] = JSON.stringify({ ...first, text: "forged" })
@@ -281,7 +287,7 @@ test("open-window prov rows report unanchored without flipping the exit code", (
     appendAnchor(dir, "shared", refs[0]!)
     // One trailing prov row after the last epoch commit: an open window.
     seedProvFamily(dir, join("sessions", "ses1.jsonl"), [], "ignored")
-    const file = join(dir, "sessions", "ses1.jsonl")
+    const file = join(dir, "opencode", "sessions", "ses1.jsonl")
     const ts = "2026-01-01T10:00:00.000Z"
     const payload = { ts, type: "prov:stated", sessionID: "ses1", text: "trailing prompt" }
     const hash = recordHash("", ts, payload)
@@ -308,8 +314,8 @@ test("open-window prov rows render the open-window line in human output", () => 
   try {
     const refs = seedProvFamily(dir, "turnstile.jsonl", [1], "committed prompt")
     appendAnchor(dir, "shared", refs[0]!)
-    mkdirSync(join(dir, "sessions"), { recursive: true })
-    const file = join(dir, "sessions", "ses1.jsonl")
+    mkdirSync(join(dir, "opencode", "sessions"), { recursive: true })
+    const file = join(dir, "opencode", "sessions", "ses1.jsonl")
     const ts = "2026-01-01T10:00:00.000Z"
     const payload = { ts, type: "prov:stated", sessionID: "ses1", text: "trailing prompt" }
     const hash = recordHash("", ts, payload)
@@ -328,7 +334,7 @@ test("open-window prov rows render the open-window line in human output", () => 
 test("pruned-window rows report null proofs and the committed epoch count", () => {
   const dir = metricsDir()
   try {
-    mkdirSync(join(dir, "sessions"), { recursive: true })
+    mkdirSync(join(dir, "opencode", "sessions"), { recursive: true })
     const ts = "2026-01-01T10:00:00.000Z"
     const hashes: string[] = []
     let prevHash = "pruned-hash" // points into a rotation generation that no longer exists
@@ -348,7 +354,7 @@ test("pruned-window rows report null proofs and the committed epoch count", () =
     const gen2: string[] = []
     append(gen2, prov("pruned prompt a"))
     append(gen2, prov("pruned prompt b"))
-    writeFileSync(join(dir, "sessions", "ses1.jsonl.2"), gen2.join("\n") + "\n")
+    writeFileSync(join(dir, "opencode", "sessions", "ses1.jsonl.2"), gen2.join("\n") + "\n")
     const current: string[] = []
     append(current, prov("surviving prompt c"))
     append(current, prov("surviving prompt d"))
@@ -370,7 +376,7 @@ test("pruned-window rows report null proofs and the committed epoch count", () =
       root: root1,
       head: head1,
     })
-    writeFileSync(join(dir, "sessions", "ses1.jsonl"), current.join("\n") + "\n")
+    writeFileSync(join(dir, "opencode", "sessions", "ses1.jsonl"), current.join("\n") + "\n")
     appendAnchor(dir, "ses1", { epoch: 0, root, head })
     appendAnchor(dir, "ses1", { epoch: 1, root: root1, head: head1 })
     const r = runProv(dir, ["--verify", "--session", "ses1", "--json"])

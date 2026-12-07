@@ -1,9 +1,11 @@
 # Journal: catalog, replay, and tamper evidence
 
-The journal is the plugin's only persistence edge. It lives outside the repo
-at `~/.local/share/opencode/metrics/`. This document is the developer
-reference for the file layout, the entry-type catalog, rotation, replay, and
-tamper evidence. The state-machine view lives in
+The journal is the plugin's only persistence edge. It lives outside the
+repo at `~/.local/share/turnstile/` (the OpenCode family under
+`opencode/`, the Claude Code adapter's under `claude-code/`; see
+[journal/file-layout.md](journal/file-layout.md)). This document is the
+developer reference for the file layout, the entry-type catalog, rotation,
+replay, and tamper evidence. The state-machine view lives in
 [architecture/persistence.md](architecture/persistence.md).
 
 ## Contents

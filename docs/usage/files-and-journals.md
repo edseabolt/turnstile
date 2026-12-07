@@ -1,6 +1,8 @@
 # Files and journals
 
-- Journals live outside the repo in `~/.local/share/opencode/metrics/`:
+- Journals live outside the repo in `~/.local/share/turnstile/` (the
+  metrics home; the OpenCode family nests under `opencode/`, the Claude
+  Code adapter's under `claude-code/`). Inside the OpenCode family:
   - `turnstile.jsonl`: shared JSONL audit trail (the fallback sink for
     entries without a sessionID); hot path is append-only and rotates
     once per `journalRotateEveryEntries` (default 512) writes under a
@@ -15,7 +17,7 @@
     `journalPerSession` is on, the default); every entry with a resolvable
     parent sessionID appends here, so one session's story reads
     top-to-bottom; same rotation bounds per file. Grep one session's
-    history with `rg … ~/.local/share/opencode/metrics/sessions/<parentID>.jsonl`
+    history with `rg … ~/.local/share/turnstile/opencode/sessions/<parentID>.jsonl`
   - `gate-events.log`: human-readable
     `YYYY-MM-DD HH:MM | agent | event | detail` lines, with an optional
     trailing ` | <sessionID>` segment when the trace line is wired to a

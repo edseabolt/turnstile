@@ -166,6 +166,32 @@ describe("snapshot header", () => {
     )
   })
 
+  test("every new row is stamped with the session key and an ISO timestamp; the header is not", () => {
+    const dir = makeTempDir()
+    tempDirs.push(dir)
+    const file = join(dir, "sess-1.jsonl")
+    const res = runStateCycle(file, "sess-1", OPTS, (ctx) => [
+      { eventId: ctx.allocateEventId(), kind: "gate" },
+      { kind: "telemetry" },
+    ])
+    assert.ok(res !== null)
+    const header = firstLine(file)
+    assert.equal("sessionID" in header, false, "the header carries no stamp")
+    assert.equal("ts" in header, false, "the header carries no stamp")
+    for (const row of rowsAfterHeader(file)) {
+      assert.equal(row.sessionID, "sess-1")
+      assert.match(String(row.ts), /^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}/)
+    }
+    // The stamped rows replay identically: the stamp survives the round trip.
+    assert.deepEqual(
+      res.rows.map((r) => ({ sessionID: r.sessionID, kind: r.kind })),
+      [
+        { sessionID: "sess-1", kind: "gate" },
+        { sessionID: "sess-1", kind: "telemetry" },
+      ],
+    )
+  })
+
   test("a failed persist never throws", () => {
     const dir = makeTempDir()
     tempDirs.push(dir)

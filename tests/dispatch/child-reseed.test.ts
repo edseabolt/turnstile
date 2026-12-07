@@ -35,7 +35,7 @@ function optsFor(dir: string): TurnstileOptions {
  * @returns The journal path.
  */
 function writeJournal(dir: string, lines: string[]): string {
-  const journalPath = path.join(dir, "turnstile.jsonl")
+  const journalPath = path.join(dir, "opencode", "turnstile.jsonl")
   fs.writeFileSync(journalPath, lines.join("\n") + "\n")
   return journalPath
 }
@@ -61,7 +61,7 @@ function edgeLine(child: string, parent: string, agent?: unknown): string {
 
 test("setParent journals a child-edge row carrying the emitter agent", () => {
   const dir = tmpDir()
-  const ledger = createLedger(path.join(dir, "turnstile.jsonl"), 64, 200)
+  const ledger = createLedger(path.join(dir, "opencode", "turnstile.jsonl"), 64, 200)
   ledger.setParent("c1", "p1", "test-runner")
   const entries = journalEntries(dir)
   const rows = entries.filter((e) => e.type === "child-edge")
@@ -77,7 +77,7 @@ test("setParent journals a child-edge row carrying the emitter agent", () => {
 
 test("setParent omits the agent field when unresolved", () => {
   const dir = tmpDir()
-  const ledger = createLedger(path.join(dir, "turnstile.jsonl"), 64, 200)
+  const ledger = createLedger(path.join(dir, "opencode", "turnstile.jsonl"), 64, 200)
   ledger.setParent("c1", "p1")
   const rows = journalEntries(dir).filter((e) => e.type === "child-edge")
   assert.equal(rows.length, 1)
@@ -86,7 +86,7 @@ test("setParent omits the agent field when unresolved", () => {
 
 test("setParent journals once for an unchanged re-set and again on change", () => {
   const dir = tmpDir()
-  const ledger = createLedger(path.join(dir, "turnstile.jsonl"), 64, 200)
+  const ledger = createLedger(path.join(dir, "opencode", "turnstile.jsonl"), 64, 200)
   ledger.setParent("c1", "p1", "reviewer")
   ledger.setParent("c1", "p1", "reviewer")
   ledger.setParent("c1", "p2")
@@ -98,7 +98,7 @@ test("setParent journals once for an unchanged re-set and again on change", () =
 
 test("setParent re-journals when an agent-less row gains its resolved agent", () => {
   const dir = tmpDir()
-  const ledger = createLedger(path.join(dir, "turnstile.jsonl"), 64, 200)
+  const ledger = createLedger(path.join(dir, "opencode", "turnstile.jsonl"), 64, 200)
   // session.created fired with no agent; resolveParent resolves it later.
   ledger.setParent("c1", "p1")
   ledger.setParent("c1", "p1", "test-runner")
@@ -123,7 +123,7 @@ test("replay folds child-edge rows and the re-seed re-applies them", () => {
     edgeLine("c2", "p2"),
     JSON.stringify({ ts: "t", type: "gate", sessionID: "p1", raw: "x", result: "PASS" }),
   ])
-  const ledger = createLedger(path.join(dir, "turnstile.jsonl"), 64, 200)
+  const ledger = createLedger(path.join(dir, "opencode", "turnstile.jsonl"), 64, 200)
   const edges = ledger.reseedEdges()
   assert.equal(edges.length, 2)
   assert.deepEqual(edges[0], { child: "c1", parent: "p1", agent: "test-runner" })
@@ -139,7 +139,7 @@ test("replay folds child-edge rows and the re-seed re-applies them", () => {
 test("replay child-edge fold is last-wins per child", () => {
   const dir = tmpDir()
   writeJournal(dir, [edgeLine("c1", "p1"), edgeLine("c1", "p9")])
-  const ledger = createLedger(path.join(dir, "turnstile.jsonl"), 64, 200)
+  const ledger = createLedger(path.join(dir, "opencode", "turnstile.jsonl"), 64, 200)
   const edges = ledger.reseedEdges()
   assert.equal(edges.length, 1)
   assert.deepEqual(edges[0], { child: "c1", parent: "p9", agent: "" })
@@ -148,7 +148,7 @@ test("replay child-edge fold is last-wins per child", () => {
 test("replay drops a child-edge row whose parent fails the session shape", () => {
   const dir = tmpDir()
   writeJournal(dir, [edgeLine("c1", "BAD PARENT!"), edgeLine("c2", "p2")])
-  const ledger = createLedger(path.join(dir, "turnstile.jsonl"), 64, 200)
+  const ledger = createLedger(path.join(dir, "opencode", "turnstile.jsonl"), 64, 200)
   const edges = ledger.reseedEdges()
   assert.equal(edges.length, 1)
   assert.equal(edges[0]!.child, "c2")
@@ -159,7 +159,7 @@ test("replay drops a child-edge row whose parent fails the session shape", () =>
 test("replay degrades a non-string or over-length agent to empty without dropping the edge", () => {
   const dir = tmpDir()
   writeJournal(dir, [edgeLine("c1", "p1", 42), edgeLine("c2", "p2", "a".repeat(129))])
-  const ledger = createLedger(path.join(dir, "turnstile.jsonl"), 64, 200)
+  const ledger = createLedger(path.join(dir, "opencode", "turnstile.jsonl"), 64, 200)
   const edges = ledger.reseedEdges()
   assert.equal(edges.length, 2)
   for (const edge of edges) assert.equal(edge.agent, "")
@@ -174,7 +174,7 @@ test("reseedEdges with an edge-free tail returns empty", () => {
   writeJournal(dir, [
     JSON.stringify({ ts: "t", type: "gate", sessionID: "s1", raw: "x", result: "PASS" }),
   ])
-  const ledger = createLedger(path.join(dir, "turnstile.jsonl"), 64, 200)
+  const ledger = createLedger(path.join(dir, "opencode", "turnstile.jsonl"), 64, 200)
   assert.deepEqual(ledger.reseedEdges(), [])
 })
 

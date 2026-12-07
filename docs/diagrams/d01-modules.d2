@@ -110,11 +110,11 @@ core: "src/ — one concern per boundary" {
   render: "render/\nagent templating:\n{{key|default}} placeholder\nparser (template.ts) for the\ndrift guard — nothing\nsubstitutes; both harnesses\nconsume the raw templates\n(claude-code/agents symlinks\nto ../agents) — pure"
 }
 
-persist: "~/.local/share/opencode/metrics/" {
-  jsonl: "turnstile.jsonl\naudit trail, always-on" {
+persist: "~/.local/share/turnstile/" {
+  jsonl: "opencode/turnstile.jsonl\naudit trail, always-on" {
     shape: cylinder
   }
-  trace: "gate-events.log\ntrace, only when trace:true" {
+  trace: "opencode/gate-events.log\ntrace, only when trace:true" {
     shape: cylinder
   }
   ccsinks: "claude-code/sessions/<sessionKey>.jsonl\n+ telemetry.jsonl + .pidlock" {

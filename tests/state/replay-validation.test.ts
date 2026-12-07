@@ -22,7 +22,7 @@ import { journalEntries, tmpDir } from "../support/helpers.ts"
  * @returns The journal path.
  */
 function writeJournal(metricsDir: string, lines: string[]): string {
-  const journalPath = path.join(metricsDir, "turnstile.jsonl")
+  const journalPath = path.join(metricsDir, "opencode", "turnstile.jsonl")
   fs.writeFileSync(journalPath, lines.join("\n") + "\n")
   return journalPath
 }
@@ -126,7 +126,7 @@ function wouldBlockLine(sessionID: string, observed: unknown, wouldBlocks: unkno
  * @returns The `suppressed` entries with `kind:"replay"`.
  */
 function replayDrops(metricsDir: string): Array<Record<string, any>> {
-  const p = path.join(metricsDir, "turnstile.jsonl")
+  const p = path.join(metricsDir, "opencode", "turnstile.jsonl")
   if (!fs.existsSync(p)) return []
   return fs
     .readFileSync(p, "utf8")
@@ -352,10 +352,10 @@ test("replay degrades hostile plan identity fields to the unbound values", () =>
 test("replay restores an entry from a deeper retained generation", () => {
   const metricsDir = tmpDir()
   const filler = [gateLine("pFiller"), gateLine("pFiller")]
-  fs.writeFileSync(path.join(metricsDir, "turnstile.jsonl"), filler.join("\n") + "\n")
-  fs.writeFileSync(path.join(metricsDir, "turnstile.jsonl.1"), filler.join("\n") + "\n")
-  fs.writeFileSync(path.join(metricsDir, "turnstile.jsonl.2"), `${gateLine("pDeep")}\n`)
-  const ledger = createLedger(path.join(metricsDir, "turnstile.jsonl"), 64, 2000)
+  fs.writeFileSync(path.join(metricsDir, "opencode", "turnstile.jsonl"), filler.join("\n") + "\n")
+  fs.writeFileSync(path.join(metricsDir, "opencode", "turnstile.jsonl.1"), filler.join("\n") + "\n")
+  fs.writeFileSync(path.join(metricsDir, "opencode", "turnstile.jsonl.2"), `${gateLine("pDeep")}\n`)
+  const ledger = createLedger(path.join(metricsDir, "opencode", "turnstile.jsonl"), 64, 2000)
   assert.equal(ledger.peek("pDeep")?.hasGatePass, true, "a PASS in the .2 generation restores")
   assert.equal(ledger.peek("pFiller")?.hasGatePass, true, "newer generations still restore")
 })
@@ -370,9 +370,12 @@ test("replay stops walking generations once the tail bound is satisfied", () => 
     gateLine("pFiller"),
     gateLine("pFiller"),
   ]
-  fs.writeFileSync(path.join(metricsDir, "turnstile.jsonl"), filler.join("\n") + "\n")
-  fs.writeFileSync(path.join(metricsDir, "turnstile.jsonl.1"), `${gateLine("pDecoy")}\n`)
-  const ledger = createLedger(path.join(metricsDir, "turnstile.jsonl"), 64, 3)
+  fs.writeFileSync(path.join(metricsDir, "opencode", "turnstile.jsonl"), filler.join("\n") + "\n")
+  fs.writeFileSync(
+    path.join(metricsDir, "opencode", "turnstile.jsonl.1"),
+    `${gateLine("pDecoy")}\n`,
+  )
+  const ledger = createLedger(path.join(metricsDir, "opencode", "turnstile.jsonl"), 64, 3)
   assert.equal(ledger.peek("pDecoy"), undefined, "a decoy in an unread generation never restores")
   assert.equal(ledger.peek("pFiller")?.hasGatePass, true, "the current generation still restores")
 })
@@ -382,12 +385,12 @@ test("replay stops walking generations once the tail bound is satisfied", () => 
  *  `tailLines` lines does not restore. */
 test("replay truncates the combined tail across generations", () => {
   const metricsDir = tmpDir()
-  fs.writeFileSync(path.join(metricsDir, "turnstile.jsonl"), `${gateLine("pFiller")}\n`)
+  fs.writeFileSync(path.join(metricsDir, "opencode", "turnstile.jsonl"), `${gateLine("pFiller")}\n`)
   fs.writeFileSync(
-    path.join(metricsDir, "turnstile.jsonl.1"),
+    path.join(metricsDir, "opencode", "turnstile.jsonl.1"),
     [gateLine("pOld"), gateLine("pFiller")].join("\n") + "\n",
   )
-  const ledger = createLedger(path.join(metricsDir, "turnstile.jsonl"), 64, 2)
+  const ledger = createLedger(path.join(metricsDir, "opencode", "turnstile.jsonl"), 64, 2)
   assert.equal(ledger.peek("pOld"), undefined, "an entry beyond the tail bound does not restore")
   assert.equal(ledger.peek("pFiller")?.hasGatePass, true, "entries within the tail bound restore")
 })
@@ -399,8 +402,8 @@ test("replay truncates the combined tail across generations", () => {
 test("replay isolates an unreadable generation and journals one replay error", () => {
   const metricsDir = tmpDir()
   const journalPath = writeJournal(metricsDir, [gateLine("pCurrent")])
-  fs.writeFileSync(path.join(metricsDir, "turnstile.jsonl.2"), `${gateLine("pDeep")}\n`)
-  fs.mkdirSync(path.join(metricsDir, "turnstile.jsonl.1"))
+  fs.writeFileSync(path.join(metricsDir, "opencode", "turnstile.jsonl.2"), `${gateLine("pDeep")}\n`)
+  fs.mkdirSync(path.join(metricsDir, "opencode", "turnstile.jsonl.1"))
   const ledger = createLedger(journalPath, 64, 2000)
   assert.equal(ledger.peek("pCurrent")?.hasGatePass, true, "the current file still restores")
   assert.equal(
@@ -435,9 +438,9 @@ test("replay isolates an unreadable generation and journals one replay error", (
  *  and the error-entry append fails open (the path is a directory). */
 test("replay walks from the first generation when the current file is unreadable", () => {
   const metricsDir = tmpDir()
-  const journalPath = path.join(metricsDir, "turnstile.jsonl")
+  const journalPath = path.join(metricsDir, "opencode", "turnstile.jsonl")
   fs.mkdirSync(journalPath)
-  fs.writeFileSync(path.join(metricsDir, "turnstile.jsonl.1"), `${gateLine("pGen1")}\n`)
+  fs.writeFileSync(path.join(metricsDir, "opencode", "turnstile.jsonl.1"), `${gateLine("pGen1")}\n`)
   const ledger = createLedger(journalPath, 64, 2000)
   assert.equal(ledger.peek("pGen1")?.hasGatePass, true, "the .1 generation still restores")
 })

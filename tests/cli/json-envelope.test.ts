@@ -36,7 +36,9 @@ type Entry = Record<string, any>
 
 /** Creates a fresh temp metrics dir, returned so the test can remove it. */
 function metricsDir(): string {
-  return mkdtempSync(join(tmpdir(), "turnstile-envelope-test-"))
+  const dir = mkdtempSync(join(tmpdir(), "turnstile-envelope-test-"))
+  mkdirSync(join(dir, "opencode"), { recursive: true })
+  return dir
 }
 
 /**
@@ -48,7 +50,11 @@ function metricsDir(): string {
  */
 function run(name: string, dir: string, args: string[] = []) {
   return spawnSync(process.execPath, [script(name), ...args], {
-    env: { ...process.env, TURNSTILE_METRICS_DIR: dir },
+    env: {
+      ...process.env,
+      TURNSTILE_METRICS_DIR: dir,
+      XDG_DATA_HOME: join(dir, "xdg"),
+    },
     encoding: "utf8",
   })
 }
@@ -83,7 +89,7 @@ function seedJournal(dir: string): void {
 
 /** Writes a journal file from JSONL lines. */
 function writeJournal(dir: string, file: string, lines: Entry[]): void {
-  writeFileSync(join(dir, file), lines.map((l) => JSON.stringify(l)).join("\n") + "\n")
+  writeFileSync(join(dir, "opencode", file), lines.map((l) => JSON.stringify(l)).join("\n") + "\n")
 }
 
 /**
@@ -199,7 +205,7 @@ test("a --json runtime error emits the internal envelope and exits 1", () => {
     // A directory where the shared journal file belongs makes the stats
     // fold throw (readFileSync on a directory), exercising the top-level
     // runtime guard the usage and journal-read handlers do not cover.
-    mkdirSync(join(dir, "turnstile.jsonl"))
+    mkdirSync(join(dir, "opencode", "turnstile.jsonl"), { recursive: true })
     const r = run("stats", dir, ["--json"])
     assert.equal(code(r), 1)
     const doc = JSON.parse(r.stdout)
@@ -216,7 +222,7 @@ test("a --json runtime error emits the internal envelope and exits 1", () => {
 test("a human-mode runtime error keeps the crash behavior (no stdout envelope)", () => {
   const dir = metricsDir()
   try {
-    mkdirSync(join(dir, "turnstile.jsonl"))
+    mkdirSync(join(dir, "opencode", "turnstile.jsonl"), { recursive: true })
     const r = run("stats", dir, [])
     assert.equal(code(r), 1)
     assert.equal(r.stdout, "")

@@ -341,7 +341,7 @@ test("a new-task prompt after a credited post-PASS review still resets", async (
 
 test("a restart-replayed interrupted review recovers on the first prompt", async () => {
   const metricsDir = tmpDir()
-  const journalPath = path.join(metricsDir, "turnstile.jsonl")
+  const journalPath = path.join(metricsDir, "opencode", "turnstile.jsonl")
   // A journaled interrupted review: bound plan approval, green gate, one
   // counted dispatch, then the retire — exactly the abort state at rest.
   fs.writeFileSync(
@@ -389,7 +389,7 @@ test("a restart-replayed interrupted review recovers through a real prompt", asy
     // against), one counted dispatch, then the retire — exactly the abort
     // state at rest.
     fs.writeFileSync(
-      path.join(metricsDir, "turnstile.jsonl"),
+      path.join(metricsDir, "opencode", "turnstile.jsonl"),
       [
         JSON.stringify({
           ts: "t",
@@ -689,7 +689,7 @@ test("continuationCarry:false resets per prompt even within the same plan scope"
 
 test("replay folds task-complete, sticky rows, and plan approvals in order", () => {
   const metricsDir = tmpDir()
-  const journalPath = path.join(metricsDir, "turnstile.jsonl")
+  const journalPath = path.join(metricsDir, "opencode", "turnstile.jsonl")
   const lines = [
     // Waiver captured within the first scope…
     JSON.stringify({
@@ -769,7 +769,7 @@ test("replay folds task-complete, sticky rows, and plan approvals in order", () 
 
 test("ledger replay restores activePlan from a bound plan approval", () => {
   const metricsDir = tmpDir()
-  const journalPath = path.join(metricsDir, "turnstile.jsonl")
+  const journalPath = path.join(metricsDir, "opencode", "turnstile.jsonl")
   fs.writeFileSync(
     journalPath,
     JSON.stringify({

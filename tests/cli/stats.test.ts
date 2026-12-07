@@ -14,7 +14,7 @@
 import { test } from "node:test"
 import assert from "node:assert/strict"
 import { spawnSync } from "node:child_process"
-import { mkdtempSync, rmSync, writeFileSync } from "node:fs"
+import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from "node:fs"
 import { tmpdir } from "node:os"
 import { dirname, join } from "node:path"
 import { fileURLToPath } from "node:url"
@@ -27,7 +27,9 @@ type Entry = Record<string, any>
 
 /** Creates a fresh temp metrics dir, returned so the test can remove it. */
 function metricsDir(): string {
-  return mkdtempSync(join(tmpdir(), "turnstile-stats-test-"))
+  const dir = mkdtempSync(join(tmpdir(), "turnstile-stats-test-"))
+  mkdirSync(join(dir, "opencode"), { recursive: true })
+  return dir
 }
 
 /**
@@ -38,7 +40,11 @@ function metricsDir(): string {
  */
 function runStats(dir: string, args: string[] = []) {
   return spawnSync(process.execPath, [statsScript, ...args], {
-    env: { ...process.env, TURNSTILE_METRICS_DIR: dir },
+    env: {
+      ...process.env,
+      TURNSTILE_METRICS_DIR: dir,
+      XDG_DATA_HOME: join(dir, "xdg"),
+    },
     encoding: "utf8",
   })
 }
@@ -54,7 +60,7 @@ function code(res: { status: number | null; exitCode?: number | null }): number 
 
 /** Writes a journal file from JSONL lines. */
 function writeJournal(dir: string, file: string, lines: Entry[]): void {
-  writeFileSync(join(dir, file), lines.map((l) => JSON.stringify(l)).join("\n") + "\n")
+  writeFileSync(join(dir, "opencode", file), lines.map((l) => JSON.stringify(l)).join("\n") + "\n")
 }
 
 /** Seeds one journal with a blocked row, WAIVED rows, a near miss, and token rollups. */

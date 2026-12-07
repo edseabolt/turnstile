@@ -34,27 +34,58 @@ export {
 } from "./journal-sinks.ts"
 
 /**
- * Resolves the default metrics directory from an environment. Relative
- * `XDG_DATA_HOME` or `HOME` values are ignored: the XDG spec demands the
- * former be absolute, and this plugin's contract is that the resulting
- * path is never relative.
+ * Resolves the XDG data base from an environment. Relative `XDG_DATA_HOME`
+ * or `HOME` values are ignored: the XDG spec demands the former be
+ * absolute, and this plugin's contract is that the resulting path is never
+ * relative.
  * @param env Environment to consult; defaults to `process.env`.
- * @returns The absolute default metrics directory.
+ * @returns The absolute data base directory.
  */
-export function defaultMetricsDir(env: Record<string, string | undefined> = process.env): string {
+function xdgDataHome(env: Record<string, string | undefined>): string {
   const abs = (v: string | undefined): string | undefined =>
     v !== undefined && path.isAbsolute(v) ? v : undefined
   const home = abs(env.HOME) ?? os.homedir()
-  const base = abs(env.XDG_DATA_HOME) ?? path.join(home, ".local/share")
-  return path.join(base, "opencode", "metrics")
+  return abs(env.XDG_DATA_HOME) ?? path.join(home, ".local/share")
+}
+
+/**
+ * Resolves the default metrics home from an environment. The value is a
+ * parent home shared by both harnesses: the OpenCode journals nest under
+ * `<home>/opencode` (see `opencodeMetricsDir` in `src/config/config.ts`)
+ * and the Claude Code journals under `<home>/claude-code`. Relative
+ * `XDG_DATA_HOME` or `HOME` values are ignored (see `xdgDataHome`).
+ * @param env Environment to consult; defaults to `process.env`.
+ * @returns The absolute default metrics home.
+ */
+export function defaultMetricsDir(env: Record<string, string | undefined> = process.env): string {
+  return path.join(xdgDataHome(env), "turnstile")
+}
+
+/**
+ * Resolves the pre-rename default metrics root (the OpenCode family root
+ * before the metrics home became harness-neutral). Read fallback only:
+ * the standalone evidence and review surfaces walk this tree so journals
+ * written by an older install stay visible; nothing writes here.
+ * @param env Environment to consult; defaults to `process.env`.
+ * @returns The absolute legacy default metrics directory.
+ */
+export function legacyDefaultMetricsDir(
+  env: Record<string, string | undefined> = process.env,
+): string {
+  return path.join(xdgDataHome(env), "opencode", "metrics")
 }
 
 /** Default metrics directory, used only before config resolves (e.g. to
  * journal a malformed config file). */
 export const DEFAULT_METRICS_DIR: string = defaultMetricsDir()
 
-/** Default JSONL journal path inside {@link DEFAULT_METRICS_DIR}. */
-export const DEFAULT_JOURNAL_PATH: string = path.join(DEFAULT_METRICS_DIR, "turnstile.jsonl")
+/** Default JSONL journal path inside the OpenCode family root under
+ * {@link DEFAULT_METRICS_DIR} (the family the runtime journals into). */
+export const DEFAULT_JOURNAL_PATH: string = path.join(
+  DEFAULT_METRICS_DIR,
+  "opencode",
+  "turnstile.jsonl",
+)
 
 /** One parsed journal entry (a JSON object line). */
 export type JournalEntry = Record<string, unknown>

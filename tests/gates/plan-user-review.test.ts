@@ -368,7 +368,7 @@ test("planUserReview: an internal gate-read error journals and the dispatch proc
  * @returns The journal path.
  */
 function writeJournal(metricsDir: string, lines: string[]): string {
-  const journalPath = path.join(metricsDir, "turnstile.jsonl")
+  const journalPath = path.join(metricsDir, "opencode", "turnstile.jsonl")
   fs.writeFileSync(journalPath, lines.join("\n") + "\n")
   return journalPath
 }

@@ -27,12 +27,12 @@ function keyOf(c: string): string {
 }
 
 /**
- * The default sidecar path: beside the journal in the metrics dir.
- * @param metricsDir The temp metrics dir.
+ * The default sidecar path: beside the journal in the OpenCode family root.
+ * @param metricsDir The temp metrics home.
  * @returns The sidecar file path.
  */
 function sidecarPath(metricsDir: string): string {
-  return path.join(metricsDir, "approved-plans.jsonl")
+  return path.join(metricsDir, "opencode", "approved-plans.jsonl")
 }
 
 /**
@@ -43,7 +43,7 @@ function sidecarPath(metricsDir: string): string {
  * @returns The booted ledger.
  */
 function boot(metricsDir: string, sidecar?: string): GateLedger {
-  return createLedger(path.join(metricsDir, "turnstile.jsonl"), 64, 2000, sidecar)
+  return createLedger(path.join(metricsDir, "opencode", "turnstile.jsonl"), 64, 2000, sidecar)
 }
 
 /**

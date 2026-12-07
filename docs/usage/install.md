@@ -418,7 +418,7 @@ Route 2 installs hooks only. To get the eight pipeline agent definitions,
 copy or link `agents/*.md` into your project's `.claude/agents/` (Route 1
 gets them through the `claude-code/agents` symlink).
 
-State lives under `~/.local/share/opencode/metrics/claude-code/`. Two
+State lives under `~/.local/share/turnstile/claude-code/`. Two
 environment variables tune the adapter: `TURNSTILE_SHIM_BUDGET_MS` (the
 wall-clock ceiling for one hook invocation, default 5000 ms) and
 `TURNSTILE_CC_STOP_CONTINUATION_CAP` (default 8).

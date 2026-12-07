@@ -19,7 +19,7 @@ import type { TurnstileConfig, TurnstileToolPolicy } from "../../src/util/types.
 import { isolatedEnv, journalEntries, tmpDir } from "../support/helpers.ts"
 
 /** The shared journal file name inside a metrics dir. */
-const JOURNAL = "turnstile.jsonl"
+const JOURNAL = path.join("opencode", "turnstile.jsonl")
 
 /**
  * Builds a capturing Journaler bound to a real temp metrics-dir layout.
@@ -33,7 +33,7 @@ function captureJournaler(metricsDir: string): { journaler: Journaler; entries: 
     anchor() {},
     async anchorAsync() {},
     journalPath: path.join(metricsDir, JOURNAL),
-    sessionsDir: path.join(metricsDir, "sessions"),
+    sessionsDir: path.join(metricsDir, "opencode", "sessions"),
     journalPathFor: () => "",
     tracePath: "",
     journal(entry) {
@@ -76,9 +76,15 @@ function blocks(fn: () => void): void {
 
 test("a write into the metrics directory is blocked", () => {
   const { policy, entries, metricsDir } = makePolicy()
-  blocks(() => policy.guardJournalPath("write", path.join(metricsDir, "x"), "s1"))
+  blocks(() => policy.guardJournalPath("write", path.join(metricsDir, "opencode", "x"), "s1"))
   blocks(() => policy.guardJournalPath("write", path.join(metricsDir, JOURNAL), "s1"))
-  blocks(() => policy.guardJournalPath("edit", path.join(metricsDir, "sessions", "p1.jsonl"), "s1"))
+  blocks(() =>
+    policy.guardJournalPath(
+      "edit",
+      path.join(metricsDir, "opencode", "sessions", "p1.jsonl"),
+      "s1",
+    ),
+  )
   const blocked = entries.find((entry) => entry.reason === "journal-guard")
   assert.ok(blocked, "the block row journals")
   assert.equal(blocked.type, "blocked")
@@ -255,9 +261,19 @@ test("install, rsync, and ln destinations inside the metrics dir are blocked", (
 test("cp -t and --target= destination-first forms are blocked", () => {
   const { policy, entries, metricsDir } = makePolicy()
   blocks(() =>
-    policy.guardJournalBashWrite("bash", `cp -t ${path.join(metricsDir, "sessions")} f`, "s1"),
+    policy.guardJournalBashWrite(
+      "bash",
+      `cp -t ${path.join(metricsDir, "opencode", "sessions")} f`,
+      "s1",
+    ),
   )
-  blocks(() => policy.guardJournalBashWrite("bash", `mv --target=${metricsDir} f`, "s1"))
+  blocks(() =>
+    policy.guardJournalBashWrite(
+      "bash",
+      `mv --target=${path.join(metricsDir, "opencode")} f`,
+      "s1",
+    ),
+  )
   assert.equal(entries.filter((entry) => entry.reason === "journal-guard").length, 2)
 })
 
@@ -317,7 +333,7 @@ test("journal guard fails open when the journal sink rejects the block row", () 
     anchor() {},
     async anchorAsync() {},
     journalPath: path.join(metricsDir, JOURNAL),
-    sessionsDir: path.join(metricsDir, "sessions"),
+    sessionsDir: path.join(metricsDir, "opencode", "sessions"),
     journalPathFor: () => "",
     tracePath: "",
     journal(entry) {

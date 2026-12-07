@@ -84,7 +84,9 @@ function entriesOf(metricsDir: string, type: string): Array<Record<string, any>>
 
 /** Reads a session's replayed ledger state from a boot's metrics dir. */
 function replayState(metricsDir: string, sessionID: string) {
-  return createLedger(path.join(metricsDir, "turnstile.jsonl"), 64, 2000).state(sessionID)
+  return createLedger(path.join(metricsDir, "opencode", "turnstile.jsonl"), 64, 2000).state(
+    sessionID,
+  )
 }
 
 /** a dormant reviewer dispatch counts toward the ensemble and credits the
@@ -157,7 +159,7 @@ test("a dormant non-reviewer dispatch does not touch the ensemble", async () => 
 test("replay: a pre-fix refusal stamp is cleared by post-fix dormant counts", () => {
   const metricsDir = tmpDir()
   fs.writeFileSync(
-    path.join(metricsDir, "turnstile.jsonl"),
+    path.join(metricsDir, "opencode", "turnstile.jsonl"),
     [
       // Pre-fix wedged state: refusal stamp at count 0, then the APPROVE
       // verdict that was refused.

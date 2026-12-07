@@ -59,17 +59,19 @@ Options:
   --help            Show this help`
 
 /**
- * Resolves the default metrics directory (copy of the journaler default so the
- * standalone script needs no TS source). Honors an absolute XDG_DATA_HOME or
- * HOME; anything relative falls back to the OS-provided value.
+ * Resolves the default metrics home (standalone one-line copy of
+ * `defaultMetricsDir` in src/journal/journal.ts, the canonical source; the
+ * pair is checked by test). The home is the parent directory shared by both
+ * harnesses. Honors an absolute XDG_DATA_HOME or HOME; anything relative
+ * falls back to the OS-provided value.
  * @param {Record<string, string | undefined>} env Environment to consult.
- * @returns {string} The absolute default metrics directory.
+ * @returns {string} The absolute default metrics home.
  */
 function defaultMetricsDir(env) {
   const abs = (v) => (typeof v === "string" && path.isAbsolute(v) ? v : undefined)
   const home = abs(env.HOME) ?? os.homedir()
   const base = abs(env.XDG_DATA_HOME) ?? path.join(home, ".local/share")
-  return path.join(base, "opencode", "metrics")
+  return path.join(base, "turnstile")
 }
 
 /**
@@ -321,8 +323,11 @@ function resolveSuspension(env) {
  * Resolves both the metrics directory and the replay tail bound the status
  * surface uses. The config file is parsed once (silently-failing, fail-open)
  * and always supplies the replay tail bound and the observe period; the
- * TURNSTILE_METRICS_DIR env overrides only the metrics directory (precedence
- * env → file → default).
+ * TURNSTILE_METRICS_DIR env overrides only the metrics home (precedence
+ * env → file → default). The returned `metricsDir` is the OpenCode family
+ * root (`<home>/opencode`), the same rule as journal-read.mjs's
+ * `resolveConfig`; the display surface walks the resolved OpenCode family
+ * only (no legacy-tree or Claude Code walk).
  * @param {NodeJS.ProcessEnv} env The process environment.
  * @returns {{ metricsDir: string, replayTailLines: number, observeSessions: number }} The resolved values.
  */
@@ -334,9 +339,9 @@ function resolveConfig(env) {
       : ""
   const fileDir =
     config && typeof config.metricsDir === "string" && config.metricsDir ? config.metricsDir : ""
-  const metricsDir = envDir || fileDir || defaultMetricsDir(env)
+  const home = envDir || fileDir || defaultMetricsDir(env)
   return {
-    metricsDir,
+    metricsDir: path.join(home, "opencode"),
     replayTailLines: resolveReplayTailLines(config?.replayTailLines),
     observeSessions: resolveObserveSessions(config?.observeSessions),
   }

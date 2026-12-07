@@ -39,7 +39,9 @@ type Entry = Record<string, any>
 
 /** Creates a fresh temp metrics dir, returned so the test can remove it. */
 function metricsDir(): string {
-  return mkdtempSync(join(tmpdir(), "turnstile-log-test-"))
+  const dir = mkdtempSync(join(tmpdir(), "turnstile-log-test-"))
+  mkdirSync(join(dir, "opencode"), { recursive: true })
+  return dir
 }
 
 /**
@@ -50,7 +52,11 @@ function metricsDir(): string {
  */
 function runLog(dir: string, args: string[] = []) {
   return spawnSync(process.execPath, [logScript, ...args], {
-    env: { ...process.env, TURNSTILE_METRICS_DIR: dir },
+    env: {
+      ...process.env,
+      TURNSTILE_METRICS_DIR: dir,
+      XDG_DATA_HOME: join(dir, "xdg"),
+    },
     encoding: "utf8",
   })
 }
@@ -74,7 +80,10 @@ function code(res: { status: number | null; exitCode?: number | null }): number 
  */
 function writeSessionJournal(dir: string, sessionID: string, lines: Entry[], generation?: number) {
   const name = generation === undefined ? `${sessionID}.jsonl` : `${sessionID}.jsonl.${generation}`
-  writeFileSync(join(dir, "sessions", name), lines.map((l) => JSON.stringify(l)).join("\n") + "\n")
+  writeFileSync(
+    join(dir, "opencode", "sessions", name),
+    lines.map((l) => JSON.stringify(l)).join("\n") + "\n",
+  )
 }
 
 /**
@@ -83,13 +92,16 @@ function writeSessionJournal(dir: string, sessionID: string, lines: Entry[], gen
  * @param lines The journal entries, oldest-first.
  */
 function writeSharedJournal(dir: string, lines: Entry[]) {
-  writeFileSync(join(dir, "turnstile.jsonl"), lines.map((l) => JSON.stringify(l)).join("\n") + "\n")
+  writeFileSync(
+    join(dir, "opencode", "turnstile.jsonl"),
+    lines.map((l) => JSON.stringify(l)).join("\n") + "\n",
+  )
 }
 
 test("renders dispatch/gate/blocked timeline rows for a fixture journal", () => {
   const dir = metricsDir()
   try {
-    mkdirSync(join(dir, "sessions"))
+    mkdirSync(join(dir, "opencode", "sessions"), { recursive: true })
     writeSessionJournal(dir, "ses1", [
       {
         ts: "2026-01-01T10:00:00Z",
@@ -128,7 +140,7 @@ test("renders dispatch/gate/blocked timeline rows for a fixture journal", () => 
 test("renders a blocked dispatch with its outcome and a second round ordinal", () => {
   const dir = metricsDir()
   try {
-    mkdirSync(join(dir, "sessions"))
+    mkdirSync(join(dir, "opencode", "sessions"), { recursive: true })
     writeSessionJournal(dir, "ses1", [
       {
         ts: "2026-01-01T10:00:00Z",
@@ -157,7 +169,7 @@ test("renders a blocked dispatch with its outcome and a second round ordinal", (
 test("renders gate FAIL, unverified PASS, flag-mode PASS, and WAIVED rows", () => {
   const dir = metricsDir()
   try {
-    mkdirSync(join(dir, "sessions"))
+    mkdirSync(join(dir, "opencode", "sessions"), { recursive: true })
     writeSessionJournal(dir, "ses1", [
       {
         ts: "2026-01-01T10:00:00Z",
@@ -204,7 +216,7 @@ test("renders gate FAIL, unverified PASS, flag-mode PASS, and WAIVED rows", () =
 test("renders blocked rows with agent subject and plan field", () => {
   const dir = metricsDir()
   try {
-    mkdirSync(join(dir, "sessions"))
+    mkdirSync(join(dir, "opencode", "sessions"), { recursive: true })
     writeSessionJournal(dir, "ses1", [
       {
         ts: "2026-01-01T10:00:00Z",
@@ -233,7 +245,7 @@ test("renders blocked rows with agent subject and plan field", () => {
 test("renders plan, verdict, and audit rows each on their own line", () => {
   const dir = metricsDir()
   try {
-    mkdirSync(join(dir, "sessions"))
+    mkdirSync(join(dir, "opencode", "sessions"), { recursive: true })
     writeSessionJournal(dir, "ses1", [
       {
         ts: "2026-01-01T10:00:00Z",
@@ -303,7 +315,7 @@ test("renders plan, verdict, and audit rows each on their own line", () => {
 test("renders policy, tool, permission, and evidence rows with their real fields", () => {
   const dir = metricsDir()
   try {
-    mkdirSync(join(dir, "sessions"))
+    mkdirSync(join(dir, "opencode", "sessions"), { recursive: true })
     writeSessionJournal(dir, "ses1", [
       {
         ts: "2026-01-01T10:00:00Z",
@@ -410,7 +422,7 @@ test("renders policy, tool, permission, and evidence rows with their real fields
 test("truncates an over-long tool command in the rendered row", () => {
   const dir = metricsDir()
   try {
-    mkdirSync(join(dir, "sessions"))
+    mkdirSync(join(dir, "opencode", "sessions"), { recursive: true })
     writeSessionJournal(dir, "ses1", [
       {
         ts: "2026-01-01T10:00:00Z",
@@ -431,7 +443,7 @@ test("truncates an over-long tool command in the rendered row", () => {
 test("renders a verdict marker with leading newlines on one line", () => {
   const dir = metricsDir()
   try {
-    mkdirSync(join(dir, "sessions"))
+    mkdirSync(join(dir, "opencode", "sessions"), { recursive: true })
     writeSessionJournal(dir, "ses1", [
       {
         ts: "2026-01-01T10:00:00Z",
@@ -457,7 +469,7 @@ test("renders a verdict marker with leading newlines on one line", () => {
 test("renders an unknown entry type as unrecognized without crashing", () => {
   const dir = metricsDir()
   try {
-    mkdirSync(join(dir, "sessions"))
+    mkdirSync(join(dir, "opencode", "sessions"), { recursive: true })
     writeSessionJournal(dir, "ses1", [
       { ts: "2026-01-01T10:00:00Z", type: "hologram", sessionID: "ses1", x: 1 },
     ])
@@ -472,7 +484,7 @@ test("renders an unknown entry type as unrecognized without crashing", () => {
 test("summary line groups blocks by reason and applies the gate flip rule", () => {
   const dir = metricsDir()
   try {
-    mkdirSync(join(dir, "sessions"))
+    mkdirSync(join(dir, "opencode", "sessions"), { recursive: true })
     writeSessionJournal(dir, "ses1", [
       {
         ts: "2026-01-01T10:00:00Z",
@@ -531,7 +543,7 @@ test("summary line groups blocks by reason and applies the gate flip rule", () =
 test("summary reports credited approval yes unless a later ensemble refused it", () => {
   const dir = metricsDir()
   try {
-    mkdirSync(join(dir, "sessions"))
+    mkdirSync(join(dir, "opencode", "sessions"), { recursive: true })
     writeSessionJournal(dir, "ses1", [
       {
         ts: "2026-01-01T10:00:00Z",
@@ -570,7 +582,7 @@ test("summary reports credited approval yes unless a later ensemble refused it",
 test("summary credits only task-result verdicts and honors the refusal stamp fold", () => {
   const dir = metricsDir()
   try {
-    mkdirSync(join(dir, "sessions"))
+    mkdirSync(join(dir, "opencode", "sessions"), { recursive: true })
     // A verdict not attributed to a task result is never credited.
     writeSessionJournal(dir, "ses1", [
       {
@@ -665,7 +677,7 @@ test("summary credit matches the replay refusal, grant, agent, and marker-shape 
     source: "task-result",
   }
   try {
-    mkdirSync(join(dir, "sessions"))
+    mkdirSync(join(dir, "opencode", "sessions"), { recursive: true })
 
     // A refusal followed by an ordinary ensemble row (no refusedApprove
     // field) un-stamps the refusal, so the earlier approval is credited.
@@ -729,7 +741,7 @@ test("summary credit matches the replay refusal, grant, agent, and marker-shape 
 test("counts plan-gate waiver rows and renders their channel and waiver text", () => {
   const dir = metricsDir()
   try {
-    mkdirSync(join(dir, "sessions"))
+    mkdirSync(join(dir, "opencode", "sessions"), { recursive: true })
     writeSessionJournal(dir, "ses1", [
       {
         ts: "2026-01-01T10:00:00Z",
@@ -753,7 +765,7 @@ test("counts plan-gate waiver rows and renders their channel and waiver text", (
 test("defaults to the newest per-session sink by mtime", () => {
   const dir = metricsDir()
   try {
-    mkdirSync(join(dir, "sessions"))
+    mkdirSync(join(dir, "opencode", "sessions"), { recursive: true })
     writeSessionJournal(dir, "old", [
       { ts: "2026-01-01T10:00:00Z", type: "intent", sessionID: "old", kind: "x" },
     ])
@@ -761,7 +773,7 @@ test("defaults to the newest per-session sink by mtime", () => {
       { ts: "2026-01-01T10:00:00Z", type: "intent", sessionID: "new", kind: "y" },
     ])
     const past = new Date(Date.now() - 60_000)
-    utimesSync(join(dir, "sessions", "old.jsonl"), past, past)
+    utimesSync(join(dir, "opencode", "sessions", "old.jsonl"), past, past)
     const r = runLog(dir, [])
     assert.match(r.stdout, /turnstile log — new\b/)
   } finally {
@@ -797,7 +809,7 @@ test("prints the no-journal note and exits 0 when nothing is recorded", () => {
 test("filters the shared journal by sessionID and admits child-keyed rows via child-edge", () => {
   const dir = metricsDir()
   try {
-    mkdirSync(join(dir, "sessions"))
+    mkdirSync(join(dir, "opencode", "sessions"), { recursive: true })
     writeSharedJournal(dir, [
       {
         ts: "2026-01-01T10:00:00Z",
@@ -854,7 +866,7 @@ test("a row present in both the session sink and the shared journal renders once
       tests: 1,
       verified: true,
     }
-    mkdirSync(join(dir, "sessions"), { recursive: true })
+    mkdirSync(join(dir, "opencode", "sessions"), { recursive: true })
     writeSessionJournal(dir, "ses1", [row])
     writeSharedJournal(dir, [row])
     const r = runLog(dir, ["ses1"])
@@ -868,7 +880,7 @@ test("a row present in both the session sink and the shared journal renders once
 test("includes rotated generations ts-ordered with the current file", () => {
   const dir = metricsDir()
   try {
-    mkdirSync(join(dir, "sessions"))
+    mkdirSync(join(dir, "opencode", "sessions"), { recursive: true })
     writeSessionJournal(dir, "ses1", [
       { ts: "2026-01-01T10:00:10Z", type: "intent", sessionID: "ses1", kind: "newer" },
     ])
@@ -891,9 +903,9 @@ test("includes rotated generations ts-ordered with the current file", () => {
 test("skips malformed journal lines silently", () => {
   const dir = metricsDir()
   try {
-    mkdirSync(join(dir, "sessions"))
+    mkdirSync(join(dir, "opencode", "sessions"), { recursive: true })
     writeFileSync(
-      join(dir, "sessions", "ses1.jsonl"),
+      join(dir, "opencode", "sessions", "ses1.jsonl"),
       "{not json\n" +
         JSON.stringify({
           ts: "2026-01-01T10:00:00Z",
@@ -915,7 +927,7 @@ test("skips malformed journal lines silently", () => {
 test("--json emits machine-readable entries and summary for the same fixture", () => {
   const dir = metricsDir()
   try {
-    mkdirSync(join(dir, "sessions"))
+    mkdirSync(join(dir, "opencode", "sessions"), { recursive: true })
     writeSessionJournal(dir, "ses1", [
       {
         ts: "2026-01-01T10:00:00Z",
@@ -957,7 +969,7 @@ test("--json emits machine-readable entries and summary for the same fixture", (
 test("--tail bounds the rendered window", () => {
   const dir = metricsDir()
   try {
-    mkdirSync(join(dir, "sessions"))
+    mkdirSync(join(dir, "opencode", "sessions"), { recursive: true })
     writeSessionJournal(dir, "ses1", [
       { ts: "2026-01-01T10:00:00Z", type: "intent", sessionID: "ses1", kind: "first" },
       { ts: "2026-01-01T10:00:05Z", type: "intent", sessionID: "ses1", kind: "second" },
@@ -1020,7 +1032,7 @@ test("--help prints usage and exits 0", () => {
 test("renders token-usage rows and a rollup-preferred totals summary line", () => {
   const dir = metricsDir()
   try {
-    mkdirSync(join(dir, "sessions"))
+    mkdirSync(join(dir, "opencode", "sessions"), { recursive: true })
     writeSessionJournal(dir, "ses1", [
       {
         ts: "2026-01-01T10:00:00Z",
@@ -1064,7 +1076,7 @@ test("renders token-usage rows and a rollup-preferred totals summary line", () =
 test("omits the tokens summary line when the journal has no token rows", () => {
   const dir = metricsDir()
   try {
-    mkdirSync(join(dir, "sessions"))
+    mkdirSync(join(dir, "opencode", "sessions"), { recursive: true })
     writeSessionJournal(dir, "ses1", [
       {
         ts: "2026-01-01T10:00:00Z",
@@ -1087,7 +1099,7 @@ test("omits the tokens summary line when the journal has no token rows", () => {
 test("--json passes token-usage rows through and adds tokens to the summary", () => {
   const dir = metricsDir()
   try {
-    mkdirSync(join(dir, "sessions"))
+    mkdirSync(join(dir, "opencode", "sessions"), { recursive: true })
     writeSessionJournal(dir, "ses1", [
       {
         ts: "2026-01-01T10:00:00Z",

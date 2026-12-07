@@ -37,7 +37,9 @@ type Entry = Record<string, any>
 
 /** Creates a fresh temp metrics dir, returned so the test can remove it. */
 function metricsDir(): string {
-  return mkdtempSync(join(tmpdir(), "turnstile-status-tok-test-"))
+  const dir = mkdtempSync(join(tmpdir(), "turnstile-status-tok-test-"))
+  mkdirSync(join(dir, "opencode"), { recursive: true })
+  return dir
 }
 
 /**
@@ -51,6 +53,7 @@ function runStatus(dir: string, args: string[] = []) {
     env: {
       ...process.env,
       TURNSTILE_METRICS_DIR: dir,
+      XDG_DATA_HOME: join(dir, "xdg"),
       // Pin the host-config probe off the real ~/.config/opencode/cli.json so
       // the autoaccept advisory never leaks into an assertion unexpectedly.
       TURNSTILE_CLI_CONFIG: join(dir, "absent-cli.json"),
@@ -71,7 +74,7 @@ function code(res: { status: number | null; exitCode?: number | null }): number 
 
 /** Writes a journal file (current or a rotated generation) from JSONL lines. */
 function writeJournal(dir: string, file: string, lines: Entry[]): void {
-  writeFileSync(join(dir, file), lines.map((l) => JSON.stringify(l)).join("\n") + "\n")
+  writeFileSync(join(dir, "opencode", file), lines.map((l) => JSON.stringify(l)).join("\n") + "\n")
 }
 
 /** The task-root parent session ID used across the fixtures. */
@@ -193,7 +196,7 @@ test("groups a row without a parentID under its own sessionID", () => {
 test("counts a cross-sink duplicate row once", () => {
   const dir = metricsDir()
   try {
-    mkdirSync(join(dir, "sessions"))
+    mkdirSync(join(dir, "opencode", "sessions"))
     const row = msgRow(PARENT, PARENT, { input: 42 })
     // The identical JSON text in both sinks is one row written twice (routing
     // changed mid-session); identity is the full line, so it counts once.
@@ -255,7 +258,7 @@ test("renders zeros for a token row with missing token fields", () => {
 test("reads rotated generations and gzip archives", () => {
   const dir = metricsDir()
   try {
-    mkdirSync(join(dir, "archive"))
+    mkdirSync(join(dir, "opencode", "archive"))
     writeJournal(dir, "turnstile.jsonl", [
       {
         ts: "2026-01-01T10:00:00Z",
@@ -269,7 +272,7 @@ test("reads rotated generations and gzip archives", () => {
     const archived = [rollupRow("sesold", PARENT, { input: 20 })]
       .map((l) => JSON.stringify(l))
       .join("\n")
-    writeFileSync(join(dir, "archive", "turnstile.jsonl.gz"), gzipSync(archived))
+    writeFileSync(join(dir, "opencode", "archive", "turnstile.jsonl.gz"), gzipSync(archived))
     const json = JSON.parse(runStatus(dir, ["--json"]).stdout).data
     assert.equal(json.tokenUsage.total.input, 30)
   } finally {

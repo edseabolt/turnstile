@@ -106,10 +106,14 @@ export function resolveClaudeCli(spawn = spawnSync) {
 export function runShim(stdinText, scratchDir, entry = SHIM_ENTRY, opts = {}) {
   // Strip the invoking shell's turnstile configuration and Node runtime
   // overrides so the child sees only the scratch-HOME isolation, the same
-  // way the Claude Code host would invoke the shim.
+  // way the Claude Code host would invoke the shim. XDG_DATA_HOME is
+  // stripped too: the test runner shares one process across suites, so an
+  // earlier suite's sandboxed XDG base must not redirect the child's data
+  // directory away from the scratch HOME.
   const env = {}
   for (const [key, value] of Object.entries(process.env)) {
-    if (!key.startsWith("TURNSTILE_") && key !== "NODE_OPTIONS") env[key] = value
+    if (!key.startsWith("TURNSTILE_") && key !== "NODE_OPTIONS" && key !== "XDG_DATA_HOME")
+      env[key] = value
   }
   env.HOME = scratchDir
   env.USERPROFILE = scratchDir
@@ -165,8 +169,7 @@ function telemetryRows(scratchDir) {
     scratchDir,
     ".local",
     "share",
-    "opencode",
-    "metrics",
+    "turnstile",
     "claude-code",
     "telemetry.jsonl",
   )

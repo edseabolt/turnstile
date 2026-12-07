@@ -14,7 +14,7 @@
 import * as fs from "node:fs"
 import * as path from "node:path"
 
-import { rotateIfLarge } from "../../journal/journal-sinks.ts"
+import { now, rotateIfLarge } from "../../journal/journal-sinks.ts"
 import { withCcLock } from "./lock-acquire.ts"
 import type { CcLockOptions } from "./lock-acquire.ts"
 import {
@@ -398,7 +398,10 @@ function cycleLocked(
       return ccEventId(sessionKey, counter.next)
     },
   }
-  const newRows = apply(ctx)
+  // Every new row is stamped with the cycle's session key and wall-clock time
+  // at one choke point, so CLI read surfaces can tree-filter CC rows the same
+  // way they filter OpenCode rows. Header lines stay unstamped.
+  const newRows = apply(ctx).map((row) => ({ ...row, sessionID: sessionKey, ts: now() }))
   const allRows = [...loaded.rows, ...newRows]
   const header: CcSnapshotHeader = {
     sessionKey,

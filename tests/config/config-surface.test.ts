@@ -65,7 +65,7 @@ test("config surfacing: injected warnings surface once with the journal path", a
     assert.ok(out.startsWith("[turnstile] config:"), "the output is warning-prefixed")
     assert.ok(out.includes("maxSessions"), "the surfaced warning names the invalid key")
     assert.ok(
-      out.includes(path.join(metricsDir, "turnstile.jsonl")),
+      out.includes(path.join(metricsDir, "opencode", "turnstile.jsonl")),
       "the journal path is present in the header",
     )
     assert.ok(out.endsWith("body"), "the original output is preserved")

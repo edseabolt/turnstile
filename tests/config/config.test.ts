@@ -52,14 +52,18 @@ const { GATE_RE, VERDICT_RE, CANONICAL_GATE_MARKER, CANONICAL_VERDICT_MARKER } =
  * stale when another module imported journal.ts before the redirect below.
  */
 const journalFile = () =>
-  path.join(process.env[ENV_KEYS.metricsDir] ?? defaultMetricsDir(process.env), "turnstile.jsonl")
+  path.join(
+    process.env[ENV_KEYS.metricsDir] ?? defaultMetricsDir(process.env),
+    "opencode",
+    "turnstile.jsonl",
+  )
 
 /** A fresh temp metrics directory for sink-isolation assertions. */
 const tmpMetricsDir = (): string => fs.mkdtempSync(path.join(os.tmpdir(), "turnstile-sink-"))
 
-/** Reads the JSONL journal of a metrics directory (empty when absent). */
+/** Reads the JSONL journal of a metrics home's OpenCode family root (empty when absent). */
 const journalEntries = (metricsDir: string): Array<Record<string, any>> => {
-  const p = path.join(metricsDir, "turnstile.jsonl")
+  const p = path.join(metricsDir, "opencode", "turnstile.jsonl")
   if (!fs.existsSync(p)) return []
   return fs
     .readFileSync(p, "utf8")
@@ -115,13 +119,13 @@ test("defaultConfig reproduces the historical constants", () => {
 /** Covers the XDG_DATA_HOME → ~/.local/share fallback for metricsDir. */
 test("defaultConfig metricsDir falls back to ~/.local/share without XDG", () => {
   const cfg = defaultConfig({ XDG_DATA_HOME: undefined, HOME: "/home/tester" })
-  assert.equal(cfg.metricsDir, path.join("/home/tester", ".local/share", "opencode", "metrics"))
+  assert.equal(cfg.metricsDir, path.join("/home/tester", ".local/share", "turnstile"))
 })
 
 /** Never-relative contract: relative XDG_DATA_HOME/HOME fall back. */
 test("defaultConfig ignores relative XDG_DATA_HOME and HOME values", () => {
   const viaHome = defaultConfig({ XDG_DATA_HOME: "relative/xdg", HOME: "/home/tester" })
-  assert.equal(viaHome.metricsDir, path.join("/home/tester", ".local/share", "opencode", "metrics"))
+  assert.equal(viaHome.metricsDir, path.join("/home/tester", ".local/share", "turnstile"))
   const viaOsHome = defaultConfig({ XDG_DATA_HOME: "relative/xdg", HOME: "relative/home" })
   assert.ok(path.isAbsolute(viaOsHome.metricsDir))
 })
@@ -1650,7 +1654,10 @@ test("loadConfig warns a directory config path is ignored", () => {
  *  config-error journal resolves to the absolute default directory (an empty
  *  value is not a usable path), so its write never lands cwd-relative. */
 test("loadConfig warns and keeps the value when the metrics dir env is empty", () => {
-  const env = { [ENV_KEYS.metricsDir]: "" }
+  const env = {
+    [ENV_KEYS.metricsDir]: "",
+    [ENV_KEYS.config]: path.join(xdgTmp, "no-user-layer.json"),
+  }
   const { config, warnings } = loadConfig(env)
   assert.ok(warnings.some((w) => w.includes("TURNSTILE_METRICS_DIR empty")))
   const expected = defaultConfig(env).metricsDir
@@ -1709,7 +1716,7 @@ test("loadConfig journals config errors at an absolute metrics dir env", () => {
   fs.writeFileSync(file, "{not json")
   loadConfig({ [ENV_KEYS.metricsDir]: dir, [ENV_KEYS.config]: file })
   const lines = fs
-    .readFileSync(path.join(dir, "turnstile.jsonl"), "utf8")
+    .readFileSync(path.join(dir, "opencode", "turnstile.jsonl"), "utf8")
     .trim()
     .split("\n")
     .filter(Boolean)

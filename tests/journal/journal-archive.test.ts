@@ -31,7 +31,7 @@ function journalerWith(opts: {
 }): { j: ReturnType<typeof createJournaler>; metricsDir: string } {
   const metricsDir = tmpDir()
   const j = createJournaler({
-    metricsDir,
+    metricsDir: path.join(metricsDir, "opencode"),
     trace: false,
     maxBytes: opts.maxBytes,
     maxGenerations: opts.maxGenerations ?? 5,
@@ -47,7 +47,7 @@ function journalerWith(opts: {
  *  @returns The archive file names, sorted. */
 function archiveNames(metricsDir: string): string[] {
   try {
-    return fs.readdirSync(path.join(metricsDir, "archive")).sort()
+    return fs.readdirSync(path.join(metricsDir, "opencode", "archive")).sort()
   } catch {
     return []
   }
@@ -58,7 +58,9 @@ function archiveNames(metricsDir: string): string[] {
  *  @param name The archive file name.
  *  @returns The decompressed text. */
 function archiveText(metricsDir: string, name: string): string {
-  return zlib.gunzipSync(fs.readFileSync(path.join(metricsDir, "archive", name))).toString("utf8")
+  return zlib
+    .gunzipSync(fs.readFileSync(path.join(metricsDir, "opencode", "archive", name)))
+    .toString("utf8")
 }
 
 test("rotation archives the pruned generation by default", () => {
@@ -79,8 +81,11 @@ test("rotation archives the pruned generation by default", () => {
 test("journalArchiveGenerations 0 restores prune-only behavior", () => {
   const { j, metricsDir } = journalerWith({ maxBytes: 1, archiveGenerations: 0 })
   for (let i = 0; i < 6; i++) j.journal({ type: "tool", tool: "read", n: i })
-  assert.equal(fs.existsSync(path.join(metricsDir, "archive")), false)
-  assert.ok(fs.existsSync(path.join(metricsDir, "turnstile.jsonl.1")), "rotation still ran")
+  assert.equal(fs.existsSync(path.join(metricsDir, "opencode", "archive")), false)
+  assert.ok(
+    fs.existsSync(path.join(metricsDir, "opencode", "turnstile.jsonl.1")),
+    "rotation still ran",
+  )
 })
 
 test("the retention bound keeps exactly the newest archives", () => {
@@ -114,9 +119,12 @@ test("same-millisecond rotations get collision-bumped archive names", () => {
 test("an archive-write failure never breaks rotation", () => {
   const { j, metricsDir } = journalerWith({ maxBytes: 1, archiveGenerations: 5 })
   // A file where the archive directory belongs blocks mkdir and the write.
-  fs.writeFileSync(path.join(metricsDir, "archive"), "not a directory")
+  fs.writeFileSync(path.join(metricsDir, "opencode", "archive"), "not a directory")
   assert.doesNotThrow(() => j.journal({ type: "tool", tool: "read" }))
-  assert.ok(fs.existsSync(path.join(metricsDir, "turnstile.jsonl.1")), "rotation completed")
+  assert.ok(
+    fs.existsSync(path.join(metricsDir, "opencode", "turnstile.jsonl.1")),
+    "rotation completed",
+  )
 })
 
 test("verify folds across archives with the trust root at the archive boundary", async () => {
@@ -130,7 +138,10 @@ test("verify folds across archives with the trust root at the archive boundary",
   j.anchor("task-complete")
   await new Promise((resolve) => setTimeout(resolve, 20))
   assert.ok(archiveNames(metricsDir).length >= 1, "rotations produced archives")
-  const report = await verifyJournalChain({ metricsDir, sinks: [] })
+  const report = await verifyJournalChain({
+    metricsDir: path.join(metricsDir, "opencode"),
+    sinks: [],
+  })
   assert.equal(report.families[0]!.verdict.status, "ok")
 })
 
@@ -147,12 +158,15 @@ test("a tampered archived row fails verify", async () => {
   const archives = archiveNames(metricsDir)
   assert.ok(archives.length >= 1, "rotations produced archives")
   // Flip one archived row's payload without re-hashing: the fold must see it.
-  const target = path.join(metricsDir, "archive", archives[0]!)
+  const target = path.join(metricsDir, "opencode", "archive", archives[0]!)
   const rows = zlib.gunzipSync(fs.readFileSync(target)).toString("utf8").trim().split("\n")
   const first = JSON.parse(rows[0]!) as Record<string, unknown>
   rows[0] = JSON.stringify({ ...first, type: "edited" })
   fs.writeFileSync(target, zlib.gzipSync(rows.join("\n") + "\n"))
-  const report = await verifyJournalChain({ metricsDir, sinks: [] })
+  const report = await verifyJournalChain({
+    metricsDir: path.join(metricsDir, "opencode"),
+    sinks: [],
+  })
   assert.equal(report.families[0]!.verdict.status, "broken")
 })
 
@@ -164,13 +178,16 @@ test("a stale archive that cannot be deleted never breaks rotation", () => {
   })
   // A directory in the archive slot sorts oldest, so the prune's unlink of
   // the surplus oldest archive fails (EISDIR/EPERM) — silently.
-  const archiveDir = path.join(metricsDir, "archive")
+  const archiveDir = path.join(metricsDir, "opencode", "archive")
   fs.mkdirSync(archiveDir, { recursive: true })
   fs.mkdirSync(path.join(archiveDir, "turnstile.jsonl.2.000000000000000-000.gz"))
   assert.doesNotThrow(() => {
     for (let i = 0; i < 3; i++) j.journal({ type: "tool", tool: "read", n: i })
   })
-  assert.ok(fs.existsSync(path.join(metricsDir, "turnstile.jsonl.1")), "rotation completed")
+  assert.ok(
+    fs.existsSync(path.join(metricsDir, "opencode", "turnstile.jsonl.1")),
+    "rotation completed",
+  )
   assert.ok(
     fs.existsSync(path.join(archiveDir, "turnstile.jsonl.2.000000000000000-000.gz")),
     "the undeletable archive stays",
