@@ -110,6 +110,27 @@ function journalPlanBlocked(
 }
 
 /**
+ * The shared plan-gate escape tail: the reviewer verdict marker the next
+ * dispatch must open with, or the explicit user waiver alternative, plus
+ * the waiver-state clause when gate state is available. One copy: both
+ * plan-gate block messages name the same escape ladder, in the same words.
+ * @param config The resolved plugin configuration (waiver marker, agent names).
+ * @param s The session's gate state, or null on a no-ledger call.
+ * @returns The tail sentence(s).
+ */
+function planGateEscapeTail(config: TurnstileConfig, s: GateState | null): string {
+  const tail =
+    "`VERDICT: APPROVE crit=<n> high=<n> med=<n> low=<n>`, or obtain an explicit user waiver " +
+    `(a user prompt this task must contain the literal marker '${config.waiverMarker}' followed by the user's words).`
+  return (
+    tail +
+    (s !== null
+      ? waiverStateNote(s, `${config.agents.executor} or ${config.agents.planReviewer}`)
+      : "")
+  )
+}
+
+/**
  * Journals the blocked row and throws the BLOCKED error for a red plan
  * gate, branched on the pending cause: `never-approved` keeps the
  * no-approval row and message byte-identical to the pre-scheme behavior;
@@ -132,10 +153,7 @@ function blockPlanGate(
 ): never {
   const plan = status.summary.file
   const phrase = listPhrase(status.blockers.map((n) => `"${n}"`))
-  const tail =
-    "`VERDICT: APPROVE crit=<n> high=<n> med=<n> low=<n>`, or obtain an explicit user waiver " +
-    `(a user prompt this task must contain the literal marker '${config.waiverMarker}' followed by the user's words).` +
-    waiverStateNote(s, `${config.agents.executor} or ${config.agents.planReviewer}`)
+  const tail = planGateEscapeTail(config, s)
   if (status.cause === "durable-key-stale") {
     journalPlanBlocked(config, journaler, sessionID, plan, "durable-key-stale")
     throw new BlockError(
@@ -211,7 +229,7 @@ function enforceDecomposition(
     const scan = st.cache.get(plansDir)
     const s = ledger ? ledger.state(sessionID) : null
     const target = resolveDecompTarget(scan, prompt, s, projectDir, sessionID, ledger)
-    if (target !== null && scan.decomp.has(target)) blockMissingChunkRef(st, sessionID, target)
+    if (target !== null && scan.decomp.has(target)) blockMissingChunkRef(st, sessionID, target, s)
   } catch (e) {
     if (e instanceof BlockError) throw e
     // Journal the fail-open so an unreadable plans dir stays observable.
@@ -226,9 +244,16 @@ function enforceDecomposition(
  * @param st The plan-gate-enforce state.
  * @param sessionID The dispatching session ID.
  * @param target The plan name the dispatch resolves to.
+ * @param s The session's gate state, or null on a no-ledger call (the
+ *     waiver-state note's source).
  * @throws BlockError with a `BLOCKED by turnstile:` prefix (always).
  */
-function blockMissingChunkRef(st: PlanGateEnforceState, sessionID: string, target: string): never {
+function blockMissingChunkRef(
+  st: PlanGateEnforceState,
+  sessionID: string,
+  target: string,
+  s: GateState | null,
+): never {
   st.journaler.journal({
     type: "blocked",
     sessionID,
@@ -237,7 +262,8 @@ function blockMissingChunkRef(st: PlanGateEnforceState, sessionID: string, targe
     plan: target,
   })
   throw new BlockError(
-    `BLOCKED by turnstile: plan "${target}" has a ## Decomposition block — executor dispatches must cite the chunk-N / AC-n they implement.`,
+    `BLOCKED by turnstile: plan "${target}" has a ## Decomposition block — executor dispatches must cite the chunk-N / AC-n they implement (accepted format: e.g. \`chunk-2\`, \`chunk-2a\`, or \`AC-3\`, hyphenated and case-exact; \`Chunk-3\`, \`chunk 3\`, \`ac-2\`, and \`AC2\` do not count). Dispatch the ${st.config.agents.planReviewer} subagent first; proceed with ${st.config.agents.executor} only after the ${st.config.agents.planReviewer}'s first line is ` +
+      planGateEscapeTail(st.config, s),
     "plan-gate",
   )
 }
