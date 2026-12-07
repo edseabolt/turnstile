@@ -4,8 +4,9 @@
  * prompt admission and policy injection). One hook payload becomes one
  * locked read-replay-modify-write cycle over the session's sink: the
  * replayed rows rebuild the session's gate state (plan approval, stop
- * continuations, the plan-review pause, the waiver scope, the ensemble
- * count, the policy-injection latch), the profile gate or the admission runs
+ * continuations, the stop-demand pending flag, the plan-review pause, the
+ * waiver scope, the ensemble count, the policy-injection latch), the
+ * profile gate or the admission runs
  * against it, and the rows earned persist before the verdict returns. Every
  * failure path fails open: a null session key, an unusable sink, or a lock
  * that cannot be held allows, with the lock and cycle seams journaling their
@@ -44,6 +45,7 @@ import type {
 import { loadCcState, type CcRow, type CycleContext, runStateCycle } from "./state-cycle.ts"
 import {
   CC_REVIEWER_AGENTS,
+  agentTypeOf,
   shortCircuit,
   translatePayload,
   type ClaudeCodePayload,
@@ -93,6 +95,8 @@ export const CC_CAPABILITIES_DIGEST = "cc-minimal-2"
 interface CcSessionState extends CcAdmissionState {
   /** The stop-continuation count so far. */
   stopContinuations: number
+  /** True while a child result awaits its credited marker. */
+  stopDemandPending: boolean
   /** The rows this cycle's gate earned. */
   newRows: CcRow[]
   /**
@@ -139,7 +143,8 @@ function captureOf(payload: ClaudeCodePayload): ReviewCapture {
  * Replays one sink row into the session state: a verdict row re-runs the
  * shared applier (fail-open delivery, invalid rows journaled) and restores
  * the approved plan name it captured; a stop-continuation row restores the
- * counter (max-wins, so a partial tail cannot lower it); the admission row
+ * counter (max-wins, so a partial tail cannot lower it); a stop-demand row
+ * restores the armed demand; the admission row
  * families restore the pause flag, the approval, the waiver scope, the
  * ensemble count, and the policy latch. Unknown row types carry no gate
  * state (forward-compatible replay); every arm is lenient at the wire, so a
@@ -156,6 +161,11 @@ function replayRow(row: CcRow, deps: EnforceDeps, state: CcSessionState): void {
   }
   if (row.type === "stop-continuation" && typeof row.count === "number") {
     state.stopContinuations = Math.max(state.stopContinuations, row.count)
+    return
+  }
+  if (row.type === "stop-demand") {
+    if (row.action === "arm") state.stopDemandPending = true
+    else if (row.action === "clear") state.stopDemandPending = false
     return
   }
   if (row.type === "plan-review") replayPlanReviewRow(row, state)
@@ -242,9 +252,10 @@ function replayPolicyRow(row: CcRow, state: CcSessionState): void {
 
 /**
  * Runs the profile gate for one translated event against the rebuilt state.
- * A session prompt runs the admission inside its own journal-and-allow
- * guard; a before-phase tool dispatch arms the plan-review pause and counts
- * the reviewer ensemble before the plan gate runs. The gate's credit and
+ * A session prompt clears the stop demand and runs the admission inside its
+ * own journal-and-allow guard; a before-phase tool dispatch arms the
+ * plan-review pause and counts the reviewer ensemble before the plan gate
+ * runs; everything else runs the review gate. The gate's credit and
  * continuation seams persist their effects as sink rows, so the next cycle's
  * replay restores them; a verdict approval also captures the sole decomposed
  * plan's name at approval time.
@@ -260,7 +271,10 @@ function enforceEvent(
   deps: EnforceDeps,
   state: CcSessionState,
 ): GateVerdict {
-  if (event.kind === "session") return admitEvent(payload, deps, state)
+  if (event.kind === "session") {
+    clearStopDemand(state)
+    return admitEvent(payload, deps, state)
+  }
   if (event.kind === "tool" && event.phase === "before") {
     armPlanReview(payload, deps, state)
     countEnsemble(payload, deps, state)
@@ -274,14 +288,38 @@ function enforceEvent(
       journalTelemetry: deps.journalTelemetry,
     })
   }
-  return reviewGate(captureOf(payload), {
+  return reviewEvent(payload, deps, state)
+}
+
+/**
+ * The review-gate arm of {@link enforceEvent}: runs the review gate over the
+ * payload's capture with the stop demand passed as the owed flag. A credit
+ * earned in the gate clears the armed demand; a bare child result (no
+ * credit) arms it, so the next marker-less stop re-prompts while a benign
+ * stop allows.
+ * @param payload The host payload (the review capture channels).
+ * @param deps The enforcement deps.
+ * @param state The session state (the demand flag is read and mutated).
+ * @returns The gate's verdict.
+ */
+function reviewEvent(
+  payload: ClaudeCodePayload,
+  deps: EnforceDeps,
+  state: CcSessionState,
+): GateVerdict {
+  const capture = captureOf(payload)
+  let credited = false
+  const verdict = reviewGate(capture, {
     readFinalAssistantMessage: deps.readFinalAssistantMessage,
+    stopMarkerOwed: state.stopDemandPending,
     recordCredit: (kind, marker) => {
+      credited = true
       state.newRows.push(
         kind === "verdict"
           ? { type: "verdict", marker, plan: soleDecomposedPlan(deps.plansDir) }
           : { type: "gate-credit", marker },
       )
+      clearStopDemand(state)
     },
     bumpStopContinuations: () => {
       state.stopContinuations += 1
@@ -291,6 +329,48 @@ function enforceEvent(
     stopContinuationCap: deps.stopContinuationCap,
     journalTelemetry: deps.journalTelemetry,
   })
+  armStopDemand(capture, credited, payload, state)
+  return verdict
+}
+
+/**
+ * Clears the armed stop demand: the flag drops and a `stop-demand` `clear`
+ * row journals the transition. Inert when the demand is not armed (no row
+ * for a state that never held), mirroring `armPlanReview`.
+ * @param state The session state (the demand flag is cleared).
+ */
+function clearStopDemand(state: CcSessionState): void {
+  if (!state.stopDemandPending) return
+  state.stopDemandPending = false
+  state.newRows.push({ type: "stop-demand", action: "clear" })
+}
+
+/**
+ * Arms the stop demand after a bare child result: a child result that
+ * earned no credit leaves its marker owed, so the next marker-less stop
+ * re-prompts. A stop surface, a credited capture, or an already-armed
+ * demand journals nothing (mirrors `armPlanReview`). The arm row records
+ * the payload's agent type as the stage when it names one, for diagnosis
+ * only (replay ignores it).
+ * @param capture The review capture (the surface is read from it).
+ * @param credited True when the capture earned its marker's credit.
+ * @param payload The host payload (the agent type is read from it).
+ * @param state The session state (the demand flag is set).
+ */
+function armStopDemand(
+  capture: ReviewCapture,
+  credited: boolean,
+  payload: ClaudeCodePayload,
+  state: CcSessionState,
+): void {
+  if (capture.isStop === true || credited || state.stopDemandPending) return
+  state.stopDemandPending = true
+  const stage = agentTypeOf(payload)
+  state.newRows.push(
+    stage === undefined
+      ? { type: "stop-demand", action: "arm" }
+      : { type: "stop-demand", action: "arm", stage },
+  )
 }
 
 /**
@@ -468,6 +548,7 @@ function enforceWithState(
     policyInjected: false,
     reviewerDispatches: 0,
     stopContinuations: 0,
+    stopDemandPending: false,
     newRows: [],
     verdict: ALLOW,
   }

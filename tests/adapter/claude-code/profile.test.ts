@@ -2,8 +2,9 @@
  * @fileoverview Tests for the Claude Code two-gate minimal profile: the
  * plan gate (deny/allow around a decomposed plan's approval, fail-open on
  * an unreadable plans dir), the review gate (size-banded capture, transcript
- * fallback to the final assistant message, re-prompt on unreadable
- * channels, stop-continuation cap and exhaustion), the cap's env resolution,
+ * fallback to the final assistant message, re-prompt on an unreadable child
+ * surface, cap-bounded re-prompts on an unreadable owed stop, the
+ * stop-continuation cap and exhaustion), the cap's env resolution,
  * the transcript parser, and the CLI's block-to-deny mapping.
  */
 
@@ -93,6 +94,7 @@ function reviewDeps(overrides: Partial<ReviewGateDeps> = {}): ReviewGateDeps & {
       return state.continuations
     },
     stopContinuationCap: STOP_CONTINUATION_CAP_DEFAULT,
+    stopMarkerOwed: false,
     journalTelemetry(row) {
       state.rows.push(row)
     },
@@ -220,7 +222,7 @@ describe("review gate capture sizing", () => {
     }
     const verdict = reviewGate(capture, deps)
     assert.equal(verdict.action, "block")
-    if (verdict.action === "block") assert.match(verdict.message, /Restate the required marker/)
+    if (verdict.action === "block") assert.match(verdict.message, /Emit the required marker/)
     // The fallback decision journals first, then the failed read.
     assert.equal(deps.rows.length, 2)
     assert.equal(deps.rows[0]!.type, "capture-fallback")
@@ -264,8 +266,50 @@ describe("review gate capture sizing", () => {
 })
 
 describe("review gate stop-continuation cap", () => {
-  test("a stop without a marker re-prompts and consumes a continuation", () => {
+  test("a stop with no owed marker allows without a continuation", () => {
     const deps = reviewDeps()
+    assert.deepEqual(reviewGate({ output: "benign relay", isStop: true }, deps), {
+      action: "allow",
+    })
+    assert.equal(deps.continuations, 0)
+  })
+
+  test("an unreadable stop allows when nothing is owed", () => {
+    const deps = reviewDeps()
+    assert.deepEqual(reviewGate({ isStop: true }, deps), { action: "allow" })
+    assert.equal(deps.continuations, 0)
+    assert.deepEqual(deps.rows, [])
+  })
+
+  test("an owed unreadable stop consumes a continuation and re-prompts", () => {
+    const deps = reviewDeps({ stopMarkerOwed: true })
+    const verdict = reviewGate({ isStop: true }, deps)
+    assert.equal(verdict.action, "block")
+    if (verdict.action === "block") {
+      assert.match(verdict.message, /stop continuation 1 of 8/)
+      assert.equal(verdict.gate, "review-gate")
+    }
+    assert.equal(deps.continuations, 1)
+  })
+
+  test("repeated owed unreadable stops reach the terminal cap-exhausted block", () => {
+    const deps = reviewDeps({ stopContinuationCap: 2, stopMarkerOwed: true })
+    for (let i = 1; i <= 2; i++) {
+      const verdict = reviewGate({ isStop: true }, deps)
+      assert.equal(verdict.action, "block")
+      if (verdict.action === "block") assert.match(verdict.message, /stop continuation \d of 2/)
+    }
+    const exhausted = reviewGate({ isStop: true }, deps)
+    assert.equal(exhausted.action, "block")
+    if (exhausted.action === "block") {
+      assert.match(exhausted.message, /stop-continuation cap \(2\) exhausted/)
+      assert.equal(exhausted.gate, "review-gate")
+    }
+    assert.equal(deps.continuations, 3)
+  })
+
+  test("a stop without a marker re-prompts and consumes a continuation when owed", () => {
+    const deps = reviewDeps({ stopMarkerOwed: true })
     const verdict = reviewGate({ output: "no marker", isStop: true }, deps)
     assert.equal(verdict.action, "block")
     if (verdict.action === "block") assert.match(verdict.message, /stop continuation 1 of 8/)
@@ -273,11 +317,11 @@ describe("review gate stop-continuation cap", () => {
   })
 
   test("the default cap of 8 is honored: the ninth stop blocks terminally", () => {
-    const deps = reviewDeps()
+    const deps = reviewDeps({ stopMarkerOwed: true })
     for (let i = 1; i <= STOP_CONTINUATION_CAP_DEFAULT; i++) {
       const verdict = reviewGate({ output: "no marker", isStop: true }, deps)
       assert.equal(verdict.action, "block")
-      if (verdict.action === "block") assert.match(verdict.message, /Restate the required marker/)
+      if (verdict.action === "block") assert.match(verdict.message, /Emit the required marker/)
     }
     const exhausted = reviewGate({ output: "no marker", isStop: true }, deps)
     assert.equal(exhausted.action, "block")
@@ -289,7 +333,7 @@ describe("review gate stop-continuation cap", () => {
 
   test("an env override lowers the cap", () => {
     assert.equal(resolveStopContinuationCap({ TURNSTILE_CC_STOP_CONTINUATION_CAP: "2" }), 2)
-    const deps = reviewDeps({ stopContinuationCap: 2 })
+    const deps = reviewDeps({ stopContinuationCap: 2, stopMarkerOwed: true })
     for (let i = 1; i <= 2; i++) {
       reviewGate({ output: "no marker", isStop: true }, deps)
     }
