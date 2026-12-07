@@ -1,24 +1,24 @@
 {
   "schema": "turnstile-evidence/v1",
-  "generatedAt": "2026-12-07T21:46:30.299Z",
+  "generatedAt": "2026-12-07T23:25:43.753Z",
   "noJournal": false,
   "noTask": false,
-  "task": "t-ad98a326",
+  "task": "t-614e005e",
   "green": true,
-  "emittedAt": "2026-12-07T21:46:30.259Z",
+  "emittedAt": "2026-12-07T23:25:43.682Z",
   "plan": {
     "verdict": "APPROVE",
     "marker": "VERDICT: APPROVE crit=0 high=0 med=0 low=0",
-    "at": "2026-12-07T21:41:48.131Z",
-    "source": "session-prompt",
+    "at": "2026-12-07T23:23:55.778Z",
+    "source": "subagent-synthetic",
     "stale": false
   },
   "tests": {
     "result": "PASS",
-    "marker": "GATE: PASS tests=2869 passed=2869 failed=0",
-    "at": "2026-12-07T21:31:22.366Z",
-    "verified": null,
-    "mode": null,
+    "marker": "GATE: PASS tests=2871 passed=2871 failed=0",
+    "at": "2026-12-07T23:00:18.229Z",
+    "verified": true,
+    "mode": "enforce",
     "exitZeroRuns": 0
   },
   "review": {
@@ -26,16 +26,27 @@
     "expected": 2
   },
   "waivers": 0,
-  "blocks": 0,
-  "dispatches": 0,
+  "blocks": 4,
+  "dispatches": 12,
   "nearMisses": 0,
   "journal": {
     "files": [
-      "d1395c4c-4ec7-4b9e-b29d-78e75823939f.jsonl",
+      "ses_dad822958ffeyH4LDTP402rRXH.jsonl",
+      "ses_dad8188a6ffeNi6q0fXfIHOk34.jsonl",
+      "ses_dad75429effeBlRome3av9JzXi.jsonl",
+      "ses_dad60c23fffe1JhhZAdDXKpHdL.jsonl",
+      "ses_dad5df50cffe7IGafZnKF50QN2.jsonl",
+      "ses_dad544408ffe5rNERfYe6aGpK0.jsonl",
+      "ses_dad503944ffetjniZ28ga2EzK9.jsonl",
+      "ses_dad503945ffekQxOx85r5p2TiZ.jsonl",
+      "ses_dad48e331ffeTQaXhDKcUMJxcv.jsonl",
+      "ses_dad45e6c9ffetSO1wpQJlfgqjv.jsonl",
+      "ses_dad392658ffeOzOO5WVPrVDdJw.jsonl",
+      "ses_dad327cfbffeE50XfslN86NkOe.jsonl",
       "turnstile.jsonl",
       "evidence.jsonl"
     ],
-    "lines": 23,
-    "head": "sha256:6335f0d78110"
+    "lines": 432,
+    "head": "sha256:d5abc8e68d87"
   }
 }

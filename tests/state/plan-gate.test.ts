@@ -2395,7 +2395,7 @@ test("multi-plan: executor dispatch enforces the named or bound plan, never the 
       () => execDispatch(h, "p1", "do the work"),
       (e: Error) =>
         e.message ===
-        'BLOCKED by turnstile: plan "z-work.md" has a ## Decomposition block — executor dispatches must cite the chunk-N / AC-n they implement.',
+        "BLOCKED by turnstile: plan \"z-work.md\" has a ## Decomposition block — executor dispatches must cite the chunk-N / AC-n they implement (accepted format: e.g. `chunk-2`, `chunk-2a`, or `AC-3`, hyphenated and case-exact; `Chunk-3`, `chunk 3`, `ac-2`, and `AC2` do not count). Dispatch the plan-reviewer subagent first; proceed with executor only after the plan-reviewer's first line is `VERDICT: APPROVE crit=<n> high=<n> med=<n> low=<n>`, or obtain an explicit user waiver (a user prompt this task must contain the literal marker 'USER WAIVER:' followed by the user's words).",
     )
     // A dispatch naming the decoy → blocked naming a-decoy.md.
     await assert.rejects(
@@ -2405,6 +2405,37 @@ test("multi-plan: executor dispatch enforces the named or bound plan, never the 
   } finally {
     restore()
   }
+})
+
+/**
+ * The decomposition block message names the accepted citation format with a
+ * concrete example, the near-miss forms that do not count, and the same
+ * verdict-marker/waiver escape tail the sibling plan-gate messages carry.
+ */
+test("decomposition block message names the accepted format and the waiver escape", () => {
+  const { project, gates, ledger } = bootUnitPlans({ "z-work.md": WORK_BODY })
+  assert.throws(
+    () => gates.enforceDecomposition("g1", "do the work", project, ledger),
+    (e: Error) =>
+      e.message.includes("`chunk-2`, `chunk-2a`, or `AC-3`") &&
+      e.message.includes("`Chunk-3`, `chunk 3`, `ac-2`, and `AC2` do not count") &&
+      e.message.includes(
+        "first line is `VERDICT: APPROVE crit=<n> high=<n> med=<n> low=<n>`, or obtain an explicit user waiver",
+      ) &&
+      e.message.includes("'USER WAIVER:'"),
+  )
+})
+
+/**
+ * A no-ledger decomposition call still blocks with the escape tail present
+ * but no waiver-state note (the note needs a non-null gate state).
+ */
+test("decomposition block message omits the waiver-state note without a ledger", () => {
+  const { project, gates } = bootUnitPlans({ "z-work.md": WORK_BODY })
+  assert.throws(
+    () => gates.enforceDecomposition("p1", "do the work", project),
+    (e: Error) => e.message.includes("USER WAIVER:") && !e.message.includes("waiver is live"),
+  )
 })
 
 /**
