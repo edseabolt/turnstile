@@ -106,6 +106,7 @@ describe("capture-fallback telemetry row", () => {
         readFinalAssistantMessage: () => "GATE: PASS tests=1 passed=1 failed=0",
         bumpStopContinuations: () => 1,
         stopContinuationCap: STOP_CONTINUATION_CAP_DEFAULT,
+        stopMarkerOwed: false,
       },
     )
     assert.deepEqual(verdict, { action: "allow" })
@@ -121,6 +122,7 @@ describe("capture-fallback telemetry row", () => {
         readFinalAssistantMessage: () => null,
         bumpStopContinuations: () => 1,
         stopContinuationCap: STOP_CONTINUATION_CAP_DEFAULT,
+        stopMarkerOwed: false,
       },
     )
     assert.deepEqual(deps.rows, [
@@ -137,6 +139,7 @@ describe("capture-fallback telemetry row", () => {
         readFinalAssistantMessage: () => null,
         bumpStopContinuations: () => 1,
         stopContinuationCap: STOP_CONTINUATION_CAP_DEFAULT,
+        stopMarkerOwed: false,
       },
     )
     assert.deepEqual(deps.rows, [{ type: "capture-fallback", reason: "no payload output" }])

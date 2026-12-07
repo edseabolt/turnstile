@@ -2,7 +2,8 @@
  * @fileoverview Claude Code two-gate minimal profile: the plan gate (a
  * PreToolUse deny on an Agent/task dispatch while a decomposed plan lacks
  * approval) and the review gate (child result/stop marker capture with a
- * size-banded transcript fallback and a stop-continuation cap). The plan
+ * size-banded transcript fallback and a stop demand scoped to a marker
+ * actually owed, backed by the stop-continuation cap). The plan
  * gate reuses the shared plans-dir scan (`src/gates/plans-scan.ts`) for its
  * `## Decomposition` detection; the marker regexes are imported from
  * `src/markers/markers.ts`, never duplicated. Both gates return
@@ -207,6 +208,8 @@ export interface ReviewGateDeps {
   bumpStopContinuations(): number
   /** The resolved stop-continuation cap. */
   stopContinuationCap: number
+  /** True when a child result is pending without its credited marker. */
+  stopMarkerOwed: boolean
   /** Appends one telemetry row to the family-wide telemetry sink (telemetry.jsonl). */
   journalTelemetry(row: ShimTelemetryRow): void
 }
@@ -215,25 +218,61 @@ export interface ReviewGateDeps {
  * The review gate: captures the child output (directly when the payload is
  * a single message within the 30 KB band, else from the transcript's final
  * assistant message), records credit for a `GATE: PASS` or
- * `VERDICT: APPROVE` marker, and re-prompts or blocks otherwise. A stop
- * surface without a marker consumes a stop continuation; past the cap the
- * block is terminal (never a silent pass). Neither channel readable is a
- * re-prompt block regardless of surface.
+ * `VERDICT: APPROVE` marker, and re-prompts or blocks otherwise. The
+ * stop-side demand is scoped to a marker actually owed: a stop with no owed
+ * marker (no pipeline child has run, every child result was followed by its
+ * credited marker, or the gate state is fully green) allows without a fresh
+ * restatement, and only a stop with the demand armed consumes a stop
+ * continuation; past the cap the block is terminal (never a silent pass).
+ * On a stop, an unreadable capture with nothing owed allows, and an
+ * unreadable capture with a marker owed consumes a stop continuation (the
+ * same bump, cap, and terminal block as the readable owed path); on a child
+ * surface an unreadable capture is a re-prompt block.
  * @param capture The capture to enforce.
  * @param deps The review-gate deps.
  * @returns The enforcement verdict.
  */
 export function reviewGate(capture: ReviewCapture, deps: ReviewGateDeps): GateVerdict {
   const text = captureText(capture, deps)
-  if (text === null)
-    return repromptBlock("neither the payload output nor the agent transcript could be read")
+  if (text === null) return unreadableVerdict(capture, deps)
   const credits = creditMarkers(text)
   if (credits.length > 0) {
     for (const credit of credits) deps.recordCredit(credit.kind, credit.marker)
     return ALLOW
   }
-  if (capture.isStop === true) return stopContinuationVerdict(deps)
+  if (capture.isStop === true) return stopVerdict(deps)
   return ALLOW
+}
+
+/**
+ * The unreadable-capture arm: on a child surface the host is re-prompted
+ * (the capture channels may yet recover); on a stop the owed check decides,
+ * so an unreadable capture with a marker owed consumes a stop continuation
+ * (bump, cap, terminal block, the same verdict as the readable owed path)
+ * and an unreadable capture with nothing owed allows.
+ * @param capture The capture whose channels were unreadable.
+ * @param deps The review-gate deps.
+ * @returns The re-prompt, continuation/exhaustion, or allow verdict.
+ */
+function unreadableVerdict(capture: ReviewCapture, deps: ReviewGateDeps): GateVerdict {
+  if (capture.isStop !== true) {
+    return repromptBlock("neither the payload output nor the agent transcript could be read")
+  }
+  if (!deps.stopMarkerOwed) return ALLOW
+  return stopContinuationVerdict(deps)
+}
+
+/**
+ * The stop arm of the review gate: a stop with no owed marker is satisfied
+ * without a fresh marker restatement (allow); only a stop with the demand
+ * armed reaches the stop-continuation verdict, so the counter moves
+ * strictly behind the owed check.
+ * @param deps The review-gate deps.
+ * @returns The allow verdict, or the continuation/exhaustion block verdict.
+ */
+function stopVerdict(deps: ReviewGateDeps): GateVerdict {
+  if (!deps.stopMarkerOwed) return ALLOW
+  return stopContinuationVerdict(deps)
 }
 
 /**
@@ -346,7 +385,8 @@ function stopContinuationVerdict(deps: ReviewGateDeps): GateVerdict {
 
 /**
  * Builds the re-prompt block verdict: the host surfaces the message to the
- * child, which restates its marker as the first line of its reply.
+ * child, which emits the marker from the recorded result as the first line
+ * of its reply (never a restated copy of an earlier count).
  * @param reason The specific reason the marker was not captured.
  * @returns The block verdict carrying the re-prompt message.
  */
@@ -355,9 +395,10 @@ function repromptBlock(reason: string): GateVerdict {
     action: "block",
     gate: "review-gate",
     message:
-      `BLOCKED by turnstile: ${reason}. Restate the required marker as the first ` +
-      "line of your reply (`GATE: PASS tests=<n> passed=<n> failed=<n>` or " +
-      "`VERDICT: APPROVE crit=<n> high=<n> med=<n> low=<n>`).",
+      `BLOCKED by turnstile: ${reason}. Emit the required marker from the ` +
+      "recorded result as the first line of your reply (`GATE: PASS " +
+      "tests=<n> passed=<n> failed=<n>` or `VERDICT: APPROVE crit=<n> " +
+      "high=<n> med=<n> low=<n>`). Do not fabricate or copy an earlier count.",
   }
 }
 

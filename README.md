@@ -589,7 +589,8 @@ The adapter enforces a minimal profile: two gates plus prompt admission and
 policy injection. The plan gate denies an Agent/Task dispatch while a
 decomposed plan lacks approval; the review gate captures `GATE: PASS` /
 `VERDICT: APPROVE` markers on child results and stops, with a
-stop-continuation cap so a session cannot continue silently. On
+stop-continuation cap applied while a marker is owed so an owed session
+cannot continue silently. On
 `UserPromptSubmit`, the adapter runs prompt admission (the same
 `PLAN APPROVED:`, `USER WAIVER:`, and plan-review accept/reject literals as
 OpenCode, journaled to the per-session sink) and injects the orchestrator
@@ -610,8 +611,10 @@ Environment variables:
 - `TURNSTILE_SHIM_BUDGET_MS`: the wall-clock ceiling for one hook
   invocation (default 5000, capped at 60000); bounds the state lock's
   retry loop.
-- `TURNSTILE_CC_STOP_CONTINUATION_CAP`: how many marker-less stops a
-  session may re-prompt through before the block is terminal (default 8).
+- `TURNSTILE_CC_STOP_CONTINUATION_CAP`: how many re-prompts an owed
+  session may pass through before the block is terminal (default 8); a
+  new user prompt clears the demand and resumes user-driven turns even
+  after the cap is exhausted.
 
 ### Plugin directory and agents
 

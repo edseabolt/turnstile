@@ -2,9 +2,12 @@
  * @fileoverview Tests for the Claude Code enforcement wiring: the state-
  * backed two-gate path (`runHookWithState`). Covers the plan gate blocking
  * and allowing through replayed approval state, the verdict credit capturing
- * the sole decomposed plan's name, the stop-continuation counter persisting
- * and exhausting, the transcript fallback channels staying surface-scoped,
- * and every fail-open path (no session key, unusable sink, lock not held).
+ * the sole decomposed plan's name, the stop demand arming on a bare child
+ * result and clearing on a credit or a new prompt (the `stop-demand` rows
+ * replaying across a restart), the stop-continuation counter persisting and
+ * exhausting behind the owed check, the transcript fallback channels staying
+ * surface-scoped, and every fail-open path (no session key, unusable sink,
+ * lock not held).
  * The replay assertions double as the SIGKILL-replay contract: state written
  * by one invocation restores in a fresh one.
  */
@@ -134,6 +137,8 @@ function sinkRows(metricsDir: string, sessionKey: string): Array<Record<string, 
     .map((line) => JSON.parse(line))
 }
 
+const GATE_PASS = "GATE: PASS tests=3 passed=3 failed=0"
+
 describe("enforcement wiring: plan gate", () => {
   test("blocks a Task dispatch while a decomposed plan lacks approval", () => {
     const { deps } = makeDeps({ plansDir: makePlansDir("## Decomposition\n") })
@@ -219,23 +224,40 @@ describe("enforcement wiring: review gate", () => {
     ])
   })
 
-  test("a child result without a marker allows (only stops consume continuations)", () => {
-    const { deps } = makeDeps()
+  test("a child result without a marker allows and arms the stop demand", () => {
+    const { deps, metricsDir } = makeDeps()
     assert.deepEqual(runHookWithState(childStopPayload("no marker here"), deps), {
       action: "allow",
     })
+    assert.deepEqual(sinkRows(metricsDir, "sess-1"), [
+      { type: "stop-demand", action: "arm", stage: "executor" },
+    ])
   })
 
-  test("a stop without a marker consumes a continuation and re-prompts", () => {
+  test("a second bare child result while the demand is armed journals no second arm row", () => {
+    const { deps, metricsDir } = makeDeps()
+    runHookWithState(childStopPayload("first bare result"), deps)
+    runHookWithState(childStopPayload("second bare result"), deps)
+    assert.deepEqual(sinkRows(metricsDir, "sess-1"), [
+      { type: "stop-demand", action: "arm", stage: "executor" },
+    ])
+  })
+
+  test("a bare child result arms the demand; the next marker-less stop re-prompts", () => {
     const { deps, metricsDir } = makeDeps({ readFinalAssistantMessage: () => "no marker" })
-    const verdict = runHookWithState(stopPayload({ transcript_path: "/tmp/t.jsonl" }), deps)
-    assert.equal(verdict.action, "block")
-    if (verdict.action === "block") assert.match(verdict.message, /stop continuation 1 of 2/)
-    assert.deepEqual(sinkRows(metricsDir, "sess-1"), [{ type: "stop-continuation", count: 1 }])
+    runHookWithState(childStopPayload("bare test-runner result"), deps)
+    const stop = runHookWithState(stopPayload({ transcript_path: "/tmp/t.jsonl" }), deps)
+    assert.equal(stop.action, "block")
+    if (stop.action === "block") assert.match(stop.message, /stop continuation 1 of 2/)
+    assert.deepEqual(sinkRows(metricsDir, "sess-1"), [
+      { type: "stop-demand", action: "arm", stage: "executor" },
+      { type: "stop-continuation", count: 1 },
+    ])
   })
 
   test("a replayed counter continues past restarts and exhausts into a terminal block", () => {
-    const { deps } = makeDeps({ readFinalAssistantMessage: () => "no marker" })
+    const { deps, metricsDir } = makeDeps({ readFinalAssistantMessage: () => "no marker" })
+    seedSinkRows(metricsDir, "sess-1", [{ type: "stop-demand", action: "arm" }])
     runHookWithState(stopPayload({ transcript_path: "/tmp/t.jsonl" }), deps)
     runHookWithState(stopPayload({ transcript_path: "/tmp/t.jsonl" }), deps)
     const third = runHookWithState(stopPayload({ transcript_path: "/tmp/t.jsonl" }), deps)
@@ -246,14 +268,84 @@ describe("enforcement wiring: review gate", () => {
     }
   })
 
-  test("a stop marker earns credit instead of a continuation", () => {
+  test("a benign stop after a credited child result allows with no rows", () => {
+    const { deps, metricsDir } = makeDeps()
+    runHookWithState(childStopPayload("GATE: PASS tests=3 passed=3 failed=0"), deps)
+    assert.deepEqual(runHookWithState(stopPayload(), deps), { action: "allow" })
+    assert.deepEqual(sinkRows(metricsDir, "sess-1"), [
+      { type: "gate-credit", marker: "GATE: PASS tests=3 passed=3 failed=0" },
+    ])
+  })
+
+  test("a mixed sequence counts only issued re-prompts; a prompt clears the demand", () => {
+    const { deps, metricsDir } = makeDeps({ readFinalAssistantMessage: () => "no marker" })
+    // Bare child: the demand arms.
+    runHookWithState(childStopPayload("bare result"), deps)
+    // Marker-less stop: one re-prompt is issued (count 1).
+    runHookWithState(stopPayload({ transcript_path: "/tmp/t.jsonl" }), deps)
+    // A new user prompt clears the demand; a benign stop then allows.
+    runHookWithState(promptPayload("status update?"), deps)
+    assert.deepEqual(runHookWithState(stopPayload(), deps), { action: "allow" })
+    // A second bare child re-arms; the stop carrying the marker earns
+    // credit, clears the demand, and allows without a continuation.
+    runHookWithState(childStopPayload("bare result again"), deps)
+    assert.deepEqual(
+      runHookWithState(stopPayload({ transcript_path: "/tmp/t.jsonl", output: GATE_PASS }), deps),
+      { action: "allow" },
+    )
+    assert.deepEqual(sinkRows(metricsDir, "sess-1"), [
+      { type: "stop-demand", action: "arm", stage: "executor" },
+      { type: "stop-continuation", count: 1 },
+      // The prompt clears the demand and injects the policy head once.
+      { type: "stop-demand", action: "clear" },
+      { type: "policy", injected: true },
+      { type: "stop-demand", action: "arm", stage: "executor" },
+      { type: "gate-credit", marker: GATE_PASS },
+      { type: "stop-demand", action: "clear" },
+    ])
+  })
+
+  test("a stop output channel is the transcript: an unreadable stop with no owed marker allows", () => {
     const { deps, metricsDir } = makeDeps()
     const verdict = runHookWithState(stopPayload({ transcript_path: "/tmp/t.jsonl" }), deps)
-    void verdict
     // The stop output channel is the transcript; the deps' reader returns
-    // null (unreadable), so the verdict is the re-prompt block — the
-    // marker-bearing path is covered by the child-result test above.
+    // null (unreadable), and with no armed demand the stop is satisfied
+    // without a marker, so the verdict is an allow with no rows.
+    assert.deepEqual(verdict, { action: "allow" })
     assert.equal(sinkRows(metricsDir, "sess-1").length, 0)
+  })
+
+  test("an owed unreadable stop consumes continuations up to the terminal cap", () => {
+    const { deps, metricsDir } = makeDeps()
+    // A bare child result arms the demand; the unreadable stop then owes
+    // its marker, so each stop consumes one of the two continuations.
+    runHookWithState(childStopPayload("bare result"), deps)
+    const first = runHookWithState(stopPayload({ transcript_path: "/tmp/t.jsonl" }), deps)
+    const second = runHookWithState(stopPayload({ transcript_path: "/tmp/t.jsonl" }), deps)
+    assert.equal(first.action, "block")
+    assert.equal(second.action, "block")
+    if (first.action === "block") assert.match(first.message, /stop continuation 1 of 2/)
+    if (second.action === "block") assert.match(second.message, /stop continuation 2 of 2/)
+    // Past the cap the block is terminal, not another re-prompt.
+    const exhausted = runHookWithState(stopPayload({ transcript_path: "/tmp/t.jsonl" }), deps)
+    assert.equal(exhausted.action, "block")
+    if (exhausted.action === "block") {
+      assert.match(exhausted.message, /stop-continuation cap \(2\) exhausted/)
+      assert.equal(exhausted.gate, "review-gate")
+    }
+    // A new user prompt is the escape even after the cap is exhausted: it
+    // clears the armed demand, so user-driven turns resume and the next
+    // stop allows without a marker.
+    runHookWithState(promptPayload("status update?"), deps)
+    assert.deepEqual(runHookWithState(stopPayload(), deps), { action: "allow" })
+    assert.deepEqual(sinkRows(metricsDir, "sess-1"), [
+      { type: "stop-demand", action: "arm", stage: "executor" },
+      { type: "stop-continuation", count: 1 },
+      { type: "stop-continuation", count: 2 },
+      { type: "stop-continuation", count: 3 },
+      { type: "stop-demand", action: "clear" },
+      { type: "policy", injected: true },
+    ])
   })
 
   test("a child result falls back to the child transcript only", () => {
@@ -293,7 +385,7 @@ describe("enforcement wiring: review gate", () => {
     assert.equal(readPath, "/tmp/parent.jsonl")
   })
 
-  test("neither channel readable is a re-prompt block regardless of surface", () => {
+  test("an unreadable child result re-prompts (the child surface keeps its re-prompt)", () => {
     const { deps } = makeDeps()
     const child = runHookWithState(
       { hook_event_name: "SubagentStop", session_id: "sess-1", agent_type: "executor" },
@@ -372,13 +464,53 @@ describe("enforcement wiring: fail-open paths", () => {
   })
 
   test("a lifecycle source bumps the epoch without breaking enforcement", () => {
-    const { deps } = makeDeps({ readFinalAssistantMessage: () => "no marker" })
+    const { deps, metricsDir } = makeDeps({ readFinalAssistantMessage: () => "no marker" })
+    // The stop demand is armed first, so the marker-less stop is denied.
+    seedSinkRows(metricsDir, "sess-1", [{ type: "stop-demand", action: "arm" }])
     const payload = {
       ...stopPayload({ transcript_path: "/tmp/t.jsonl" }),
       source: "clear",
     }
     const verdict = runHookWithState(payload, deps)
     assert.equal(verdict.action, "block")
+  })
+
+  test("a legacy sink with only stop-continuation and gate-credit rows replays soundly", () => {
+    const { deps, metricsDir } = makeDeps({ readFinalAssistantMessage: () => "no marker" })
+    seedSinkRows(metricsDir, "sess-1", [
+      { type: "gate-credit", marker: GATE_PASS },
+      { type: "stop-continuation", count: 3 },
+    ])
+    // No stop-demand rows: nothing is owed, so the marker-less stop allows
+    // (the intended restart semantic; the next child result re-arms).
+    assert.deepEqual(runHookWithState(stopPayload(), deps), { action: "allow" })
+  })
+
+  test("a seeded stop-demand arm row re-arms across a simulated restart", () => {
+    const { deps, metricsDir } = makeDeps({ readFinalAssistantMessage: () => "no marker" })
+    seedSinkRows(metricsDir, "sess-1", [
+      { type: "stop-demand", action: "arm" },
+      { type: "stop-demand", action: "retire" },
+    ])
+    // The arm restores the demand (an unknown action row restores nothing);
+    // the next marker-less stop re-prompts and appends the counter row.
+    const stop = runHookWithState(stopPayload({ transcript_path: "/tmp/t.jsonl" }), deps)
+    assert.equal(stop.action, "block")
+    if (stop.action === "block") assert.match(stop.message, /stop continuation 1 of 2/)
+    assert.deepEqual(sinkRows(metricsDir, "sess-1"), [
+      { type: "stop-demand", action: "arm" },
+      { type: "stop-demand", action: "retire" },
+      { type: "stop-continuation", count: 1 },
+    ])
+  })
+
+  test("a child result with no agent_type arms without a stage field", () => {
+    const { deps, metricsDir } = makeDeps()
+    runHookWithState(
+      { hook_event_name: "SubagentStop", session_id: "sess-1", tool_response: "no marker" },
+      deps,
+    )
+    assert.deepEqual(sinkRows(metricsDir, "sess-1"), [{ type: "stop-demand", action: "arm" }])
   })
 })
 
@@ -692,11 +824,17 @@ describe("enforcement wiring: replay leniency", () => {
     )
   })
 
-  test("a seeded stop-continuation row with a non-numeric count is ignored", () => {
+  test("a non-numeric stop-continuation count stays ignored under an armed demand", () => {
     const { deps, metricsDir } = makeDeps({
       readFinalAssistantMessage: () => "no marker",
     })
-    seedSinkRows(metricsDir, "sess-1", [{ type: "stop-continuation", count: "1" }])
+    seedSinkRows(metricsDir, "sess-1", [
+      { type: "stop-demand", action: "arm" },
+      { type: "stop-continuation", count: "1" },
+    ])
+    // The armed demand makes the marker-less stop a re-prompt, and the
+    // replayed counter stays 0 (the non-numeric count is ignored), so the
+    // block names continuation 1 of 2.
     const verdict = runHookWithState(stopPayload({ transcript_path: "/tmp/t.jsonl" }), deps)
     assert.equal(verdict.action, "block")
     if (verdict.action === "block") assert.match(verdict.message, /stop continuation 1 of 2/)

@@ -368,7 +368,9 @@ and allows before any lock or state load. The minimal profile (two gates
 plus prompt admission and policy injection,
 `src/adapter/claude-code/profile.ts` and
 `src/adapter/claude-code/prompt-admission.ts`) enforces the plan gate on
-Agent/Task dispatches, the review gate on child results and stops, and the
+Agent/Task dispatches, the review gate on child results and stops (the
+stop-side marker demand is scoped to a marker actually owed: a stop with no
+armed demand allows without consuming a stop continuation), and the
 prompt-admission captures on `UserPromptSubmit`; all are described in
 [gates](gates.md#claude-code-minimal-profile). The wall-clock ceiling for
 one hook invocation is the shim budget (`TURNSTILE_SHIM_BUDGET_MS`, default
