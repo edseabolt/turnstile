@@ -1818,7 +1818,7 @@ async function retryMarker(
   if (used >= st.config.agentMarkerRetry)
     return st.noteRetrySkipped(child, agent, used, "exhausted", nearMisses)
   if (typeof st.hostSessionRef.current?.prompt !== "function")
-    return st.noteRetrySkipped(child, agent, used, "skipped-no-api")
+    return st.noteRetrySkipped(child, agent, used, "skipped-no-api", nearMisses)
   const text = markerRetryPrompt(
     st.config.agents,
     agent,
