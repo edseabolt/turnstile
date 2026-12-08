@@ -83,11 +83,15 @@ unless the user explicitly asks. If a worktree is in use, assert a
 `WORKTREE:` header for logging.
 
 Before every push that adds commits to an open PR, and before opening
-one, re-emit the evidence bundle and commit the pair: run
-`evidence --task latest --out .turnstile/evidence.json` (it writes the
-sibling `.md` too), then `git add .turnstile/evidence.json
-.turnstile/evidence.md` into the commit you push. CI flags a stale
-committed badge; treat a stale notice like a red gate. With the session id
+one, refresh the evidence bundle: run
+`evidence --task latest --out .turnstile/evidence.json --emit-if-stale`
+(it writes the sibling `.md` too, and skips the write when the committed
+badge is still fresh). If it wrote, `git add .turnstile/evidence.json
+.turnstile/evidence.md` into the commit you push. After any operation that
+moves the branch head after an emit (a rebase, a merge from base, a
+force-push, or a new commit), run the same command once more; a fresh
+result is a no-op. CI flags a stale committed badge; treat a stale notice
+like a red gate. With the session id
 in the environment, `latest` is this session's own task, so a concurrent
 checkout's journal activity cannot be emitted.
 

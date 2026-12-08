@@ -34,7 +34,8 @@
 // only that session's tree.
 //
 //   opencode-turnstile evidence [--task <session|latest>] [--format json|markdown]
-//                               [--out <path>] [--validate <path>] [--help]
+//                               [--out <path>] [--validate <path>]
+//                               [--emit-if-stale] [--help]
 //
 // `--task` defaults to `latest` (with the host-provided `OPENCODE_SESSION_ID`,
 // the emitting session's own last task, resolved to its parent through
@@ -53,8 +54,21 @@
 // selector with no session rows in the tail emits `noTask` and exits 0, while
 // an explicit `--task <id>` naming no session is an input error and exits 2.
 // Unknown flags exit 2.
+//
+// `--emit-if-stale` (requires `--out`, conflicts with `--validate`) gates the
+// write on badge staleness: the document's newest journaled timestamp
+// (`plan.at`, `tests.at`, or `emittedAt`) is compared with the committer date
+// of the latest non-evidence commit, found by walking back from HEAD (bounded
+// at 100 commits) to the first commit touching anything outside `.turnstile/`
+// — the same rule the CI posting job applies over the GitHub API. A fresh
+// badge is a no-op (one stdout line, nothing written or journaled), so
+// re-running after every head-moving operation is safe and the emit's own
+// evidence-only commit cannot loop. Every undecidable case (git absent or
+// failing, no parseable timestamp, a walk exhausted on evidence-only
+// commits) conservatively emits.
 
 import * as crypto from "node:crypto"
+import * as cp from "node:child_process"
 import * as fs from "node:fs"
 import * as os from "node:os"
 import * as path from "node:path"
@@ -72,7 +86,8 @@ import {
 import { emitJson, emitJsonError, runWithRuntimeGuard } from "./envelope.mjs"
 
 const USAGE = `Usage: opencode-turnstile evidence [--task <session|latest>] [--format json|markdown]
-                                     [--out <path>] [--validate <path>] [--help]
+                                     [--out <path>] [--validate <path>] [--emit-if-stale]
+                                     [--help]
 
 Emit a shareable evidence summary for one task. An artifact write (--out)
 appends one unchained emit event to the journal; stdout output is read-only.
@@ -89,6 +104,10 @@ Options:
                            sibling .md) instead of stdout; a noTask emit
                            prints to stdout instead of overwriting <path>
   --validate <path>        Re-check a committed artifact, write nothing
+  --emit-if-stale          With --out: write only when the badge is stale
+                           (newest journaled timestamp older than the latest
+                           non-evidence commit); a fresh badge is a no-op.
+                           Conflicts with --validate
   --help                   Show this help`
 
 const SCHEMA = "turnstile-evidence/v1"
@@ -126,6 +145,15 @@ const DEFAULT_ROTATE = {
   maxGenerations: 5,
   archiveGenerations: 5,
 }
+
+/**
+ * The staleness walk-back bound and the evidence-only prefix. These mirror
+ * the CI posting job's `MAX_WALK = 100` and `.turnstile/` prefix (the
+ * parameters are pinned together by tests/cli/script-defaults.test.ts), so
+ * the local rule and the CI rule cannot diverge silently.
+ */
+const MAX_WALK = 100
+const EVIDENCE_PREFIX = ".turnstile/"
 
 /**
  * Rotates a journal file when it grows past the size limit, keeping at most
@@ -1092,12 +1120,20 @@ function validateDoc(doc, jsonPath) {
 
 /**
  * Parses the evidence arguments. Recognizes --task, --format, --out,
- * --validate, and --help; a conflict or an unknown flag throws (exit 2).
+ * --validate, --emit-if-stale, and --help; a conflict or an unknown flag
+ * throws (exit 2).
  * @param {string[]} argv Arguments after the `evidence` subcommand.
- * @returns {{ task: string | null, format: string, out: string | null, validate: string | null, help: boolean }} Parsed flags.
+ * @returns {{ task: string | null, format: string, out: string | null, validate: string | null, emitIfStale: boolean, help: boolean }} Parsed flags.
  */
 function parseArgs(argv) {
-  const flags = { task: null, format: "json", out: null, validate: null, help: false }
+  const flags = {
+    task: null,
+    format: "json",
+    out: null,
+    validate: null,
+    emitIfStale: false,
+    help: false,
+  }
   for (let i = 0; i < argv.length; i++) {
     const a = argv[i]
     const val = () => {
@@ -1109,11 +1145,17 @@ function parseArgs(argv) {
     else if (a === "--format") flags.format = val()
     else if (a === "--out") flags.out = val()
     else if (a === "--validate") flags.validate = val()
+    else if (a === "--emit-if-stale") flags.emitIfStale = true
     else if (a === "--help") flags.help = true
     else throw new Error(`unknown argument "${a}"`)
   }
   if (flags.out !== null && flags.validate !== null)
     throw new Error("--out and --validate are mutually exclusive")
+  if (flags.emitIfStale) {
+    if (flags.out === null) throw new Error("--emit-if-stale requires --out")
+    // A `--validate` conflict is already rejected by the --out/--validate
+    // exclusion above (the flag requires --out).
+  }
   if (flags.task !== null && !REPLAY_SESSION_RE.test(flags.task) && flags.task !== "latest")
     throw new Error(`unknown task "${flags.task}"`)
   if (flags.format !== "json" && flags.format !== "markdown")
@@ -1416,6 +1458,106 @@ function requestedFormat(argv) {
 }
 
 /**
+ * The newest parseable journaled timestamp in a document: the max of
+ * `plan.at`, `tests.at`, and `emittedAt` (the same triple the CI posting
+ * job reads). Unparseable or absent values are skipped; when none parses, the
+ * caller conservatively treats the badge as stale.
+ * @param {Record<string, unknown>} doc The evidence document.
+ * @returns {string | null} The newest timestamp string, or null.
+ */
+function docNewestTs(doc) {
+  const candidates = [doc?.emittedAt, doc?.plan?.at, doc?.tests?.at]
+  let newest = null
+  for (const c of candidates) {
+    if (typeof c !== "string" || c === "" || Number.isNaN(Date.parse(c))) continue
+    if (newest === null || Date.parse(c) > Date.parse(newest)) newest = c
+  }
+  return newest
+}
+
+/**
+ * The committer date of the latest non-evidence commit, walking back from
+ * HEAD in `cwd` (bounded at MAX_WALK). A commit is evidence-only iff its
+ * file list is non-empty and every path is under `.turnstile/`; the walk
+ * stops at the first non-evidence commit. Fallbacks are conservative (the
+ * caller emits): git absent or any git failure returns null; a walk
+ * exhausted at the bound with only evidence-only commits returns null too
+ * (conservative emit); an empty file list is treated as non-evidence.
+ *
+ * Deliberate divergence from the CI posting job, which falls back to the
+ * head date when its walk is exhausted: a notice is informational, so the
+ * head date only risks a spurious notice. Locally the head date would be
+ * the head evidence commit's own date, never older than the `emittedAt`
+ * that commit carried, so the comparison could never decide "fresh" again
+ * and every boundary would re-emit and stack a commit without end. Do not
+ * mirror the CI fallback here.
+ *
+ * @param {string} cwd The working directory the git command runs in.
+ * @returns {string | null} The committer date (ISO-strict), or null when
+ *     git state cannot be determined.
+ */
+function latestNonEvidenceCommitDate(cwd) {
+  let out
+  try {
+    out = cp.execFileSync(
+      "git",
+      ["log", `-${MAX_WALK}`, "--date=iso-strict", "--format=%H %cI", "--name-only", "HEAD"],
+      { cwd, encoding: "utf8" },
+    )
+  } catch {
+    return null
+  }
+  let current = null
+  const commits = []
+  // git log separates the header from the file list with one blank line but
+  // puts no blank line before the next commit's header, so headers are
+  // recognized by shape (40-hex sha, space, ISO date), not by position.
+  const headerRe = /^[0-9a-f]{40} (\S+)$/
+  for (const line of out.split("\n")) {
+    if (line === "") continue
+    const m = line.match(headerRe)
+    if (m !== null) {
+      if (current !== null) commits.push(current)
+      current = { date: m[1], files: [] }
+    } else if (current !== null) {
+      current.files.push(line)
+    }
+  }
+  if (current !== null) commits.push(current)
+  if (commits.length === 0) return null
+  for (const c of commits) {
+    if (c.files.length === 0) return c.date
+    if (!c.files.every((f) => f.startsWith(EVIDENCE_PREFIX))) return c.date
+  }
+  // Walk exhausted on evidence-only commits: undecidable, so the caller
+  // conservatively emits (see the divergence note in the doc comment above).
+  return null
+}
+
+/**
+ * The `--emit-if-stale` gate: true when the document's newest journaled
+ * timestamp is not older than the latest non-evidence commit, so the write
+ * is skipped (one stdout line, nothing written or journaled). Any
+ * undecidable case (no parseable timestamp, git failure) returns false: the
+ * caller emits, which is always safe.
+ * @param {Record<string, unknown>} doc The document the emit would write.
+ * @param {string} cwd The working directory the git walk runs in.
+ * @returns {boolean} True when the badge is fresh and the emit is skipped.
+ */
+function badgeIsFresh(doc, cwd) {
+  const ts = docNewestTs(doc)
+  if (ts === null) return false
+  const compared = latestNonEvidenceCommitDate(cwd)
+  if (compared === null || Number.isNaN(Date.parse(compared))) return false
+  if (Date.parse(ts) < Date.parse(compared)) return false
+  process.stdout.write(
+    `evidence: fresh (newest journaled ${ts} is not older than the latest ` +
+      `non-evidence commit ${compared}); not re-emitting\n`,
+  )
+  return true
+}
+
+/**
  * Entry point. Parses args, resolves the journal, selects the task, folds and
  * renders the document, and prints or writes it (or validates, when given).
  * @param {string[]} argv Arguments after the `evidence` subcommand.
@@ -1470,8 +1612,14 @@ async function main(argv) {
     }
     // An artifact write journals one emit event, then the tree is re-read so
     // the emit row is inside the folded window and `journal.head` reflects
-    // the post-append tail.
+    // the post-append tail. With --emit-if-stale, a fresh badge skips the
+    // write (and the journal row) entirely.
     if (flags.out !== null) {
+      if (
+        flags.emitIfStale &&
+        badgeIsFresh(buildDoc(taskWindow(scoped, taskArg, bar), taskArg), process.cwd())
+      )
+        return 0
       const routing = journalEmit(roots, taskArg)
       scoped = readSessionTreeLines(ocRoot, taskArg, replayTailLines)
       return emit(
@@ -1524,6 +1672,7 @@ async function main(argv) {
     }
     let window = taskWindow(readSessionTreeLines(ocRoot, taskSid, replayTailLines), taskSid, bar)
     if (flags.out !== null) {
+      if (flags.emitIfStale && badgeIsFresh(buildDoc(window, taskSid), process.cwd())) return 0
       const routing = journalEmit(roots, taskSid)
       const reread = readSessionTreeLines(ocRoot, taskSid, replayTailLines)
       if (reread.lines.length > 0) window = taskWindow(reread, taskSid, bar)
@@ -1594,6 +1743,7 @@ async function main(argv) {
   // the emit row is inside the folded window and `journal.head` reflects the
   // post-append tail. The task selection stays from the global read.
   if (flags.out !== null) {
+    if (flags.emitIfStale && badgeIsFresh(buildDoc(window, taskSid), process.cwd())) return 0
     const routing = journalEmit(roots, taskSid)
     const reread = readSessionTreeLines(ocRoot, taskSid, replayTailLines)
     if (reread.lines.length > 0) window = taskWindow(reread, taskSid, bar)

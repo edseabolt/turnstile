@@ -142,7 +142,11 @@ jobs:
             //     walking back from the head (bounded at 100 commits) to the
             //     first commit that touches anything outside .turnstile/ —
             //     evidence-only commits are the normal emit-and-commit
-            //     refresh path. When the evidence predates that commit,
+            //     refresh path. This walk-back mirrors the canonical local
+            //     rule in scripts/evidence.mjs (--emit-if-stale); the
+            //     parameters are pinned together by
+            //     tests/cli/script-defaults.test.ts. When the evidence
+            //     predates that commit,
             //     append a fixed amber notice — never any document bytes —
             //     so a stale badge warns instead of reading as current.
             //     Best-effort: any failure to read the JSON or a commit skips

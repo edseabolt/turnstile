@@ -1,22 +1,22 @@
 {
   "schema": "turnstile-evidence/v1",
-  "generatedAt": "2026-12-08T02:12:24.653Z",
+  "generatedAt": "2026-12-08T13:20:30.632Z",
   "noJournal": false,
   "noTask": false,
-  "task": "t-65761fd6",
+  "task": "t-7f013b30",
   "green": true,
-  "emittedAt": "2026-12-08T02:12:24.597Z",
+  "emittedAt": "2026-12-08T13:20:30.570Z",
   "plan": {
     "verdict": "APPROVE",
-    "marker": "VERDICT: APPROVE crit=0 high=0 med=0 low=1",
-    "at": "2026-12-08T02:01:37.386Z",
+    "marker": "VERDICT: APPROVE crit=0 high=0 med=0 low=0",
+    "at": "2026-12-08T13:19:52.556Z",
     "source": "subagent-synthetic",
     "stale": false
   },
   "tests": {
     "result": "PASS",
-    "marker": "GATE: PASS tests=2903 passed=2903 failed=0",
-    "at": "2026-12-08T02:10:05.224Z",
+    "marker": "GATE: PASS tests=2913 passed=2913 failed=0",
+    "at": "2026-12-08T13:17:04.252Z",
     "verified": true,
     "mode": "enforce",
     "exitZeroRuns": 0
@@ -27,23 +27,27 @@
   },
   "waivers": 0,
   "blocks": 0,
-  "dispatches": 8,
+  "dispatches": 12,
   "nearMisses": 0,
   "journal": {
     "files": [
-      "ses_daceb9390ffewmcP0UBf2ZWWa3.jsonl",
-      "ses_daceab366ffefQnlzud63erA4k.jsonl",
-      "ses_dacc75bceffedDd4ta2Ja4ShJr.jsonl",
-      "ses_dacc51fa9ffeE6d3vFgRYYsjtH.jsonl",
-      "ses_daca72ff5ffewA3G3MFR7WsW2m.jsonl",
-      "ses_daca49cb6ffeAyzIkmZhw6nnb5.jsonl",
-      "ses_daca49cb5ffeViXPU1Z2sXqHpL.jsonl",
-      "ses_dac9d2311ffeld31vAuC6UJh6d.jsonl",
-      "ses_dac97aab5ffewtj9ixUGwZPcul.jsonl",
+      "ses_dac8a764effeHqTV7c1b2u8LgV.jsonl",
+      "ses_dac8a16c8ffe8TKBRQG3NnnFQD.jsonl",
+      "ses_dac83eb54ffe4a9jI6UEaT4n4R.jsonl",
+      "ses_dac826504ffegX73YACwfI7ZRz.jsonl",
+      "ses_dac425f07ffeSH2ZaUd1Z8Fc0C.jsonl",
+      "ses_dac3d6eb1ffdMaCl0582fIlJrn.jsonl",
+      "ses_dac3d6eb1ffeOeNZU5D9EOWLY2.jsonl",
+      "ses_daa446d7fffeMRr9xfVDFD1x2g.jsonl",
+      "ses_daa3e0e50ffee2WXiLybHE3CGz.jsonl",
+      "ses_daa3baf1bffekZSDQ2BGyxtANt.jsonl",
+      "ses_daa38d8e0ffevt8C4cW9GR58io.jsonl",
+      "ses_daa353763ffeyMU14YSSaiQ4G8.jsonl",
+      "ses_daa32ccebffeRrUZmZTFsjkxhR.jsonl",
       "turnstile.jsonl",
       "evidence.jsonl"
     ],
-    "lines": 578,
-    "head": "sha256:892944becad3"
+    "lines": 641,
+    "head": "sha256:ff2cd3c33d58"
   }
 }

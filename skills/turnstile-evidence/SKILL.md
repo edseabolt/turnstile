@@ -46,8 +46,10 @@ refresh it: the badge is whatever `.turnstile/evidence.json` and the sibling
 `.md` said when they were last committed. Before opening a PR, and before
 every push that adds commits to one, re-emit and commit both files:
 
-1. Run the emitter: `evidence --task latest --out .turnstile/evidence.json`
-   (this writes the sibling `.md` too).
+1. Run the emitter: `evidence --task latest --out .turnstile/evidence.json
+--emit-if-stale` (this writes the sibling `.md` too). With
+   `--emit-if-stale` a still-fresh badge is a no-op, so running it after
+   every head-moving operation is safe.
 2. `git add .turnstile/evidence.json .turnstile/evidence.md` and include them
    in the commit you push.
 

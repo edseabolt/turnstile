@@ -528,6 +528,29 @@ staleness is decided, and the one workflow quirk around first-time
 contributors, are in
 [`docs/journal/replay.md`](docs/journal/replay.md#badge-staleness).
 
+### Automatic revalidation
+
+The emitter can decide staleness itself: add `--emit-if-stale` and the write
+happens only when the committed badge is older than the latest non-evidence
+commit (the same walk-back rule CI applies: evidence-only commits are
+skipped, the walk is bounded at 100 commits, and every undecidable case
+conservatively emits). A still-fresh badge is a byte-preserving no-op, so
+running the command after every head-moving operation (a new commit, a
+rebase, a merge from base, a force-push) is safe and cannot loop:
+
+    npx opencode-turnstile evidence --task latest --out .turnstile/evidence.json --emit-if-stale
+
+To make the refresh fully automatic for manual git use, install the shipped
+post-commit hook, which runs the command above after every commit and stacks
+an evidence-only commit whenever the badge changed, including the first
+badge (an untracked pair is committed, not just a refresh):
+
+    cp scripts/git-hooks/post-commit .git/hooks/post-commit && chmod +x .git/hooks/post-commit
+
+Alternatively, set `git config core.hooksPath scripts/git-hooks` for the
+repo (note this replaces any existing hooks directory). The hook never
+amends; unset it if a stacked commit would surprise you mid-rebase.
+
 ![turnstile evidence posted on a pull request: one sticky comment with the plan verdict, the verified test counts, and the journal head sha](docs/images/pr-evidence.png)
 
 ## What turnstile is not

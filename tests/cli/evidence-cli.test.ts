@@ -106,11 +106,17 @@ function metricsDir(): string {
  * @param dir The temp metrics directory.
  * @param args Arguments after the subcommand (e.g. `["--format", "json"]`).
  * @param opts Optional spawn overrides; `session` sets `OPENCODE_SESSION_ID`
- *     for the child (emitter-scoped `latest` resolution).
+ *     for the child (emitter-scoped `latest` resolution), and `cwd` sets the
+ *     child's working directory (the `--emit-if-stale` git walk runs there).
  * @returns The spawn result with stdout coerced to string.
  */
-function runEvidence(dir: string, args: string[] = [], opts: { session?: string } = {}) {
+function runEvidence(
+  dir: string,
+  args: string[] = [],
+  opts: { session?: string; cwd?: string } = {},
+) {
   return spawnSync(process.execPath, [evidenceScript, ...args], {
+    ...(opts.cwd !== undefined ? { cwd: opts.cwd } : {}),
     env: {
       ...process.env,
       // Strip any inherited emitter id so existing latest-selection tests
@@ -167,19 +173,23 @@ function collectForbiddenKeys(node: unknown, found: string[] = []): string[] {
   return found
 }
 
-/** A completed, green task: plan approved, two reviewer votes, a verified gate PASS. */
-function greenTask(sid: string): Entry[] {
+/**
+ * A completed, green task: plan approved, two reviewer votes, a verified gate
+ * PASS. Entries are monotonic from `base` (epoch ms), so tests that need the
+ * task to postdate a commit pass a recent base.
+ */
+function greenTask(sid: string, base = 1): Entry[] {
   return [
-    line(1, { type: "plan", sessionID: sid, result: "APPROVE", source: "session-prompt" }),
-    line(2, {
+    line(base, { type: "plan", sessionID: sid, result: "APPROVE", source: "session-prompt" }),
+    line(base + 1, {
       type: "verdict",
       sessionID: sid,
       marker: "VERDICT: APPROVE crit=0 high=0 med=0 low=0",
       source: "task-result",
     }),
-    line(3, { type: "ensemble", sessionID: sid, agent: "reviewer", count: 1 }),
-    line(4, { type: "ensemble", sessionID: sid, agent: "reviewer", count: 2 }),
-    line(5, {
+    line(base + 2, { type: "ensemble", sessionID: sid, agent: "reviewer", count: 1 }),
+    line(base + 3, { type: "ensemble", sessionID: sid, agent: "reviewer", count: 2 }),
+    line(base + 4, {
       type: "gate",
       sessionID: sid,
       result: "PASS",
@@ -187,7 +197,7 @@ function greenTask(sid: string): Entry[] {
       mode: "enforce",
       marker: "GATE: PASS tests=904 passed=904 failed=0",
     }),
-    line(6, { type: "dispatch", sessionID: sid, agent: "executor" }),
+    line(base + 5, { type: "dispatch", sessionID: sid, agent: "executor" }),
   ]
 }
 
@@ -2610,5 +2620,199 @@ test("evidence: a CC emitter id scopes latest to its own CC tree", () => {
     assert.equal(doc.task, explicit.task, "the scoped run names the CC session's own task")
   } finally {
     rmSync(dir, { recursive: true, force: true })
+  }
+})
+
+/** Creates a temp git repo with one non-evidence commit; returns its path. */
+function gitRepo(): string {
+  const dir = mkdtempSync(join(tmpdir(), "turnstile-evidence-git-"))
+  const run = (args: string) => {
+    const r = spawnSync("git", args.split(" "), { cwd: dir, encoding: "utf8" })
+    assert.equal(r.status, 0, `git ${args} failed: ${r.stderr}`)
+  }
+  run("init")
+  run("config user.name test")
+  run("config user.email test@example.com")
+  writeFileSync(join(dir, "code.txt"), "hello\n")
+  run("add code.txt")
+  run("commit -m initial")
+  return dir
+}
+
+/** Runs a git command in dir, asserting success. */
+function git(dir: string, args: string): void {
+  const r = spawnSync("git", args.split(" "), { cwd: dir, encoding: "utf8" })
+  assert.equal(r.status, 0, `git ${args} failed: ${r.stderr}`)
+}
+
+test("evidence: --emit-if-stale without --out is a usage error (exit 2)", () => {
+  // docstring: the staleness gate only makes sense for an artifact write, so
+  // the flag alone is rejected the same way as a conflicting flag pair.
+  const dir = metricsDir()
+  try {
+    const res = runEvidence(dir, ["--emit-if-stale"])
+    assert.equal(code(res), 2)
+    assert.match(res.stderr, /--emit-if-stale requires --out/)
+  } finally {
+    rmSync(dir, { recursive: true, force: true })
+  }
+})
+
+test("evidence: --emit-if-stale with --validate is a usage error (exit 2)", () => {
+  // docstring: --validate writes nothing by design, so combining it with the
+  // staleness-gated write is a conflict, not a silent no-op (the existing
+  // --out/--validate exclusion rejects it, since the flag requires --out).
+  const dir = metricsDir()
+  try {
+    const res = runEvidence(dir, ["--emit-if-stale", "--out", "x.json", "--validate", "x.json"])
+    assert.equal(code(res), 2)
+    assert.match(res.stderr, /mutually exclusive/)
+  } finally {
+    rmSync(dir, { recursive: true, force: true })
+  }
+})
+
+test("evidence: --emit-if-stale outside a git repo conservatively emits", () => {
+  // docstring: when git state cannot be determined (no repo here), skipping
+  // is never safe, so the emit proceeds: both files written, exit 0.
+  const dir = metricsDir()
+  const cwd = mkdtempSync(join(tmpdir(), "turnstile-evidence-nogit-"))
+  try {
+    writeJournal(dir, "turnstile.jsonl", greenTask("sp-stale"))
+    const out = join(cwd, ".turnstile", "evidence.json")
+    const res = runEvidence(dir, ["--task", "sp-stale", "--out", out, "--emit-if-stale"], { cwd })
+    assert.equal(code(res), 0)
+    assert.equal(existsSync(out), true, "the artifact was written")
+    assert.equal(existsSync(join(cwd, ".turnstile", "evidence.md")), true, "the .md was written")
+  } finally {
+    rmSync(dir, { recursive: true, force: true })
+    rmSync(cwd, { recursive: true, force: true })
+  }
+})
+
+test("evidence: --emit-if-stale emits when a non-evidence commit postdates the badge", () => {
+  // docstring: the doc's newest journaled timestamp predates the latest
+  // non-evidence commit, so the badge is stale: both files are written and
+  // one emit row lands in the journal.
+  const dir = metricsDir()
+  const cwd = gitRepo()
+  try {
+    writeJournal(dir, "turnstile.jsonl", greenTask("sp-stale"))
+    const out = join(cwd, ".turnstile", "evidence.json")
+    const res = runEvidence(dir, ["--task", "sp-stale", "--out", out, "--emit-if-stale"], { cwd })
+    assert.equal(code(res), 0)
+    assert.equal(existsSync(out), true, "the stale badge was re-emitted")
+    const journal = readFileSync(join(dir, "opencode", "turnstile.jsonl"), "utf8")
+      .trim()
+      .split("\n")
+    assert.equal(
+      journal.filter((l) => l.includes('"event":"emit"')).length,
+      1,
+      "exactly one emit row was journaled",
+    )
+  } finally {
+    rmSync(dir, { recursive: true, force: true })
+    rmSync(cwd, { recursive: true, force: true })
+  }
+})
+
+test("evidence: --emit-if-stale is a byte-preserving no-op after the evidence commit", () => {
+  // docstring: after emitting and committing the evidence pair, the
+  // evidence-only commit is skipped by the walk-back, so the badge reads
+  // fresh: nothing is rewritten and no new emit row is journaled (loop guard).
+  const dir = metricsDir()
+  const cwd = gitRepo()
+  try {
+    writeJournal(dir, "turnstile.jsonl", greenTask("sp-fresh"))
+    const out = join(cwd, ".turnstile", "evidence.json")
+    const first = runEvidence(dir, ["--task", "sp-fresh", "--out", out, "--emit-if-stale"], { cwd })
+    assert.equal(code(first), 0)
+    git(cwd, "add .turnstile/evidence.json .turnstile/evidence.md")
+    git(cwd, "commit -m evidence")
+    const before = readFileSync(out, "utf8")
+    const beforeMd = readFileSync(join(cwd, ".turnstile", "evidence.md"), "utf8")
+    const second = runEvidence(dir, ["--task", "sp-fresh", "--out", out, "--emit-if-stale"], {
+      cwd,
+    })
+    assert.equal(code(second), 0)
+    assert.match(second.stdout, /not re-emitting/)
+    assert.equal(readFileSync(out, "utf8"), before, "the artifact is byte-unchanged")
+    assert.equal(
+      readFileSync(join(cwd, ".turnstile", "evidence.md"), "utf8"),
+      beforeMd,
+      "the .md is byte-unchanged",
+    )
+    const journal = readFileSync(join(dir, "opencode", "turnstile.jsonl"), "utf8")
+      .trim()
+      .split("\n")
+    assert.equal(
+      journal.filter((l) => l.includes('"event":"emit"')).length,
+      1,
+      "no new emit row was journaled",
+    )
+  } finally {
+    rmSync(dir, { recursive: true, force: true })
+    rmSync(cwd, { recursive: true, force: true })
+  }
+})
+
+test("evidence: --emit-if-stale conservatively emits when the whole history is evidence-only", () => {
+  // docstring: a repo whose every commit touches only .turnstile/ exhausts
+  // the walk-back with no non-evidence commit anywhere. The journal carries
+  // recent timestamps written after the evidence commit, so the comparison
+  // is decidable only when the walk result is used: the head-date fallback
+  // (the CI posting job's behavior) would read the badge fresh against the
+  // head evidence commit and skip the emit, while the conservative null
+  // return emits. The test therefore fails under the fallback and passes
+  // only with the null return.
+  const dir = metricsDir()
+  const cwd = mkdtempSync(join(tmpdir(), "turnstile-evidence-evonly-"))
+  try {
+    git(cwd, "init")
+    git(cwd, "config user.name test")
+    git(cwd, "config user.email test@example.com")
+    mkdirSync(join(cwd, ".turnstile"), { recursive: true })
+    writeFileSync(join(cwd, ".turnstile", "evidence.json"), "{}\n")
+    git(cwd, "add .turnstile/evidence.json")
+    git(cwd, "commit -m evidenceOnly")
+    // Journal timestamps strictly after the commit: under the head-date
+    // fallback the badge would compare fresh and the emit would be skipped.
+    writeJournal(dir, "turnstile.jsonl", greenTask("sp-evonly", Date.now()))
+    const out = join(cwd, ".turnstile", "evidence.json")
+    const res = runEvidence(dir, ["--task", "sp-evonly", "--out", out, "--emit-if-stale"], { cwd })
+    assert.equal(code(res), 0)
+    assert.match(
+      readFileSync(out, "utf8"),
+      /turnstile-evidence\/v1/,
+      "the badge was conservatively re-emitted",
+    )
+    assert.equal(existsSync(join(cwd, ".turnstile", "evidence.md")), true, "the .md was written")
+  } finally {
+    rmSync(dir, { recursive: true, force: true })
+    rmSync(cwd, { recursive: true, force: true })
+  }
+})
+
+test("evidence: --emit-if-stale keeps the degraded noTask behavior", () => {
+  // docstring: a degraded emit never overwrites a good committed artifact,
+  // flag or not: the noTask document prints to stdout and the out path is
+  // left untouched.
+  const dir = metricsDir()
+  const cwd = gitRepo()
+  try {
+    // A journal whose only line carries an ill-shaped session id: the global
+    // tail scan finds no valid session, so the emit degrades to noTask.
+    writeJournal(dir, "turnstile.jsonl", [line(1, { type: "dispatch", sessionID: "bad id" })])
+    const out = join(cwd, ".turnstile", "evidence.json")
+    mkdirSync(join(cwd, ".turnstile"), { recursive: true })
+    writeFileSync(out, '{"keep":true}\n')
+    const res = runEvidence(dir, ["--out", out, "--emit-if-stale"], { cwd })
+    assert.equal(code(res), 0)
+    const obj = parseEvidence(res.stdout)
+    assert.equal(obj.noTask, true)
+    assert.equal(readFileSync(out, "utf8"), '{"keep":true}\n', "the artifact is untouched")
+  } finally {
+    rmSync(dir, { recursive: true, force: true })
+    rmSync(cwd, { recursive: true, force: true })
   }
 })
