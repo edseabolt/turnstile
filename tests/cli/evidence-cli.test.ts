@@ -173,19 +173,23 @@ function collectForbiddenKeys(node: unknown, found: string[] = []): string[] {
   return found
 }
 
-/** A completed, green task: plan approved, two reviewer votes, a verified gate PASS. */
-function greenTask(sid: string): Entry[] {
+/**
+ * A completed, green task: plan approved, two reviewer votes, a verified gate
+ * PASS. Entries are monotonic from `base` (epoch ms), so tests that need the
+ * task to postdate a commit pass a recent base.
+ */
+function greenTask(sid: string, base = 1): Entry[] {
   return [
-    line(1, { type: "plan", sessionID: sid, result: "APPROVE", source: "session-prompt" }),
-    line(2, {
+    line(base, { type: "plan", sessionID: sid, result: "APPROVE", source: "session-prompt" }),
+    line(base + 1, {
       type: "verdict",
       sessionID: sid,
       marker: "VERDICT: APPROVE crit=0 high=0 med=0 low=0",
       source: "task-result",
     }),
-    line(3, { type: "ensemble", sessionID: sid, agent: "reviewer", count: 1 }),
-    line(4, { type: "ensemble", sessionID: sid, agent: "reviewer", count: 2 }),
-    line(5, {
+    line(base + 2, { type: "ensemble", sessionID: sid, agent: "reviewer", count: 1 }),
+    line(base + 3, { type: "ensemble", sessionID: sid, agent: "reviewer", count: 2 }),
+    line(base + 4, {
       type: "gate",
       sessionID: sid,
       result: "PASS",
@@ -193,7 +197,7 @@ function greenTask(sid: string): Entry[] {
       mode: "enforce",
       marker: "GATE: PASS tests=904 passed=904 failed=0",
     }),
-    line(6, { type: "dispatch", sessionID: sid, agent: "executor" }),
+    line(base + 5, { type: "dispatch", sessionID: sid, agent: "executor" }),
   ]
 }
 
@@ -2754,10 +2758,13 @@ test("evidence: --emit-if-stale is a byte-preserving no-op after the evidence co
 
 test("evidence: --emit-if-stale conservatively emits when the whole history is evidence-only", () => {
   // docstring: a repo whose every commit touches only .turnstile/ exhausts
-  // the walk-back with no non-evidence commit anywhere. The comparison is
-  // undecidable, so the emit proceeds; falling back to the head date (the CI
-  // notice's fallback) would instead read fresh forever, since the head
-  // evidence commit's date is never older than the emittedAt it carried.
+  // the walk-back with no non-evidence commit anywhere. The journal carries
+  // recent timestamps written after the evidence commit, so the comparison
+  // is decidable only when the walk result is used: the head-date fallback
+  // (the CI posting job's behavior) would read the badge fresh against the
+  // head evidence commit and skip the emit, while the conservative null
+  // return emits. The test therefore fails under the fallback and passes
+  // only with the null return.
   const dir = metricsDir()
   const cwd = mkdtempSync(join(tmpdir(), "turnstile-evidence-evonly-"))
   try {
@@ -2768,7 +2775,9 @@ test("evidence: --emit-if-stale conservatively emits when the whole history is e
     writeFileSync(join(cwd, ".turnstile", "evidence.json"), "{}\n")
     git(cwd, "add .turnstile/evidence.json")
     git(cwd, "commit -m evidenceOnly")
-    writeJournal(dir, "turnstile.jsonl", greenTask("sp-evonly"))
+    // Journal timestamps strictly after the commit: under the head-date
+    // fallback the badge would compare fresh and the emit would be skipped.
+    writeJournal(dir, "turnstile.jsonl", greenTask("sp-evonly", Date.now()))
     const out = join(cwd, ".turnstile", "evidence.json")
     const res = runEvidence(dir, ["--task", "sp-evonly", "--out", out, "--emit-if-stale"], { cwd })
     assert.equal(code(res), 0)
