@@ -44,7 +44,7 @@ Concurrent OpenCode instances sharing the metrics dir append safely:
 chained journal rows and the approval sidecar write inside a per-file
 `<file>.lock` mkdir mutex (`src/journal/lockfile.ts`) with the chain head (or
 sidecar) re-read from disk inside the critical section; contention past
-the retry bound degrades to an unlocked write with a journaled
+the retry bound degrades to an unchained write with a journaled
 `journal-lock:` row, never a blocked or dropped row. See
 [journal/chain.md](../journal/chain.md) for the locking contract.
 

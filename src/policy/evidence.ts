@@ -97,6 +97,16 @@ export interface EvidenceTracker {
    */
   observe(raw: string, command: unknown, exit: unknown, stdout?: string): boolean
   /**
+   * Restores one replayed exit-0 hit under `raw` with its journaled
+   * timestamp (replay-fed; no pattern re-check and no token extraction, so a
+   * restored bucket carries no test-file tokens and the overlap rule skips
+   * as `no-test-files` rather than violating). Cap/LRU discipline identical
+   * to `observe`.
+   * @param raw The session ID the hit was journaled under.
+   * @param ts The journaled hit timestamp (epoch ms).
+   */
+  restoreHit(raw: string, ts: number): void
+  /**
    * Records a touched change-set path under `raw` (no exit/pattern gate;
    * deduped, capped). Creates the bucket when absent.
    * @param raw The session ID that wrote/edited the path.

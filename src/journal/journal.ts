@@ -469,13 +469,26 @@ function appendChainedEntryLocked(
 }
 
 /**
+ * Appends one entry unchained: no `seq`/`prevHash`/`hash`, the same shape as
+ * the `journal-lock:` error rows and legacy pre-chain rows. Used only by the
+ * lock-timeout degradation: an unchained row never joins the hash chain, so a
+ * concurrent writer's chain stays verifiable, and the tail scan and replay
+ * skip rows without a `hash` when establishing the chain tail.
+ * @param file The journal file to append to.
+ * @param entry The journal entry; a `ts` field is prepended.
+ */
+function appendUnchainedEntry(file: string, entry: Record<string, unknown>): void {
+  appendLine(file, JSON.stringify({ ts: now(), ...entry }))
+}
+
+/**
  * Journals one `journal-lock:` error row onto a journal file (unchained,
  * like the rotation error rows: the fold skips rows without a `hash`).
  * @param file The journal file to append the row to.
  * @param detail The lock-failure detail.
  */
 function journalLockError(file: string, detail: string): void {
-  appendLine(file, JSON.stringify({ ts: now(), type: "error", error: `journal-lock: ${detail}` }))
+  appendUnchainedEntry(file, { type: "error", error: `journal-lock: ${detail}` })
 }
 
 /**
@@ -483,9 +496,11 @@ function journalLockError(file: string, detail: string): void {
  * re-read from disk) and the append both run inside a per-file
  * `<file>.lock` critical section, closing the read-tail → append window
  * two concurrent hosts otherwise race through. Fail-open: when the lock
- * cannot be acquired within the retry bound, the append degrades to the
- * unlocked resync-then-append sequence (the pre-lock behavior) with a
- * journaled `journal-lock:` warning; no append is ever blocked or dropped.
+ * cannot be acquired within the retry bound, the append degrades to an
+ * **unchained** row (no `seq`/`prevHash`/`hash`) beside a journaled
+ * `journal-lock:` warning; an unchained row never joins the hash chain, so a
+ * concurrent writer's chain stays verifiable and no `prevHash` fork can be
+ * produced by the degradation path. No append is ever blocked or dropped.
  * A stale lock stolen on the way in is journaled too.
  * @param sinks The sink capability.
  * @param chains The per-file chain states (created on first write).
@@ -517,7 +532,7 @@ function appendChainedEntry(
   if (result.stoleStale) journalLockError(file, `stale lock stolen: ${file}`)
   if (!result.held) {
     journalLockError(file, `append lock unavailable: ${file}`)
-    write()
+    appendUnchainedEntry(file, entry)
   }
 }
 

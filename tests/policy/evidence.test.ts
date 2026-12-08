@@ -2,8 +2,10 @@
  * @fileoverview Evidence-tracker unit tests: observe/has/clear semantics,
  * exit-code and pattern gating, child→parent attribution with lazy re-key,
  * the windowed has (task-window lower bound) and snapshot (pure-read
- * diagnostic view), LRU eviction beyond maxSessions, and the invalid-pattern
- * fallback. Pure against an injected parent resolver (no host, no journal).
+ * diagnostic view), LRU eviction beyond maxSessions, the invalid-pattern
+ * fallback, and the replay-fed restoreHit ingestion (journaled hit
+ * timestamps, no token extraction). Pure against an injected parent resolver
+ * (no host, no journal).
  */
 
 import { test } from "node:test"
@@ -443,4 +445,60 @@ test("evidence.observe treats a nullish command as the empty string", () => {
   const t = createEvidenceTracker(cfg(), identityParent)
   assert.equal(t.observe("p1", undefined, 0), false)
   assert.equal(t.has("p1"), false)
+})
+
+/** restoreHit re-arms a replayed exit-0 hit with its journaled timestamp: the
+ *  parent attributes the child hit through its edge, and the restored bucket
+ *  carries no test-file tokens (tokens were never journaled). */
+test("evidence.restoreHit re-arms a replayed exit-0 hit with its journaled timestamp", () => {
+  const t = createEvidenceTracker(cfg(), parentOfP1())
+  t.restoreHit("c1", 1234)
+  assert.equal(t.has("p1"), true, "the restored child hit attributes to the parent")
+  assert.deepEqual(t.testFiles("p1"), [], "tokens were never journaled, so none restore")
+  assert.deepEqual(t.touchedFiles("p1"), [])
+  // Re-keyed by the has read: the bucket now lives under the parent with the
+  // journaled timestamp.
+  assert.deepEqual(t.snapshot(), [{ session: "p1", last: 1234 }])
+})
+
+/** restoreHit no-ops on an empty session id (no bucket is created). */
+test("evidence.restoreHit no-ops on an empty id", () => {
+  const t = createEvidenceTracker(cfg(), identityParent)
+  t.restoreHit("", 1234)
+  assert.deepEqual(t.snapshot(), [])
+  assert.equal(t.has(""), false)
+})
+
+/** restoreHit keeps the max timestamp: an older replayed row never rolls the
+ *  bucket's latest hit backward, a newer one advances it. */
+test("evidence.restoreHit keeps the max of the existing and journaled timestamps", () => {
+  const t = createEvidenceTracker(cfg(), identityParent)
+  t.restoreHit("p1", 100)
+  t.restoreHit("p1", 50)
+  assert.equal(t.snapshot()[0]!.last, 100, "an older row never rolls the hit backward")
+  t.restoreHit("p1", 200)
+  assert.equal(t.snapshot()[0]!.last, 200, "a newer row advances the hit")
+  assert.equal(t.has("p1"), true)
+})
+
+/** restoreHit sets hadHit on a touched-only bucket: the touch survives and
+ *  the bucket starts counting as test-execution evidence. */
+test("evidence.restoreHit re-arms a touched-only bucket without losing the touch", () => {
+  const t = createEvidenceTracker(cfg(), identityParent)
+  t.touched("p1", "src/a.ts")
+  assert.equal(t.has("p1"), false, "a touch alone is not execution evidence")
+  t.restoreHit("p1", 1234)
+  assert.equal(t.has("p1"), true)
+  assert.deepEqual(t.touchedFiles("p1"), ["src/a.ts"], "the touched set survives the restore")
+})
+
+/** restoreHit honors the LRU session cap like observe. */
+test("evidence.restoreHit evicts the least-recently-used bucket beyond maxSessions", () => {
+  const t = createEvidenceTracker({ ...cfg(), maxSessions: 2 }, identityParent)
+  t.restoreHit("a", 1)
+  t.restoreHit("b", 1)
+  t.restoreHit("c", 1)
+  assert.equal(t.has("a"), false)
+  assert.equal(t.has("b"), true)
+  assert.equal(t.has("c"), true)
 })

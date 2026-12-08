@@ -12,7 +12,8 @@ after it.
 
 One class of rows is deliberately unchained, defined by origin, not
 payload: the rows written from inside the chained path itself, in
-`src/journal/journal.ts` (`journalLockError`, the degraded-append warning) and
+`src/journal/journal.ts` (`journalLockError` and the degraded append's
+unchained entry) and
 `src/journal/journal-sinks.ts` (`tickRotate`'s `rotation-lock-stale:` row), when
 that path is degraded. Chaining them would recurse: the chained append is
 what failed. Ledger-side rows whose payload happens to begin with
@@ -80,13 +81,18 @@ append path closes that window (`src/journal/lockfile.ts`, `src/journal/journal.
   `rotation-lock-stale:` for rotation). Acquisition retries are bounded
   (1 s for appends; rotation makes a single attempt).
 - **Fail-open degradation.** When the lock cannot be acquired within the
-  bound, the append proceeds unlocked (the pre-lock resync-then-append
-  sequence) and journals one `journal-lock: append lock unavailable:` error
-  row. No append is ever blocked or dropped; the race window is narrowed,
-  not closed, and the degradation is visible. The durable approved-plan
-  sidecar uses the same protocol (`journal-lock: approval lock unavailable:`
-  on degradation), with an in-lock re-read that folds a concurrent host's
-  records into both memory and any compaction rewrite.
+  bound, the append proceeds **unchained** (no `seq`/`prevHash`/`hash`, the
+  same shape as the `journal-lock:` error rows and legacy pre-chain rows)
+  and journals one `journal-lock: append lock unavailable:` error row. No
+  append is ever blocked or dropped, and the degradation is visible. Because
+  the degraded row never joins the hash chain, a concurrent writer's chain
+  stays verifiable: the tail scan and replay skip rows without a `hash`
+  when establishing the chain tail, so the next locked append continues
+  from the pre-degradation head instead of forking. The durable
+  approved-plan sidecar uses the same protocol
+  (`journal-lock: approval lock unavailable:` on degradation), with an
+  in-lock re-read that folds a concurrent host's records into both memory
+  and any compaction rewrite.
 - **Follow-up.** If a fork is ever detected in the wild (the lock protocol
   proving insufficient: a stolen live lock, an NFS edge case), the
   escalation path is per-writer partitioned journal files with a

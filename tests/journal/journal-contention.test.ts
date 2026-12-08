@@ -113,15 +113,21 @@ test("two journalers on one metrics dir never fork the chain or lose rows", () =
   })
   b.journal({ kind: "b" })
   assert.deepEqual(events, ["seam-enter", "seam-exit"])
-  // A's row landed between B's lock acquisition and B's head re-read; B's
-  // in-lock re-read must continue A's head: seq strictly increasing, no fork.
-  const rows = chainedRows(file)
+  // A degraded: its row is unchained (no `seq`/`hash`), so it never joins the
+  // hash chain and cannot fork B's; B's chained row continues the
+  // pre-degradation tail and the chain stays verifiable.
+  const rows = readRows(file)
+  const aRow = rows.find((r) => r.kind === "a")
+  assert.equal(aRow?.hash, undefined, "the degraded row is unchained")
+  assert.equal(aRow?.seq, undefined, "the degraded row carries no seq")
+  const chained = chainedRows(file)
   assert.deepEqual(
-    rows.map((r) => r.seq),
-    [0, 1],
+    chained.map((r) => r.seq),
+    [0],
+    "only the locked writer's row joins the chain",
   )
-  assert.equal(foldChain(rows, "shared", { chainRootAtStart: false }).status, "ok")
-  // A appended unlocked: its degradation row is journaled (visible, inert).
+  assert.equal(foldChain(chained, "shared", { chainRootAtStart: false }).status, "ok")
+  // A appended degraded: its warning row is journaled (visible, inert).
   const errors = readRows(file).filter((r) => r.type === "error")
   assert.equal(errors.length, 1)
   assert.match(String(errors[0]!.error), /^journal-lock: append lock unavailable: /)
@@ -170,7 +176,7 @@ test("two journalers acquire the append lock in turn without degradation", () =>
   assert.equal(fs.existsSync(`${file}.lock`), false, "the lock is released after each append")
 })
 
-test("an unavailable append lock degrades to an unlocked append with a journaled warning", () => {
+test("an unavailable append lock degrades to an unchained append with a journaled warning", () => {
   const metricsDir = tmpDir()
   const file = path.join(metricsDir, "opencode", "turnstile.jsonl")
   const j = createJournaler({ ...baseOpts(metricsDir), lockTimeoutMs: 0 })
@@ -180,8 +186,32 @@ test("an unavailable append lock degrades to an unlocked append with a journaled
   const errors = rows.filter((r) => r.type === "error")
   assert.equal(errors.length, 1)
   assert.match(String(errors[0]!.error), /^journal-lock: append lock unavailable: /)
-  assert.equal(chainedRows(file).length, 1, "the entry still appends (never blocked or dropped)")
+  const entry = rows.find((r) => r.kind === "gate")
+  assert.ok(entry, "the entry still appends (never blocked or dropped)")
+  assert.equal(entry!.hash, undefined, "the degraded row is unchained")
+  assert.equal(chainedRows(file).length, 0, "the degraded row never joins the chain")
   assert.equal(fs.existsSync(`${file}.lock`), true, "a fresh lock is left for its holder")
+})
+
+test("a post-degradation locked append continues the chain from the pre-degradation tail", () => {
+  const metricsDir = tmpDir()
+  const file = path.join(metricsDir, "opencode", "turnstile.jsonl")
+  const degraded = createJournaler({ ...baseOpts(metricsDir), lockTimeoutMs: 0 })
+  fs.mkdirSync(`${file}.lock`) // held fresh by "another process"
+  degraded.journal({ kind: "degraded" })
+  fs.rmdirSync(`${file}.lock`)
+  // A later locked writer (this or another host) skips the unchained row when
+  // establishing the chain tail, so its row chain-verifies against the last
+  // chained row and a full fold over the file reports ok.
+  const next = createJournaler(baseOpts(metricsDir))
+  next.journal({ kind: "after" })
+  const chained = chainedRows(file)
+  assert.deepEqual(
+    chained.map((r) => r.seq),
+    [0],
+    "the locked writer continues the pre-degradation tail",
+  )
+  assert.equal(foldChain(chained, "shared", { chainRootAtStart: false }).status, "ok")
 })
 
 test("a stale append lock is stolen and the steal is journaled", () => {

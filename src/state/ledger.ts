@@ -174,6 +174,19 @@ export interface GateLedger {
    */
   reseedEdges(): Array<{ child: string; parent: string; agent: string }>
   /**
+   * Evidence hits restored by the boot replay's `evidence` fold (last-wins
+   * journaled timestamp per session over the replay tail), pending the wiring
+   * layer's restore into the evidence tracker (`restoreHit`). Like
+   * `reseedEdges`, a re-seed must not re-append the rows it just folded, so
+   * the restore never journals. The restored hits carry no test-file tokens
+   * (tokens were never journaled), so a restart-degraded overlap computation
+   * shows `executed:0` and the overlap rule skips as `no-test-files` rather
+   * than violating.
+   * @returns The restored hits as `{ session, ts }` records, in replay order;
+   *     empty when the tail held no `evidence` rows.
+   */
+  reseedEvidence(): Array<{ session: string; ts: number }>
+  /**
    * Registers a session as a live parent so the `states` cap never evicts
    *  its bucket while it stays tracked. Registration is the
    *  eviction-protection signal; refreshed by every prompt, guarded
@@ -477,6 +490,9 @@ interface ReplayMaps {
   lastQuestion: Map<string, { pending: string; openedAt: number }>
   /** Restored child→parent edges (last-wins per child), for the setup re-seed. */
   childEdges: Map<string, { parent: string; agent: string }>
+  /** Restored evidence hits (last-wins journaled timestamp per session), for
+   *  the wiring layer's restore into the evidence tracker. */
+  lastEvidence: Map<string, number>
   /** Ordered per-session task-scope fold (see {@link ScopeFold}). */
   scopeFolds: Map<string, ScopeFold>
 }
@@ -595,6 +611,7 @@ function newReplayMaps(): ReplayMaps {
     lastPlanReview: new Map(),
     lastQuestion: new Map(),
     childEdges: new Map(),
+    lastEvidence: new Map(),
     scopeFolds: new Map(),
   }
 }
@@ -910,7 +927,7 @@ function collectReplayFamilies(
  * @param line The raw journal line.
  * @returns The parsed record when `line` is a JSON object of a replay-typed
  *     kind (`gate`, `plan`, `verdict`, `ensemble`, `observe`,
- *     `would-block`, `suspended`, `child-edge`, `permission`); `"malformed"` when
+ *     `would-block`, `suspended`, `child-edge`, `evidence`, `permission`); `"malformed"` when
  *     the line does not parse to an object record (a JSON error, a
  *     non-object, or an array); and `null` for every other, replay-inert
  *     line (any other entry type): inert lines stay inert without
@@ -937,6 +954,7 @@ function parseReplayLine(line: string): Record<string, unknown> | "malformed" | 
     entry.type !== "would-block" &&
     entry.type !== "suspended" &&
     entry.type !== "child-edge" &&
+    entry.type !== "evidence" &&
     entry.type !== "permission" &&
     entry.type !== "task-complete" &&
     entry.type !== "engagement" &&
@@ -1393,6 +1411,54 @@ function foldChildEdge(
 }
 
 /**
+ * Upper bound on a replayed evidence timestamp string (a real ISO stamp fits
+ * comfortably; a hostile payload is rejected before parsing).
+ */
+const MAX_REPLAY_EVIDENCE_TS_LEN = 64
+
+/**
+ * Sanitizes a replayed evidence hit timestamp: a finite non-negative number
+ * floors to its integer epoch-ms value, and an ISO stamp string (the shape
+ * the journaler writes) parses to its epoch-ms value; anything else (hostile,
+ * missing, or unparseable) degrades to 0, which the tracker's max-merge
+ * treats as "no timestamp advance" without dropping the hit.
+ * @param ts The raw `ts` field of a replayed `evidence` row.
+ * @returns The sanitized epoch-ms timestamp (0 when unusable).
+ */
+function sanitizeReplayEvidenceTs(ts: unknown): number {
+  if (typeof ts === "number") {
+    if (!Number.isFinite(ts) || ts < 0) return 0
+    return Math.floor(ts)
+  }
+  if (typeof ts === "string" && ts.length > 0 && ts.length <= MAX_REPLAY_EVIDENCE_TS_LEN) {
+    const parsed = Date.parse(ts)
+    if (!Number.isNaN(parsed) && parsed >= 0) return parsed
+  }
+  return 0
+}
+
+/**
+ * Folds an `evidence` row into the last-wins hit map: only `event:"observed"`
+ * rows with `exit === 0` fold (exactly the shape `correlateBashEvidence`
+ * journals for a recorded hit); any other event or a non-zero exit is
+ * fold-inert. The row's `ts` is sanitized (see
+ * {@link sanitizeReplayEvidenceTs}).
+ * @param entry The parsed `evidence` entry.
+ * @param maps The last-wins maps to fill.
+ * @param sessionID The validated session ID the hit was journaled under.
+ * @returns Always null (the row folds or is inert; never dropped).
+ */
+function foldEvidence(
+  entry: Record<string, unknown>,
+  maps: ReplayMaps,
+  sessionID: string,
+): ReplayDrop | null {
+  if (entry.event !== "observed" || entry.exit !== 0) return null
+  maps.lastEvidence.set(sessionID, sanitizeReplayEvidenceTs(entry.ts))
+  return null
+}
+
+/**
  * One per-kind replay fold arm: folds a parsed journal entry of a known
  * `type` into the last-wins maps / period state, returning the kind's drop
  * record (or `null` when the entry folded).
@@ -1507,6 +1573,7 @@ const REPLAY_FOLDS: Record<string, ReplayFoldArm> = {
   suspended: (entry, _maps, sessionID, _period, suspended) =>
     foldSuspended(entry, suspended, sessionID),
   "child-edge": (entry, maps, sessionID) => foldChildEdge(entry, maps, sessionID),
+  evidence: (entry, maps, sessionID) => foldEvidence(entry, maps, sessionID),
   permission: (entry, maps, sessionID) => foldStickyDecision(entry, maps, sessionID),
   "task-complete": (_entry, maps, sessionID) => {
     foldTaskComplete(maps, sessionID)
@@ -2199,6 +2266,10 @@ function loadApprovedPlans(
  * @param childEdges The map the restored `child-edge` records (last-wins per
  *     child) are parked into for the setup re-seed; filled at the end of the
  *     walk, never applied here.
+ * @param evidenceHits The map the restored `evidence` hits (last-wins
+ *     journaled timestamp per session) are parked into for the wiring layer's
+ *     restore into the evidence tracker; filled at the end of the walk, never
+ *     applied here.
  * @param journaler When supplied, replay-error rows append through the
  *     journaler (chained) instead of the legacy unchained append.
  * @param verifyReplay When true, replay folds only chain-verified rows (see
@@ -2218,6 +2289,7 @@ function replayGatePasses(
   observePeriod: ObservePeriod,
   suspended: Map<string, true>,
   childEdges: Map<string, { parent: string; agent: string }>,
+  evidenceHits: Map<string, number>,
   journaler: LedgerJournaler | undefined,
   verifyReplay: boolean,
 ): boolean {
@@ -2238,6 +2310,7 @@ function replayGatePasses(
   )
   restoreBuckets(states, maps, reviewerAgent, creditedApprovals)
   for (const [child, edge] of maps.childEdges) childEdges.set(child, edge)
+  for (const [session, ts] of maps.lastEvidence) evidenceHits.set(session, ts)
   journalReplayDrops(journalPath, drops)
   if (trunc.hit) journalReplayTruncated(journaler, journalPath, tailLines)
   return trunc.hit
@@ -2330,6 +2403,9 @@ interface LedgerMaps {
   approvedPlans: Map<string, ApprovalRecord>
   /** Keys of records evicted at boot (bounded; see `evictTracked`). */
   evictedKeys: Set<string>
+  /** Evidence hits restored by the boot replay's `evidence` fold (last-wins
+   *  journaled timestamp per session), exposed by `reseedEvidence`. */
+  evidenceHits: Map<string, number>
 }
 
 /**
@@ -2374,6 +2450,7 @@ function createLedgerMaps(
     sidecarPath,
     approvedPlans,
     evictedKeys,
+    evidenceHits: new Map(),
   }
 }
 
@@ -3040,6 +3117,8 @@ function createApprovalStore(
  * @param creditedApprovals The credit trace's provenance map.
  * @param isParent The registry's live-parent predicate (eviction protection).
  * @param reseededEdges The registry's replay-restored edge map (fold target).
+ * @param evidenceHits The replay-restored evidence-hit map (fold target; the
+ *     wiring layer restores it into the evidence tracker).
  * @param journalPath The journal path the replay tail reads.
  * @param maxSessions The LRU cap for the session-keyed maps.
  * @param replayTailLines How many tail lines of each generation the replay walks.
@@ -3057,6 +3136,7 @@ function replayLedgerMaps(
   creditedApprovals: Map<string, number>,
   isParent: (sessionID: string) => boolean,
   reseededEdges: Map<string, { parent: string; agent: string }>,
+  evidenceHits: Map<string, number>,
   journalPath: string,
   maxSessions: number,
   replayTailLines: number,
@@ -3075,6 +3155,7 @@ function replayLedgerMaps(
     maps.observePeriod,
     maps.suspended,
     reseededEdges,
+    evidenceHits,
     journaler,
     verifyReplay,
   )
@@ -3109,6 +3190,19 @@ function bootLedgerRegistry(
 }
 
 /**
+ * The evidence re-seed view re-exposed on the ledger: the replay-restored
+ * hits, copied out in replay order (pure read; the map is never drained, so
+ * a second call returns the same set).
+ * @param evidenceHits The replay-restored hit map (see {@link LedgerMaps}).
+ * @returns The ledger-shaped `reseedEvidence` partial.
+ */
+function ledgerEvidenceView(evidenceHits: Map<string, number>): Pick<GateLedger, "reseedEvidence"> {
+  return {
+    reseedEvidence: () => [...evidenceHits].map(([session, ts]) => ({ session, ts })),
+  }
+}
+
+/**
  * Composes the live ledger object from the concern stores: the registry's
  * edge surface, the bucket store, the verdict store, the durable approval
  * store, the credit trace, and the observe/suspension concerns. Pure
@@ -3130,6 +3224,7 @@ function composeLedger(
 ): GateLedger {
   return {
     ...ledgerEdgeViews(registry),
+    ...ledgerEvidenceView(maps.evidenceHits),
     ...createBucketStore({
       states: maps.states,
       maxSessions,
@@ -3230,6 +3325,7 @@ export function createLedger(
     credit.creditedApprovals,
     registry.isParent,
     registry.reseededEdges,
+    maps.evidenceHits,
     journalPath,
     maxSessions,
     replayTailLines,
