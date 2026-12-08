@@ -50,6 +50,18 @@ export interface EvidenceHits {
    */
   observe(raw: string, command: unknown, exit: unknown, stdout?: string): boolean
   /**
+   * Restores one replayed exit-0 hit under `raw` with its journaled
+   * timestamp (replay-fed; no pattern re-check, because the row exists only
+   * because `observe` returned true, and no token extraction, because tokens
+   * were never journaled: the redaction contract keeps them out of the
+   * journal, so a restored bucket's overlap computation shows `executed:0`
+   * and the overlap rule skips as `no-test-files` rather than violating).
+   * Cap/LRU discipline identical to `observe`.
+   * @param raw The session ID the hit was journaled under.
+   * @param ts The journaled hit timestamp (epoch ms).
+   */
+  restoreHit(raw: string, ts: number): void
+  /**
    * Records a touched change-set path under `raw` (no exit/pattern gate;
    * deduped, capped). Creates the bucket when absent.
    * @param raw The session ID that wrote/edited the path.
@@ -145,6 +157,36 @@ function recordPath(set: string[], path: string): void {
   if (at >= 0) set.splice(at, 1)
   set.push(path)
   if (set.length > MAX_PATHS_PER_BUCKET) set.splice(0, set.length - MAX_PATHS_PER_BUCKET)
+}
+
+/**
+ * Restores one replayed exit-0 hit under `raw` with its journaled timestamp:
+ * creates/updates the bucket with `last = max(last, ts)` and `hadHit = true`,
+ * and trims the map to the session cap. No pattern re-check and no token
+ * extraction (see the interface contract).
+ * @param hits The hits map to mutate.
+ * @param maxSessions The LRU session cap.
+ * @param raw The session ID the hit was journaled under.
+ * @param ts The journaled hit timestamp (epoch ms).
+ */
+function restoreReplayedHit(
+  hits: Map<string, EvidenceBucket>,
+  maxSessions: number,
+  raw: string,
+  ts: number,
+): void {
+  if (!raw) return
+  const bucket = hits.get(raw) ?? {
+    last: 0,
+    lastTouch: 0,
+    hadHit: false,
+    testFiles: [],
+    touched: [],
+  }
+  bucket.last = Math.max(bucket.last, ts)
+  bucket.hadHit = true
+  hits.set(raw, bucket)
+  evictTo(hits, maxSessions)
 }
 
 /**
@@ -306,6 +348,7 @@ export function createEvidenceHits(
   return {
     observe: (raw, command, exit, stdout) =>
       recordHit(hits, maxSessions, pattern, testPatterns, raw, command, exit, stdout),
+    restoreHit: (raw, ts) => restoreReplayedHit(hits, maxSessions, raw, ts),
     touched: (raw, path) => recordTouched(hits, maxSessions, raw, path),
     has: (sid, since) => {
       const bucket = correlateBucket(hits, parentOf, sid, since, "last")

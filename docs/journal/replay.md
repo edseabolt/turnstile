@@ -62,6 +62,16 @@ integer in `[0, REVIEW_ENSEMBLE_SIZE]` (higher integers clamp, others
 drop). Each dropped line journals one replay-drop `suppressed` entry
 ([entry-type catalog](entry-types.md)).
 
+One fold restores evidence rather than gate state: an `evidence` row with
+`event:"observed"` and `exit === 0` parks a last-wins hit (the row's `ts`,
+sanitized; a hostile or unparseable stamp degrades to 0 without dropping the
+hit) that the wiring layer restores into the evidence tracker via
+`reseedEvidence`/`restoreHit` after boot. The restored hit carries no
+test-file tokens (tokens were never journaled), so a restart-degraded
+overlap computation shows `executed:0` and the overlap rule skips as
+`no-test-files` rather than violating. Other `evidence` events and non-zero
+exits are fold-inert.
+
 An unreadable generation file (a directory in its place, a
 permission failure) folds nothing from its lines: it journals one
 message-free `{ts, type:"replay", error:true}` entry on the shared

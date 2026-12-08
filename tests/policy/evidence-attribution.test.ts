@@ -303,6 +303,126 @@ test("a gate-unverified refusal names the searched parent and every unattributab
   dispose()
 })
 
+/** Restart: the deciding instance never held the child's test execution in
+ *  memory (edge unresolved at PASS time), but the journaled `evidence` row
+ *  replays into the tracker on the next boot, so the re-delivered PASS
+ *  verifies against the restored hit once the edge resolves — the piped
+ *  test-command case that used to strand the gate unverified. */
+test("a restart restores journaled test executions and a re-delivered PASS verifies", async () => {
+  const first = await boot()
+  await callSession(first.h, "prompt", { sessionID: "p1", text: "run the pipeline" })
+  await callTool(first.h, "execute.after", {
+    tool: "bash",
+    sessionID: "c1",
+    input: { command: "npm test 2>&1 | tee out.log" },
+    result: { metadata: { exit: 0 } },
+  })
+  await callTool(first.h, "execute.after", {
+    tool: "task",
+    sessionID: "p1",
+    input: { agent: "test-runner" },
+    result: { output: `${PASS}\nrest` },
+  })
+  assert.equal(
+    journalEntries(first.metricsDir).find((l) => l.type === "gate" && l.result === "PASS")
+      ?.verified,
+    false,
+  )
+  first.dispose()
+
+  // Second boot over the same metrics dir: the replay restores the hit (and
+  // the session.created edge re-attributes it to the parent).
+  const h = makeFakeHost()
+  const setup = turnstile(h.host, {
+    env: isolatedEnv(first.metricsDir),
+    config: { metricsDir: first.metricsDir, alwaysEnforce: true },
+  })
+  const dispose = (await setup(h.host)) as () => void
+  await resolveEdgeViaCreated(h, "c1", "p1", first.metricsDir)
+  await callTool(h, "execute.after", {
+    tool: "task",
+    sessionID: "p1",
+    input: { agent: "test-runner" },
+    result: { output: `${PASS}\nrest` },
+  })
+  const passes = journalEntries(first.metricsDir).filter(
+    (l) => l.type === "gate" && l.result === "PASS",
+  )
+  assert.equal(passes.length, 2)
+  assert.equal(passes[1]!.verified, true, "the restored hit verifies the re-delivered PASS")
+  await callTool(h, "execute.before", {
+    tool: "task",
+    sessionID: "p1",
+    input: { agent: "reviewer", prompt: "review it" },
+  })
+  dispose()
+})
+
+/** Restart: a replay-restored child bucket that predates the new task's
+ *  window cannot verify a re-delivered PASS, and the refusal's attribution
+ *  summary is built from the restored snapshot view — it names the child as
+ *  attributed-but-stale instead of reporting plain `none`. */
+test("a restart-restored stale child execution names the child in the refusal summary", async () => {
+  const first = await boot()
+  // The child runs the tests before any edge or prompt exists; only the
+  // journaled evidence row survives the restart.
+  await callTool(first.h, "execute.after", {
+    tool: "bash",
+    sessionID: "c1",
+    input: { command: "npm test" },
+    result: { metadata: { exit: 0 } },
+  })
+  first.dispose()
+
+  // Second boot over the same metrics dir: the replay restores the hit under
+  // the child; the new task's window stamp then strictly postdates it.
+  const h = makeFakeHost()
+  const setup = turnstile(h.host, {
+    env: isolatedEnv(first.metricsDir),
+    config: { metricsDir: first.metricsDir, alwaysEnforce: true },
+  })
+  const dispose = (await setup(h.host)) as () => void
+  // The prompt stamps the new task's window while the edge is still
+  // unresolved, so the task-scope evidence drop cannot reach the restored
+  // child bucket; the edge then resolves it to the parent as an
+  // attributed-but-stale miss.
+  await gap()
+  await callSession(h, "prompt", { sessionID: "p1", text: "next task" })
+  await resolveEdgeViaCreated(h, "c1", "p1", first.metricsDir)
+  await callTool(h, "execute.after", {
+    tool: "task",
+    sessionID: "p1",
+    input: { agent: "test-runner" },
+    result: { output: `${PASS}\nrest` },
+  })
+  assert.equal(
+    journalEntries(first.metricsDir).find((l) => l.type === "gate" && l.result === "PASS")
+      ?.verified,
+    false,
+    "the restored hit predates the new task's window, so the PASS stays unverified",
+  )
+  await assert.rejects(
+    () =>
+      callTool(h, "execute.before", {
+        tool: "task",
+        sessionID: "p1",
+        input: { agent: "reviewer", prompt: "review it" },
+      }),
+    (e: Error) =>
+      e.message ===
+      "BLOCKED by turnstile: reviewer dispatch without gate evidence: a GATE: PASS " +
+        "was recorded without a journaled successful test-command execution for this " +
+        "session (searched p1; journaled test executions: c1 (executions predate the current task window)). " +
+        "Run the test-runner subagent first, or obtain an explicit user waiver " +
+        "(a user prompt this task must contain the literal marker 'USER WAIVER:' followed by the user's words).",
+  )
+  const blocked = journalEntries(first.metricsDir).find(
+    (l) => l.type === "blocked" && l.reason === "gate-unverified",
+  )
+  assert.deepEqual(blocked?.searched, ["p1", "c1"])
+  dispose()
+})
+
 /** flag and off modes: the new re-check triggers never flip or mint state —
  *  the gate entry keeps its legacy stamping and no promoted entry appears,
  *  while the reviewer dispatch (which runs the decision-time path) is

@@ -69,7 +69,7 @@ Claude Code, old explicit flat.
   the approval was recorded under (derived from the resolved project
   directory). Writes run inside an advisory `<file>.lock` mutex with an
   in-lock re-read (see [the chain doc](chain.md)); lock contention degrades
-  to an unlocked write with a journaled `journal-lock:` row.
+  to an unchained write with a journaled `journal-lock:` row.
 
   New records carry a `scheme: "spec"` tag; the key is the plan's
   spec-region sha256. A record without the tag was written under the legacy

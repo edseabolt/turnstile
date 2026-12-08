@@ -1986,8 +1986,12 @@ function buildCoreLedger(opts: TurnstileOptions, st: CoreState): void {
 
   // Evidence tracker: correlates a GATE: PASS against journaled exit-0
   // bash/shell test executions attributed to the parent. Owns only the
-  // *evidence* dimension; marker authority is separate.
+  // *evidence* dimension; marker authority is separate. The boot replay's
+  // `evidence` fold parked the journaled hits on the ledger; restore them
+  // here (never re-journaled) so a restart or a second plugin instance
+  // re-arms the hits the deciding process never held in memory.
   st.evidence = createEvidenceTracker(st.config, (raw) => st.ledger.parentOf(raw), st.journaler)
+  for (const { session, ts } of st.ledger.reseedEvidence()) st.evidence.restoreHit(session, ts)
   // Loop-guard cycle counters: per-session tool-call and per-task gate/
   // verdict cycle counting for the loop suspensions (see src/policy/loop-guard.ts).
   st.loopGuard = createLoopGuard(st.config)
