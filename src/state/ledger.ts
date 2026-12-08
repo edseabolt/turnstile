@@ -1143,19 +1143,33 @@ function clearEnsembleReplay(maps: ReplayMaps, sessionID: string): void {
  * reviewer-attributed APPROVE verdict nor a human grant clear). Mirrors the
  * runtime `isInterruptedReview` over the replay maps; the waived-rounds
  * witness is not replay-restorable, so the dispatch count is the only
- * witness here. The verdict comparison is a raw string compare (not
- * `verdictResultOf`): the map already stores the classified result, and a
- * non-reviewer APPROVE also keeps the count, matching the runtime recovery
- * predicate (`hasReviewApprove` would be false there too).
+ * witness here. The verdict clause mirrors the credited-approval semantics of
+ * `restoreReviewApprovals`: an APPROVE keeps the count only when it would NOT
+ * be credited there — i.e. it carries an explicit refusal stamp
+ * (`refusedApprove:true`) or is attributed to an agent other than the
+ * configured reviewer. A credited APPROVE means the review completed, so the
+ * count is cleared like any other completed task. The verdict comparison is a
+ * raw string compare (not `verdictResultOf`): the map already stores the
+ * classified result.
  * @param maps The replay maps holding the ensemble state.
  * @param sessionID The validated session ID.
+ * @param reviewerAgent The configured reviewer agent name a credited verdict
+ *     must be attributed to (same value `restoreReviewApprovals` compares).
  * @returns `true` when the retired task's count is the recovery carry's witness.
  */
-function replayInterruptedReview(maps: ReplayMaps, sessionID: string): boolean {
+function replayInterruptedReview(
+  maps: ReplayMaps,
+  sessionID: string,
+  reviewerAgent: string,
+): boolean {
+  const verdictCredited =
+    maps.lastReviewVerdict.get(sessionID) === "APPROVE" &&
+    maps.lastRefusedApprove.get(sessionID) !== true &&
+    maps.lastVerdictAgent.get(sessionID) === reviewerAgent
   return (
     maps.lastGateResult.get(sessionID) === "PASS" &&
     (maps.lastEnsemble.get(sessionID) ?? 0) >= 1 &&
-    maps.lastReviewVerdict.get(sessionID) !== "APPROVE" &&
+    !verdictCredited &&
     maps.lastRefusedApprove.get(sessionID) !== false
   )
 }
@@ -1418,8 +1432,10 @@ function foldStickyDecision(
  * @param entry The parsed `task-complete` entry.
  * @param maps The replay maps to fill.
  * @param sessionID The validated session ID.
+ * @param reviewerAgent The configured reviewer agent name, threaded to the
+ *     interrupted-review predicate (see `replayInterruptedReview`).
  */
-function foldTaskComplete(maps: ReplayMaps, sessionID: string): void {
+function foldTaskComplete(maps: ReplayMaps, sessionID: string, reviewerAgent: string): void {
   const fold = maps.scopeFolds.get(sessionID) ?? emptyScopeFold()
   fold.sticky = null
   fold.taskComplete = true
@@ -1428,7 +1444,7 @@ function foldTaskComplete(maps: ReplayMaps, sessionID: string): void {
   // stamp must not restore into the next task's bucket — unless the review
   // was interrupted mid-flight, where the count is the recovery carry's
   // witness (isInterruptedReview on the restored bucket).
-  if (!replayInterruptedReview(maps, sessionID)) clearEnsembleReplay(maps, sessionID)
+  if (!replayInterruptedReview(maps, sessionID, reviewerAgent)) clearEnsembleReplay(maps, sessionID)
 }
 
 /**
@@ -1518,6 +1534,7 @@ type ReplayFoldArm = (
   sessionID: string,
   period: ObservePeriod,
   suspended: Map<string, true>,
+  reviewerAgent: string,
 ) => ReplayDrop | null
 
 /** Folds an `engagement` row: last-wins boolean per session. */
@@ -1624,8 +1641,8 @@ const REPLAY_FOLDS: Record<string, ReplayFoldArm> = {
   "child-edge": (entry, maps, sessionID) => foldChildEdge(entry, maps, sessionID),
   evidence: (entry, maps, sessionID) => foldEvidence(entry, maps, sessionID),
   permission: (entry, maps, sessionID) => foldStickyDecision(entry, maps, sessionID),
-  "task-complete": (_entry, maps, sessionID) => {
-    foldTaskComplete(maps, sessionID)
+  "task-complete": (_entry, maps, sessionID, _period, _suspended, reviewerAgent) => {
+    foldTaskComplete(maps, sessionID, reviewerAgent)
     return null
   },
   engagement: (entry, maps, sessionID) => foldEngagement(entry, maps, sessionID),
@@ -1645,6 +1662,8 @@ const REPLAY_FOLDS: Record<string, ReplayFoldArm> = {
  * @param period The observe-mode period state to fill (observe-mode kinds
  *     only).
  * @param suspended The suspended-session map to fill (`suspended` kind only).
+ * @param reviewerAgent The configured reviewer agent name, threaded to the
+ *     `task-complete` fold's interrupted-review predicate.
  * @returns The kind's drop record, or `null` when the entry folded (or is an
  *     inert sub-kind, which folds nothing and drops nothing).
  */
@@ -1654,9 +1673,10 @@ function foldReplayLine(
   sessionID: string,
   period: ObservePeriod,
   suspended: Map<string, true>,
+  reviewerAgent: string,
 ): ReplayDrop | null {
   const fold = REPLAY_FOLDS[entry.type as string]
-  if (fold) return fold(entry, maps, sessionID, period, suspended)
+  if (fold) return fold(entry, maps, sessionID, period, suspended, reviewerAgent)
   return foldEnsemble(entry, maps.lastEnsemble, maps.lastRefusedApprove, sessionID)
 }
 
@@ -2355,6 +2375,7 @@ function replayGatePasses(
     drops,
     journaler,
     verifyReplay,
+    reviewerAgent,
     trunc,
   )
   restoreBuckets(states, maps, reviewerAgent, creditedApprovals)
@@ -2382,6 +2403,8 @@ function replayGatePasses(
  * @param verifyReplay When true, each family's lines are chain-verified
  *     before the merge and only verified lines fold (see
  *     {@link readReplayLines}); when false, every well-shaped line folds.
+ * @param reviewerAgent The configured reviewer agent name, threaded to the
+ *     `task-complete` fold's interrupted-review predicate.
  * @param trunc The mutable truncation accumulator threaded to the read (see
  *     {@link readReplayLines}).
  */
@@ -2395,6 +2418,7 @@ function replayJournalTail(
   drops: ReplayDrop[],
   journaler: LedgerJournaler | undefined,
   verifyReplay: boolean,
+  reviewerAgent: string,
   trunc: { hit: boolean },
 ): void {
   for (const line of readReplayLines(
@@ -2417,7 +2441,7 @@ function replayJournalTail(
       drops.push({ reason: "session-id" })
       continue
     }
-    const drop = foldReplayLine(entry, maps, sessionID, observePeriod, suspended)
+    const drop = foldReplayLine(entry, maps, sessionID, observePeriod, suspended, reviewerAgent)
     if (drop) drops.push(drop)
   }
 }

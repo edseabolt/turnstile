@@ -53,15 +53,16 @@ function gateLine(sessionID: string, fp?: string): string {
 /**
  * A reviewer-attributed task-result verdict APPROVE line.
  * @param sessionID The session ID to journal.
+ * @param agent The emitting agent (defaults to the configured reviewer).
  * @returns The raw JSONL line.
  */
-function verdictLine(sessionID: string): string {
+function verdictLine(sessionID: string, agent = "reviewer"): string {
   return JSON.stringify({
     ts: "t",
     type: "verdict",
     sessionID,
     raw: "c1",
-    agent: "reviewer",
+    agent,
     marker: "VERDICT: APPROVE crit=0 high=0 med=0 low=0",
     source: "task-result",
   })
@@ -359,6 +360,48 @@ test("a completed approved review clears the count and un-suppresses the verdict
   const s = ledger.peek("p1")
   assert.equal(s?.reviewerDispatches, 0, "the completed task's count cleared")
   assert.equal(s?.hasReviewApprove, true, "the approval restores (no stale refusal stamp)")
+})
+
+test("a refused reviewer APPROVE keeps the retired task's count for the recovery carry", () => {
+  const metricsDir = tmpDir()
+  // The reviewer's APPROVE was refused credit (refusedApprove:true stamped on
+  // the count row), so the review was still interrupted at the retire: the
+  // count must survive the fold as the recovery carry's witness.
+  writeLines(metricsDir, JOURNAL, [
+    gateLine("p1"),
+    verdictLine("p1"),
+    ensembleLine("p1", 1, true),
+    taskCompleteLine("p1"),
+  ])
+  const ledger = createLedger(path.join(metricsDir, JOURNAL), 64, 2000)
+  const s = ledger.peek("p1")
+  assert.equal(
+    s?.reviewerDispatches,
+    1,
+    "the refused APPROVE is not credited, so the count survives the retire",
+  )
+  assert.equal(s?.hasReviewApprove, false, "the refused verdict restored no approval")
+})
+
+test("a non-reviewer APPROVE keeps the retired task's count for the recovery carry", () => {
+  const metricsDir = tmpDir()
+  // The only APPROVE row came from a non-reviewer agent, so no approval was
+  // credited and the review was still interrupted at the retire: the count
+  // must survive the fold as the recovery carry's witness.
+  writeLines(metricsDir, JOURNAL, [
+    gateLine("p1"),
+    verdictLine("p1", "executor"),
+    ensembleLine("p1", 1),
+    taskCompleteLine("p1"),
+  ])
+  const ledger = createLedger(path.join(metricsDir, JOURNAL), 64, 2000)
+  const s = ledger.peek("p1")
+  assert.equal(
+    s?.reviewerDispatches,
+    1,
+    "the non-reviewer APPROVE is not credited, so the count survives the retire",
+  )
+  assert.equal(s?.hasReviewApprove, false, "the non-reviewer verdict restored no approval")
 })
 
 test("a prior task's human-grant clear does not credit the next task", () => {
