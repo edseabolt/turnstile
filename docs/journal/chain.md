@@ -67,10 +67,15 @@ same `seq` and `prevHash`), which the verify fold reports as broken. The
 append path closes that window (`src/journal/lockfile.ts`, `src/journal/journal.ts`):
 
 - Every chained append runs inside an advisory mkdir mutex at
-  `<journal>.lock` (`withFileLock`), and the chain head is **re-read from
-  disk inside the critical section**: the disk tail inside the lock is the
-  only trusted chain head; the in-process `FamilyChain` is a cache,
-  revalidated on every append.
+  `<journal>.lock` (`withFileLock`), and the chain head is **revalidated
+  against the disk inside the critical section**: the disk tail inside the
+  lock is the only trusted chain head; the in-process `FamilyChain` is a
+  cache, revalidated on every append. The revalidation is incremental: the
+  writer remembers the file's byte size after its last append and reads only
+  the bytes appended since then (an unchanged size means no read at all);
+  anything the delta cannot decide (a missing or shrank file, a malformed or
+  non-continuing delta) falls back to the full tail scan, and a still
+  unusable tail reseeds from the full generation walk.
 - **One lock at a time.** No code path holds two `<file>.lock` mutexes at
   once: the append lock is acquired and released entirely within the
   chained append, and rotation's lock is taken only after the append has
