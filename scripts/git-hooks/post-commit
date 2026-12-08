@@ -1,0 +1,11 @@
+#!/bin/sh
+# turnstile evidence auto-refresh: after any commit, re-emit the evidence
+# bundle only when the badge is stale. Evidence-only commits (the emit's own
+# commit) are skipped by the emitter's walk-back, so this cannot loop.
+[ -f scripts/evidence.mjs ] || exit 0
+node scripts/evidence.mjs --task latest --out .turnstile/evidence.json \
+  --emit-if-stale >/dev/null 2>&1 || exit 0
+if ! git diff --quiet HEAD -- .turnstile/evidence.json .turnstile/evidence.md 2>/dev/null; then
+  git add .turnstile/evidence.json .turnstile/evidence.md
+  git commit -m "chore: refresh evidence badge" -- .turnstile/evidence.json .turnstile/evidence.md
+fi

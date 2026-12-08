@@ -219,6 +219,16 @@ The emitter scopes its read to the task's session tree (see above), so
 another agent's journal activity on the same machine cannot refresh the
 badge's freshness signal.
 
+The same rule also runs locally: `scripts/evidence.mjs --emit-if-stale`
+(requires `--out`) performs the identical walk-back over git history and
+skips the write when the badge is still fresh, so re-running it after every
+head-moving operation is safe and cannot loop. The shipped
+`scripts/git-hooks/post-commit` hook invokes it after every commit and
+stacks an evidence-only refresh commit only when the badge changed. The CI
+walk-back is the API-based mirror of this canonical local rule (the publish
+job has no checkout, so it cannot run the script); the shared parameters
+are pinned together by `tests/cli/script-defaults.test.ts`.
+
 One workflow detail: validation runs on the pull request itself, while the
 comment posts from a trusted `pull_request_target` run; GitHub asks a
 maintainer to approve that run for a first-time contributor's fork PR, so an

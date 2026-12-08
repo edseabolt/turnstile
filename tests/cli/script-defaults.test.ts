@@ -61,3 +61,26 @@ describe("script default-metrics-home copies", () => {
     )
   })
 })
+
+describe("badge staleness rule mirrors", () => {
+  // The CI posting job and the local `--emit-if-stale` rule must agree on
+  // the walk-back parameters: the same commit bound and the same
+  // evidence-only prefix. A divergence costs at worst a spurious emit or a
+  // spurious CI notice, never a false "fresh", but the parameters are pinned
+  // here so the two copies cannot drift silently.
+  const workflow = readFileSync(
+    join(repoRoot, ".github", "workflows", "turnstile-evidence.yml"),
+    "utf8",
+  )
+  const emitter = readSource("evidence.mjs")
+
+  test("both copies bound the walk-back at 100 commits", () => {
+    assert.match(workflow, /MAX_WALK = 100/, "the workflow walk bound")
+    assert.match(emitter, /const MAX_WALK = 100/, "the emitter walk bound")
+  })
+
+  test("both copies use the .turnstile/ evidence-only prefix", () => {
+    assert.match(workflow, /startsWith\("\.turnstile\/"\)/, "the workflow evidence prefix")
+    assert.match(emitter, /EVIDENCE_PREFIX = "\.turnstile\/"/, "the emitter evidence prefix")
+  })
+})
