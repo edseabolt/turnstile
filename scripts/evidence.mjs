@@ -64,7 +64,8 @@
 // badge is a no-op (one stdout line, nothing written or journaled), so
 // re-running after every head-moving operation is safe and the emit's own
 // evidence-only commit cannot loop. Every undecidable case (git absent or
-// failing, no parseable timestamp) conservatively emits.
+// failing, no parseable timestamp, a walk exhausted on evidence-only
+// commits) conservatively emits.
 
 import * as crypto from "node:crypto"
 import * as cp from "node:child_process"
@@ -1480,9 +1481,17 @@ function docNewestTs(doc) {
  * file list is non-empty and every path is under `.turnstile/`; the walk
  * stops at the first non-evidence commit. Fallbacks are conservative (the
  * caller emits): git absent or any git failure returns null; a walk
- * exhausted at the bound with only evidence-only commits returns the head
- * commit's date (the CI mirror's head-date fallback); an empty file list is
- * treated as non-evidence.
+ * exhausted at the bound with only evidence-only commits returns null too
+ * (conservative emit); an empty file list is treated as non-evidence.
+ *
+ * Deliberate divergence from the CI posting job, which falls back to the
+ * head date when its walk is exhausted: a notice is informational, so the
+ * head date only risks a spurious notice. Locally the head date would be
+ * the head evidence commit's own date, never older than the `emittedAt`
+ * that commit carried, so the comparison could never decide "fresh" again
+ * and every boundary would re-emit and stack a commit without end. Do not
+ * mirror the CI fallback here.
+ *
  * @param {string} cwd The working directory the git command runs in.
  * @returns {string | null} The committer date (ISO-strict), or null when
  *     git state cannot be determined.
@@ -1498,7 +1507,6 @@ function latestNonEvidenceCommitDate(cwd) {
   } catch {
     return null
   }
-  let headDate = null
   let current = null
   const commits = []
   // git log separates the header from the file list with one blank line but
@@ -1511,7 +1519,6 @@ function latestNonEvidenceCommitDate(cwd) {
     if (m !== null) {
       if (current !== null) commits.push(current)
       current = { date: m[1], files: [] }
-      if (headDate === null) headDate = current.date
     } else if (current !== null) {
       current.files.push(line)
     }
@@ -1522,7 +1529,9 @@ function latestNonEvidenceCommitDate(cwd) {
     if (c.files.length === 0) return c.date
     if (!c.files.every((f) => f.startsWith(EVIDENCE_PREFIX))) return c.date
   }
-  return headDate
+  // Walk exhausted on evidence-only commits: undecidable, so the caller
+  // conservatively emits (see the divergence note in the doc comment above).
+  return null
 }
 
 /**

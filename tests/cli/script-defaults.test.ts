@@ -83,4 +83,11 @@ describe("badge staleness rule mirrors", () => {
     assert.match(workflow, /startsWith\("\.turnstile\/"\)/, "the workflow evidence prefix")
     assert.match(emitter, /EVIDENCE_PREFIX = "\.turnstile\/"/, "the emitter evidence prefix")
   })
+
+  test("the CI evidence-only predicate keeps the < 300 file-count cap", () => {
+    // GitHub caps a commit's file list at 300 entries; a full list cannot
+    // prove a commit is evidence-only, so the predicate must keep rejecting
+    // it (conservative: the badge reads stale rather than wrongly fresh).
+    assert.match(workflow, /files\.length < 300/, "the GitHub files-list cap guard")
+  })
 })

@@ -2752,6 +2752,38 @@ test("evidence: --emit-if-stale is a byte-preserving no-op after the evidence co
   }
 })
 
+test("evidence: --emit-if-stale conservatively emits when the whole history is evidence-only", () => {
+  // docstring: a repo whose every commit touches only .turnstile/ exhausts
+  // the walk-back with no non-evidence commit anywhere. The comparison is
+  // undecidable, so the emit proceeds; falling back to the head date (the CI
+  // notice's fallback) would instead read fresh forever, since the head
+  // evidence commit's date is never older than the emittedAt it carried.
+  const dir = metricsDir()
+  const cwd = mkdtempSync(join(tmpdir(), "turnstile-evidence-evonly-"))
+  try {
+    git(cwd, "init")
+    git(cwd, "config user.name test")
+    git(cwd, "config user.email test@example.com")
+    mkdirSync(join(cwd, ".turnstile"), { recursive: true })
+    writeFileSync(join(cwd, ".turnstile", "evidence.json"), "{}\n")
+    git(cwd, "add .turnstile/evidence.json")
+    git(cwd, "commit -m evidenceOnly")
+    writeJournal(dir, "turnstile.jsonl", greenTask("sp-evonly"))
+    const out = join(cwd, ".turnstile", "evidence.json")
+    const res = runEvidence(dir, ["--task", "sp-evonly", "--out", out, "--emit-if-stale"], { cwd })
+    assert.equal(code(res), 0)
+    assert.match(
+      readFileSync(out, "utf8"),
+      /turnstile-evidence\/v1/,
+      "the badge was conservatively re-emitted",
+    )
+    assert.equal(existsSync(join(cwd, ".turnstile", "evidence.md")), true, "the .md was written")
+  } finally {
+    rmSync(dir, { recursive: true, force: true })
+    rmSync(cwd, { recursive: true, force: true })
+  }
+})
+
 test("evidence: --emit-if-stale keeps the degraded noTask behavior", () => {
   // docstring: a degraded emit never overwrites a good committed artifact,
   // flag or not: the noTask document prints to stdout and the out path is

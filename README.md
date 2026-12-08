@@ -542,7 +542,8 @@ rebase, a merge from base, a force-push) is safe and cannot loop:
 
 To make the refresh fully automatic for manual git use, install the shipped
 post-commit hook, which runs the command above after every commit and stacks
-an evidence-only refresh commit only when the badge actually changed:
+an evidence-only commit whenever the badge changed, including the first
+badge (an untracked pair is committed, not just a refresh):
 
     cp scripts/git-hooks/post-commit .git/hooks/post-commit && chmod +x .git/hooks/post-commit
 
