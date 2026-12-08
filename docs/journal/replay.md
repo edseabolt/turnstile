@@ -127,6 +127,13 @@ marker sets the pending-summary probe), and the gate suspension map
 suspended; the `refused:true` refusal flavor and the `event:"would-block"`
 audit flavor fold inert).
 
+The ensemble count, identity list, and `refusedApprove` stamp are
+task-scoped: a `task-complete` row or a scope-restarting plan APPROVE
+clears them at the fold, so a prior task's count and refusal stamp never
+restore into the next task's bucket — except an interrupted review (green
+gate, counted dispatch, no credited approval), whose count survives the
+retire as the recovery carry's witness.
+
 A plan APPROVE entry may carry the bound identity fields `plan` (file
 name) and `planKey` (that file's content hash); a field restores it only
 in legal shape (path-free file name ≤ 128 chars; `planKey` a 64-char

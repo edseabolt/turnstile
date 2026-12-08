@@ -53,15 +53,16 @@ function gateLine(sessionID: string, fp?: string): string {
 /**
  * A reviewer-attributed task-result verdict APPROVE line.
  * @param sessionID The session ID to journal.
+ * @param agent The emitting agent (defaults to the configured reviewer).
  * @returns The raw JSONL line.
  */
-function verdictLine(sessionID: string): string {
+function verdictLine(sessionID: string, agent = "reviewer"): string {
   return JSON.stringify({
     ts: "t",
     type: "verdict",
     sessionID,
     raw: "c1",
-    agent: "reviewer",
+    agent,
     marker: "VERDICT: APPROVE crit=0 high=0 med=0 low=0",
     source: "task-result",
   })
@@ -133,6 +134,31 @@ function identityLine(sessionID: string, agent?: string, model?: string): string
     ...(agent === undefined ? {} : { agent }),
     ...(model === undefined ? {} : { model }),
   })
+}
+
+/**
+ * A bound plan APPROVE line.
+ * @param sessionID The session ID to journal.
+ * @param plan The bound plan file name.
+ * @returns The raw JSONL line.
+ */
+function planLine(sessionID: string, plan: string): string {
+  return JSON.stringify({
+    ts: "t",
+    type: "plan",
+    sessionID,
+    result: "APPROVE",
+    plan,
+  })
+}
+
+/**
+ * A `task-complete` (explicit retire) line.
+ * @param sessionID The session ID to journal.
+ * @returns The raw JSONL line.
+ */
+function taskCompleteLine(sessionID: string): string {
+  return JSON.stringify({ ts: "t", type: "task-complete", sessionID })
 }
 
 /**
@@ -276,4 +302,134 @@ test("replay restores identity rows with absent fields as empty strings", () => 
     { agent: "", model: "" },
     { agent: "reviewer", model: "" },
   ])
+})
+
+test("a completed task's ensemble count and identities do not replay into the next task", () => {
+  const metricsDir = tmpDir()
+  writeLines(metricsDir, JOURNAL, [
+    ensembleLine("p1", 2),
+    identityLine("p1", "reviewer", "m1"),
+    taskCompleteLine("p1"),
+  ])
+  const ledger = createLedger(path.join(metricsDir, JOURNAL), 64, 2000)
+  const s = ledger.peek("p1")
+  assert.equal(s?.reviewerDispatches, 0, "the prior task's count did not carry")
+  assert.deepEqual(s?.reviewerEnsembleIdentities, [], "the prior task's identities did not carry")
+})
+
+test("a green gate with no counted dispatch does not survive a retire either", () => {
+  const metricsDir = tmpDir()
+  writeLines(metricsDir, JOURNAL, [gateLine("p1"), taskCompleteLine("p1")])
+  const ledger = createLedger(path.join(metricsDir, JOURNAL), 64, 2000)
+  assert.equal(ledger.peek("p1")?.reviewerDispatches, 0, "a count-0 retired task restores count 0")
+})
+
+test("a scope-restarting plan approval clears the prior task's ensemble count", () => {
+  const metricsDir = tmpDir()
+  writeLines(metricsDir, JOURNAL, [ensembleLine("p1", 2), planLine("p1", "plan-b.md")])
+  const ledger = createLedger(path.join(metricsDir, JOURNAL), 64, 2000)
+  const s = ledger.peek("p1")
+  assert.equal(s?.reviewerDispatches, 0, "the prior scope's count did not carry")
+  assert.equal(s?.activePlan, "plan-b.md", "the scope restarted onto the new plan")
+})
+
+test("a prior task's refusal stamp does not suppress the new task's approval restore", () => {
+  const metricsDir = tmpDir()
+  writeLines(metricsDir, JOURNAL, [
+    ensembleLine("p1", 1, true),
+    taskCompleteLine("p1"),
+    verdictLine("p1"),
+  ])
+  const ledger = createLedger(path.join(metricsDir, JOURNAL), 64, 2000)
+  assert.equal(
+    ledger.peek("p1")?.hasReviewApprove,
+    true,
+    "the new task's verdict is not suppression-blocked",
+  )
+})
+
+test("a completed approved review clears the count and un-suppresses the verdict", () => {
+  const metricsDir = tmpDir()
+  writeLines(metricsDir, JOURNAL, [
+    gateLine("p1"),
+    verdictLine("p1"),
+    ensembleLine("p1", 2),
+    taskCompleteLine("p1"),
+  ])
+  const ledger = createLedger(path.join(metricsDir, JOURNAL), 64, 2000)
+  const s = ledger.peek("p1")
+  assert.equal(s?.reviewerDispatches, 0, "the completed task's count cleared")
+  assert.equal(s?.hasReviewApprove, true, "the approval restores (no stale refusal stamp)")
+})
+
+test("a refused reviewer APPROVE keeps the retired task's count for the recovery carry", () => {
+  const metricsDir = tmpDir()
+  // The reviewer's APPROVE was refused credit (refusedApprove:true stamped on
+  // the count row), so the review was still interrupted at the retire: the
+  // count must survive the fold as the recovery carry's witness.
+  writeLines(metricsDir, JOURNAL, [
+    gateLine("p1"),
+    verdictLine("p1"),
+    ensembleLine("p1", 1, true),
+    taskCompleteLine("p1"),
+  ])
+  const ledger = createLedger(path.join(metricsDir, JOURNAL), 64, 2000)
+  const s = ledger.peek("p1")
+  assert.equal(
+    s?.reviewerDispatches,
+    1,
+    "the refused APPROVE is not credited, so the count survives the retire",
+  )
+  assert.equal(s?.hasReviewApprove, false, "the refused verdict restored no approval")
+})
+
+test("a non-reviewer APPROVE keeps the retired task's count for the recovery carry", () => {
+  const metricsDir = tmpDir()
+  // The only APPROVE row came from a non-reviewer agent, so no approval was
+  // credited and the review was still interrupted at the retire: the count
+  // must survive the fold as the recovery carry's witness.
+  writeLines(metricsDir, JOURNAL, [
+    gateLine("p1"),
+    verdictLine("p1", "executor"),
+    ensembleLine("p1", 1),
+    taskCompleteLine("p1"),
+  ])
+  const ledger = createLedger(path.join(metricsDir, JOURNAL), 64, 2000)
+  const s = ledger.peek("p1")
+  assert.equal(
+    s?.reviewerDispatches,
+    1,
+    "the non-reviewer APPROVE is not credited, so the count survives the retire",
+  )
+  assert.equal(s?.hasReviewApprove, false, "the non-reviewer verdict restored no approval")
+})
+
+test("a prior task's human-grant clear does not credit the next task", () => {
+  const metricsDir = tmpDir()
+  writeLines(metricsDir, JOURNAL, [
+    gateLine("p1"),
+    ensembleLine("p1", 1, false),
+    taskCompleteLine("p1"),
+  ])
+  const ledger = createLedger(path.join(metricsDir, JOURNAL), 64, 2000)
+  assert.equal(
+    ledger.peek("p1")?.hasReviewApprove,
+    false,
+    "the grant belonged to the retired scope",
+  )
+})
+
+test("a same-plan re-approval does not clear the ensemble count", () => {
+  const metricsDir = tmpDir()
+  writeLines(metricsDir, JOURNAL, [
+    planLine("p1", "plan.md"),
+    ensembleLine("p1", 1),
+    planLine("p1", "plan.md"),
+  ])
+  const ledger = createLedger(path.join(metricsDir, JOURNAL), 64, 2000)
+  assert.equal(
+    ledger.peek("p1")?.reviewerDispatches,
+    1,
+    "the non-restarting approval keeps the count",
+  )
 })
