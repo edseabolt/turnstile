@@ -45,6 +45,7 @@ function freshState(overrides: Partial<CcAdmissionState> = {}): CcAdmissionState
   return {
     planReviewPending: false,
     approvedPlan: "",
+    hasPlanVerdict: false,
     waiverStages: null,
     policyInjected: false,
     reviewerDispatches: 0,

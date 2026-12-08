@@ -3,10 +3,10 @@
  * translation to the state cycle and the minimal profile (two gates plus
  * prompt admission and policy injection). One hook payload becomes one
  * locked read-replay-modify-write cycle over the session's sink: the
- * replayed rows rebuild the session's gate state (plan approval, stop
- * continuations, the stop-demand pending flag, the plan-review pause, the
- * waiver scope, the ensemble count, the policy-injection latch), the
- * profile gate or the admission runs
+ * replayed rows rebuild the session's gate state (the approved plan and
+ * verdict credit, stop continuations, the stop-demand pending flag, the
+ * plan-review pause, the waiver scope, the ensemble count, the
+ * policy-injection latch), the profile gate or the admission runs
  * against it, and the rows earned persist before the verdict returns. Every
  * failure path fails open: a null session key, an unusable sink, or a lock
  * that cannot be held allows, with the lock and cycle seams journaling their
@@ -126,6 +126,20 @@ function subagentTypeOf(payload: ClaudeCodePayload, stageNames: ReadonlySet<stri
 }
 
 /**
+ * Reads the dispatch prompt text: the PreToolUse payload's
+ * `tool_input.prompt`, or "" when the payload carries none. Lenient at the
+ * wire like {@link subagentTypeOf}: a non-string prompt resolves to "".
+ * @param payload The host payload (lenient at the wire).
+ * @returns The dispatch prompt text, or "".
+ */
+function dispatchPromptOf(payload: ClaudeCodePayload): string {
+  const input = payload.tool_input
+  if (typeof input !== "object" || input === null) return ""
+  const prompt = (input as { prompt?: unknown }).prompt
+  return typeof prompt === "string" ? prompt : ""
+}
+
+/**
  * Extracts the review capture a stop-family payload carries: the child
  * output channel, the transcript fallback channel, and whether the surface
  * is a Stop (vs a child result). The transcript channel is surface-scoped: a
@@ -148,20 +162,27 @@ function captureOf(payload: ClaudeCodePayload): ReviewCapture {
 /**
  * Replays one sink row into the session state: a verdict row re-runs the
  * shared applier (fail-open delivery, invalid rows journaled) and restores
- * the approved plan name it captured; a stop-continuation row restores the
- * counter (max-wins, so a partial tail cannot lower it); a stop-demand row
- * restores the armed demand; the admission row
- * families restore the pause flag, the approval, the waiver scope, the
- * ensemble count, and the policy latch. Unknown row types carry no gate
- * state (forward-compatible replay); every arm is lenient at the wire, so a
- * wrong-typed field is ignored.
+ * the approved plan name it captured plus the verdict credit, with or
+ * without the captured plan name (the applier calls the credit seam only
+ * for APPROVE rows, so a BLOCK verdict row restores nothing); a
+ * stop-continuation row restores the counter (max-wins, so a partial tail
+ * cannot lower it); a stop-demand row restores the armed demand; the
+ * admission row families restore the pause flag, the approval, the waiver
+ * scope, the ensemble count, and the policy latch. Unknown row types carry
+ * no gate state (forward-compatible replay); every arm is lenient at the
+ * wire, so a wrong-typed field is ignored.
  * @param row The replayed row (lenient at the wire).
  * @param deps The enforcement deps.
  * @param state The session state being rebuilt.
  */
 function replayRow(row: CcRow, deps: EnforceDeps, state: CcSessionState): void {
   if (row.type === "verdict") {
-    applyVerdictRow(row, { recordCredit: () => {}, journalTelemetry: deps.journalTelemetry })
+    applyVerdictRow(row, {
+      recordCredit: () => {
+        state.hasPlanVerdict = true
+      },
+      journalTelemetry: deps.journalTelemetry,
+    })
     if (typeof row.plan === "string" && row.plan !== "") state.approvedPlan = row.plan
     return
   }
@@ -184,7 +205,8 @@ function replayRow(row: CcRow, deps: EnforceDeps, state: CcSessionState): void {
 /**
  * Replays one `plan-review` row: the pause arm sets the pending flag, the
  * accept arm clears it, and the reject arm retires the task scope (the
- * approved plan and the policy-injection latch clear so the next task's
+ * approved plan and the verdict credit clear so a rejected task cannot keep
+ * its approval, the policy-injection latch clears so the next task's
  * first prompt re-injects the head, and the ensemble counter resets, the
  * OpenCode retired-task re-arm analog).
  * @param row The replayed row (lenient at the wire).
@@ -202,6 +224,7 @@ function replayPlanReviewRow(row: CcRow, state: CcSessionState): void {
   if (row.action === "reject") {
     state.planReviewPending = false
     state.approvedPlan = ""
+    state.hasPlanVerdict = false
     state.policyInjected = false
     state.reviewerDispatches = 0
   }
@@ -288,6 +311,8 @@ function enforceEvent(
       plansDir: deps.plansDir,
       approvedPlan: state.approvedPlan,
       targetAgent: subagentTypeOf(payload, deps.stageNames),
+      hasPlanVerdict: state.hasPlanVerdict,
+      prompt: dispatchPromptOf(payload),
       planReviewPending: state.planReviewPending,
       planReviewAcceptMarker: deps.config.planReviewAcceptMarker,
       planReviewRejectMarker: deps.config.planReviewRejectMarker,
@@ -320,6 +345,7 @@ function reviewEvent(
     stopMarkerOwed: state.stopDemandPending,
     recordCredit: (kind, marker) => {
       credited = true
+      if (kind === "verdict") state.hasPlanVerdict = true
       state.newRows.push(
         kind === "verdict"
           ? { type: "verdict", marker, plan: soleDecomposedPlan(deps.plansDir) }
@@ -554,6 +580,7 @@ function enforceWithState(
   const state: CcSessionState = {
     planReviewPending: false,
     approvedPlan: "",
+    hasPlanVerdict: false,
     waiverStages: null,
     policyInjected: false,
     reviewerDispatches: 0,

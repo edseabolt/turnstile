@@ -13,6 +13,7 @@
  */
 
 import { BlockError } from "../../gates/gates.ts"
+import { referencedPlans } from "../../gates/plan-gate-status.ts"
 import { createPlansScanCache } from "../../gates/plans-scan.ts"
 import type { PlansScan } from "../../gates/plans-scan.ts"
 import { ENV_KEYS } from "../../config/config.ts"
@@ -55,6 +56,10 @@ export interface PlanGateDeps {
   approvedPlan: string
   /** The dispatch's target subagent type ("" when the payload names none). */
   targetAgent: string
+  /** True while the session holds a credited plan-reviewer verdict approval. */
+  hasPlanVerdict: boolean
+  /** The dispatch prompt text ("" when the payload carries none). */
+  prompt: string
   /**
    * True while the user plan-review pause is pending (the plan-reviewer
    * block arm); absent or false leaves the arm inert.
@@ -99,12 +104,17 @@ export function soleDecomposedPlan(plansDir: string): string {
 /**
  * The plan gate: denies an executor dispatch while a plan in the scanned
  * plans dir carries a `## Decomposition` block and no approval covers it.
- * The gate is executor-scoped, mirroring the OpenCode dispatch guard (the
- * plan-approval and decomposition gates run only on the executor branch):
- * the plan-reviewer dispatch that earns the approval, and every other
- * pipeline stage, dispatch freely. A dispatch of any other tool, an
- * after-phase event, or a plans dir with no decomposed plan allows. An
- * unreadable plans dir fails open (journaled).
+ * Two credit channels green the gate before that deny, mirroring the
+ * OpenCode dispatch guard (`planGateStatus` in
+ * `src/gates/plan-gate-status.ts`): a credited plan-reviewer verdict
+ * approval held in the session state, and a dispatch prompt naming exactly
+ * one existing decomposed plan the session's approval covers. The gate is
+ * executor-scoped, mirroring the OpenCode dispatch guard (the plan-approval
+ * and decomposition gates run only on the executor branch): the
+ * plan-reviewer dispatch that earns the approval, and every other pipeline
+ * stage, dispatch freely. A dispatch of any other tool, an after-phase
+ * event, or a plans dir with no decomposed plan allows. An unreadable plans
+ * dir fails open (journaled).
  * @param event The harness event to enforce.
  * @param deps The plan-gate deps.
  * @returns The enforcement verdict.
@@ -140,8 +150,26 @@ function planReviewPendingMessage(deps: PlanGateDeps): string {
 }
 
 /**
- * The plan-gate decision body: scan, then approve-or-block. Split from
- * {@link planGate} so the fail-open tail stays the only try/catch.
+ * Builds the no-approval block message: the same prose the decision body
+ * carried before the credit channels were added (the OpenCode plan gate's
+ * block prose, `src/gates/plan-gate-enforce.ts`, `blockPlanGate`, is the
+ * second source of the wording).
+ * @param deps The plan-gate deps (the plans dir is read from them).
+ * @returns The block message.
+ */
+function noPlanApprovalMessage(deps: PlanGateDeps): string {
+  return (
+    "BLOCKED by turnstile: no plan approval for the decomposed plan(s) in " +
+    `${deps.plansDir}. Dispatch the plan-reviewer subagent first; proceed with ` +
+    "executor only after its first line is " +
+    "`VERDICT: APPROVE crit=<n> high=<n> med=<n> low=<n>`."
+  )
+}
+
+/**
+ * The plan-gate decision body: the pause arm, then executor scoping, then
+ * the executor verdict. Split from {@link planGate} so the fail-open tail
+ * stays the only try/catch.
  *
  * Note: the block messages paraphrase the OpenCode plan gate's block prose
  * (`src/gates/plan-gate-enforce.ts`, `blockPlanGate`) and the user-review
@@ -166,16 +194,44 @@ function planGateDecision(deps: PlanGateDeps): GateVerdict {
   // earned — the same scoping as the OpenCode dispatch guard's executor
   // branch.
   if (deps.targetAgent !== "executor") return ALLOW
-  const scan: PlansScan = plansScan.get(deps.plansDir)
+  return executorPlanVerdict(deps, plansScan.get(deps.plansDir))
+}
+
+/**
+ * The executor branch of the plan gate: no decomposed plan or a credited
+ * verdict greens the gate (the OpenCode guard's `hasPlanVerdict`
+ * short-circuit); otherwise a dispatch prompt naming exactly one existing
+ * decomposed plan resolves that plan as active and greens only when the
+ * session's approval covers it; with no resolvable mention the bound plan
+ * name covers the rest; anything else blocks.
+ * @param deps The plan-gate deps.
+ * @param scan The current plans-dir scan.
+ * @returns The allow verdict, or throws the deliberate block.
+ * @throws BlockError when a decomposed plan lacks approval.
+ */
+function executorPlanVerdict(deps: PlanGateDeps, scan: PlansScan): GateVerdict {
   if (scan.decomp.size === 0) return ALLOW
-  if (deps.approvedPlan !== "" && scan.names.includes(deps.approvedPlan)) return ALLOW
-  throw new BlockError(
-    "BLOCKED by turnstile: no plan approval for the decomposed plan(s) in " +
-      `${deps.plansDir}. Dispatch the plan-reviewer subagent first; proceed with ` +
-      "executor only after its first line is " +
-      "`VERDICT: APPROVE crit=<n> high=<n> med=<n> low=<n>`.",
-    "plan-gate",
-  )
+  if (deps.hasPlanVerdict) return ALLOW
+  const active = promptActivePlan(deps.prompt, scan)
+  if (active !== "" && active === deps.approvedPlan) return ALLOW
+  if (active === "" && deps.approvedPlan !== "" && scan.names.includes(deps.approvedPlan)) {
+    return ALLOW
+  }
+  throw new BlockError(noPlanApprovalMessage(deps), "plan-gate")
+}
+
+/**
+ * Resolves the single decomposed plan a dispatch prompt names: the prompt's
+ * existing plan mentions narrowed to the decomposed ones; zero or multiple
+ * distinct decomposed mentions resolve nothing (the strict fallback), so an
+ * ambiguous prompt can never green the gate.
+ * @param prompt The dispatch prompt text.
+ * @param scan The current plans-dir scan.
+ * @returns The single named decomposed plan, or "".
+ */
+function promptActivePlan(prompt: string, scan: PlansScan): string {
+  const relevant = referencedPlans(prompt, scan).filter((n) => scan.decomp.has(n))
+  return relevant.length === 1 ? relevant[0]! : ""
 }
 
 /**
