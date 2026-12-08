@@ -375,13 +375,22 @@ policy injection described in [hooks](hooks.md#claude-code-hook-surfaces).
 
 - **Plan gate.** A `PreToolUse` dispatch of `Agent`/`Task` targeting the
   **executor** is denied while a plan in the scanned plans dir carries a
-  `## Decomposition` block and no approval covers it. The scoping mirrors
-  the OpenCode dispatch guard's executor branch: the plan-reviewer dispatch
-  that earns the approval, and every other pipeline stage, dispatch freely
-  while the gate is red. The scan reuses the shared plans-dir scan boundary
+  `## Decomposition` block and no approval covers it. Two credit channels
+  green the gate before that deny, mirroring the OpenCode dispatch guard
+  (`planGateStatus` in `src/gates/plan-gate-status.ts`): a credited
+  plan-reviewer `VERDICT: APPROVE` in the session state (the
+  `hasPlanVerdict` short-circuit), and an executor dispatch prompt naming
+  exactly one existing decomposed plan, which resolves that plan as active
+  and is green when the session's approval covers it (the `referencedPlans`
+  resolution, narrowed to a single mention; zero or multiple mentions fall
+  back to the bound plan or the deny). The scoping mirrors the OpenCode
+  dispatch guard's executor branch: the plan-reviewer dispatch that earns
+  the approval, and every other pipeline stage, dispatch freely while the
+  gate is red. The scan reuses the shared plans-dir scan boundary
   (`src/gates/plans-scan.ts`); the marker regexes are imported from
-  `src/markers/markers.ts`, never duplicated. An unreadable plans dir fails
-  open (journaled).
+  `src/markers/markers.ts`, never duplicated, and the prompt-mention
+  resolution reuses `referencedPlans` from `src/gates/plan-gate-status.ts`.
+  An unreadable plans dir fails open (journaled).
 - **User plan-review pause.** With `planUserReview` on, a planner dispatch
   arms the pause (a `plan-review` `pause` row) and a plan-reviewer dispatch
   is blocked with a deliberate `BLOCKED by turnstile:` message naming the
@@ -432,13 +441,21 @@ policy injection described in [hooks](hooks.md#claude-code-hook-surfaces).
 Design decision: CC plan approval is **name-based and session-scoped**. The
 approved record is the plan file's name, captured by the review gate's
 verdict credit and held in the session's own state; there is no content
-fingerprint. This is deliberately narrower than the OpenCode adapter's
-durable-key-stale scheme (spec-region hash plus a project-scoped sidecar):
-a CC session is a single process-scoped conversation, so the approval dies
-with the session and an edited plan is caught by the next dispatch's fresh
-scan of the same name only when approval is re-earned. The trade-off is
-accepted: no cross-restart approval durability in exchange for no sidecar
-state in a host turnstile does not own.
+fingerprint. The verdict credit also carries an unattributed form: when the
+scan holds zero or multiple decomposed plans at approval time the credit
+binds no name, and the gate greens on the credit alone (the OpenCode
+guard's `hasPlanVerdict` rule) instead of staying red. This is still
+deliberately narrower than the OpenCode adapter's durable-key-stale scheme
+(spec-region hash plus a project-scoped sidecar): a CC session is a single
+process-scoped conversation, so the approval dies with the session, and an
+edited plan is caught by the next dispatch's fresh scan of the same name
+only when approval is re-earned. The credit path carries one further gap,
+accepted when it was introduced: CC has no plans-dir signature machinery
+(the guard's signature reconcile has no analog here), so a credited
+approval greens the gate even after the plans dir changes within the
+session. The trade-off is accepted: no sidecar
+state in a host turnstile does not own, in exchange for no cross-session
+approval durability.
 
 Wiring: the profile gates run inside the state cycle
 (`src/adapter/claude-code/enforce.ts`). Each hook payload is one locked
@@ -450,8 +467,9 @@ plan-review pause flag, the waiver scope, the ensemble count max-wins, the
 policy-injection latch), the gate or the admission runs against that state,
 and the rows earned persist before the verdict returns. A verdict approval
 captures the sole decomposed plan's name at approval time (zero or multiple
-decomposed plans keep the approval unnamed, so the plan gate stays red
-rather than guessing). The transcript fallback channel is surface-scoped: a
+decomposed plans keep the approval unnamed); the credit itself restores on
+replay whether or not a name was captured, so a reviewed pipeline run
+survives a restart. The transcript fallback channel is surface-scoped: a
 child result reads only `agent_transcript_path`, a Stop only
 `transcript_path`, so a parent-side marker cannot false-PASS a child's
 review. Every failure path (null session key, unusable sink path,

@@ -55,14 +55,35 @@ function makePlansDir(planBody: string): string {
   return dir
 }
 
+/** Creates a plans dir holding one decomposed plan file per given name. */
+function makeMultiDecompPlansDir(...names: string[]): string {
+  const dir = join(makeTempDir(), "plans")
+  mkdirSync(dir)
+  for (const name of names) writeFileSync(join(dir, name), "## Decomposition\n")
+  return dir
+}
+
 /** A dispatch event for the given tool name (before phase). */
 function dispatchEvent(toolName: string): HarnessEvent {
   return { kind: "tool", phase: "before", toolName, toolOutputFidelity: "absent", payload: {} }
 }
 
 /** Plan-gate deps with no approval recorded, dispatching the executor. */
-function planDeps(plansDir: string, approvedPlan = "", targetAgent = "executor"): PlanGateDeps {
-  return { plansDir, approvedPlan, targetAgent, journalTelemetry: () => {} }
+function planDeps(
+  plansDir: string,
+  approvedPlan = "",
+  targetAgent = "executor",
+  hasPlanVerdict = false,
+  prompt = "",
+): PlanGateDeps {
+  return {
+    plansDir,
+    approvedPlan,
+    targetAgent,
+    hasPlanVerdict,
+    prompt,
+    journalTelemetry: () => {},
+  }
 }
 
 /** Review-gate deps recording credits and counting continuations. */
@@ -127,6 +148,30 @@ describe("plan gate", () => {
     const plansDir = makePlansDir("## Decomposition\n")
     const verdict = planGate(dispatchEvent("Agent"), planDeps(plansDir, "plan-a.md"))
     assert.deepEqual(verdict, { action: "allow" })
+  })
+
+  test("a credited verdict greens the gate with multiple decomposed plans", () => {
+    const plansDir = makeMultiDecompPlansDir("a.md", "b.md")
+    const deps = { ...planDeps(plansDir), hasPlanVerdict: true }
+    assert.deepEqual(planGate(dispatchEvent("Agent"), deps), { action: "allow" })
+  })
+
+  test("a dispatch prompt naming the approved decomposed plan greens the gate", () => {
+    const plansDir = makeMultiDecompPlansDir("a.md", "b.md")
+    const deps = { ...planDeps(plansDir, "a.md"), prompt: "implement a.md" }
+    assert.deepEqual(planGate(dispatchEvent("Agent"), deps), { action: "allow" })
+  })
+
+  test("a dispatch prompt naming an unapproved decomposed plan stays red", () => {
+    const plansDir = makeMultiDecompPlansDir("a.md", "b.md")
+    const deps = { ...planDeps(plansDir, "a.md"), prompt: "implement b.md" }
+    assert.equal(planGate(dispatchEvent("Agent"), deps).action, "block")
+  })
+
+  test("a dispatch prompt naming two decomposed plans falls back to strict", () => {
+    const plansDir = makeMultiDecompPlansDir("a.md", "b.md")
+    const deps = { ...planDeps(plansDir), prompt: "see a.md and b.md" }
+    assert.equal(planGate(dispatchEvent("Agent"), deps).action, "block")
   })
 
   test("allows when no plan carries a Decomposition block", () => {
@@ -600,6 +645,27 @@ describe("CLI block mapping", () => {
 })
 
 describe("Claude Code config resolution", () => {
+  test("the project directory falls back to the working directory", () => {
+    const dir = makeTempDir()
+    const file = join(dir, "turnstile.json")
+    writeFileSync(file, JSON.stringify({ planUserReview: true }))
+    const prevConfig = process.env.TURNSTILE_CONFIG
+    const prevMetrics = process.env.TURNSTILE_METRICS_DIR
+    const prevProjectDir = process.env.CLAUDE_PROJECT_DIR
+    process.env.TURNSTILE_CONFIG = file
+    process.env.TURNSTILE_METRICS_DIR = join(dir, "metrics")
+    delete process.env.CLAUDE_PROJECT_DIR
+    try {
+      // With CLAUDE_PROJECT_DIR unset, the config walk starts at process.cwd().
+      assert.equal(resolveCcConfig().planUserReview, true)
+    } finally {
+      if (prevProjectDir === undefined) delete process.env.CLAUDE_PROJECT_DIR
+      else process.env.CLAUDE_PROJECT_DIR = prevProjectDir
+      restoreEnv("TURNSTILE_CONFIG", prevConfig)
+      restoreEnv("TURNSTILE_METRICS_DIR", prevMetrics)
+    }
+  })
+
   test("a valid config file layers over the defaults", () => {
     const dir = makeTempDir()
     const file = join(dir, "turnstile.json")

@@ -34,6 +34,8 @@ export interface CcAdmissionState {
   planReviewPending: boolean
   /** The approved plan file name ("" when nothing is approved). */
   approvedPlan: string
+  /** True while the session holds a credited plan-reviewer verdict approval. */
+  hasPlanVerdict: boolean
   /**
    * Live waiver scope: `[]` = unscoped (covers every stage), `null` = no
    * live waiver.
@@ -185,7 +187,8 @@ function captureWaiverBody(
  * rule). An accept or reject acts only while the pause is pending: a prompt
  * can never forge credit when nothing is pending, so markers with nothing
  * pending return no row. Accept clears the pause; reject also retires the
- * task scope: the approved plan clears, the policy-injection latch clears
+ * task scope: the approved plan clears, the plan-verdict credit clears (a
+ * rejected task cannot keep its approval), the policy-injection latch clears
  * (the next task's first prompt re-injects the head), and the ensemble
  * counter resets (the OpenCode retired-task re-arm analog).
  * @param text The prompt text.
@@ -212,6 +215,7 @@ function capturePlanReviewBody(
       return
     }
     state.approvedPlan = ""
+    state.hasPlanVerdict = false
     state.policyInjected = false
     state.reviewerDispatches = 0
     rows.push({ type: "plan-review", action: "reject" })

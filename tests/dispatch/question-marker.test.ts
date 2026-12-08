@@ -11,6 +11,7 @@ import { test } from "node:test"
 import assert from "node:assert/strict"
 import * as fs from "node:fs"
 import * as path from "node:path"
+import { fileURLToPath } from "node:url"
 
 import { BlockError } from "../../src/gates/gates.ts"
 import { createHooksCore, type TurnstileContext } from "../../src/hooks/hooks-core.ts"
@@ -524,7 +525,7 @@ test("policy: the question section is always present with the marker example", (
 
 test("agents/executor.md carries the asking-instead-of-guessing section", () => {
   const text = fs.readFileSync(
-    path.join(path.dirname(new URL(import.meta.url).pathname), "..", "..", "agents", "executor.md"),
+    path.join(path.dirname(fileURLToPath(import.meta.url)), "..", "..", "agents", "executor.md"),
     "utf8",
   )
   assert.match(text, /## Asking instead of guessing/)

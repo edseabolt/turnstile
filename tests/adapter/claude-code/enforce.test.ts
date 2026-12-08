@@ -110,6 +110,14 @@ function makePlansDir(body: string, name = "plan-a.md"): string {
   return dir
 }
 
+/** Creates a plans dir holding one decomposed plan file per given name. */
+function makeMultiDecompPlansDir(...names: string[]): string {
+  const dir = join(makeTempDir(), "plans")
+  mkdirSync(dir, { recursive: true })
+  for (const name of names) writeFileSync(join(dir, name), "## Decomposition\n")
+  return dir
+}
+
 /**
  * Seeds a session sink with raw rows (no header line): `loadCcState` replays
  * every row of a header-less family, so a test can drive the replay arms
@@ -260,6 +268,52 @@ describe("enforcement wiring: plan gate", () => {
     }
     assert.equal(planOf(none), "")
     assert.equal(planOf(multi), "")
+  })
+
+  test("a credited verdict allows the executor dispatch without a plan name", () => {
+    const plansDir = makeMultiDecompPlansDir("a.md", "b.md")
+    const { deps } = makeDeps({ plansDir })
+    runHookWithState(childStopPayload("VERDICT: APPROVE crit=0 high=0 med=0 low=0"), deps)
+    assert.deepEqual(runHookWithState(taskPayload(), deps), { action: "allow" })
+  })
+
+  test("a non-string dispatch prompt resolves no plan mention", () => {
+    const { deps } = makeDeps({ plansDir: makePlansDir("## Decomposition\n") })
+    const payload = {
+      hook_event_name: "PreToolUse",
+      session_id: "sess-1",
+      tool_name: "Task",
+      tool_input: { subagent_type: "executor", prompt: 42 },
+    }
+    assert.equal(runHookWithState(payload, deps).action, "block")
+  })
+
+  test("an unnamed verdict row restores credit across a restart", () => {
+    const plansDir = makeMultiDecompPlansDir("a.md", "b.md")
+    const { deps, metricsDir } = makeDeps({ plansDir })
+    seedSinkRows(metricsDir, "sess-1", [
+      { type: "verdict", marker: "VERDICT: APPROVE crit=0 high=0 med=0 low=0", plan: "" },
+    ])
+    assert.deepEqual(runHookWithState(taskPayload(), deps), { action: "allow" })
+  })
+
+  test("a replayed BLOCK verdict row restores no credit", () => {
+    const plansDir = makeMultiDecompPlansDir("a.md", "b.md")
+    const { deps, metricsDir } = makeDeps({ plansDir })
+    seedSinkRows(metricsDir, "sess-1", [
+      { type: "verdict", marker: "VERDICT: BLOCK crit=1 high=0 med=0 low=0", plan: "" },
+    ])
+    assert.equal(runHookWithState(taskPayload(), deps).action, "block")
+  })
+
+  test("a replayed reject after a verdict row keeps the gate red", () => {
+    const plansDir = makeMultiDecompPlansDir("a.md", "b.md")
+    const { deps, metricsDir } = makeDeps({ plansDir })
+    seedSinkRows(metricsDir, "sess-1", [
+      { type: "verdict", marker: "VERDICT: APPROVE crit=0 high=0 med=0 low=0", plan: "" },
+      { type: "plan-review", action: "reject" },
+    ])
+    assert.equal(runHookWithState(taskPayload(), deps).action, "block")
   })
 })
 
@@ -743,6 +797,15 @@ describe("enforcement wiring: user plan review", () => {
     assert.deepEqual(runHookWithState(dispatchPayload("executor"), deps), { action: "allow" })
     runHookWithState(promptPayload(`${REJECT} redo it`), deps)
     assert.equal(runHookWithState(dispatchPayload("executor"), deps).action, "block")
+  })
+
+  test("a plan-review reject retires a credited verdict", () => {
+    const plansDir = makeMultiDecompPlansDir("a.md", "b.md")
+    const { deps } = makeDeps({ plansDir, config: { planUserReview: true } })
+    runHookWithState(dispatchPayload("planner"), deps)
+    runHookWithState(childStopPayload("VERDICT: APPROVE crit=0 high=0 med=0 low=0"), deps)
+    runHookWithState(promptPayload(`${REJECT} redo it`), deps)
+    assert.equal(runHookWithState(taskPayload(), deps).action, "block")
   })
 })
 

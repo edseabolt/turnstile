@@ -418,8 +418,9 @@ shapes (minus `sessionID`, since the CC sink is per-session):
 - _User plan review._ With `planUserReview` on, the accept/reject literals
   resolve a pending pause (last-wins between the two literals, acting only
   while the pause holds, so a prompt can never forge credit). Accept
-  unblocks the plan-reviewer dispatch; reject also clears the approved plan
-  and the policy-injection latch and resets the ensemble counter (the
+  unblocks the plan-reviewer dispatch; reject also clears the approved plan,
+  the plan-verdict credit, and the policy-injection latch and resets the
+  ensemble counter (the
   task-retire analog). The pause itself
   is armed by a planner dispatch and enforced by the plan gate's
   plan-reviewer block arm ([gates](gates.md#claude-code-minimal-profile)).
