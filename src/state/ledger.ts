@@ -1039,6 +1039,10 @@ function applyPlanApprovalScope(maps: ReplayMaps, sessionID: string, plan: unkno
     fold.taskComplete = false
     fold.activePlan = name
     maps.scopeFolds.set(sessionID, fold)
+    // A scope-restarting approval begins a new task: the prior scope's
+    // ensemble count and refusal stamp are task-scoped and must not carry
+    // (the runtime reset-at-capture approval rebuilds a fresh bucket).
+    clearEnsembleReplay(maps, sessionID)
   }
 }
 
@@ -1114,6 +1118,46 @@ function foldVerdict(
   lastReviewVerdict.set(sessionID, verdictResultOf(marker))
   lastVerdictAgent.set(sessionID, sanitizeReplayAgent(entry.agent))
   return null
+}
+
+/**
+ * Clears the session's ensemble replay state (count, identities, refusal
+ * stamp) at a task boundary: the ensemble count and refusal stamp are
+ * task-scoped at runtime (freshCounters zeroes them on every task-scope
+ * reset), so journal rows from a prior task scope must not restore into the
+ * next task's bucket. Later (new-task) ensemble rows re-populate the maps in
+ * ts order.
+ * @param maps The replay maps holding the ensemble state.
+ * @param sessionID The validated session ID.
+ */
+function clearEnsembleReplay(maps: ReplayMaps, sessionID: string): void {
+  maps.lastEnsemble.delete(sessionID)
+  maps.lastEnsembleIdentities.delete(sessionID)
+  maps.lastRefusedApprove.delete(sessionID)
+}
+
+/**
+ * Decides whether a retired task's ensemble state must survive the
+ * task-complete fold for the interrupted-review recovery carry: a green
+ * gate, at least one counted dispatch, and no credited approval (neither a
+ * reviewer-attributed APPROVE verdict nor a human grant clear). Mirrors the
+ * runtime `isInterruptedReview` over the replay maps; the waived-rounds
+ * witness is not replay-restorable, so the dispatch count is the only
+ * witness here. The verdict comparison is a raw string compare (not
+ * `verdictResultOf`): the map already stores the classified result, and a
+ * non-reviewer APPROVE also keeps the count, matching the runtime recovery
+ * predicate (`hasReviewApprove` would be false there too).
+ * @param maps The replay maps holding the ensemble state.
+ * @param sessionID The validated session ID.
+ * @returns `true` when the retired task's count is the recovery carry's witness.
+ */
+function replayInterruptedReview(maps: ReplayMaps, sessionID: string): boolean {
+  return (
+    maps.lastGateResult.get(sessionID) === "PASS" &&
+    (maps.lastEnsemble.get(sessionID) ?? 0) >= 1 &&
+    maps.lastReviewVerdict.get(sessionID) !== "APPROVE" &&
+    maps.lastRefusedApprove.get(sessionID) !== false
+  )
 }
 
 /**
@@ -1380,6 +1424,11 @@ function foldTaskComplete(maps: ReplayMaps, sessionID: string): void {
   fold.sticky = null
   fold.taskComplete = true
   maps.scopeFolds.set(sessionID, fold)
+  // A completed task's ensemble state is task-scoped: the count and refusal
+  // stamp must not restore into the next task's bucket — unless the review
+  // was interrupted mid-flight, where the count is the recovery carry's
+  // witness (isInterruptedReview on the restored bucket).
+  if (!replayInterruptedReview(maps, sessionID)) clearEnsembleReplay(maps, sessionID)
 }
 
 /**
