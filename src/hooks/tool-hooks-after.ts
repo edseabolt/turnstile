@@ -16,7 +16,7 @@ import { isBashTool, isTaskTool, isWriteEditTool, writeEditTargets } from "./too
 import { observeToolEvent } from "./surface-selfcheck.ts"
 import { provOverrideEntry } from "../journal/decision-ledger.ts"
 import { sha256Hex16 } from "../journal/chain.ts"
-import { QUESTION_RE, parseQuestionMarker } from "../markers/markers.ts"
+import { QUESTION_RE, findAgentMarkerNearMisses, parseQuestionMarker } from "../markers/markers.ts"
 import { describeToolTarget, normalizeToolTarget } from "../policy/loop-guard.ts"
 import { toolLoopSuspendedMessage } from "../gates/gate-messages.ts"
 import type { TurnstileContext } from "./hooks-core.ts"
@@ -89,13 +89,15 @@ async function handleBareOutput(
     !ctx.hasMarker(output) &&
     (agent !== ctx.config.agents.planReviewer || ctx.ledger.childVerdict(child).marker === "")
   if (!bare) return
-  const recovered = await ctx.retryMarker(child, agent, output)
+  const nearMisses = findAgentMarkerNearMisses(output, ctx.gateRe, ctx.verdictRe)
+  const recovered = await ctx.retryMarker(child, agent, output, nearMisses)
   if (recovered) return
   ctx.journaler.journal({
     type: "violation",
     sessionID: child,
     agent,
     reason: "task output contained no GATE/VERDICT marker",
+    ...(nearMisses.length > 0 ? { nearMiss: nearMisses } : {}),
   })
 }
 

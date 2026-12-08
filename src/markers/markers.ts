@@ -328,6 +328,40 @@ export function findMarkerNearMisses(
 }
 
 /**
+ * Scans a bare-output delivery for agent marker near misses: lines that
+ * carry a GATE:/VERDICT: authority token but do not parse under the
+ * effective compiled marker regexes (reordered keys, wrong separators,
+ * missing counts). Pure; the caller threads the hits into the retry prompt
+ * and the violation journal entry. Token match is case-sensitive (the same
+ * uppercase token the strict regexes require); hits are deduped, trimmed,
+ * and capped. Matches use `String.match`, so the `g` flag's `lastIndex`
+ * state is not an issue (see the note at `compileMarkerRegex`).
+ * @param output The classified delivery text to scan.
+ * @param gateRe The effective compiled GATE marker regex.
+ * @param verdictRe The effective compiled VERDICT marker regex.
+ * @param max Cap on distinct near-miss lines reported (default 3).
+ * @returns Near-miss lines in first-seen order, deduped, trimmed.
+ */
+export function findAgentMarkerNearMisses(
+  output: string,
+  gateRe: RegExp,
+  verdictRe: RegExp,
+  max = 3,
+): string[] {
+  const hits: string[] = []
+  for (const raw of output.split("\n")) {
+    if (hits.length >= max) break
+    const line = raw.trim()
+    if (line === "") continue
+    if (line.match(gateRe) !== null || line.match(verdictRe) !== null) continue
+    if (!line.includes("GATE:") && !line.includes("VERDICT:")) continue
+    if (hits.includes(line)) continue
+    hits.push(line)
+  }
+  return hits
+}
+
+/**
  * Renders one model-facing diagnostic block: a fixed header, one line per
  * entry up to `maxLines`, and a tail naming the hidden remainder past
  * `maxLines` (the journal holds the full list, so the tail always points at
@@ -420,7 +454,10 @@ function priorOutputTail(gateRe: RegExp, verdictRe: RegExp, priorOutput: string)
  *  clause points at the child's own recorded results, never at the quoted
  *  tail, which no longer carries marker lines to copy counts from. The
  *  example carries `<n>` placeholders, never concrete counts; the counts
- *  sentence names what `<n>` stands for. Exported
+ *  sentence names what `<n>` stands for. When `nearMisses` is non-empty
+ *  (marker-shaped lines from the delivery that failed the strict regexes),
+ *  a diagnostic block quotes each de-tokenized line against the required
+ *  placeholder format so the diff is visible in the retry itself. Exported
  *  for the marker-stripping unit tests (the bare-output path can never
  *  deliver a marker-bearing tail, so the stripping arms are only reachable
  *  here: defense in depth against a future second call site). */
@@ -430,7 +467,16 @@ export function markerRetryPrompt(
   gateRe: RegExp,
   verdictRe: RegExp,
   priorOutput: string,
+  nearMisses: readonly string[] = [],
 ): string {
+  const nearMissBlock =
+    nearMisses.length === 0
+      ? ""
+      : `\n${formatDiagnosticBlock(
+          "[turnstile] marker: your output carried marker-shaped line(s) that did not parse — compare against the required format:",
+          nearMisses.map((line) => `- you wrote: \`${deTokenizeMarker(line)}\``),
+          3,
+        )}\n- required format: ${markerExampleOf(agents, agent)}`
   return (
     "[turnstile] Your output was received and parsed. Your analysis is " +
     "complete. Restate only the marker that records the conclusion you " +
@@ -440,6 +486,7 @@ export function markerRetryPrompt(
     "start new work. Reply with only the required marker as the first line, " +
     "followed by your existing conclusion. Your marker: " +
     `${markerExampleOf(agents, agent)}.` +
+    nearMissBlock +
     priorOutputTail(gateRe, verdictRe, priorOutput)
   )
 }
