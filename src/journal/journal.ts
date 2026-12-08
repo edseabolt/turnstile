@@ -202,6 +202,9 @@ interface FamilyChain {
   epochIndex: number
   /** Data-row hashes accumulated in the current (possibly partial) epoch. */
   epochHashes: string[]
+  /** Byte size of the family's current file after this writer's last append
+   *  (0 before the first append); the delta-resync baseline. */
+  tailOffset: number
 }
 
 /** A chained append's `<file>.lock` staleness bound: the critical section
@@ -252,6 +255,10 @@ function appendChainedRow(
   appendLine(file, JSON.stringify({ ...payload, seq: chain.seq, prevHash: chain.prevHash, hash }))
   chain.seq++
   chain.prevHash = hash
+  // Remember the file's byte size so the next append's head revalidation can
+  // read only the bytes appended since now (a failed stat leaves 0, which
+  // sends the next resync down the full-scan fallback).
+  chain.tailOffset = fileSizeOrNull(file) ?? 0
   return hash
 }
 
@@ -304,7 +311,13 @@ function closeEpoch(
  * @returns The seeded chain state (fresh when no chained rows exist).
  */
 function seedFamilyChain(file: string, maxGenerations: number): FamilyChain {
-  const chain: FamilyChain = { seq: 0, prevHash: "", epochIndex: 0, epochHashes: [] }
+  const chain: FamilyChain = {
+    seq: 0,
+    prevHash: "",
+    epochIndex: 0,
+    epochHashes: [],
+    tailOffset: 0,
+  }
   for (let gen = maxGenerations; gen >= 1; gen--) seedFromFile(chain, `${file}.${gen}`)
   seedFromFile(chain, file)
   return chain
@@ -354,23 +367,33 @@ function seedFromFile(chain: FamilyChain, file: string): void {
  * earlier generations, so the window cannot be recovered from this file
  * alone); `undefined` means the scan is unusable (unreadable file,
  * malformed tail, or no chained rows) and the caller must reseed fully.
+ * The returned `size` is the file's byte length, so callers can stamp the
+ * delta-resync baseline without a second stat.
  * @param file The family's current journal file path.
  * @returns The tail-implied chain state, or undefined when unusable.
  */
-function tailChainState(
-  file: string,
-): { seq: number; prevHash: string; epochIndex: number | null; epochHashes: string[] } | undefined {
-  let text: string
+function tailChainState(file: string):
+  | {
+      seq: number
+      prevHash: string
+      epochIndex: number | null
+      epochHashes: string[]
+      size: number
+    }
+  | undefined {
+  let bytes: Buffer
   try {
-    text = fs.readFileSync(file, "utf8")
+    bytes = fs.readFileSync(file)
   } catch {
     return undefined
   }
+  const text = bytes.toString("utf8")
   const state = {
     seq: 0,
     prevHash: "",
     epochIndex: null as number | null,
     epochHashes: [] as string[],
+    size: bytes.length,
   }
   const lines = text.split("\n")
   for (let i = lines.length - 1; i >= 0; i--) {
@@ -402,27 +425,202 @@ function tailChainState(
 }
 
 /**
+ * Byte window read back from the file's end to verify the last line on an
+ * unchanged-size resync (a last line longer than this degrades to the
+ * full-scan fallback instead of growing the window).
+ */
+const TAIL_WINDOW_BYTES = 8192
+
+/**
+ * Stats a file's byte size without throwing.
+ * @param file The file path.
+ * @returns The size in bytes, or null when the stat fails.
+ */
+function fileSizeOrNull(file: string): number | null {
+  try {
+    return fs.statSync(file).size
+  } catch {
+    return null
+  }
+}
+
+/**
+ * Reads the file's last line through an already-open fd, from a bounded
+ * window at the end (head revalidation only needs the newest row).
+ * @param fd The open file descriptor.
+ * @param size The file's byte size.
+ * @returns The last non-empty line ("" for an empty file), possibly
+ *     truncated when the last line exceeds the tail window.
+ */
+function readTailLine(fd: number, size: number): string {
+  const start = Math.max(0, size - TAIL_WINDOW_BYTES)
+  const buf = Buffer.alloc(size - start)
+  fs.readSync(fd, buf, 0, buf.length, start)
+  const lines = buf.toString("utf8").split("\n")
+  let end = lines.length - 1
+  if (lines[end]!.trim() === "") end-- // trailing newline
+  return end >= 0 ? lines[end]! : ""
+}
+
+/**
+ * Checks the disk's last line is still the row this writer appended last:
+ * an unchanged byte size is only a proxy for an unchanged tail (a same-size
+ * rewrite would pass a length-only check), so the equal-size fast path must
+ * confirm the head row's identity before trusting the in-memory chain.
+ * @param tailLine The file's last line (possibly truncated by the tail
+ *     window; an unparseable line means undecided).
+ * @param chain The in-memory chain state from the writer's last append.
+ * @returns True when the tail line's `hash`/`seq` are exactly the recorded
+ *     head (the last appended row's hash and `chain.seq - 1`).
+ */
+function tailLineMatchesHead(tailLine: string, chain: FamilyChain): boolean {
+  try {
+    const row = JSON.parse(tailLine) as Record<string, unknown>
+    return row["hash"] === chain.prevHash && row["seq"] === chain.seq - 1
+  } catch {
+    return false
+  }
+}
+
+/**
+ * Reads the family file's state through one open fd: the byte size, the
+ * bytes appended since `fromByte` ("" when none), and the file's last line.
+ * @param file The family's current journal file path.
+ * @param fromByte The byte offset this writer last appended to.
+ * @returns The file state, or undefined when the file cannot be opened,
+ *     shrank below `fromByte` (rotation replaced it), or the delta is torn
+ *     (it does not end with a newline: a foreign writer crashed mid-append,
+ *     or the read came up short). A torn tail is separated with one newline
+ *     before declining, so the fallback scan and this append see complete
+ *     lines; on a short read the extra newline is an inert blank line.
+ */
+function fileStateAfter(
+  file: string,
+  fromByte: number,
+): { size: number; delta: string; tailLine: string } | undefined {
+  try {
+    const fd = fs.openSync(file, "r")
+    try {
+      const size = fs.fstatSync(fd).size
+      const tailLine = readTailLine(fd, size)
+      if (size === fromByte) return { size, delta: "", tailLine }
+      if (size < fromByte) return undefined
+      const buf = Buffer.alloc(size - fromByte)
+      const read = fs.readSync(fd, buf, 0, buf.length, fromByte)
+      const delta = buf.toString("utf8", 0, read)
+      if (!delta.endsWith("\n")) {
+        fs.appendFileSync(file, "\n")
+        return undefined
+      }
+      return { size, delta, tailLine }
+    } finally {
+      fs.closeSync(fd)
+    }
+  } catch {
+    return undefined
+  }
+}
+
+/**
+ * Folds the rows appended since the writer's last append into the chain,
+ * newest-first, mirroring `tailChainState`'s rules: rows without a hash are
+ * skipped (unchained degradation rows are inert); the first chained row must
+ * continue the in-memory head exactly (seq and prevHash) or the delta is
+ * rejected; every chained row needs a numeric `seq`; a `chain-epoch` row
+ * completes the window (a non-number epoch rejects the delta). A delta with
+ * no chained rows leaves the chain unchanged (still valid).
+ * @param chain The in-memory chain state from the writer's last append.
+ * @param delta The bytes appended since then (whole lines, oldest-first).
+ * @returns The updated chain state, or undefined when the delta cannot be
+ *     trusted and the caller must fall back to the full tail scan.
+ */
+function foldTailDelta(chain: FamilyChain, delta: string): FamilyChain | undefined {
+  let next: FamilyChain | undefined
+  const lines = delta.split("\n")
+  for (let i = lines.length - 1; i >= 0; i--) {
+    const line = lines[i]!
+    if (line.trim() === "") continue
+    let row: Record<string, unknown>
+    try {
+      row = JSON.parse(line) as Record<string, unknown>
+    } catch {
+      return undefined // malformed delta: the cheap fold cannot be trusted
+    }
+    if (typeof row["hash"] !== "string") continue
+    if (typeof row["seq"] !== "number") return undefined
+    if (!next) {
+      if (row.seq !== chain.seq || row.prevHash !== chain.prevHash) return undefined
+      // The newest delta row becomes the chain head, exactly as the full
+      // tail scan would report it.
+      next = { ...chain, seq: row.seq + 1, prevHash: row["hash"] }
+    }
+    if (row["type"] === "chain-epoch") {
+      // A corrupt epoch field makes the delta unusable: reseed fully (the
+      // full scan rejects identically, so both paths agree on what is bad).
+      if (typeof row["epoch"] !== "number") return undefined
+      next.epochIndex = row["epoch"] + 1
+      next.epochHashes = []
+      break // the epoch window is complete within the delta
+    }
+    next.epochHashes.unshift(row["hash"])
+  }
+  return next ?? { ...chain }
+}
+
+/**
+ * The cheap resync: when the family file is exactly the size this writer
+ * recorded after its last append, the disk tail is verified against the
+ * recorded head (the last line must still be this writer's row) before the
+ * in-memory head is trusted; when the file grew, fold only the new bytes.
+ * @param file The family's current journal file path.
+ * @param chain The in-memory chain state from the writer's last append.
+ * @returns The resynced chain state with the observed file size stamped as
+ *     `tailOffset`, or undefined when the delta path cannot decide and the
+ *     caller must fall back to the full scan.
+ */
+function resyncFromDelta(file: string, chain: FamilyChain): FamilyChain | undefined {
+  const state = fileStateAfter(file, chain.tailOffset)
+  if (!state) return undefined
+  if (state.delta === "") {
+    return tailLineMatchesHead(state.tailLine, chain) ? chain : undefined
+  }
+  const folded = foldTailDelta(chain, state.delta)
+  if (!folded) return undefined
+  return { ...folded, tailOffset: state.size }
+}
+
+/**
  * Re-validates the in-memory family head against the journal file's actual
  * tail before a chained append. A second host process sharing the metrics
  * directory appends to the same files, so a stale in-memory head would fork
- * the chain; on drift the state continues from the file's tail (when its
- * epoch window is complete in this file) or reseeds from the full
- * generation walk. Fail-open: every read problem falls back to a reseed.
+ * the chain. The revalidation is incremental: the writer remembers the file's
+ * byte size after its last append and reads only the bytes appended since
+ * then (an unchanged size is confirmed by reading back the last line and
+ * comparing it with the recorded head, since size alone is a proxy). Anything
+ * the delta cannot decide (a missing or shrank file, a malformed or
+ * non-continuing delta) falls back to the full tail scan, and a
+ * still-unusable tail reseeds from the full generation walk. Fail-open: every
+ * read problem falls back.
  * @param file The family's current journal file path.
  * @param chain The in-memory chain state from the last append.
  * @param maxGenerations The rotation generation count (for a full reseed).
  * @returns The chain state to continue from.
  */
 function resyncFamilyHead(file: string, chain: FamilyChain, maxGenerations: number): FamilyChain {
+  const viaDelta = resyncFromDelta(file, chain)
+  if (viaDelta) return viaDelta
   const tail = tailChainState(file)
   if (!tail) return seedFamilyChain(file, maxGenerations)
-  if (tail.prevHash === chain.prevHash && tail.seq === chain.seq) return chain
+  if (tail.prevHash === chain.prevHash && tail.seq === chain.seq) {
+    return { ...chain, tailOffset: tail.size }
+  }
   if (tail.epochIndex === null) return seedFamilyChain(file, maxGenerations)
   return {
     seq: tail.seq,
     prevHash: tail.prevHash,
     epochIndex: tail.epochIndex,
     epochHashes: tail.epochHashes,
+    tailOffset: tail.size,
   }
 }
 
@@ -455,7 +653,9 @@ function appendChainedEntryLocked(
     // Another host process sharing the metrics dir may have appended since
     // our last write: re-validate the head against the file's tail so
     // interleaved writers continue one chain instead of forking it. Inside
-    // the append lock this re-read is unconditional: the disk tail is the
+    // the append lock this revalidation is unconditional and incremental
+    // (only the bytes appended since our last write, plus a last-line
+    // confirmation when the size is unchanged); the disk tail is the
     // only trusted chain head; the in-memory chain is a cache.
     chain = resyncFamilyHead(file, chain, maxGenerations)
   } else {
