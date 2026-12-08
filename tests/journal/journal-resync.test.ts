@@ -285,3 +285,124 @@ test("an unstattable journal file keeps the append fail-open and the next resync
   assert.doesNotThrow(() => j.journal({ kind: "b" }))
   assert.equal(fs.readlinkSync(file), file)
 })
+
+test("a same-size rewrite of the newest row is caught by the tail-line check", () => {
+  const { j, metricsDir } = chainedJournaler()
+  const file = journalFile(metricsDir)
+  j.journal({ kind: "a" })
+  // Rewrite the newest row in place with the same byte length but a foreign
+  // hash: size alone cannot detect this, so the equal-size fast path must
+  // verify the last line against the recorded head and fall back.
+  const line = fs.readFileSync(file, "utf8").trim()
+  const forkLine = line
+    .replace('"kind":"a"', '"kind":"x"')
+    .replace(`"hash":"${JSON.parse(line).hash}"`, `"hash":"${"f".repeat(64)}"`)
+  assert.equal(forkLine.length, line.length)
+  fs.writeFileSync(file, `${forkLine}\n`)
+  j.journal({ kind: "b" })
+  const rows = readRows(file)
+  // The fallback adopts the disk tail (the fork row) instead of forking.
+  assert.equal(rows[1]!.seq, 1)
+  assert.equal(rows[1]!.prevHash, "f".repeat(64))
+})
+
+test("an unchanged-size append takes the delta path, verified by epoch numbering", () => {
+  const { j, metricsDir } = chainedJournaler({ epochEntries: 1 })
+  const file = journalFile(metricsDir)
+  j.journal({ kind: "e1" })
+  j.journal({ kind: "e2" })
+  // Rewrite the committed epoch numbers back to 0 (same byte length): the
+  // in-memory epoch index is now ahead of anything a full tail scan of the
+  // file would report. A foreign row then grows the file and continues the
+  // in-memory head, so the delta fold keeps the in-memory epoch index while
+  // the full-scan fallback would adopt the rewritten epoch row's number.
+  const before = fs.readFileSync(file, "utf8")
+  fs.writeFileSync(file, before.replace('"epoch":1', '"epoch":0'))
+  const rows = readRows(file)
+  appendForeignRow(file, { seq: 4, hash: rows[3]!.hash }, { kind: "theirs" })
+  j.journal({ kind: "e3" })
+  const epochRows = readRows(file).filter((r) => r.type === "chain-epoch")
+  // The next epoch closes with the in-memory index (2), not the rewritten
+  // disk row's (1): only the delta path produces this.
+  assert.equal(epochRows[epochRows.length - 1]!.epoch, 2)
+})
+
+test("a delta ending in a chain-epoch row resets the window for the next epoch", () => {
+  const { j, metricsDir } = chainedJournaler({ epochEntries: 2 })
+  const file = journalFile(metricsDir)
+  j.journal({ kind: "a" })
+  const first = readRows(file)[0]!
+  // A second host closes epoch 0 after this writer's first data row.
+  appendForeignRow(
+    file,
+    { seq: 1, hash: first.hash },
+    {
+      type: "chain-epoch",
+      source: "shared",
+      epoch: 0,
+      count: 1,
+      root: merkleRoot([first.hash]),
+      head: first.hash,
+    },
+  )
+  j.journal({ kind: "b" })
+  j.journal({ kind: "c" })
+  const rows = readRows(file)
+  const epochRows = rows.filter((r) => r.type === "chain-epoch")
+  const closed = epochRows[epochRows.length - 1]!
+  // The fold reset the window at the delta's epoch row, so the next epoch
+  // closes over exactly this writer's two post-fold rows.
+  assert.equal(closed.epoch, 1)
+  assert.equal(closed.count, 2)
+  assert.equal(closed.root, merkleRoot([rows[2]!.hash, rows[3]!.hash]))
+  assert.equal(closed.head, rows[3]!.hash)
+})
+
+test("a torn delta tail is separated and the append continues the chain", () => {
+  const { j, metricsDir } = chainedJournaler()
+  const file = journalFile(metricsDir)
+  j.journal({ kind: "a" })
+  const first = readRows(file)[0]!
+  // A foreign writer crashed mid-append: no trailing newline. The resync
+  // separates the torn tail (the per-process repair memo cannot see a
+  // foreign crash) and falls back to the full tail scan.
+  fs.appendFileSync(file, JSON.stringify({ ts: now(), type: "legacy" }))
+  j.journal({ kind: "b" })
+  j.journal({ kind: "c" })
+  const rows = readRows(file)
+  assert.equal(rows[2]!.seq, 1)
+  assert.equal(rows[2]!.prevHash, first.hash)
+  assert.equal(rows[3]!.seq, 2)
+  assert.equal(rows[3]!.prevHash, rows[2]!.hash)
+  assert.equal(foldChain(toParsed(rows), "shared").status, "ok")
+})
+
+test("a last line longer than the tail window still revalidates on the fast path", () => {
+  const { j, metricsDir } = chainedJournaler()
+  const file = journalFile(metricsDir)
+  j.journal({ kind: "a", blob: "x".repeat(10_000) })
+  j.journal({ kind: "b" })
+  const rows = readRows(file)
+  assert.equal(rows[1]!.seq, 1)
+  assert.equal(rows[1]!.prevHash, rows[0]!.hash)
+  assert.equal(foldChain(toParsed(rows), "shared").status, "ok")
+})
+
+test("an empty file after a failed-append episode reseeds on the next append", () => {
+  const { j, metricsDir } = chainedJournaler()
+  const file = journalFile(metricsDir)
+  j.journal({ kind: "a" })
+  // The symlink episode leaves a cached chain whose size stamp is 0 and
+  // whose head row never reached disk; replacing the symlink with an empty
+  // file makes the next resync an unchanged-size (0) read of an empty tail.
+  fs.rmSync(file)
+  fs.symlinkSync(file, file)
+  j.journal({ kind: "b" })
+  fs.rmSync(file)
+  fs.writeFileSync(file, "")
+  j.journal({ kind: "c" })
+  const rows = readRows(file)
+  assert.equal(rows.length, 1)
+  assert.equal(rows[0]!.seq, 0)
+  assert.equal(rows[0]!.prevHash, "")
+})
