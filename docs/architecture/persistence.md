@@ -41,11 +41,13 @@ The chain is tamper evidence, not authentication: a writer who controls
 the file can recompute a valid tail, so a deliberate full re-forge is
 detectable only against the epoch anchors.
 
-Concurrent OpenCode instances sharing the metrics dir append safely:
-chained journal rows and the approval sidecar write inside a per-file
-`<file>.lock` mkdir mutex (`src/journal/lockfile.ts`) with the chain head (or
-sidecar) re-read from disk inside the critical section; contention past
-the retry bound degrades to an unchained write with a journaled
+Concurrent writers serialize at the database level: the chained journal
+append is composed inside one `BEGIN IMMEDIATE` write unit
+(`withImmediateWrite` on the storage port), so no file-lock machinery
+guards the journal rows. The approval sidecar still writes inside the
+cross-process mkdir mutex (`withFileLock` in `src/journal/journal-fs.ts`)
+with the sidecar re-read inside the critical section; contention past
+the retry bound degrades to an unlocked write with a journaled
 `journal-lock:` row, never a blocked or dropped row. See
 [journal/chain.md](../journal/chain.md) for the locking contract.
 

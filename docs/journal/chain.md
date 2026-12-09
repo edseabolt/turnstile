@@ -10,16 +10,16 @@ the canonical JSON (RFC 8785-style: sorted keys, no whitespace) of
 dependencies). Editing, deleting, or reordering any row breaks every hash
 after it.
 
-One class of rows is deliberately unchained, defined by origin, not
-payload: the rows written from inside the chained path itself, in
-`src/journal/journal.ts` (`journalLockError` and the degraded append's
-unchained entry) and
-`src/journal/journal-sinks.ts` (`tickRotate`'s `rotation-lock-stale:` row), when
-that path is degraded. Chaining them would recurse: the chained append is
-what failed. Ledger-side rows whose payload happens to begin with
-`journal-lock:` (for example the approval-lock error row) are NOT in this
-class: they are written from `src/state/ledger.ts` and are chained like every
-other ledger row.
+The file journaler had one deliberately unchained row class, defined by
+origin, not payload: rows written from inside the chained path itself
+while that path was degraded (the degraded append's unchained entry and
+the rotation lock's `rotation-lock-stale:` row). Chaining them would
+recurse: the chained append is what failed. The DB journaler has no such
+class: a degraded write is dropped and counted in `meta`, never written
+unchained. Ledger-side rows whose payload happens to begin with
+`journal-lock:` (for example the approval-lock error row) are not
+unchained either: they are written from `src/state/ledger.ts` and are
+chained like every other ledger row.
 
 Epochs batch the chain for verification and
 [anchoring](anchors.md). Every `epochEntries`

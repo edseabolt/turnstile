@@ -25,11 +25,11 @@ script run (for example CJK text), which the tokenizer keeps as one token.
 
 ## Contents
 
-| Section                                         | File                                             |
-| ----------------------------------------------- | ------------------------------------------------ |
-| File layout                                     | [journal/file-layout.md](journal/file-layout.md) |
-| Entry-type catalog (50 types)                   | [journal/entry-types.md](journal/entry-types.md) |
-| Rotation and per-session sinks                  | [journal/rotation.md](journal/rotation.md)       |
-| Replay on restart                               | [journal/replay.md](journal/replay.md)           |
-| Tamper evidence: the hash chain                 | [journal/chain.md](journal/chain.md)             |
-| Tamper evidence: anchors and verification sinks | [journal/anchors.md](journal/anchors.md)         |
+| Section                                                                                                        | File                                             |
+| -------------------------------------------------------------------------------------------------------------- | ------------------------------------------------ |
+| File layout                                                                                                    | [journal/file-layout.md](journal/file-layout.md) |
+| Entry-type catalog (50 types)                                                                                  | [journal/entry-types.md](journal/entry-types.md) |
+| Rotation and per-session sinks (legacy/migration layout; the surviving machinery is the Claude Code adapter's) | [journal/rotation.md](journal/rotation.md)       |
+| Replay on restart                                                                                              | [journal/replay.md](journal/replay.md)           |
+| Tamper evidence: the hash chain                                                                                | [journal/chain.md](journal/chain.md)             |
+| Tamper evidence: anchors and verification sinks                                                                | [journal/anchors.md](journal/anchors.md)         |

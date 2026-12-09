@@ -160,7 +160,7 @@ const EVIDENCE_PREFIX = ".turnstile/"
  * Rotates a journal file when it grows past the size limit, keeping at most
  * `maxGenerations` numbered generations; when `archiveGenerations` is
  * positive the outgoing final generation is gzip-archived before the prune.
- * Standalone copy of `rotateIfLarge` in src/journal/journal-sinks.ts (the
+ * Standalone copy of `rotateIfLarge` in src/journal/journal-fs.ts (the
  * canonical source; this script cannot import TS source) — the DRY pair is
  * pinned by tests/cli/script-defaults.test.ts. A symlinked journal file or
  * generation is never renamed into the generation chain. Silent on failure.
@@ -198,7 +198,7 @@ function rotateIfLarge(file, maxBytes, maxGenerations, archiveGenerations) {
 /**
  * Gzip-archives one outgoing generation into `<dir>/archive/` next to its
  * journal, then prunes archives beyond the keep bound. Standalone copy of
- * `archiveGeneration` in src/journal/journal-sinks.ts. Silent on failure:
+ * `archiveGeneration` in src/journal/journal-fs.ts. Silent on failure:
  * archiving must never break rotation.
  * @param {string} gen Path of the outgoing generation file.
  * @param {number} keep Maximum number of archives to retain.
@@ -238,7 +238,7 @@ function archiveGeneration(gen, keep) {
 /**
  * Whether a path is a regular file (or absent, so an append would create
  * one): a symlink is never rotated into a generation chain. Standalone copy
- * of `isRegularFile` in src/journal/journal-sinks.ts, without the cache.
+ * of `isRegularFile` in src/journal/journal-fs.ts, without the cache.
  * @param {string} file The path to check.
  * @returns {boolean} True when the path is a regular file or absent.
  */
@@ -1403,7 +1403,7 @@ function journalEmit(roots, sessionID) {
 
 /**
  * Appends one emit row to a sink, replicating the canonical `appendLine`
- * contract (src/journal/journal-sinks.ts): a torn final line (no trailing
+ * contract (src/journal/journal-fs.ts): a torn final line (no trailing
  * newline, left by a crash mid-append) is separated with one `\n` first so
  * the new row always parses on its own, and a non-regular sink (a symlink,
  * directory, or FIFO) is never appended to. Fail-open: a refusal or repair

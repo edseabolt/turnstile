@@ -18,7 +18,7 @@ import * as zlib from "node:zlib"
 
 /**
  * Host session-ID alphabet, length-capped. Standalone-script copy of the
- * canonical constant in src/journal/journal-sinks.ts (scripts cannot import TS
+ * canonical constant in src/journal/journal-fs.ts (scripts cannot import TS
  * source; src/state/ledger.ts re-imports the same constant).
  */
 export const REPLAY_SESSION_RE = /^[A-Za-z0-9._-]{1,64}$/

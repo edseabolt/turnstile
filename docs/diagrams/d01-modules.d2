@@ -53,7 +53,7 @@ core: "src/ — one concern per boundary" {
   loopguard: "loop-guard.ts\nloop-guard boundary: per-kind cycle\ncounting (tool/test/review) over hashed\ntargets, snapshot semantics, LRU bound"
   fingerprint: "fingerprint.ts\nworktree fingerprint, continuation-carry predicate"
   bounded: "bounded.ts\nbounded-map FIFO eviction"
-  journal: "journal.ts\njournaler factory + fail-open reader\n(sinks/rotation in journal-sinks.ts)"
+  journal: "journal.ts\nJournaler seam + createJournalerForConfig\n(home resolvers, DB open) + legacy\nJSONL reader (readJournalEntries)"
   summary: "summary.ts\nsession-end summary counting + one-line\nformatting over parsed entries (pure)"
   policy: "policy.ts\norchestratorPolicyFor prose\nbuilt from resolved config"
   scratch: "scratch.ts\nisScratchTarget: temp-dir write/edit\nexemption predicate (zero-governance)"
@@ -81,8 +81,7 @@ core: "src/ — one concern per boundary" {
   ledgerregistry: "ledger-registry.ts\nchild→parent edge maps, live-parent\nregistry, credit-bearing APPROVE trace"
   gatemarkersparse: "gate-markers-parse.ts\nGATE/VERDICT parse arms (pure; caller\njournals the events)"
   evidencehits: "evidence-hits.ts\nhits-map ops behind the evidence tracker\n(record, correlate, snapshot, clear)"
-  journalsinks: "journal-sinks.ts\nappend/rotate primitives, sink resolution,\nrotation locking via the shared lockfile\nboundary, trace formatting"
-  lockfile: "lockfile.ts\nwithFileLock: atomic mkdir mutex at\n<file>.lock, bounded retry, mtime stale\nsteal — shared by append, sidecar, rotation"
+  journalfs: "journal-fs.ts\nJSONL primitives outliving the file\njournaler: append/rotate/archive helpers,\ntorn-tail repair, session-key rule,\nwithFileLock mkdir mutex"
   toolpolicyguards: "tool-policy-guards.ts\ndenylist guards, commit lint, landing +\nhands-on gates, secret write guard,\ntelemetry observers"
   dispatchbudget: "dispatch-budget.ts\nper-leg loop caps, total-dispatch budget,\nread horizon"
   dispatchreviewgate: "dispatch-review-gate.ts\nreviewer round-cap + gate-evidence gate,\nwaiver consumption, ensemble credit"
@@ -105,6 +104,7 @@ core: "src/ — one concern per boundary" {
   dbopen: "journal/db.ts\ndatabase open boundary: pragmas, DDL,\nschema-version guard, FTS capability\n(nothing above sees the raw handle)"
   storeport: "journal/store.ts\nstorage port: JournalStore types only\n(one implementation, no engine knowledge)"
   dbstore: "journal/db-store.mjs\nSQLite adapter: prepare-once statements,\nwithImmediateWrite (BEGIN IMMEDIATE),\nFTS probe, opaque cursor token"
+  dbjournaler: "journal/db-journaler.ts\nthe one Journaler implementation:\nchained append in one withImmediateWrite\nunit, anchor fan-out, fail-open\ndegradation latch (persisted in meta)"
   overrideadjacency: "override-adjacency.ts\nchild-write adjacency for prov:override\ncapture (bounded, in-memory)"
   posture: "posture.ts\nlive gate posture: transition-type set,\npending-posture arm/consume, journaler wrap\narming a posture on each gate transition"
   reviewcredit: "review-credit.ts\nreviewer-credit grounding: correlates an\nAPPROVE against the task's journaled\nverification facts (pure decision)"
@@ -115,10 +115,7 @@ core: "src/ — one concern per boundary" {
 }
 
 persist: "~/.turnstile/" {
-  jsonl: "opencode/turnstile.jsonl\naudit trail, always-on" {
-    shape: cylinder
-  }
-  trace: "opencode/gate-events.log\ntrace, only when trace:true" {
+  db: "turnstile.db\nchained audit trail + trace rows,\nalways-on (one shared database)" {
     shape: cylinder
   }
   ccsinks: "claude-code/sessions/<sessionKey>.jsonl\n+ telemetry.jsonl + .pidlock" {
@@ -136,7 +133,7 @@ adapter.ccstate -> adapter.ccjournal
 adapter.ccstate -> adapter.cclock
 adapter.ccprofile -> core.markers: "canonical regexes"
 adapter.ccprofile -> core.plansscan: "shared plans-dir scan"
-adapter.ccjournal -> core.journalsinks: "rotation primitives"
+adapter.ccjournal -> core.journalfs: "rotation primitives"
 adapter.ccstate -> persist.ccsinks
 adapter.ccjournal -> persist.ccsinks
 
@@ -199,10 +196,10 @@ core.state -> core.statecarry
 core.ledger -> core.ledgerregistry
 core.evidence -> core.evidencehits
 core.hookscore -> core.loopguard
-core.journal -> core.journalsinks
-core.journal -> core.lockfile
-core.journalsinks -> core.lockfile
-core.ledger -> core.lockfile
+core.journal -> core.dbjournaler: "builds over the port"
+core.dbjournaler -> core.storeport: "implements"
+core.dbjournaler -> core.journalfs: "now, session-key rule"
+core.ledger -> core.journalfs: "appendLine, sidecar lock"
 core.toolpolicy -> core.toolpolicyguards
 core.toolpolicyguards -> core.commitargs
 core.bashwrite -> core.shellparse
@@ -250,7 +247,7 @@ core.hooksevents -> core.delivery
 core.hookscore -> core.policy
 core.hookscore -> core.intent
 core.fingerprint -> core.taskscope
-core.ledger -> core.journal: "replay (fs)"
+core.ledger -> core.journal: "type-only"
 core.ledger -> core.state: "newState, counters, merge"
 core.ledger -> core.bounded
 core.promptadmission -> core.decisionledger
@@ -268,8 +265,7 @@ core.toolpolicyguards -> core.bashwrite
 core.config -> core.overlap
 core.statecarry -> core.taskscope
 core.gatemessages -> core.gatescommon
-core.journal -> persist.jsonl
-core.journal -> persist.trace
+core.dbjournaler -> persist.db
 core.gates -> core.gatesdispatch
 core.gates -> core.gatesplan
 core.gates -> core.ledger: "type-only"
@@ -288,13 +284,13 @@ core.config -> core.types
 core.hookscore -> core.chain
 core.toolhooksafter -> core.chain
 core.dispatchguard -> core.chain
-core.journal -> core.chain
+core.dbjournaler -> core.chain
 core.verify -> core.chain
 core.dbopen -> core.dbschema: "applies the shared DDL"
 core.dbopen -> core.dbstore: "hands the opened handle"
 core.dbstore -> core.storeport: "implements"
 core.setup -> core.anchor
-core.journal -> core.anchor
+core.dbjournaler -> core.anchor
 core.verify -> core.anchor
 core.eventstreamhandlers -> core.verify
 core.hookscore -> core.overrideadjacency

@@ -9,9 +9,10 @@
  * when it passes `REPLAY_SESSION_RE`. Fail-open by contract: a database
  * error after a successful start drops the write, sets the sticky
  * degradation latch, and counts the loss in the `meta` table (the counter
- * survives a restart); a successful operation clears the latch. Only the
- * deliberate `BLOCKED by turnstile:` messages ever throw, and none live
- * here.
+ * survives a restart); while latched, writes are no-ops behind a bounded
+ * reset probe, and the latch is seeded from `meta` at creation so a restart
+ * does not hide a degraded window. Only the deliberate
+ * `BLOCKED by turnstile:` messages ever throw, and none live here.
  */
 
 import { publishRefs } from "./anchor.ts"
@@ -70,6 +71,117 @@ function familyFor(entry: Record<string, unknown>): string {
 function readDroppedWrites(store: JournalStore): number {
   const raw = store.getMeta(DROPPED_WRITES_KEY)
   return raw !== null && /^\d+$/.test(raw) ? Number.parseInt(raw, 10) : 0
+}
+
+/**
+ * Reads the persisted degradation latch from `meta`.
+ * @param store The storage port to read through.
+ * @returns True when the latch row reads `"1"` (a prior process died
+ *     mid-degradation); absent, `"0"`, or corrupted reads as healthy.
+ */
+function readDegradedLatch(store: JournalStore): boolean {
+  return store.getMeta(DEGRADED_KEY) === "1"
+}
+
+/**
+ * Writes the degradation latch row, reporting whether it landed.
+ * @param store The storage port to write through.
+ * @param value The latch value to persist (`"1"` latched, `"0"` cleared).
+ * @returns True when the write succeeded.
+ */
+function persistLatch(store: JournalStore, value: "1" | "0"): boolean {
+  try {
+    store.setMeta(DEGRADED_KEY, value)
+    return true
+  } catch {
+    return false
+  }
+}
+
+/**
+ * Flushes the pending dropped-write increment into the persisted counter.
+ * The read-modify-write is not atomic across journaler instances: two
+ * processes flushing concurrently can lose an increment. The counter is an
+ * advisory audit figure, so a rare lost increment is acceptable and the
+ * port gains no merge operation for it.
+ * @param store The storage port to write through.
+ * @param pending The in-memory drop count not yet persisted.
+ * @returns The drops still pending (0 when the flush landed).
+ */
+function flushDrops(store: JournalStore, pending: number): number {
+  if (pending === 0) return 0
+  try {
+    store.setMeta(DROPPED_WRITES_KEY, String(readDroppedWrites(store) + pending))
+    return 0
+  } catch {
+    return pending // still unwritable: the count stays pending
+  }
+}
+
+/**
+ * Probes whether an unwritable database healed, with the cheapest write the
+ * port offers: re-stamping the latch row is idempotent, so a probe that
+ * lands changes nothing and proves the database takes writes again.
+ * @param store The storage port to probe through.
+ * @returns True when the probe write landed.
+ */
+function probeHealed(store: JournalStore): boolean {
+  return persistLatch(store, "1")
+}
+
+/** The degradation state machine behind the fail-open contract: the sticky
+ * latch (seeded from the persisted `meta` value), the pending dropped-write
+ * count, and the bounded reset probe. */
+interface DegradationTracker {
+  /** Counts one loss already known to be undeliverable (a latched no-op):
+   * queues the counter increment without touching the database. */
+  countDropped(): void
+  /** Records one dropped write: latches (the first failure in a window
+   * persists the latch row) and queues the loss for the counter. */
+  recordDrop(): void
+  /** The write gate: false means latched and still unwritable, so the
+   * caller drops the write as a no-op; true means healthy or just healed. */
+  admit(): boolean
+  /** Clears the latch after a successful operation, flushing the queued
+   * counter and persisting the reset. */
+  clearAfterSuccess(): void
+}
+
+/**
+ * Builds the degradation tracker over the storage port. The latch starts
+ * from the persisted value: a process that died mid-degradation restarts
+ * latched, and its first successful operation persists the clear.
+ * @param store The storage port the latch and counter persist through.
+ * @returns The tracker.
+ */
+function createDegradationTracker(store: JournalStore): DegradationTracker {
+  let degraded = readDegradedLatch(store)
+  let pendingDrops = 0
+  // Whether the persisted latch row may still read "1": seeded from `meta`
+  // and set by every drop, cleared only by a landed reset write, so a reset
+  // whose meta write failed is retried by a later success.
+  let latchDirty = degraded
+  return {
+    countDropped(): void {
+      pendingDrops += 1
+    },
+    recordDrop(): void {
+      const first = !degraded
+      degraded = true
+      latchDirty = true
+      pendingDrops += 1
+      if (first) persistLatch(store, "1")
+      pendingDrops = flushDrops(store, pendingDrops)
+    },
+    admit(): boolean {
+      return !degraded || probeHealed(store)
+    },
+    clearAfterSuccess(): void {
+      pendingDrops = flushDrops(store, pendingDrops)
+      degraded = false
+      if (latchDirty) latchDirty = !persistLatch(store, "0")
+    },
+  }
 }
 
 /**
@@ -157,46 +269,258 @@ function insertChainedRow(
   return { hash, seq: inserted.seq }
 }
 
+/** The epoch-close outcome: the advanced head state to write inside the
+ * unit, plus the anchor ref the caller queues only after the unit commits. */
+interface ClosedEpoch {
+  /** The advanced head state: next seq, the epoch row's hash, the next
+   * epoch index, and an empty leaf list. */
+  state: { seq: number; headHash: string; epochIndex: number; epochLeaves: string[] }
+  /** The pending anchor ref for the closed epoch. */
+  ref: AnchorRef
+}
+
 /**
  * Closes the open epoch on a family inside the caller's write unit: appends
- * a chained `chain-epoch` row carrying the Merkle root and head, records the
- * pending anchor ref, and returns the advanced head state (the epoch row
- * itself is chained but is not a data row of the next epoch).
+ * a chained `chain-epoch` row carrying the Merkle root and head, and returns
+ * the advanced head state with the pending anchor ref (the epoch row itself
+ * is chained but is not a data row of the next epoch). The ref is returned,
+ * never queued here: a later statement in the unit can still fail and roll
+ * the epoch row back, and a queued ref for an uncommitted epoch would
+ * publish a ghost anchor.
  * @param tx The transaction-scoped write view.
  * @param harness The harness data key.
  * @param family The family key.
- * @param seq The next sequence number (the data row's seq plus one).
- * @param prevHash The hash of the last appended row (the epoch row's prev).
- * @param epochIndex The 0-based index of the epoch being closed.
- * @param epochLeaves The epoch's data-row hashes, oldest first.
- * @param pendingRefs The pending anchor-ref list (appended to).
- * @returns The advanced head state: next seq, the epoch row's hash, the
- *     next epoch index, and an empty leaf list.
+ * @param open The open head to close: the next sequence number, the hash of
+ *     the last appended row (the epoch row's prev), the 0-based epoch index,
+ *     and the epoch's data-row hashes oldest-first.
+ * @returns The advanced head state and the pending anchor ref.
  */
 function closeEpochInTx(
   tx: WriteTx,
   harness: string,
   family: string,
-  seq: number,
-  prevHash: string,
-  epochIndex: number,
-  epochLeaves: readonly string[],
-  pendingRefs: AnchorRef[],
-): { seq: number; headHash: string; epochIndex: number; epochLeaves: string[] } {
+  open: { seq: number; headHash: string; epochIndex: number; epochLeaves: readonly string[] },
+): ClosedEpoch {
   const ts = now()
-  const count = epochLeaves.length
-  const root = merkleRoot([...epochLeaves])
-  const head = epochLeaves[count - 1]!
+  const count = open.epochLeaves.length
+  const root = merkleRoot([...open.epochLeaves])
+  const head = open.epochLeaves[count - 1]!
   const row = insertChainedRow(
     tx,
     harness,
     family,
     ts,
-    { type: "chain-epoch", source: family, epoch: epochIndex, count, root, head },
-    prevHash,
+    { type: "chain-epoch", source: family, epoch: open.epochIndex, count, root, head },
+    open.headHash,
   )
-  pendingRefs.push({ sink: "", source: family, epoch: epochIndex, root, head, ts })
-  return { seq: seq + 1, headHash: row.hash, epochIndex: epochIndex + 1, epochLeaves: [] }
+  return {
+    state: {
+      seq: open.seq + 1,
+      headHash: row.hash,
+      epochIndex: open.epochIndex + 1,
+      epochLeaves: [],
+    },
+    ref: { sink: "", source: family, epoch: open.epochIndex, root, head, ts },
+  }
+}
+
+/**
+ * Runs one chained append for the entry's family inside a single serialized
+ * write unit, closing the epoch at the configured cadence. The epoch-close
+ * ref is returned, not queued: the caller publishes it only after this unit
+ * committed.
+ * @param store The storage port to write through.
+ * @param harness The harness data key.
+ * @param entry The journal entry to append.
+ * @param epochEntries The data-row cadence that closes an epoch.
+ * @returns The family the entry routed to and any epoch-close ref.
+ */
+function appendChainedEntry(
+  store: JournalStore,
+  harness: string,
+  entry: Record<string, unknown>,
+  epochEntries: number,
+): { family: string; refs: AnchorRef[] } {
+  const family = familyFor(entry)
+  const ts = now()
+  const refs: AnchorRef[] = []
+  store.withImmediateWrite((tx) => {
+    const head = tx.readChainHead(harness, family)
+    const row = insertChainedRow(tx, harness, family, ts, entry, head?.headHash ?? "")
+    let state = {
+      seq: row.seq,
+      headHash: row.hash,
+      epochIndex: head?.epochIndex ?? 0,
+      epochLeaves: [...(head?.epochLeaves ?? []), row.hash],
+    }
+    if (state.epochLeaves.length >= epochEntries) {
+      const closed = closeEpochInTx(tx, harness, family, state)
+      state = closed.state
+      refs.push(closed.ref)
+    }
+    tx.writeChainHead({ harness, family, ...state, updatedAt: ts })
+  })
+  return { family, refs }
+}
+
+/**
+ * Closes one family's partial epoch inside a single write unit, queueing
+ * the anchor ref only after the unit committed; a failed unit records the
+ * drop and leaves no ref behind.
+ * @param store The storage port to write through.
+ * @param harness The harness data key.
+ * @param family The family whose partial epoch to close.
+ * @param pendingRefs The journaler's pending-ref list (appended after
+ *     the unit commits).
+ * @param onDrop Called when the write unit fails (records the drop).
+ */
+function closePartialEpoch(
+  store: JournalStore,
+  harness: string,
+  family: string,
+  pendingRefs: AnchorRef[],
+  onDrop: () => void,
+): void {
+  const refs: AnchorRef[] = []
+  try {
+    store.withImmediateWrite((tx) => {
+      const head = tx.readChainHead(harness, family)
+      if (!head || head.epochLeaves.length === 0) return
+      const closed = closeEpochInTx(tx, harness, family, {
+        seq: head.seq + 1,
+        headHash: head.headHash,
+        epochIndex: head.epochIndex,
+        epochLeaves: head.epochLeaves,
+      })
+      refs.push(closed.ref)
+      tx.writeChainHead({ harness, family, ...closed.state, updatedAt: now() })
+    })
+    pendingRefs.push(...refs)
+  } catch {
+    onDrop()
+  }
+}
+
+/** The anchor fan-out state: pending refs, bound sinks, the families this
+ * process wrote to, and the close-and-publish operations over them. */
+interface AnchorFanout {
+  /** Queues refs whose write units committed (published at the next
+   * anchor). */
+  queueRefs(refs: AnchorRef[]): void
+  /** Records a family this journaler appended to, so the anchor closes only
+   * the partial epochs this process's writes opened. */
+  noteFamily(family: string): void
+  /** Binds the anchor sinks resolved at setup. */
+  bind(sinks: AnchorSink[]): void
+  /** Closes partial epochs and fire-and-forget publishes the pending refs
+   * (no-op when tamper evidence is disabled). */
+  anchor(journal: (entry: Record<string, unknown>) => void): void
+  /** Awaitable {@link anchor} variant. */
+  anchorAsync(journal: (entry: Record<string, unknown>) => void): Promise<void>
+}
+
+/**
+ * Closes every family's partial epoch queued in the fan-out state, one
+ * write unit per family.
+ * @param store The storage port the closes write through.
+ * @param harness The harness data key.
+ * @param families The families this process appended to.
+ * @param pendingRefs The pending-ref list the closed refs queue onto.
+ * @param onDrop Called when a close fails (records the drop).
+ */
+function closeAllPartialEpochs(
+  store: JournalStore,
+  harness: string,
+  families: ReadonlySet<string>,
+  pendingRefs: AnchorRef[],
+  onDrop: () => void,
+): void {
+  for (const family of families) {
+    closePartialEpoch(store, harness, family, pendingRefs, onDrop)
+  }
+}
+
+/**
+ * Builds the anchor fan-out over the storage port.
+ * @param store The storage port the partial-epoch closes write through.
+ * @param harness The harness data key.
+ * @param tamperEnabled Whether the anchor operations run at all.
+ * @param onDrop Called when a partial-epoch close fails.
+ * @returns The fan-out.
+ */
+function createAnchorFanout(
+  store: JournalStore,
+  harness: string,
+  tamperEnabled: boolean,
+  onDrop: () => void,
+): AnchorFanout {
+  const pendingRefs: AnchorRef[] = []
+  let boundSinks: AnchorSink[] = []
+  const families = new Set<string>()
+  return {
+    queueRefs: (refs: AnchorRef[]) => pendingRefs.push(...refs),
+    noteFamily: (family: string) => families.add(family),
+    bind: (sinks: AnchorSink[]) => {
+      boundSinks = sinks
+    },
+    anchor(journal): void {
+      if (!tamperEnabled) return
+      closeAllPartialEpochs(store, harness, families, pendingRefs, onDrop)
+      publishPendingRefs(pendingRefs, boundSinks, journal)
+    },
+    async anchorAsync(journal): Promise<void> {
+      if (!tamperEnabled) return
+      closeAllPartialEpochs(store, harness, families, pendingRefs, onDrop)
+      await publishPendingRefsAwait(pendingRefs, boundSinks, journal)
+    },
+  }
+}
+
+/**
+ * Writes one trace event row through the port.
+ * @param store The storage port to write through.
+ * @param harness The harness data key.
+ * @param agent The acting agent label.
+ * @param event The event kind.
+ * @param detail Free-form detail, truncated to the contract bound.
+ * @param sessionID Optional session ID attributed to the event.
+ */
+function appendTraceRow(
+  store: JournalStore,
+  harness: string,
+  agent: string,
+  event: string,
+  detail: string,
+  sessionID?: string,
+): void {
+  store.appendTrace({
+    harness,
+    ts: now(),
+    agent,
+    event,
+    detail: detail.slice(0, TRACE_DETAIL_BOUND),
+    sessionID: sessionID ?? null,
+  })
+}
+
+/**
+ * Runs one guarded journal write: the degradation gate admits the write or
+ * counts it as a latched no-op, the write runs, success clears the latch,
+ * and any failure records the drop. Never throws.
+ * @param degradation The degradation tracker gating the write.
+ * @param write The write body (append or trace insert).
+ */
+function guardedWrite(degradation: DegradationTracker, write: () => void): void {
+  if (!degradation.admit()) {
+    degradation.countDropped()
+    return
+  }
+  try {
+    write()
+    degradation.clearAfterSuccess()
+  } catch {
+    degradation.recordDrop()
+  }
 }
 
 /**
@@ -208,161 +532,32 @@ function closeEpochInTx(
  */
 export function createDbJournaler(options: DbJournalerOptions): Journaler {
   const { store, harness } = options
-  const pendingRefs: AnchorRef[] = []
-  let boundSinks: AnchorSink[] = []
-  // Families this journaler appended to, so anchor() closes only the
-  // partial epochs this process's writes opened (the DB holds the rest).
-  const families = new Set<string>()
-  // Sticky degradation latch, mirrored into `meta` (see DEGRADED_KEY): set
-  // by the first dropped write, cleared by the next successful operation.
-  let degraded = false
-  // Drops whose counter increment could not be persisted yet (the database
-  // was still unwritable when the write dropped, e.g. a busy lock): flushed
-  // to `meta` by the next operation that can write.
-  let pendingDrops = 0
-
-  /** Persists the pending drop count, keeping it in memory when the meta
-   * write itself cannot land (the flush retries on a later operation). */
-  const flushDrops = (): void => {
-    if (pendingDrops === 0) return
-    try {
-      store.setMeta(DROPPED_WRITES_KEY, String(readDroppedWrites(store) + pendingDrops))
-      pendingDrops = 0
-    } catch {
-      // still unwritable: the count stays pending
-    }
-  }
-
-  /** Records one dropped write: latches (first failure in a window persists
-   * the latch row) and counts the loss in `meta`. Both writes are guarded:
-   * a failing store must not turn the fail-open path into a throw. */
-  const recordDrop = (): void => {
-    const first = !degraded
-    degraded = true
-    pendingDrops += 1
-    try {
-      if (first) store.setMeta(DEGRADED_KEY, "1")
-    } catch {
-      // the latch write is best-effort; the drop is already counted
-    }
-    flushDrops()
-  }
-
-  /** Clears the degradation latch after a successful operation, persisting
-   * the reset so the status surface stops reporting the window. */
-  const clearDegraded = (): void => {
-    flushDrops()
-    if (!degraded) return
-    degraded = false
-    try {
-      store.setMeta(DEGRADED_KEY, "0")
-    } catch {
-      // the latch reset is best-effort; the write itself succeeded
-    }
-  }
-
-  /** Runs one chained append for the entry's family inside a single
-   * serialized write unit, closing the epoch at the configured cadence. */
-  const appendEntry = (entry: Record<string, unknown>): void => {
-    const family = familyFor(entry)
-    const ts = now()
-    const epochEntries = options.tamper.epochEntries
-    store.withImmediateWrite((tx) => {
-      const head = tx.readChainHead(harness, family)
-      const epochIndex = head?.epochIndex ?? 0
-      const row = insertChainedRow(tx, harness, family, ts, entry, head?.headHash ?? "")
-      let state = {
-        seq: row.seq,
-        headHash: row.hash,
-        epochIndex,
-        epochLeaves: [...(head?.epochLeaves ?? []), row.hash],
-      }
-      if (state.epochLeaves.length >= epochEntries) {
-        state = closeEpochInTx(
-          tx,
-          harness,
-          family,
-          state.seq,
-          state.headHash,
-          state.epochIndex,
-          state.epochLeaves,
-          pendingRefs,
-        )
-      }
-      tx.writeChainHead({ harness, family, ...state, updatedAt: ts })
-    })
-    families.add(family)
-  }
-
-  /** Closes every partial epoch this process's writes opened, one write
-   * unit per family, so no data rows stay unanchored. */
-  const closePartialEpochs = (): void => {
-    for (const family of families) {
-      try {
-        store.withImmediateWrite((tx) => {
-          const head = tx.readChainHead(harness, family)
-          if (!head || head.epochLeaves.length === 0) return
-          const closed = closeEpochInTx(
-            tx,
-            harness,
-            family,
-            head.seq + 1,
-            head.headHash,
-            head.epochIndex,
-            head.epochLeaves,
-            pendingRefs,
-          )
-          tx.writeChainHead({ harness, family, ...closed, updatedAt: now() })
-        })
-      } catch {
-        recordDrop()
-      }
-    }
-  }
-
-  return {
+  const degradation = createDegradationTracker(store)
+  const anchors = createAnchorFanout(store, harness, options.tamper.enabled, degradation.recordDrop)
+  const journaler: Journaler = {
     journalPath: options.dbPath,
     journal(entry: Record<string, unknown>): void {
-      try {
-        appendEntry(entry)
-        clearDegraded()
-      } catch {
-        recordDrop()
-      }
+      guardedWrite(degradation, () => {
+        const appended = appendChainedEntry(store, harness, entry, options.tamper.epochEntries)
+        anchors.queueRefs(appended.refs)
+        anchors.noteFamily(appended.family)
+      })
     },
-    bindAnchorSinks(sinks: AnchorSink[]): void {
-      boundSinks = sinks
+    bindAnchorSinks: (sinks: AnchorSink[]) => anchors.bind(sinks),
+    anchor(): void {
+      anchors.anchor((e) => journaler.journal(e))
     },
-    anchor(_trigger: "task-complete" | "session-end", _sessionID?: string): void {
-      if (!options.tamper.enabled) return
-      closePartialEpochs()
-      publishPendingRefs(pendingRefs, boundSinks, (e) => this.journal(e))
-    },
-    async anchorAsync(
-      _trigger: "task-complete" | "session-end",
-      _sessionID?: string,
-    ): Promise<void> {
-      if (!options.tamper.enabled) return
-      closePartialEpochs()
-      await publishPendingRefsAwait(pendingRefs, boundSinks, (e) => this.journal(e))
+    async anchorAsync(): Promise<void> {
+      await anchors.anchorAsync((e) => journaler.journal(e))
     },
     traceEvent(agent: string, event: string, detail: string, sessionID?: string): void {
       if (!options.trace) return
-      try {
-        store.appendTrace({
-          harness,
-          ts: now(),
-          agent,
-          event,
-          detail: detail.slice(0, TRACE_DETAIL_BOUND),
-          sessionID: sessionID ?? null,
-        })
-        clearDegraded()
-      } catch {
-        recordDrop()
-      }
+      guardedWrite(degradation, () => {
+        appendTraceRow(store, harness, agent, event, detail, sessionID)
+      })
     },
   }
+  return journaler
 }
 
 /** Exposed for the degradation-status surface and tests: reads the persisted

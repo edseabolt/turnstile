@@ -17,7 +17,8 @@ import { openDatabase, type OpenedDatabase } from "../../src/journal/db.ts"
 import { createDbJournaler, droppedWrites } from "../../src/journal/db-journaler.ts"
 import { createJournalerForConfig, DATABASE_FILE_NAME } from "../../src/journal/journal.ts"
 import { defaultConfig } from "../../src/config/config.ts"
-import type { JournalStore } from "../../src/journal/store.ts"
+import type { JournalStore, WriteTx } from "../../src/journal/store.ts"
+import type { AnchorSink } from "../../src/util/types.ts"
 
 /** Creates an isolated temp directory for one test's database. */
 function scratch(): string {
@@ -367,28 +368,185 @@ test("a trace insert during a busy window drops and counts without throwing", ()
 test("the latch reset survives a failing meta write", () => {
   const dir = scratch()
   const opened = openDatabase(dbPath(dir), { busyTimeoutMs: 50 })
-  let failMetas = 0
+  let failClears = 0
   const store: JournalStore = {
     ...opened.store,
     setMeta(key: string, value: string): void {
-      if (key === "degraded" && failMetas > 0) throw new Error("meta down")
+      if (key === "degraded" && value === "0" && failClears > 0) throw new Error("meta down")
       opened.store.setMeta(key, value)
     },
   }
   const j = createDbJournaler(journalerOptions(store, opened.path))
   const holder = openDatabase(dbPath(dir), { busyTimeoutMs: 50 })
   try {
-    // The busy window drops the write and latches; the next success's latch
-    // reset then fails once and is swallowed (the append itself landed, and
-    // the drop counter still flushed).
+    // The busy window drops the write and latches; the next success's probe
+    // heals (the latch row re-stamps), the append lands, and the latch
+    // reset's meta write fails once and is swallowed (the append itself
+    // landed, and the drop counter still flushed).
     holder.store.withImmediateWrite(() => {
       j.journal({ type: "gate" })
     })
-    failMetas = 1
+    failClears = 1
     j.journal({ type: "gate", n: 1 })
     assert.equal(droppedWrites(opened.store), 1)
+    // The in-memory latch is clear despite the failed reset write: the next
+    // append runs unguarded and retries the persisted reset.
+    failClears = 0
+    j.journal({ type: "gate", n: 2 })
+    assert.equal(opened.store.getMeta("degraded"), "0")
+    assert.deepEqual(
+      opened.store
+        .readEntries({ harness: "opencode", family: "shared" })
+        .filter((r) => r.type !== "chain-epoch")
+        .map((r) => JSON.parse(r.payload).n),
+      [1, 2],
+    )
   } finally {
     cleanup(opened, dir)
     holder.close()
+  }
+})
+
+test("a failed epoch-close unit leaves no ref and no epoch row behind", async () => {
+  const dir = scratch()
+  const opened = openDatabase(dbPath(dir), { busyTimeoutMs: 50 })
+  // The head upsert fails after the epoch row inserted: the unit rolls back,
+  // so neither the epoch row nor the head exists.
+  const store: JournalStore = {
+    ...opened.store,
+    withImmediateWrite: <T>(fn: (tx: WriteTx) => T): T =>
+      opened.store.withImmediateWrite((tx) =>
+        fn({
+          ...tx,
+          writeChainHead: () => {
+            throw new Error("head write failed")
+          },
+        }),
+      ),
+  }
+  const j = createDbJournaler(journalerOptions(store, opened.path))
+  const published: Array<Record<string, unknown>> = []
+  j.bindAnchorSinks([
+    {
+      id: "test-sink",
+      trustDomain: "host",
+      publish: (ref) => {
+        published.push({ ...ref })
+      },
+      verify: () => ({ status: "ok" as const, anchoredAt: "t" }),
+    },
+  ])
+  try {
+    // Two data rows fill the epoch (cadence 2): the second append closes it
+    // inside a unit whose head upsert then fails. The ref must not publish.
+    j.journal({ type: "gate", n: 0 })
+    j.journal({ type: "gate", n: 1 })
+    j.anchor("task-complete")
+    await new Promise((resolve) => setTimeout(resolve, 10))
+    assert.equal(published.length, 0, "no ref published for the rolled-back epoch")
+    assert.equal(
+      opened.store.readEntries({ harness: "opencode", family: "shared" }).length,
+      0,
+      "the epoch row and both data rows rolled back",
+    )
+    // A healthy journaler on the same database appends and anchors normally.
+    const jb = createDbJournaler(journalerOptions(opened.store, opened.path))
+    jb.bindAnchorSinks(journalerSinks(published))
+    jb.journal({ type: "gate", n: 2 })
+    jb.journal({ type: "gate", n: 3 })
+    jb.anchor("task-complete")
+    await new Promise((resolve) => setTimeout(resolve, 10))
+    assert.equal(published.length, 1, "the healthy append's epoch ref published")
+    assert.equal(published[0]!["source"], "shared")
+  } finally {
+    cleanup(opened, dir)
+  }
+})
+
+/** One bound sink collecting published refs (shared by a test's journalers). */
+function journalerSinks(published: Array<Record<string, unknown>>): AnchorSink[] {
+  return [
+    {
+      id: "test-sink",
+      trustDomain: "host",
+      publish: (ref) => {
+        published.push({ ...ref })
+      },
+      verify: () => ({ status: "ok" as const, anchoredAt: "t" }),
+    },
+  ]
+}
+
+test("a restart seeds the latch from the persisted value and clears it on success", () => {
+  const dir = scratch()
+  const opened = openDatabase(dbPath(dir), { busyTimeoutMs: 50 })
+  // A journaler over a port whose write unit always fails (its meta writes
+  // still work): the first drop latches and persists the latch row.
+  const store: JournalStore = {
+    ...opened.store,
+    withImmediateWrite: () => {
+      throw new Error("insert failed")
+    },
+  }
+  const j = createDbJournaler(journalerOptions(store, opened.path))
+  j.journal({ type: "gate", sessionID: "p1" })
+  assert.equal(opened.store.getMeta("degraded"), "1")
+  // A new journaler instance (a restarted host) on the same database seeds
+  // its latch from the persisted value: the first successful operation
+  // clears it, and the clear is persisted.
+  const j2 = createDbJournaler(journalerOptions(opened.store, opened.path))
+  j2.journal({ type: "gate", sessionID: "p1", n: 1 })
+  assert.equal(opened.store.getMeta("degraded"), "0")
+  assert.equal(
+    opened.store
+      .readEntries({ harness: "opencode", family: "p1" })
+      .filter((r) => r.type !== "chain-epoch").length,
+    1,
+    "the restarted journaler's first append landed",
+  )
+  cleanup(opened, dir)
+})
+
+test("a latched journaler skips the write unit until the probe heals", () => {
+  const dir = scratch()
+  const opened = openDatabase(dbPath(dir), { busyTimeoutMs: 50 })
+  let healthy = false
+  let writeAttempts = 0
+  const store: JournalStore = {
+    ...opened.store,
+    withImmediateWrite: <T>(fn: (tx: WriteTx) => T): T => {
+      if (!healthy) {
+        writeAttempts += 1
+        throw new Error("db down")
+      }
+      return opened.store.withImmediateWrite(fn)
+    },
+    setMeta(key: string, value: string): void {
+      if (!healthy) throw new Error("db down")
+      opened.store.setMeta(key, value)
+    },
+  }
+  const j = createDbJournaler(journalerOptions(store, opened.path))
+  try {
+    // The first failure latches; the second journal and the trace event are
+    // latched no-ops: no write unit is attempted while the probe fails.
+    j.journal({ type: "gate", n: 0 })
+    j.journal({ type: "gate", n: 1 })
+    j.traceEvent("agent", "gate", "d")
+    assert.equal(writeAttempts, 1, "the latched writes never reached the write unit")
+    // Once the database heals, the probe succeeds and the append lands.
+    healthy = true
+    j.journal({ type: "gate", n: 2 })
+    assert.equal(writeAttempts, 1, "the healing append went through the real write unit")
+    assert.equal(opened.store.getMeta("degraded"), "0")
+    assert.equal(droppedWrites(opened.store), 3, "the latched no-ops were counted")
+    assert.equal(
+      opened.store
+        .readEntries({ harness: "opencode", family: "shared" })
+        .filter((r) => r.type !== "chain-epoch").length,
+      1,
+    )
+  } finally {
+    cleanup(opened, dir)
   }
 })

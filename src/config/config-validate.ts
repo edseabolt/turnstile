@@ -335,7 +335,7 @@ function pathWarnings(config: TurnstileConfig): string[] {
   }
   if (!path.isAbsolute(config.home)) {
     warnings.push(
-      `config: home "${config.home}" is relative; journaling resolves against the process cwd`,
+      `config: home "${config.home}" is relative; journaling falls back to the default turnstile home`,
     )
   }
   if (path.isAbsolute(config.plansDir)) {

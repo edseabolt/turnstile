@@ -186,7 +186,10 @@ export interface Journaler {
  * home (an absolute `config.home` wins; anything else falls back to the
  * env-resolved default), opens the one database per home, and builds the DB
  * journaler over its storage port. There is no backend dispatch: one
- * implementation.
+ * implementation. Lifetime decision: the opened database handle is kept for
+ * the process lifetime and never exposed for closing; a caller that needs a
+ * shorter-lived journaler (per-invocation hook wiring) must revisit this
+ * factory first.
  * @param config The resolved plugin configuration.
  * @param env Environment consulted when `config.home` is not absolute.
  * @param harness The harness data key naming the calling adapter's family

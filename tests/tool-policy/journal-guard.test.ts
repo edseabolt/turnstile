@@ -16,7 +16,7 @@ import { createToolPolicy, type ToolPolicy } from "../../src/tool-policy/tool-po
 import { createHooksCore, type TurnstileContext } from "../../src/hooks/hooks-core.ts"
 import type { Journaler } from "../../src/journal/journal.ts"
 import type { TurnstileConfig, TurnstileToolPolicy } from "../../src/util/types.ts"
-import { isolatedEnv, journalEntries, tmpDir } from "../support/helpers.ts"
+import { isolatedEnv, journalEntries, testJournaler, tmpDir } from "../support/helpers.ts"
 
 /** The shared journal file name inside a metrics dir. */
 const JOURNAL = path.join("opencode", "turnstile.jsonl")
@@ -341,4 +341,22 @@ test("journal guard fails open when the journal sink rejects the block row", () 
   const errs = entries.filter((e) => e.type === "error")
   assert.equal(errs.length, 1)
   assert.match(errs[0]!.error, /tool policy guard/)
+})
+
+test("a consistent home blocks writes to the database file and the family root", () => {
+  // The config home and the journaler's home agree: the guard's deny list
+  // derives from the journaler's database path (its directory is the
+  // turnstile home) plus the config-derived OpenCode family root, so both
+  // surfaces of the same home are protected.
+  const home = tmpDir()
+  const journaler = testJournaler(home)
+  const cfg: TurnstileConfig = { ...defaultConfig({}), home }
+  const policy = createToolPolicy(cfg, journaler)
+  blocks(() => policy.guardJournalPath("write", path.join(home, "turnstile.db"), "s1"))
+  blocks(() =>
+    policy.guardJournalPath("write", path.join(home, "opencode", "turnstile.jsonl"), "s1"),
+  )
+  blocks(() =>
+    policy.guardJournalPath("write", path.join(home, "opencode", "sessions", "p1.jsonl"), "s1"),
+  )
 })
