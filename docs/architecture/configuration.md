@@ -30,8 +30,9 @@ startup (a `[turnstile] config:` block).
 > `journal.retention.maxRows`/`maxAgeDays`) and do not fail the load.
 > The warning fires once per merge layer carrying the key (a key set in
 > both the file and the project layer warns twice). `journalPerSession`
-> is not in this set yet: it stays honored without a warning until the
-> file sinks are deleted.
+> is accepted without a warning but is inert: its last reader was removed
+> with the file sinks, and the schema removal lands with the storage
+> migration.
 > Invalid
 > _values_ for known keys and unreadable config files also stay soft
 > warnings; the hard failure is about unknown keys only.

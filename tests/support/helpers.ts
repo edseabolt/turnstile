@@ -396,6 +396,11 @@ export function journalChainRows(
  * frozen last-file journal until the ledger is rewritten over the database,
  * so tests materialize the journaler's rows into a throwaway JSONL file and
  * boot the production ledger over it — the same rows through the same fold.
+ * Two bounds to respect until the database replay fold lands: the
+ * materialized file merges every family into one chain, which is safe only
+ * while the boot-2 tests run with tamper evidence disabled (a verifyReplay
+ * fold over the merged chain would report it broken); and the copy appends,
+ * so syncing the same home twice duplicates rows.
  * @param metricsDir The metrics home (the config `home` value).
  * @param opts Optional ledger arguments: `maxSessions` (default 64),
  *     `replayTailLines` (default 2000), `verifyReplay` (default false),
@@ -452,7 +457,8 @@ export function ledgerOverJournalerRows(
  * the metrics home's legacy path, so a subsequent plugin boot's replay (which
  * walks the frozen file until the ledger is rewritten over the database)
  * restores what the previous boot wrote. The interim stand-in for the DB
- * replay fold; deleted with the file channel.
+ * replay fold; deleted with the file channel. The copy appends rather than
+ * rewrites: syncing the same home twice duplicates the rows.
  * @param metricsDir The metrics home (the config `home` value).
  */
 export function syncDbRowsToFrozenJournal(metricsDir: string): void {

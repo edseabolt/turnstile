@@ -121,7 +121,11 @@ function flushDrops(store: JournalStore, pending: number): number {
 /**
  * Probes whether an unwritable database healed, with the cheapest write the
  * port offers: re-stamping the latch row is idempotent, so a probe that
- * lands changes nothing and proves the database takes writes again.
+ * lands changes nothing and proves the database takes writes again. The
+ * bound is per operation, not per time: the probe is itself a write, so a
+ * latched call under a lock-busy database still waits out `busy_timeout`
+ * once before no-op'ing (a rate-limited probe is the later refinement if
+ * that cost ever shows in practice).
  * @param store The storage port to probe through.
  * @returns True when the probe write landed.
  */
@@ -143,7 +147,10 @@ interface DegradationTracker {
    * caller drops the write as a no-op; true means healthy or just healed. */
   admit(): boolean
   /** Clears the latch after a successful operation, flushing the queued
-   * counter and persisting the reset. */
+   * counter and persisting the reset. The clear is per instance: a
+   * long-lived process that started before another instance's drop does not
+   * clear that instance's persisted latch; the next journaler creation
+   * re-seeds from `meta` and heals it. */
   clearAfterSuccess(): void
 }
 

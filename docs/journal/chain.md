@@ -60,52 +60,33 @@ and 2 on usage errors.
 Row-level inclusion proofs (`prov --verify --session <id>`) are described in
 [anchors.md](anchors.md).
 
-**Cross-process append locking.** Two OpenCode instances sharing a metrics
-dir append to the same journal files. Without coordination, both could read
-the same chain tail and both append, forking the chain (two rows with the
-same `seq` and `prevHash`), which the verify fold reports as broken. The
-append path closes that window (`src/journal/lockfile.ts`, `src/journal/journal.ts`):
+**Cross-process append serialization.** Two OpenCode instances sharing a
+turnstile home append to the same journal database. Without coordination,
+both could read the same chain head and both append, forking the chain (two
+rows with the same `seq` and `prevHash`), which the verify fold reports as
+broken. The append path closes that window at the database layer
+(`src/journal/db-journaler.ts` over the storage port in
+`src/journal/store.ts`):
 
-- Every chained append runs inside an advisory mkdir mutex at
-  `<journal>.lock` (`withFileLock`), and the chain head is **revalidated
-  against the disk inside the critical section**: the disk tail inside the
-  lock is the only trusted chain head; the in-process `FamilyChain` is a
-  cache, revalidated on every append. The revalidation is incremental: the
-  writer remembers the file's byte size after its last append and reads only
-  the bytes appended since then; an unchanged size is confirmed by reading
-  back the last line and comparing it with the recorded head (size alone is
-  a proxy, not identity). Anything the delta cannot decide (a missing or
-  shrank file, a malformed or non-continuing delta, a tail line that no
-  longer matches the recorded head) falls back to the full tail scan, and a
-  still unusable tail reseeds from the full generation walk.
-- **One lock at a time.** No code path holds two `<file>.lock` mutexes at
-  once: the append lock is acquired and released entirely within the
-  chained append, and rotation's lock is taken only after the append has
-  returned. No deadlock by construction.
-- **Bounds.** A lock older than 10 s (append) or 60 s (rotation) is stale
-  (its holder crashed) and is stolen once; the steal is journaled
-  (`journal-lock: stale lock stolen:` for appends,
-  `rotation-lock-stale:` for rotation). Acquisition retries are bounded
-  (1 s for appends; rotation makes a single attempt).
-- **Fail-open degradation.** When the lock cannot be acquired within the
-  bound, the append proceeds **unchained** (no `seq`/`prevHash`/`hash`, the
-  same shape as the `journal-lock:` error rows and legacy pre-chain rows)
-  and journals one `journal-lock: append lock unavailable:` error row. No
-  append is ever blocked or dropped, and the degradation is visible. Because
-  the degraded row never joins the hash chain, a concurrent writer's chain
-  stays verifiable: the tail scan and replay skip rows without a `hash`
-  when establishing the chain tail, so the next locked append continues
-  from the pre-degradation head instead of forking. The durable
-  approved-plan sidecar uses the same protocol
-  (`journal-lock: approval lock unavailable:` on degradation), with an
-  in-lock re-read that folds a concurrent host's records into both memory
-  and any compaction rewrite.
-- **Follow-up.** If a fork is ever detected in the wild (the lock protocol
-  proving insufficient: a stolen live lock, an NFS edge case), the
-  escalation path is per-writer partitioned journal files with a
-  cross-writer linkage field: that turns a fork into a detectable event
-  instead of a prevented one, at the cost of a larger replay and verify
-  change. It is deliberately not implemented now.
+- Every chained append runs inside one serialized write unit
+  (`withImmediateWrite`, rendered by SQLite as `BEGIN IMMEDIATE`): the
+  chain head is read from the `chain_heads` table, the row hash is computed,
+  the row is inserted, and the head is upserted, all inside the unit. The
+  database serializes writers; there is no file-lock machinery and no
+  in-process cache to revalidate. A concurrent writer waits (bounded by
+  `busy_timeout`) and then reads the committed head.
+- **Fail-open degradation.** When the write unit cannot commit within the
+  busy bound, or an insert fails, the write is dropped, not blocked: a
+  sticky in-process latch suppresses further write attempts behind a bounded
+  reset probe, the loss is counted in the `meta` table's dropped-write
+  counter, and the latch clears on the next successful operation. No row is
+  ever written unchained: a degraded append leaves no partial row behind,
+  so the next successful append continues from the committed head instead
+  of forking.
+- **Surviving file locks.** The `withFileLock` primitive remains only where
+  a file channel survives: the durable approved-plan sidecar (until its
+  table lands) and the Claude Code adapter's per-session sinks (until they
+  move to the database). The journal append path itself holds no file lock.
 
 Unchained rows (tamper evidence off, the default) are not locked: the
 defect is chain forking, which only exists under tamper evidence.
