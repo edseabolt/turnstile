@@ -51,7 +51,7 @@ async function boot(
   process.chdir(project)
   const setup = turnstile(h.host, {
     env: isolatedEnv(metricsDir),
-    config: { metricsDir, alwaysEnforce: true, gateEvidence: "flag", ...config },
+    config: { home: metricsDir, alwaysEnforce: true, gateEvidence: "flag", ...config },
   })
   const dispose = (await setup(h.host)) as () => void
   return {
@@ -258,7 +258,7 @@ test("interrupted-review recovery is untouched when no post-retire dispatch fire
     const h = makeFakeHost()
     const setup = turnstile(h.host, {
       env: isolatedEnv(metricsDir),
-      config: { metricsDir, alwaysEnforce: true, gateEvidence: "flag" },
+      config: { home: metricsDir, alwaysEnforce: true, gateEvidence: "flag" },
     })
     const dispose = (await setup(h.host)) as () => void
     // The first admitted prompt carries the interrupted review: no reviewer

@@ -316,12 +316,12 @@ export function tmpDir(prefix = "turnstile-test-"): string {
 /**
  * Builds an env that isolates config resolution from the developer's real
  * environment: `TURNSTILE_CONFIG` points at an empty config file in the
- * given temp dir and `TURNSTILE_METRICS_DIR` pins the temp dir itself, so
- * the real `~/.config/opencode/turnstile.json`, any real `TURNSTILE_*`
- * variables, and the real user metrics journal never leak into tests.
- * Injected wholesale via `opts.env` (which replaces `process.env`).
+ * given temp dir and `TURNSTILE_HOME` pins the temp dir itself, so the real
+ * `~/.config/opencode/turnstile.json`, any real `TURNSTILE_*` variables, and
+ * the real user journal never leak into tests. Injected wholesale via
+ * `opts.env` (which replaces `process.env`).
  * @param dir Temp directory to place the empty config file in and to pin
- *     as the metrics dir.
+ *     as the turnstile home.
  * @returns The isolated env map.
  */
 export function isolatedEnv(dir: string): Record<string, string> {
@@ -330,7 +330,7 @@ export function isolatedEnv(dir: string): Record<string, string> {
   // shared fixtures; the segmented layout is covered by
   // tests/journal-segmentation.test.ts.
   fs.writeFileSync(configPath, JSON.stringify({ journalPerSession: false }))
-  return { TURNSTILE_CONFIG: configPath, TURNSTILE_METRICS_DIR: dir }
+  return { TURNSTILE_CONFIG: configPath, TURNSTILE_HOME: dir }
 }
 
 /**
@@ -461,7 +461,7 @@ export function frozenClock(t: TestContext): FrozenClock {
  * (`mergeConfig`), so tests never re-implement config resolution or the
  * policy text itself.
  * @param overrides Injected config overrides, the same shape as a test
- *     boot's `config` patch (typically includes a temp `metricsDir`).
+ *     boot's `config` patch (typically includes a temp `home`).
  * @returns The policy text the plugin would prepend for that config.
  */
 export function expectedPolicy(overrides: Record<string, unknown> = {}): string {

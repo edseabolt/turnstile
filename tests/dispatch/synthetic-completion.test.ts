@@ -50,7 +50,7 @@ async function boot(): Promise<{
   const prev = process.cwd()
   process.chdir(project)
   const h = makeFakeHost()
-  const setup = turnstile(h.host, { env: isolatedEnv(metricsDir), config: { metricsDir } })
+  const setup = turnstile(h.host, { env: isolatedEnv(metricsDir), config: { home: metricsDir } })
   const dispose = (await setup(h.host)) as () => void
   return { h, dispose, metricsDir, restoreCwd: () => process.chdir(prev) }
 }

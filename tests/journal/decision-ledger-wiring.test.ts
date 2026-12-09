@@ -41,7 +41,7 @@ function coreWith(config: Partial<TurnstileConfig>): {
   const metricsDir = tmpDir()
   const ctx = createHooksCore({
     env: isolatedEnv(metricsDir),
-    config: { metricsDir, alwaysEnforce: true, ...config },
+    config: { home: metricsDir, alwaysEnforce: true, ...config },
   })
   return { ctx, metricsDir }
 }
@@ -245,7 +245,7 @@ async function bootWithPlan(): Promise<{
   process.chdir(project)
   const setup = turnstile(h.host, {
     env: isolatedEnv(metricsDir),
-    config: { metricsDir, alwaysEnforce: true },
+    config: { home: metricsDir, alwaysEnforce: true },
   })
   const dispose = (await setup(h.host)) as () => void
   return {
@@ -325,7 +325,7 @@ test("decisionLedger disabled silences waiver capture too", async () => {
   process.chdir(project)
   const setup = turnstile(h.host, {
     env: isolatedEnv(metricsDir),
-    config: { metricsDir, alwaysEnforce: true, decisionLedger: { enabled: false } },
+    config: { home: metricsDir, alwaysEnforce: true, decisionLedger: { enabled: false } },
   })
   const dispose = (await setup(h.host)) as () => void
   try {

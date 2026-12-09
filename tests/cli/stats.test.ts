@@ -42,7 +42,7 @@ function runStats(dir: string, args: string[] = []) {
   return spawnSync(process.execPath, [statsScript, ...args], {
     env: {
       ...process.env,
-      TURNSTILE_METRICS_DIR: dir,
+      TURNSTILE_HOME: dir,
       XDG_DATA_HOME: join(dir, "xdg"),
     },
     encoding: "utf8",

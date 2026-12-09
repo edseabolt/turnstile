@@ -165,14 +165,7 @@ const CHILD_VERDICT_PAYLOAD = JSON.stringify({
  * @returns {Array<object>} The parsed telemetry rows (empty when absent).
  */
 function telemetryRows(scratchDir) {
-  const file = path.join(
-    scratchDir,
-    ".local",
-    "share",
-    "turnstile",
-    "claude-code",
-    "telemetry.jsonl",
-  )
+  const file = path.join(scratchDir, ".turnstile", "claude-code", "telemetry.jsonl")
   if (!fs.existsSync(file)) return []
   return fs
     .readFileSync(file, "utf8")

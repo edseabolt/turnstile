@@ -17,7 +17,7 @@ import * as fs from "node:fs"
 import * as os from "node:os"
 import * as path from "node:path"
 
-import { appendLine, defaultMetricsDir } from "../journal/journal.ts"
+import { TURNSTILE_HOME_ENV, appendLine, defaultTurnstileHome } from "../journal/journal.ts"
 import { GATE_RE, VERDICT_RE, formatDiagnosticBlock } from "../markers/markers.ts"
 import {
   defaultAgents,
@@ -39,21 +39,24 @@ export const CONFIG_PATH: string = path.join(os.homedir(), ".config", "opencode"
 export const PROJECT_CONFIG_RELPATH: string = path.join(".opencode", "turnstile.json")
 
 /**
- * The OpenCode family root inside the metrics home: the directory the
+ * The OpenCode family root inside the turnstile home: the directory the
  * OpenCode journals, session sinks, archive, and trace live in (flat
- * inside). `config.metricsDir` is the parent home shared by both harnesses;
- * this one-line join is the single nesting rule for the OpenCode side.
- * @param config The resolved config whose `metricsDir` is the home.
+ * inside). `config.home` is the parent home shared by both harnesses; this
+ * one-line join is the single nesting rule for the OpenCode side.
+ * @param config The resolved config whose `home` is the parent home.
  * @returns The absolute OpenCode family root.
  */
 export function opencodeMetricsDir(config: TurnstileConfig): string {
-  return path.join(config.metricsDir, "opencode")
+  return path.join(config.home, "opencode")
 }
 
 /** Environment variable names honored by the env layer. */
 export const ENV_KEYS = {
   trace: "TURNSTILE_TRACE",
-  metricsDir: "TURNSTILE_METRICS_DIR",
+  home: TURNSTILE_HOME_ENV,
+  /** Deprecated read-only alias for `home`; honored only when
+   *  `TURNSTILE_HOME` is unset and carries no file-layout semantics. */
+  legacyMetricsDir: "TURNSTILE_METRICS_DIR",
   config: "TURNSTILE_CONFIG",
   projectConfig: "TURNSTILE_PROJECT_CONFIG",
   ccStopContinuationCap: "TURNSTILE_CC_STOP_CONTINUATION_CAP",
@@ -85,16 +88,14 @@ export { CANONICAL_REVIEWER_AGENT, DEFAULT_COMMIT_FORMAT } from "./config-merge.
 export { validateResolved } from "./config-validate.ts"
 
 /**
- * Builds the journal/trace defaults: where the JSONL journal lives and how it
- * rotates, plus the trace switch.
- * @param env Environment consulted for XDG_DATA_HOME only.
+ * Builds the journal/trace defaults: the per-file rotation bounds and tail
+ * window the journal machinery still consumes (the keys are not
+ * user-configurable anymore; validation rejects them naming the
+ * replacements), plus the trace switch.
  * @returns The journal-shaped default fields.
  */
-function defaultJournalScalars(
-  env: Record<string, string | undefined>,
-): Pick<
+function defaultJournalScalars(): Pick<
   TurnstileConfig,
-  | "metricsDir"
   | "journalMaxBytes"
   | "journalMaxGenerations"
   | "journalArchiveGenerations"
@@ -104,7 +105,6 @@ function defaultJournalScalars(
   | "trace"
 > {
   return {
-    metricsDir: defaultMetricsDir(env),
     journalMaxBytes: 5 * 1024 * 1024,
     journalMaxGenerations: 5,
     // Archive-on-rotate is on by default at the same depth as the live
@@ -115,6 +115,22 @@ function defaultJournalScalars(
     journalPerSession: true,
     replayTailLines: 2000,
     trace: true,
+  }
+}
+
+/**
+ * Builds the journal-retention defaults: both bounds unbounded (0) until the
+ * retention step turns them into enforced cuts.
+ * @returns The `journal` section defaults.
+ */
+function defaultJournal(): Pick<TurnstileConfig, "journal"> {
+  return {
+    journal: {
+      retention: {
+        maxRows: 0,
+        maxAgeDays: 0,
+      },
+    },
   }
 }
 
@@ -419,7 +435,7 @@ function defaultTamperEvidence(): Pick<TurnstileConfig, "tamperEvidence"> {
 
 /**
  * Builds the code defaults for every config key.
- * @param env Environment consulted for XDG_DATA_HOME only.
+ * @param env Environment consulted for `TURNSTILE_HOME` (the default home).
  * @returns The default TurnstileConfig matching the historical hardcoded
  *     constants; `agents.bareOutput` stores the unset sentinel, which
  *     `loadConfig`'s derivation step resolves to the derived agent list.
@@ -428,7 +444,8 @@ export function defaultConfig(
   env: Record<string, string | undefined> = process.env,
 ): TurnstileConfig {
   return {
-    ...defaultJournalScalars(env),
+    home: defaultTurnstileHome(env),
+    ...defaultJournalScalars(),
     ...defaultLoopCaps(),
     ...defaultReadScalars(),
     ...defaultMarkerScalars(),
@@ -438,6 +455,7 @@ export function defaultConfig(
     ...defaultDecisionLedgerScalars(),
     ...defaultLoopGuardScalars(),
     ...defaultTamperEvidence(),
+    ...defaultJournal(),
     agents: defaultAgents(),
     ...defaultMarkerSources(),
     toolPolicy: defaultToolPolicy(),
@@ -474,6 +492,7 @@ export function mergeConfig(
       review: { ...base.loopGuard.review },
     },
     tamperEvidence: { ...base.tamperEvidence },
+    journal: { ...base.journal, retention: { ...base.journal.retention } },
     secrets: { ...base.secrets },
   }
   if (patch === null || typeof patch !== "object" || Array.isArray(patch)) {
@@ -491,36 +510,39 @@ export function mergeConfig(
 }
 
 /**
- * Journals a config warning to the OpenCode family root inside the metrics
+ * Journals a config warning to the OpenCode family root inside the turnstile
  * home the resolved config carries when it is absolute, else to the
  * env-resolved home. Used only for problems detected before the real
  * journaler exists, so the sink follows the same directory the journaler
- * will use and tests injecting a temp `metricsDir` stay off the user
- * journal. The injected TURNSTILE_METRICS_DIR is honored only when
- * absolute, mirroring the default-metrics-dir contract: a relative or
- * empty value falls through to the absolute default home.
+ * will use and tests injecting a temp `home` stay off the user journal. The
+ * deprecated TURNSTILE_METRICS_DIR alias is honored only when absolute,
+ * mirroring the default-home contract: a relative or empty value falls
+ * through to the absolute default home.
  * @param error The warning/error text.
- * @param env Environment providing TURNSTILE_METRICS_DIR / XDG_DATA_HOME.
- * @param resolvedMetricsDir The resolved config's metrics home, preferred
- *     when absolute (a relative value keeps the env/default fallback so a
- *     relative-metricsDir warning itself lands in the default home).
+ * @param env Environment providing TURNSTILE_HOME, the deprecated
+ *     TURNSTILE_METRICS_DIR alias, or XDG_DATA_HOME.
+ * @param resolvedHome The resolved config's home, preferred when absolute
+ *     (a relative value keeps the env/default fallback so a relative-home
+ *     warning itself lands in the default home).
  */
 export function journalConfigError(
   error: string,
   env: Record<string, string | undefined>,
-  resolvedMetricsDir?: string,
+  resolvedHome?: string,
 ): void {
   const abs = (v: string | undefined): string | undefined =>
     v !== undefined && path.isAbsolute(v) ? v : undefined
-  const metricsDir =
-    abs(resolvedMetricsDir) ??
-    abs(env[ENV_KEYS.metricsDir]) ??
-    abs(process.env[ENV_KEYS.metricsDir]) ??
-    defaultMetricsDir({ ...process.env, ...env })
+  const home =
+    abs(resolvedHome) ??
+    abs(env[ENV_KEYS.home]) ??
+    abs(process.env[ENV_KEYS.home]) ??
+    abs(env[ENV_KEYS.legacyMetricsDir]) ??
+    abs(process.env[ENV_KEYS.legacyMetricsDir]) ??
+    defaultTurnstileHome({ ...process.env, ...env })
   appendLine(
     // The OpenCode family root inside the home: the same one-line join
     // `opencodeMetricsDir` applies to a resolved config.
-    path.join(metricsDir, "opencode", "turnstile.jsonl"),
+    path.join(home, "opencode", "turnstile.jsonl"),
     JSON.stringify({ ts: new Date().toISOString(), type: "error", error }),
   )
 }
@@ -642,6 +664,62 @@ function readProjectLayer(
 }
 
 /**
+ * Applies one absolute-only home value from an env variable: an empty or
+ * relative value warns and keeps the current home (the same warning shape
+ * the metrics-dir handling used); an absolute value assigns it.
+ * @param config The config to mutate.
+ * @param envName The env variable name (for warning wording).
+ * @param value The candidate home value.
+ * @param warnings The warning list to append to.
+ * @returns True when the value was absolute and assigned.
+ */
+function assignAbsoluteHome(
+  config: TurnstileConfig,
+  envName: string,
+  value: string,
+  warnings: string[],
+): boolean {
+  if (value.trim().length === 0) {
+    warnings.push(`env ${envName} empty; keeping current value`)
+    return false
+  }
+  if (!path.isAbsolute(value)) {
+    warnings.push(`env ${envName}="${value}" is relative; keeping current value`)
+    return false
+  }
+  config.home = value
+  return true
+}
+
+/**
+ * Resolves the home from the env layer: `TURNSTILE_HOME` wins; only when it
+ * is unset, the deprecated `TURNSTILE_METRICS_DIR` alias is honored
+ * read-only as a name-level alias resolving to the same home (no
+ * file-layout semantics), with a deprecation warning on an applied value.
+ * @param config The config to mutate.
+ * @param env The environment to read.
+ * @param warnings The warning list to append to.
+ */
+function applyHomeEnv(
+  config: TurnstileConfig,
+  env: Record<string, string | undefined>,
+  warnings: string[],
+): void {
+  const home = env[ENV_KEYS.home]
+  if (home !== undefined) {
+    assignAbsoluteHome(config, ENV_KEYS.home, home, warnings)
+    return
+  }
+  const legacy = env[ENV_KEYS.legacyMetricsDir]
+  if (legacy === undefined) return
+  if (assignAbsoluteHome(config, ENV_KEYS.legacyMetricsDir, legacy, warnings)) {
+    warnings.push(
+      `env ${ENV_KEYS.legacyMetricsDir} is deprecated; its value was applied as the home. Set ${ENV_KEYS.home} instead.`,
+    )
+  }
+}
+
+/**
  * Applies the env layer on top of a merged config.
  * @param config The config to mutate.
  * @param env The environment to read.
@@ -658,16 +736,7 @@ function applyEnvLayer(config: TurnstileConfig, env: Record<string, string | und
         `env ${ENV_KEYS.trace}=${trace} invalid (use 0/1/true/false); keeping current value`,
       )
   }
-  const metricsDir = env[ENV_KEYS.metricsDir]
-  if (metricsDir !== undefined) {
-    if (metricsDir.trim().length === 0) {
-      warnings.push(`env ${ENV_KEYS.metricsDir} empty; keeping current value`)
-    } else if (!path.isAbsolute(metricsDir)) {
-      warnings.push(`env ${ENV_KEYS.metricsDir}="${metricsDir}" is relative; keeping current value`)
-    } else {
-      config.metricsDir = metricsDir
-    }
-  }
+  applyHomeEnv(config, env, warnings)
   return warnings
 }
 
@@ -756,10 +825,10 @@ export function loadConfig(
         env,
         // Forward the resolved dir only when an explicit source (config
         // file, env layer, or injected override) set it: a caller passing a
-        // partial env object (tests) resolves the bare HOME default here,
+        // partial env object (tests) resolves the bare default home here,
         // and forwarding it would bypass the merged-env fallback that keeps
-        // those sinks in the caller's XDG sandbox.
-        resolved.metricsDir === defaults.metricsDir ? undefined : resolved.metricsDir,
+        // those sinks in the caller's default home.
+        resolved.home === defaults.home ? undefined : resolved.home,
       )
   }
   failOnUnknownKeys(warnings)

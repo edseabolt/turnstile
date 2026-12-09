@@ -45,9 +45,9 @@ all read lines are held at once, O((1 + number of session-sink families) ×
 cost). Per-file reads stay tail-capped with an early stop: the walk ends
 inside the newest generation that alone satisfies the tail bound, so boot
 I/O stays bounded by the retained-generation sizes, never the full
-`journalMaxGenerations × journalMaxBytes` envelope (the file count grows
+5-generation × 5 MB envelope (the file count grows
 with live sessions; see [the retention note](rotation.md)). Archived
-generations (`journalArchiveGenerations`, default 5) sit outside this
+generations (5 archived per family) sit outside this
 envelope and are not read by replay (replay needs only `replayTailLines`)
 but are read by verify and the CLI surfaces. The evidence and review
 surfaces walk both harnesses' sink trees and both Claude Code roots (the

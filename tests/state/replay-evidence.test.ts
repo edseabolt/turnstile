@@ -36,7 +36,7 @@ function seedJournal(metricsDir: string, rows: Array<Record<string, unknown>>): 
  * @returns The wired context.
  */
 function bootSeeded(metricsDir: string): ReturnType<typeof createHooksCore> {
-  const ctx = createHooksCore({ env: isolatedEnv(metricsDir), config: { metricsDir } })
+  const ctx = createHooksCore({ env: isolatedEnv(metricsDir), config: { home: metricsDir } })
   ctx.reseedChildEdges()
   return ctx
 }

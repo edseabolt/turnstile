@@ -61,7 +61,7 @@ async function bootWithPlans(
   process.chdir(project)
   const setup = turnstile(h.host, {
     env: isolatedEnv(metricsDir),
-    config: { metricsDir, alwaysEnforce: true, ...config },
+    config: { home: metricsDir, alwaysEnforce: true, ...config },
   })
   const dispose = (await setup(h.host)) as () => void
   return {
@@ -418,7 +418,7 @@ test("a restart-replayed interrupted review recovers through a real prompt", asy
     const h2 = makeFakeHost()
     const setup2 = turnstile(h2.host, {
       env: isolatedEnv(metricsDir),
-      config: { metricsDir, alwaysEnforce: true, gateEvidence: "flag" },
+      config: { home: metricsDir, alwaysEnforce: true, gateEvidence: "flag" },
     })
     const dispose2 = (await setup2(h2.host)) as () => void
     await callSession(h2, "prompt", { sessionID: "p1", text: "re-dispatch the reviewer" })
@@ -453,7 +453,7 @@ test("a fully-live interrupted review recovers across a restart", async () => {
     const h1 = makeFakeHost()
     const setup1 = turnstile(h1.host, {
       env: isolatedEnv(metricsDir),
-      config: { metricsDir, alwaysEnforce: true, gateEvidence: "flag" },
+      config: { home: metricsDir, alwaysEnforce: true, gateEvidence: "flag" },
     })
     const dispose1 = (await setup1(h1.host)) as () => void
     await callSession(h1, "prompt", { sessionID: "p1", text: "start the task" })
@@ -476,7 +476,7 @@ test("a fully-live interrupted review recovers across a restart", async () => {
     const h2 = makeFakeHost()
     const setup2 = turnstile(h2.host, {
       env: isolatedEnv(metricsDir),
-      config: { metricsDir, gateEvidence: "flag" },
+      config: { home: metricsDir, gateEvidence: "flag" },
     })
     const dispose2 = (await setup2(h2.host)) as () => void
     await callSession(h2, "prompt", { sessionID: "p1", text: "re-dispatch the reviewer" })
@@ -877,7 +877,7 @@ test("a verdict binding a different plan over an armed grace rebuilds clean", as
     const h1 = makeFakeHost()
     const setup1 = turnstile(h1.host, {
       env: isolatedEnv(metricsDir),
-      config: { metricsDir, gateEvidence: "flag" },
+      config: { home: metricsDir, gateEvidence: "flag" },
     })
     const dispose1 = (await setup1(h1.host)) as () => void
     await reviewRound(h1, "p1", "c1", "review plan-a.md", APPROVE)
@@ -894,7 +894,7 @@ test("a verdict binding a different plan over an armed grace rebuilds clean", as
     const h2 = makeFakeHost()
     const setup2 = turnstile(h2.host, {
       env: isolatedEnv(metricsDir),
-      config: { metricsDir, gateEvidence: "flag" },
+      config: { home: metricsDir, gateEvidence: "flag" },
     })
     const dispose2 = (await setup2(h2.host)) as () => void
     const before = snapshotOf(await compact(h2, "p1"))
@@ -979,7 +979,7 @@ test("a restart mid-task keeps the plan-bound scope's state across a same-scope 
     const h1 = makeFakeHost()
     const setup1 = turnstile(h1.host, {
       env: isolatedEnv(metricsDir),
-      config: { metricsDir, gateEvidence: "flag" },
+      config: { home: metricsDir, gateEvidence: "flag" },
     })
     const dispose1 = (await setup1(h1.host)) as () => void
     await reviewRound(h1, "p1", "c1", "review plan.md", APPROVE)
@@ -992,7 +992,7 @@ test("a restart mid-task keeps the plan-bound scope's state across a same-scope 
     const h2 = makeFakeHost()
     const setup2 = turnstile(h2.host, {
       env: isolatedEnv(metricsDir),
-      config: { metricsDir, gateEvidence: "flag" },
+      config: { home: metricsDir, gateEvidence: "flag" },
     })
     const dispose2 = (await setup2(h2.host)) as () => void
     await callSession(h2, "prompt", { sessionID: "p1", text: "carry on" })

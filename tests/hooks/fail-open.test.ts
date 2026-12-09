@@ -57,7 +57,7 @@ async function boot(
   const metricsDir = tmpDir()
   const setup = turnstile(host, {
     env: isolatedEnv(metricsDir),
-    config: { metricsDir, alwaysEnforce: true },
+    config: { home: metricsDir, alwaysEnforce: true },
   })
   const dispose = (await setup(host)) as () => void
   return { dispose, metricsDir }
@@ -99,7 +99,7 @@ test("module shim: id, server(), and setup() all work", async () => {
   const metricsDir = tmpDir()
   const dispose = (await turnstileModule.setup(h.host, {
     env: isolatedEnv(metricsDir),
-    config: { metricsDir, alwaysEnforce: true },
+    config: { home: metricsDir, alwaysEnforce: true },
   })) as () => void
   assert.ok(typeof dispose === "function")
   dispose()
@@ -502,12 +502,12 @@ test("observeSessionMove is a no-op when disabled and redacts under trace:false"
   assert.equal(entries[0]!.directory, "<redacted>")
 })
 
-/** validateResolved warns on a relative metricsDir (reachable only directly). */
-test("validateResolved clamps readWarn and warns on a relative metricsDir", () => {
+/** validateResolved warns on a relative home (reachable only directly). */
+test("validateResolved clamps readWarn and warns on a relative home", () => {
   const config = defaultConfig()
   config.readWarn = 15
   config.readBlock = 15
-  config.metricsDir = "relative/dir"
+  config.home = "relative/dir"
   const warnings = validateResolved(config)
   assert.equal(config.readWarn, 14)
   assert.equal(warnings.length, 2)
@@ -802,7 +802,7 @@ test("clean stream closes re-subscribe for free and never disable ingestion", as
   }
   const setup = turnstile(h.host, {
     env: isolatedEnv(metricsDir),
-    config: { metricsDir, gateEvidence: "flag" },
+    config: { home: metricsDir, gateEvidence: "flag" },
   })
   const dispose = (await setup(h.host)) as () => void
   await waitUntil(() => closes >= 7)
@@ -1041,7 +1041,7 @@ test("turnstile falls back to process.env when no options are injected", async (
   const cfgPath = path.join(metricsDir, "empty-config.json")
   fs.writeFileSync(cfgPath, "{}")
   const setVars: Record<string, string> = {
-    TURNSTILE_METRICS_DIR: metricsDir,
+    TURNSTILE_HOME: metricsDir,
     TURNSTILE_TRACE: "0",
     TURNSTILE_CONFIG: cfgPath,
   }
@@ -1212,7 +1212,7 @@ test("execute.after bash commands are redacted when the trace is off", async () 
   const metricsDir = tmpDir()
   const setup = turnstile(h.host, {
     env: isolatedEnv(metricsDir),
-    config: { metricsDir, trace: false },
+    config: { home: metricsDir, trace: false },
   })
   const dispose = (await setup(h.host)) as () => void
   try {
@@ -1478,7 +1478,7 @@ test("review-credit correlation throw journals an error and still credits", () =
   const metricsDir = tmpDir()
   const ctx = createHooksCore({
     env: isolatedEnv(metricsDir),
-    config: { metricsDir, reviewEnsemble: "advise" },
+    config: { home: metricsDir, reviewEnsemble: "advise" },
   })
   ctx.seedEmitter("c1", "reviewer")
   ctx.ledger.childToParent.set("c1", "p1")

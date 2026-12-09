@@ -108,15 +108,15 @@ export function writeStdout(text: string, output: Writable): void {
 }
 
 /**
- * The Claude Code family root inside the metrics home: the directory the
+ * The Claude Code family root inside the turnstile home: the directory the
  * inline telemetry sink and the per-`sessionKey` state sinks live under.
- * `config.metricsDir` is the parent home shared by both harnesses; this
- * one-line join is the single nesting rule for the Claude Code side.
- * @param config The resolved config whose `metricsDir` is the home.
+ * `config.home` is the parent home shared by both harnesses; this one-line
+ * join is the single nesting rule for the Claude Code side.
+ * @param config The resolved config whose `home` is the parent home.
  * @returns The absolute Claude Code family root.
  */
 export function ccMetricsRoot(config: TurnstileConfig): string {
-  return join(config.metricsDir, "claude-code")
+  return join(config.home, "claude-code")
 }
 
 /**

@@ -37,7 +37,7 @@ function coreWith(config: Partial<TurnstileConfig>): { ctx: TurnstileContext; me
   const metricsDir = tmpDir()
   const ctx = createHooksCore({
     env: isolatedEnv(metricsDir),
-    config: { metricsDir, ...config },
+    config: { home: metricsDir, ...config },
   })
   return { ctx, metricsDir }
 }
@@ -88,7 +88,7 @@ test("a marker past the floor still reassembles across two deltas", async () => 
   const h = makeFakeHost()
   const setup = turnstile(h.host, {
     env: isolatedEnv(metricsDir),
-    config: { metricsDir, gateMarker: LONG_GATE_MARKER, gateEvidence: "flag" },
+    config: { home: metricsDir, gateMarker: LONG_GATE_MARKER, gateEvidence: "flag" },
   })
   const dispose = (await setup(h.host)) as () => void
   h.pushEvent({

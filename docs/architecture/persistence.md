@@ -3,13 +3,14 @@
 ![Journal and replay](../images/d05-persistence.svg)
 
 The journal is the plugin's only persistence edge. It lives outside the
-repo at `~/.local/share/turnstile/` (the OpenCode family under
+repo under the turnstile home `~/.turnstile` (override with the
+absolute-only `TURNSTILE_HOME`; the OpenCode family under
 `opencode/`). The store is a shared
 `turnstile.jsonl` plus a per-session `sessions/<parentID>.jsonl` sink
-(`journalPerSession`, default on). `gate-events.log` (trace only),
+(per-session segmentation, default on). `gate-events.log` (trace only),
 `anchors.jsonl`, and `approved-plans.jsonl` sit beside them. Retention is
 bounded: 5 MB per file, 5 generations per file, plus gzip-archived pruned
-generations (`journalArchiveGenerations`, default 5; cold storage, replay
+generations (5 archived per family; cold storage, replay
 never reads them, verify and the CLI surfaces do). `replayTailLines` (default 2000) bounds the boot window.
 The standalone `evidence` emitter is the one external writer: each
 artifact write appends one unchained `event:"emit"` row and mirrors the
@@ -55,7 +56,7 @@ mechanics, and the tamper-evidence hash chain.
 ## Claude Code journal family
 
 The Claude Code adapter keeps its own journal family beside the OpenCode
-one, under `~/.local/share/turnstile/claude-code/`:
+one, under `~/.turnstile/claude-code/`:
 
 - **Per-`sessionKey` state sinks**: `sessions/<sessionKey>.jsonl`, one per
   Claude Code session. The first line of the current file is the snapshot

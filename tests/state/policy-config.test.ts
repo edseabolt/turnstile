@@ -58,12 +58,12 @@ test("policy config: custom waiver and approval markers replace the defaults", (
   assert.ok(!policy.includes("PLAN APPROVED:"), "the default approval marker is absent")
 })
 
-/** 3. The configured metrics directory renders both journal paths (the
+/** 3. The configured turnstile home renders both journal paths (the
  *  human-readable trace and the JSONL journal); the stale tilde literal is
  *  gone from the text. */
-test("policy config: the custom metrics dir renders both journal paths without the tilde literal", () => {
+test("policy config: the custom home renders both journal paths without the tilde literal", () => {
   const dir = "/srv/turnstile/metrics"
-  const policy = expectedPolicy({ metricsDir: dir })
+  const policy = expectedPolicy({ home: dir })
   assert.ok(
     policy.includes(`${dir}/opencode/gate-events.log`),
     "the trace path uses the configured dir",

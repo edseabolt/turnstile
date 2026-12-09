@@ -49,7 +49,7 @@ test("plugin boot routes session entries to the session sink", async () => {
   const h = makeFakeHost()
   const setup = turnstile(h.host, {
     env: isolatedEnv(metricsDir),
-    config: { metricsDir, journalPerSession: true },
+    config: { home: metricsDir, journalPerSession: true },
   })
   const dispose = (await setup(h.host)) as () => void
   try {

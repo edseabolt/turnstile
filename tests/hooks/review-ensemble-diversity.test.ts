@@ -87,7 +87,7 @@ function coreWith(config: Record<string, any> = {}): { ctx: TurnstileContext; me
   const metricsDir = tmpDir()
   const ctx = createHooksCore({
     env: isolatedEnv(metricsDir),
-    config: { metricsDir, ...config },
+    config: { home: metricsDir, ...config },
   })
   ctx.ledger.childToParent.set("c1", "p1")
   ctx.ledger.state("p1").hasGatePass = true
@@ -272,7 +272,7 @@ async function boot(
   const h = makeFakeHost()
   const setup = turnstile(h.host, {
     env: isolatedEnv(metricsDir),
-    config: { metricsDir, alwaysEnforce: true, gateEvidence: "flag", ...config },
+    config: { home: metricsDir, alwaysEnforce: true, gateEvidence: "flag", ...config },
   })
   const dispose = (await setup(h.host)) as () => void
   return { h, dispose, metricsDir }

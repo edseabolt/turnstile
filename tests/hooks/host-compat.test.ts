@@ -18,14 +18,14 @@ import { createTurnstile } from "../../src/hooks/setup.ts"
 import { journalEntries, makeFakeHost, tmpDir, waitUntil, isolatedEnv } from "../support/helpers.ts"
 
 /**
- * Builds a fully isolated env whose journal lands in `dir` (isolatedEnv only
- * pins the config file; the metrics dir must be pinned separately so the
- * compat tests read their own journal).
- * @param dir Temp directory for both the config file and the metrics dir.
+ * Builds a fully isolated env whose journal lands in `dir` (isolatedEnv pins
+ * both the config file and the turnstile home, so the compat tests read
+ * their own journal).
+ * @param dir Temp directory for both the config file and the turnstile home.
  * @returns The isolated env map.
  */
 function envFor(dir: string): Record<string, string> {
-  return { ...isolatedEnv(dir), TURNSTILE_METRICS_DIR: dir }
+  return isolatedEnv(dir)
 }
 
 // ── parseSemver ──────────────────────────────────────────────────────────────

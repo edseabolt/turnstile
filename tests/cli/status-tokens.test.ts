@@ -52,7 +52,7 @@ function runStatus(dir: string, args: string[] = []) {
   return spawnSync(process.execPath, [statusScript, ...args], {
     env: {
       ...process.env,
-      TURNSTILE_METRICS_DIR: dir,
+      TURNSTILE_HOME: dir,
       XDG_DATA_HOME: join(dir, "xdg"),
       // Pin the host-config probe off the real ~/.config/opencode/cli.json so
       // the autoaccept advisory never leaks into an assertion unexpectedly.

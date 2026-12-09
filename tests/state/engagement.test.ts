@@ -40,7 +40,7 @@ async function boot(
   const h = makeFakeHost()
   const setup = turnstile(h.host, {
     env: isolatedEnv(metricsDir),
-    config: { metricsDir, ...config },
+    config: { home: metricsDir, ...config },
   })
   const dispose = (await setup(h.host)) as () => void
   return { h, dispose, metricsDir }
@@ -60,7 +60,7 @@ async function bootWithPlan(
   process.chdir(project)
   const setup = turnstile(h.host, {
     env: isolatedEnv(metricsDir),
-    config: { metricsDir, ...config },
+    config: { home: metricsDir, ...config },
   })
   const dispose = (await setup(h.host)) as () => void
   return {
@@ -286,7 +286,7 @@ test("a hostile prompt payload journals the engagement-capture error and never t
 
 test("a failing engagement read journals the error row and fails toward the configured mode", async () => {
   const metricsDir = tmpDir()
-  const ctx = createHooksCore({ env: isolatedEnv(metricsDir), config: { metricsDir } })
+  const ctx = createHooksCore({ env: isolatedEnv(metricsDir), config: { home: metricsDir } })
   const ledger = ctx.ledger as unknown as Record<string, unknown>
   ledger.peek = (): unknown => {
     throw new Error("bucket broken")
@@ -303,7 +303,7 @@ test("a failing engagement read journals the error row and fails toward the conf
 
 test("a dormant read-budget check never mints a gate bucket", () => {
   const metricsDir = tmpDir()
-  const ctx = createHooksCore({ env: isolatedEnv(metricsDir), config: { metricsDir } })
+  const ctx = createHooksCore({ env: isolatedEnv(metricsDir), config: { home: metricsDir } })
   try {
     ctx.handleReadBudget("p1")
     assert.equal(ctx.ledger.peek("p1"), undefined, "the armed probe is a pure read")
@@ -314,7 +314,7 @@ test("a dormant read-budget check never mints a gate bucket", () => {
 
 test("a dormant write never mints a gate bucket", () => {
   const metricsDir = tmpDir()
-  const ctx = createHooksCore({ env: isolatedEnv(metricsDir), config: { metricsDir } })
+  const ctx = createHooksCore({ env: isolatedEnv(metricsDir), config: { home: metricsDir } })
   try {
     ctx.handleWriteEditDispatch({ sessionID: "p1", input: { filePath: "/repo/a.ts" } }, "write")
     assert.equal(ctx.ledger.peek("p1"), undefined, "the armed gate precedes the mint")
@@ -502,7 +502,7 @@ test("replay: a journaled engagement:true row restores the armed state", async (
     path.join(metricsDir, "opencode", "turnstile.jsonl"),
     `${JSON.stringify({ ts: "t", type: "engagement", sessionID: "p1", engaged: true, reason: "dispatch-request" })}\n`,
   )
-  const { h, dispose } = await boot({ metricsDir })
+  const { h, dispose } = await boot({ home: metricsDir })
   try {
     await assert.rejects(() =>
       callTool(h, "execute.before", {
@@ -525,7 +525,7 @@ test("replay: a journaled engagement:false row restores dormancy", async () => {
       JSON.stringify({ ts: "t2", type: "engagement", sessionID: "p1", engaged: false }),
     ].join("\n") + "\n",
   )
-  const { h, dispose } = await boot({ metricsDir })
+  const { h, dispose } = await boot({ home: metricsDir })
   try {
     await callTool(h, "execute.before", {
       tool: "write",
@@ -543,7 +543,7 @@ test("replay: a hostile non-boolean engaged field is sanitized to dormant", asyn
     path.join(metricsDir, "opencode", "turnstile.jsonl"),
     `${JSON.stringify({ ts: "t", type: "engagement", sessionID: "p1", engaged: "yes" })}\n`,
   )
-  const { h, dispose } = await boot({ metricsDir })
+  const { h, dispose } = await boot({ home: metricsDir })
   try {
     await callTool(h, "execute.before", {
       tool: "write",
@@ -613,7 +613,7 @@ test("the policy text matches the boot's resolved config for an engaged session"
     const head = draft.system!.find((b: { text?: string }) =>
       b.text?.includes("Orchestrator policy"),
     )
-    assert.equal(head?.text, expectedPolicy({ metricsDir }))
+    assert.equal(head?.text, expectedPolicy({ home: metricsDir }))
   } finally {
     dispose()
   }

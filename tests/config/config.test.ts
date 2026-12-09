@@ -1,11 +1,11 @@
 /**
  * @fileoverview Config tests: default parity, layered merge, per-key
  * validation, env precedence, and fail-open handling of malformed files.
- * This file redirects XDG_DATA_HOME *before* importing the plugin so the
- * config-error journal lands in a temp directory. The journal path is
- * resolved per read (see journalFile()), not from the import-time constant,
- * so it stays correct under process isolation where journal.ts may have been
- * imported earlier in the process.
+ * This file redirects XDG_DATA_HOME and TURNSTILE_HOME *before* importing the
+ * plugin so the config-error journal lands in a temp directory. The journal
+ * path is resolved per read (see journalFile()), not from an import-time
+ * constant, so it stays correct under process isolation where journal.ts may
+ * have been imported earlier in the process.
  */
 
 import { test } from "node:test"
@@ -17,6 +17,8 @@ import * as path from "node:path"
 
 const xdgTmp = fs.mkdtempSync(path.join(os.tmpdir(), "turnstile-xdg-"))
 process.env.XDG_DATA_HOME = xdgTmp
+const homeTmp = fs.mkdtempSync(path.join(os.tmpdir(), "turnstile-home-"))
+process.env.TURNSTILE_HOME = homeTmp
 
 /** An absolute project-config path that never exists: injected into envs of
  *  tests that assert defaults or a digest, so a developer's local untracked
@@ -42,7 +44,7 @@ const {
   DEFAULT_EVIDENCE_PATTERN,
   DEFAULT_COMMIT_FORMAT,
 } = await import("../../src/config/config.ts")
-const { defaultMetricsDir } = await import("../../src/journal/journal.ts")
+const { defaultTurnstileHome } = await import("../../src/journal/journal.ts")
 const { GATE_RE, VERDICT_RE, CANONICAL_GATE_MARKER, CANONICAL_VERDICT_MARKER } =
   await import("../../src/markers/markers.ts")
 
@@ -53,7 +55,7 @@ const { GATE_RE, VERDICT_RE, CANONICAL_GATE_MARKER, CANONICAL_VERDICT_MARKER } =
  */
 const journalFile = () =>
   path.join(
-    process.env[ENV_KEYS.metricsDir] ?? defaultMetricsDir(process.env),
+    process.env[ENV_KEYS.home] ?? defaultTurnstileHome(process.env),
     "opencode",
     "turnstile.jsonl",
   )
@@ -116,18 +118,24 @@ test("defaultConfig reproduces the historical constants", () => {
   assert.equal(cfg.requirementsPhase, false)
 })
 
-/** Covers the XDG_DATA_HOME → ~/.local/share fallback for metricsDir. */
-test("defaultConfig metricsDir falls back to ~/.local/share without XDG", () => {
-  const cfg = defaultConfig({ XDG_DATA_HOME: undefined, HOME: "/home/tester" })
-  assert.equal(cfg.metricsDir, path.join("/home/tester", ".local/share", "turnstile"))
+/** Covers the TURNSTILE_HOME → ~/.turnstile fallback for the default home:
+ *  an absolute HOME is honored, so tests can inject the base. */
+test("defaultConfig home falls back to ~/.turnstile without TURNSTILE_HOME", () => {
+  const cfg = defaultConfig({ TURNSTILE_HOME: undefined, HOME: "/home/tester" })
+  assert.equal(cfg.home, path.join("/home/tester", ".turnstile"))
 })
 
-/** Never-relative contract: relative XDG_DATA_HOME/HOME fall back. */
-test("defaultConfig ignores relative XDG_DATA_HOME and HOME values", () => {
-  const viaHome = defaultConfig({ XDG_DATA_HOME: "relative/xdg", HOME: "/home/tester" })
-  assert.equal(viaHome.metricsDir, path.join("/home/tester", ".local/share", "turnstile"))
-  const viaOsHome = defaultConfig({ XDG_DATA_HOME: "relative/xdg", HOME: "relative/home" })
-  assert.ok(path.isAbsolute(viaOsHome.metricsDir))
+/** An absolute TURNSTILE_HOME overrides the default home. */
+test("defaultConfig honors an absolute TURNSTILE_HOME", () => {
+  const cfg = defaultConfig({ TURNSTILE_HOME: "/data/turnstile-home" })
+  assert.equal(cfg.home, "/data/turnstile-home")
+})
+
+/** Never-relative contract: a relative TURNSTILE_HOME falls back to the
+ *  absolute default, so the resolved home is never relative. */
+test("defaultConfig ignores a relative TURNSTILE_HOME value", () => {
+  const cfg = defaultConfig({ TURNSTILE_HOME: "relative/home", HOME: "/home/tester" })
+  assert.equal(cfg.home, path.join("/home/tester", ".turnstile"))
 })
 
 /** Drift guard: the gate marker config must be the canonical regex source. */
@@ -204,22 +212,19 @@ test("mergeConfig rejects numeric values for boolean keys and keeps the default"
   }
 })
 
-/** The journal rotation cadence runs the shared numeric scalar path: 0, a
- *  negative, and a non-number are each rejected with a keeping-default
- *  warning, and a valid override flips the digest. */
-test("mergeConfig validates journalRotateEveryEntries and the digest flips on override", () => {
+/** The removed journal rotation cadence key is dropped with the
+ *  replacement-guidance warning, and the internal default survives. */
+test("mergeConfig rejects journalRotateEveryEntries with replacement guidance", () => {
   const base = defaultConfig({})
-  for (const value of [0, -3, "x" as unknown]) {
+  for (const value of [0, -3, "x" as unknown, 256]) {
     const { config, warnings } = mergeConfig(base, { journalRotateEveryEntries: value })
     assert.equal(config.journalRotateEveryEntries, 512)
     assert.deepEqual(warnings, [
-      'config: invalid value for "journalRotateEveryEntries"; keeping default',
+      'config: unknown key "journalRotateEveryEntries" removed: the journal is partitioned ' +
+        "per family; configure retention with journal.retention.maxRows and " +
+        "journal.retention.maxAgeDays",
     ])
   }
-  const ok = mergeConfig(base, { journalRotateEveryEntries: 256 })
-  assert.equal(ok.config.journalRotateEveryEntries, 256)
-  assert.equal(ok.warnings.length, 0)
-  assert.notEqual(configDigest(base), configDigest(ok.config))
 })
 
 /** The replay tail window runs the shared numeric scalar path: 0, a
@@ -384,10 +389,120 @@ test("TURNSTILE_TRACE accepts the 0/1/false/true matrix", () => {
   )
 })
 
-/** TURNSTILE_METRICS_DIR redirects the journal directory. */
-test("TURNSTILE_METRICS_DIR overrides the metrics directory", () => {
-  const { config } = loadConfig({ [ENV_KEYS.metricsDir]: "/tmp/elsewhere" })
-  assert.equal(config.metricsDir, "/tmp/elsewhere")
+/** TURNSTILE_HOME redirects the home directory. */
+test("TURNSTILE_HOME overrides the home", () => {
+  const { config } = loadConfig({ [ENV_KEYS.home]: "/tmp/elsewhere" })
+  assert.equal(config.home, "/tmp/elsewhere")
+})
+
+/** The deprecated TURNSTILE_METRICS_DIR alias resolves to the home only when
+ *  TURNSTILE_HOME is unset, and warns. */
+test("TURNSTILE_METRICS_DIR is a deprecated read-only alias for the home", () => {
+  const { config, warnings } = loadConfig({ [ENV_KEYS.legacyMetricsDir]: "/tmp/legacy-home" })
+  assert.equal(config.home, "/tmp/legacy-home")
+  assert.ok(warnings.some((w) => w.includes("TURNSTILE_METRICS_DIR is deprecated")))
+})
+
+/** TURNSTILE_HOME wins over the deprecated alias: the alias is ignored. */
+test("TURNSTILE_HOME wins over the deprecated TURNSTILE_METRICS_DIR alias", () => {
+  const { config, warnings } = loadConfig({
+    [ENV_KEYS.home]: "/tmp/home-wins",
+    [ENV_KEYS.legacyMetricsDir]: "/tmp/legacy-loses",
+  })
+  assert.equal(config.home, "/tmp/home-wins")
+  assert.ok(!warnings.some((w) => w.includes("deprecated")))
+})
+
+/** A relative deprecated-alias value is rejected with the same warning shape
+ *  as the home key and the default home is kept. */
+test("a relative TURNSTILE_METRICS_DIR alias value is rejected", () => {
+  const { config, warnings } = loadConfig({ [ENV_KEYS.legacyMetricsDir]: "rel/home" })
+  assert.ok(path.isAbsolute(config.home))
+  assert.ok(
+    warnings.some(
+      (w) => w === `env ${ENV_KEYS.legacyMetricsDir}="rel/home" is relative; keeping current value`,
+    ),
+  )
+})
+
+/** Every Turnstile env variable name carries the TURNSTILE_ prefix. */
+test("every ENV_KEYS value is TURNSTILE_-prefixed", () => {
+  for (const [key, value] of Object.entries(ENV_KEYS)) {
+    assert.ok(
+      value.startsWith("TURNSTILE_"),
+      `ENV_KEYS.${key} must be TURNSTILE_-prefixed, got ${value}`,
+    )
+  }
+})
+
+/** The removed metricsDir key is dropped with a warning naming its
+ *  replacement, and the default home survives in the resolved config. */
+test("mergeConfig rejects metricsDir with replacement guidance", () => {
+  const base = defaultConfig({})
+  const { config, warnings } = mergeConfig(base, { metricsDir: "/tmp/old-home" } as never)
+  assert.deepEqual(warnings, ['config: unknown key "metricsDir" removed: set "home" instead'])
+  assert.equal(config.home, base.home)
+})
+
+/** The removed per-file rotation keys are dropped with a warning naming the
+ *  family-partitioning replacement and the retention keys. */
+test("mergeConfig rejects the rotation keys with replacement guidance", () => {
+  const base = defaultConfig({})
+  for (const key of [
+    "journalMaxBytes",
+    "journalMaxGenerations",
+    "journalArchiveGenerations",
+    "journalRotateEveryEntries",
+  ] as const) {
+    const { config, warnings } = mergeConfig(base, { [key]: 99 } as never)
+    assert.deepEqual(warnings, [
+      `config: unknown key "${key}" removed: the journal is partitioned per family; ` +
+        "configure retention with journal.retention.maxRows and journal.retention.maxAgeDays",
+    ])
+    assert.equal(config[key], base[key])
+  }
+})
+
+/** The retention defaults are unbounded (0 for both bounds). */
+test("defaultConfig journal retention defaults are unbounded", () => {
+  const cfg = defaultConfig({})
+  assert.deepEqual(cfg.journal, { retention: { maxRows: 0, maxAgeDays: 0 } })
+})
+
+/** A journal.retention patch merges one level deep and accepts 0 explicitly. */
+test("mergeConfig merges journal.retention bounds", () => {
+  const base = defaultConfig({})
+  const { config, warnings } = mergeConfig(base, {
+    journal: { retention: { maxRows: 1000, maxAgeDays: 0 } },
+  })
+  assert.deepEqual(warnings, [])
+  assert.deepEqual(config.journal, { retention: { maxRows: 1000, maxAgeDays: 0 } })
+})
+
+/** Invalid retention bounds are rejected with a keeping-default warning and
+ *  unknown sub-keys warn like the other sections. */
+test("mergeConfig rejects invalid journal.retention values", () => {
+  const base = defaultConfig({})
+  const negative = mergeConfig(base, { journal: { retention: { maxRows: -1 } } })
+  assert.deepEqual(negative.warnings, [
+    "config: journal.retention.maxRows must be a non-negative integer (0 = unbounded); keeping default",
+  ])
+  assert.deepEqual(negative.config.journal, base.journal)
+  const fractional = mergeConfig(base, { journal: { retention: { maxAgeDays: 1.5 } } })
+  assert.deepEqual(fractional.warnings, [
+    "config: journal.retention.maxAgeDays must be a non-negative integer (0 = unbounded); keeping default",
+  ])
+  const unknownKey = mergeConfig(base, { journal: { retention: { bogus: 1 } } })
+  assert.deepEqual(unknownKey.warnings, ['config: unknown journal.retention key "bogus" ignored'])
+  const unknownSection = mergeConfig(base, { journal: { bogus: 1 } })
+  assert.deepEqual(unknownSection.warnings, ['config: unknown journal key "bogus" ignored'])
+  const nonObject = mergeConfig(base, { journal: "nope" })
+  assert.deepEqual(nonObject.warnings, ["config: journal must be an object; keeping defaults"])
+  const nonObjectRetention = mergeConfig(base, { journal: { retention: "nope" } })
+  assert.deepEqual(nonObjectRetention.warnings, [
+    "config: journal.retention must be an object; keeping defaults",
+  ])
+  assert.deepEqual(nonObjectRetention.config.journal, base.journal)
 })
 
 /** Injected (setup-time) overrides take precedence over the env layer. */
@@ -402,6 +517,10 @@ test("injected overrides win over the env layer", () => {
  * @param opts Global patch, project patch, and whether to create `.git`.
  * @returns The repo root path and the global config file path.
  */
+/** A user-config path that never exists: isolates the user file layer
+ *  (silent ENOENT) for tests that assert an empty warning list. */
+const noUserLayer = path.join(xdgTmp, "no-user-layer.json")
+
 function makeRepo(opts: { global?: object; project?: object; git?: boolean }): {
   root: string
   globalFile: string
@@ -420,7 +539,7 @@ function makeRepo(opts: { global?: object; project?: object; git?: boolean }): {
 /** The project layer applies over defaults when the file exists at the start dir. */
 test("project layer is applied", () => {
   const { root } = makeRepo({ project: { readWarn: 10 } })
-  const { config, warnings } = loadConfig({}, undefined, root)
+  const { config, warnings } = loadConfig({ [ENV_KEYS.config]: noUserLayer }, undefined, root)
   assert.equal(config.readWarn, 10)
   assert.deepEqual(warnings, [])
 })
@@ -449,7 +568,7 @@ test("walk-up stops at the repository root", () => {
 /** No project file (and no `.git` ancestor) resolves to defaults, silently. */
 test("no project file resolves to defaults", () => {
   const root = fs.mkdtempSync(path.join(os.tmpdir(), "turnstile-noproj-"))
-  const { config, warnings } = loadConfig({}, undefined, root)
+  const { config, warnings } = loadConfig({ [ENV_KEYS.config]: noUserLayer }, undefined, root)
   assert.equal(config.readWarn, 8)
   assert.deepEqual(warnings, [])
 })
@@ -462,7 +581,7 @@ test("walk-up without a .git ancestor ignores ancestor configs", () => {
   fs.writeFileSync(path.join(outside, PROJECT_CONFIG_RELPATH), JSON.stringify({ readWarn: 10 }))
   const deep = path.join(outside, "a", "b")
   fs.mkdirSync(deep, { recursive: true })
-  const { config, warnings } = loadConfig({}, undefined, deep)
+  const { config, warnings } = loadConfig({ [ENV_KEYS.config]: noUserLayer }, undefined, deep)
   assert.equal(config.readWarn, 8)
   assert.deepEqual(warnings, [])
 })
@@ -480,7 +599,11 @@ test("env override names the project file", () => {
 test("env override to a missing project file is silent", () => {
   const { root } = makeRepo({ project: { readWarn: 10 } })
   const missing = path.join(root, "missing.json")
-  const { config, warnings } = loadConfig({ [ENV_KEYS.projectConfig]: missing }, undefined, root)
+  const { config, warnings } = loadConfig(
+    { [ENV_KEYS.config]: noUserLayer, [ENV_KEYS.projectConfig]: missing },
+    undefined,
+    root,
+  )
   assert.equal(config.readWarn, 8)
   assert.deepEqual(warnings, [])
 })
@@ -678,27 +801,27 @@ test("loadConfig leaves the default bareOutput and digest unchanged", () => {
   assert.equal(configDigest(config), configDigest(fullyDerivedDefault))
 })
 
-/** (g) a relative metricsDir from the file layer is rejected, default kept, warned. */
-test("loadConfig rejects a relative metricsDir from the file layer", () => {
+/** (g) a relative home from the file layer is rejected, default kept, warned. */
+test("loadConfig rejects a relative home from the file layer", () => {
   const file = path.join(xdgTmp, "rel-file.json")
-  fs.writeFileSync(file, JSON.stringify({ metricsDir: "./metrics" }))
+  fs.writeFileSync(file, JSON.stringify({ home: "./metrics" }))
   const { config, warnings } = loadConfig({ [ENV_KEYS.config]: file })
-  assert.ok(path.isAbsolute(config.metricsDir))
-  assert.ok(warnings.some((w) => w === 'config: invalid value for "metricsDir"; keeping default'))
+  assert.ok(path.isAbsolute(config.home))
+  assert.ok(warnings.some((w) => w === 'config: invalid value for "home"; keeping default'))
 })
 
-/** (g) a relative metricsDir from the env layer is rejected, default kept, warned.
+/** (g) a relative home from the env layer is rejected, default kept, warned.
  *  Runs in a temp cwd so any journal write stays out of the repo working tree. */
-test("loadConfig rejects a relative metricsDir from the env layer", async () => {
+test("loadConfig rejects a relative home from the env layer", async () => {
   const sandbox = fs.mkdtempSync(path.join(os.tmpdir(), "turnstile-rel-"))
   const prev = process.cwd()
   process.chdir(sandbox)
   try {
-    const { config, warnings } = loadConfig({ [ENV_KEYS.metricsDir]: "rel/metrics" })
-    assert.ok(path.isAbsolute(config.metricsDir))
+    const { config, warnings } = loadConfig({ [ENV_KEYS.home]: "rel/metrics" })
+    assert.ok(path.isAbsolute(config.home))
     assert.ok(
       warnings.some(
-        (w) => w === `env ${ENV_KEYS.metricsDir}="rel/metrics" is relative; keeping current value`,
+        (w) => w === `env ${ENV_KEYS.home}="rel/metrics" is relative; keeping current value`,
       ),
     )
   } finally {
@@ -706,12 +829,12 @@ test("loadConfig rejects a relative metricsDir from the env layer", async () => 
   }
 })
 
-/** (g) an absolute metricsDir from the env layer passes with no relative warning. */
-test("loadConfig accepts an absolute metricsDir from the env layer", () => {
+/** (g) an absolute home from the env layer passes with no relative warning. */
+test("loadConfig accepts an absolute home from the env layer", () => {
   const abs = path.join(xdgTmp, "abs-metrics")
-  const { config, warnings } = loadConfig({ [ENV_KEYS.metricsDir]: abs })
-  assert.equal(config.metricsDir, abs)
-  const rel = warnings.filter((w) => w.includes("metricsDir") && w.includes("relative"))
+  const { config, warnings } = loadConfig({ [ENV_KEYS.home]: abs })
+  assert.equal(config.home, abs)
+  const rel = warnings.filter((w) => w.includes("home") && w.includes("relative"))
   assert.equal(rel.length, 0)
 })
 
@@ -792,7 +915,7 @@ test("loadConfig re-derives an explicit empty bareOutput (the shipped example's 
  *  (the config a setup injects) is re-derived the same way. */
 test("loadConfig re-derives an explicit empty bareOutput from the override layer", () => {
   const { config, warnings } = loadConfig(
-    { [ENV_KEYS.metricsDir]: xdgTmp },
+    { [ENV_KEYS.home]: xdgTmp },
     { agents: { ...defaultConfig({}).agents, reviewer: "qc-reviewer", bareOutput: [] } },
   )
   assert.deepEqual(config.agents.bareOutput, ["test-runner", "qc-reviewer", "plan-reviewer"])
@@ -1546,7 +1669,7 @@ test("loadConfig journals config warnings into the injected metricsDir", () => {
   fs.writeFileSync(file, "{}")
   const { warnings } = loadConfig(
     { [ENV_KEYS.config]: file },
-    { metricsDir, reviewEnsemble: "enforce", maxReviewerRounds: 1 },
+    { home: metricsDir, reviewEnsemble: "enforce", maxReviewerRounds: 1 },
   )
   assert.ok(warnings.length > 0)
   const rows = journalEntries(metricsDir).filter((e) => e.type === "error")
@@ -1554,20 +1677,32 @@ test("loadConfig journals config warnings into the injected metricsDir", () => {
 })
 
 /**
- * The sink prefers an absolute resolved metrics dir over the env key, and a
+ * The sink prefers an absolute resolved home over the env key, and a
  * relative resolved value falls through to the env key (absolute), so a
- * relative-metricsDir warning itself lands in the env-resolved directory.
+ * relative-home warning itself lands in the env-resolved directory.
  */
 test("journalConfigError: absolute resolved dir wins; relative falls back to env", () => {
   const absDir = tmpMetricsDir()
   const relDir = tmpMetricsDir()
-  const env = { [ENV_KEYS.metricsDir]: absDir }
+  const env = { [ENV_KEYS.home]: absDir }
   journalConfigError("sink: absolute resolved wins", env, absDir)
   journalConfigError("sink: relative falls back to env", env, "relative/dir")
   const absRows = journalEntries(absDir).map((e) => String(e.error))
   assert.ok(absRows.includes("sink: absolute resolved wins"))
   assert.ok(absRows.includes("sink: relative falls back to env"))
   assert.equal(journalEntries(relDir).length, 0)
+})
+
+/** With both env vars set, the config-error sink follows `TURNSTILE_HOME`:
+ *  the deprecated alias loses even though the resolved-home forwarding
+ *  collapses (the journaler resolves the same way, so the sinks agree). */
+test("journalConfigError prefers TURNSTILE_HOME over the deprecated alias", () => {
+  const homeDir = tmpMetricsDir()
+  const legacyDir = tmpMetricsDir()
+  const env = { [ENV_KEYS.home]: homeDir, [ENV_KEYS.legacyMetricsDir]: legacyDir }
+  journalConfigError("sink: home beats alias", env)
+  assert.ok(journalEntries(homeDir).some((e) => e.error === "sink: home beats alias"))
+  assert.equal(journalEntries(legacyDir).length, 0)
 })
 
 /** mergeConfig skips any non-object patch (array, string, number, null) with
@@ -1650,55 +1785,87 @@ test("loadConfig warns a directory config path is ignored", () => {
   assert.equal(config.maxReviewerRounds, 2)
 })
 
-/** An empty TURNSTILE_METRICS_DIR warns and keeps the current metrics dir; the
+/**
+ * Runs `fn` with `HOME` pointed at a fresh sandbox and the file-level
+ * `TURNSTILE_HOME` redirect removed, so the homedir-based default home
+ * (`~/.turnstile`) and its config-error journal land in the sandbox instead
+ * of the real user home. Restores both afterwards.
+ * @param fn The body to run under the sandboxed home.
+ */
+async function withSandboxedHome(fn: () => Promise<void> | void): Promise<void> {
+  const sandbox = fs.mkdtempSync(path.join(os.tmpdir(), "turnstile-defhome-"))
+  const prevHome = process.env.HOME
+  const prevTurnstileHome = process.env.TURNSTILE_HOME
+  process.env.HOME = sandbox
+  delete process.env.TURNSTILE_HOME
+  try {
+    await fn()
+  } finally {
+    if (prevHome === undefined) delete process.env.HOME
+    else process.env.HOME = prevHome
+    if (prevTurnstileHome === undefined) delete process.env.TURNSTILE_HOME
+    else process.env.TURNSTILE_HOME = prevTurnstileHome
+  }
+}
+
+/**
+ * The config-error journal inside the sandboxed default home: the path the
+ * loader resolves when the merged env carries no absolute home.
+ * @returns The absolute journal path under the current HOME sandbox.
+ */
+function sandboxDefaultJournal(): string {
+  return path.join(os.homedir(), ".turnstile", "opencode", "turnstile.jsonl")
+}
+
+/** An empty TURNSTILE_HOME warns and keeps the current home; the
  *  config-error journal resolves to the absolute default directory (an empty
  *  value is not a usable path), so its write never lands cwd-relative. */
-test("loadConfig warns and keeps the value when the metrics dir env is empty", () => {
-  const env = {
-    [ENV_KEYS.metricsDir]: "",
-    [ENV_KEYS.config]: path.join(xdgTmp, "no-user-layer.json"),
-  }
-  const { config, warnings } = loadConfig(env)
-  assert.ok(warnings.some((w) => w.includes("TURNSTILE_METRICS_DIR empty")))
-  const expected = defaultConfig(env).metricsDir
-  assert.equal(config.metricsDir, expected)
-  const journal = fs
-    .readFileSync(journalFile(), "utf8")
-    .trim()
-    .split("\n")
-    .filter(Boolean)
-    .map((l) => JSON.parse(l))
-  assert.ok(
-    journal.some(
-      (l) => l.type === "error" && String(l.error).includes("TURNSTILE_METRICS_DIR empty"),
-    ),
-    "the config error journals to the absolute default directory",
-  )
-})
-
-/** A relative TURNSTILE_METRICS_DIR is not an absolute path the journal can
- *  honor: config-error journaling resolves to the absolute default directory
- *  and never writes cwd-relative. */
-test("loadConfig journals config errors to the absolute default for a relative metrics dir env", () => {
-  const file = path.join(xdgTmp, "rel-metrics-broken.json")
-  fs.writeFileSync(file, "{not json")
-  const sandbox = fs.mkdtempSync(path.join(os.tmpdir(), "turnstile-rel-metrics-"))
-  const prev = process.cwd()
-  process.chdir(sandbox)
-  try {
-    loadConfig({ [ENV_KEYS.metricsDir]: "rel/metrics", [ENV_KEYS.config]: file })
+test("loadConfig warns and keeps the value when the home env is empty", async () => {
+  await withSandboxedHome(() => {
+    const env = {
+      [ENV_KEYS.home]: "",
+      [ENV_KEYS.config]: path.join(xdgTmp, "no-user-layer.json"),
+    }
+    const { config, warnings } = loadConfig(env)
+    assert.ok(warnings.some((w) => w.includes("TURNSTILE_HOME empty")))
+    const expected = defaultConfig(env).home
+    assert.equal(config.home, expected)
     const journal = fs
-      .readFileSync(journalFile(), "utf8")
+      .readFileSync(sandboxDefaultJournal(), "utf8")
       .trim()
       .split("\n")
       .filter(Boolean)
       .map((l) => JSON.parse(l))
     assert.ok(
-      journal.some(
-        (l) => l.type === "error" && String(l.error).includes("rel-metrics-broken.json"),
-      ),
+      journal.some((l) => l.type === "error" && String(l.error).includes("TURNSTILE_HOME empty")),
       "the config error journals to the absolute default directory",
     )
+  })
+})
+
+/** A relative TURNSTILE_HOME is not an absolute path the journal can
+ *  honor: config-error journaling resolves to the absolute default directory
+ *  and never writes cwd-relative. */
+test("loadConfig journals config errors to the absolute default for a relative home env", async () => {
+  const file = path.join(xdgTmp, "rel-home-broken.json")
+  fs.writeFileSync(file, "{not json")
+  const sandbox = fs.mkdtempSync(path.join(os.tmpdir(), "turnstile-rel-home-"))
+  const prev = process.cwd()
+  process.chdir(sandbox)
+  try {
+    await withSandboxedHome(() => {
+      loadConfig({ [ENV_KEYS.home]: "rel/metrics", [ENV_KEYS.config]: file })
+      const journal = fs
+        .readFileSync(sandboxDefaultJournal(), "utf8")
+        .trim()
+        .split("\n")
+        .filter(Boolean)
+        .map((l) => JSON.parse(l))
+      assert.ok(
+        journal.some((l) => l.type === "error" && String(l.error).includes("rel-home-broken.json")),
+        "the config error journals to the absolute default directory",
+      )
+    })
     assert.ok(
       !fs.existsSync(path.join(sandbox, "rel/metrics", "turnstile.jsonl")),
       "no cwd-relative journal write",
@@ -1708,13 +1875,13 @@ test("loadConfig journals config errors to the absolute default for a relative m
   }
 })
 
-/** An absolute TURNSTILE_METRICS_DIR is honored by the config-error journal:
+/** An absolute TURNSTILE_HOME is honored by the config-error journal:
  *  the error lands at that absolute path and not in the default journal. */
-test("loadConfig journals config errors at an absolute metrics dir env", () => {
+test("loadConfig journals config errors at an absolute home env", () => {
   const dir = path.join(xdgTmp, "abs-error-journal")
-  const file = path.join(xdgTmp, "abs-metrics-broken.json")
+  const file = path.join(xdgTmp, "abs-home-broken.json")
   fs.writeFileSync(file, "{not json")
-  loadConfig({ [ENV_KEYS.metricsDir]: dir, [ENV_KEYS.config]: file })
+  loadConfig({ [ENV_KEYS.home]: dir, [ENV_KEYS.config]: file })
   const lines = fs
     .readFileSync(path.join(dir, "opencode", "turnstile.jsonl"), "utf8")
     .trim()
@@ -1722,7 +1889,7 @@ test("loadConfig journals config errors at an absolute metrics dir env", () => {
     .filter(Boolean)
     .map((l) => JSON.parse(l))
   assert.ok(
-    lines.some((l) => l.type === "error" && String(l.error).includes("abs-metrics-broken.json")),
+    lines.some((l) => l.type === "error" && String(l.error).includes("abs-home-broken.json")),
     "the config error journals at the absolute env directory",
   )
   const journal = fs
@@ -1732,7 +1899,7 @@ test("loadConfig journals config errors at an absolute metrics dir env", () => {
     .filter(Boolean)
     .map((l) => JSON.parse(l))
   assert.ok(
-    !journal.some((l) => String(l.error ?? "").includes("abs-metrics-broken.json")),
+    !journal.some((l) => String(l.error ?? "").includes("abs-home-broken.json")),
     "the absolute env directory wins over the default",
   )
 })

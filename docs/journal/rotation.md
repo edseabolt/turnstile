@@ -4,12 +4,12 @@
 
 The journaler appends on the hot path without stat or rename: `journal()`
 only appends and advances a per-file counter. The rotate-then-rename
-sequence runs once per `journalRotateEveryEntries` appends (default 512),
+sequence runs once per the internal rotation cadence (512 appends),
 only under a created `<file>.lock` atomic-mkdir mutex, so two concurrent
 sessions never both rename the shared file.
 
 Disk usage stays bounded at `(N + 1) × maxBytes`, plus at most
-`journalRotateEveryEntries × ~2 KB` of overshoot between the size check and
+rotation cadence × ~2 KB` of overshoot between the size check and
 the rename. A contended lock or any rotation error is swallowed (fail-open).
 
 The journaler steals a leftover `<file>.lock` from a crash once its mtime
@@ -25,13 +25,13 @@ rotate at 5 MB, 5 generations.
 
 ## Archive-on-rotate
 
-By default (`journalArchiveGenerations: 5`), rotation archives the
+By default (5 archived generations), rotation archives the
 outgoing final generation instead of destroying it: the generation is
 gzip-compressed into `archive/` next to the journal file (for
 per-session sinks, `sessions/archive/`). At most
-`journalArchiveGenerations` archives are kept per file family; the
+5 archives are kept per file family; the
 oldest is deleted when the bound is exceeded. Set
-`journalArchiveGenerations: 0` to restore prune-only behavior.
+(the archive depth is an internal default, not a user key).
 Archived generations remain verifiable: `opencode-turnstile prov --verify`
 and the CLI surfaces fold them with a trust root at the archive boundary
 (`windowIncomplete` marking preserved), and `--tail` walks into

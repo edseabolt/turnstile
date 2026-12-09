@@ -36,7 +36,7 @@ async function boot(
   const h = makeFakeHost(hostOpts)
   const setup = turnstile(h.host, {
     env: isolatedEnv(metricsDir),
-    config: { metricsDir, ...config },
+    config: { home: metricsDir, ...config },
   })
   const dispose = (await setup(h.host)) as () => void
   return { h, dispose, metricsDir }

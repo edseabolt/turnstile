@@ -58,7 +58,7 @@ function runViews(dir: string, args: string[] = [], extraEnv: Record<string, str
   return spawnSync(process.execPath, [viewsScript, ...args], {
     env: {
       ...process.env,
-      TURNSTILE_METRICS_DIR: dir,
+      TURNSTILE_HOME: dir,
       XDG_DATA_HOME: join(dir, "xdg"),
       ...extraEnv,
     },
@@ -642,7 +642,7 @@ test("the prov-views subcommand is routed from the CLI router", () => {
     const cli = spawnSync(process.execPath, [join(repoRoot, "bin", "cli.mjs"), "prov-views"], {
       env: {
         ...process.env,
-        TURNSTILE_METRICS_DIR: dir,
+        TURNSTILE_HOME: dir,
         XDG_DATA_HOME: join(dir, "xdg"),
       },
       encoding: "utf8",

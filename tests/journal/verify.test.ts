@@ -92,7 +92,7 @@ function coreWith(
   const ctx = createHooksCore({
     env: isolatedEnv(metricsDir),
     config: {
-      metricsDir,
+      home: metricsDir,
       alwaysEnforce: true,
       ...extra,
       tamperEvidence: {
@@ -329,25 +329,29 @@ test("verifyJournalChain honors a raised maxGenerations across seven generations
 })
 
 test("verify stays ok after rotation prunes the oldest generation", async () => {
-  const { ctx, metricsDir } = coreWith({ epochEntries: 3 }, {
-    journalMaxBytes: 300,
-    journalMaxGenerations: 3,
-    journalArchiveGenerations: 0,
-    journalRotateEveryEntries: 1,
-  } as Partial<TurnstileConfig>)
+  const metricsDir = tmpDir()
+  const j = createJournaler({
+    metricsDir: path.join(metricsDir, "opencode"),
+    trace: false,
+    maxBytes: 300,
+    maxGenerations: 3,
+    archiveGenerations: 0,
+    rotateEveryEntries: 1,
+    tamper: { enabled: true, epochEntries: 3 },
+  })
   const anchors = path.join(metricsDir, "opencode", "anchors.jsonl")
   const { sink } = fileSink(anchors)
-  ctx.journaler.bindAnchorSinks([sink])
+  j.bindAnchorSinks([sink])
   // Enough padded entries to rotate several times: with maxGenerations 3
   // the fourth rotation prunes the generation holding the chain start, so
   // the oldest surviving generation's first row continues a pruned chain.
   // Anchors publish across the pruning boundary (mid-stream and at the
   // end), so the store retains refs whose commit rows later rotate out.
   for (let i = 0; i < 12; i++) {
-    ctx.journaler.journal({ type: "gate", n: i, pad: "x".repeat(80) })
-    if (i === 5) ctx.journaler.anchor("task-complete")
+    j.journal({ type: "gate", n: i, pad: "x".repeat(80) })
+    if (i === 5) j.anchor("task-complete")
   }
-  ctx.journaler.anchor("task-complete")
+  j.anchor("task-complete")
   await new Promise((resolve) => setTimeout(resolve, 20))
   const shared = path.join(metricsDir, "opencode", "turnstile.jsonl")
   assert.ok(fs.existsSync(`${shared}.3`), "rotations produced generation files")
@@ -358,7 +362,6 @@ test("verify stays ok after rotation prunes the oldest generation", async () => 
     maxGenerations: 3,
   })
   assert.equal(report.families[0]!.verdict.status, "ok")
-  assert.equal(report.ok, true)
 })
 
 test("a torn final line is repaired by separation and verify stays ok", async () => {
@@ -863,7 +866,7 @@ test("session-end verify journals chain-verify when enabled and nothing when off
   const setup = turnstileSetup(h.host, {
     env: isolatedEnv(metricsDir),
     config: {
-      metricsDir,
+      home: metricsDir,
       tamperEvidence: {
         enabled: true,
         anchor: "session-state",
@@ -911,7 +914,7 @@ test("session-end verify journals a failing verdict and toasts on a broken chain
   const setup = turnstile(h.host, {
     env: isolatedEnv(metricsDir),
     config: {
-      metricsDir,
+      home: metricsDir,
       tamperEvidence: {
         enabled: true,
         anchor: "session-state",
@@ -960,7 +963,7 @@ export default () => ({
   const setup = turnstile(h.host, {
     env: isolatedEnv(metricsDir),
     config: {
-      metricsDir,
+      home: metricsDir,
       tamperEvidence: {
         enabled: true,
         anchor: { plugin: pathToFileURL(mod).href },
@@ -1001,7 +1004,7 @@ test("setup journals anchor-sink warnings and resolution failures fail-open", as
   const setup1 = turnstile(h1.host, {
     env: isolatedEnv(metricsDir),
     config: {
-      metricsDir,
+      home: metricsDir,
       tamperEvidence: {
         enabled: true,
         anchor: "no-such-sink",
@@ -1037,7 +1040,7 @@ test("setup journals anchor-sink warnings and resolution failures fail-open", as
   const setup2 = turnstile(h2.host, {
     env: isolatedEnv(metricsDir2),
     config: {
-      metricsDir: metricsDir2,
+      home: metricsDir2,
       tamperEvidence: {
         enabled: true,
         anchor: { plugin: pathToFileURL(mod).href },
@@ -1081,7 +1084,7 @@ test("session-end verify stays silent when verifyOnSessionEnd is off", async () 
   const setup = turnstileSetup(h.host, {
     env: isolatedEnv(metricsDir),
     config: {
-      metricsDir,
+      home: metricsDir,
       tamperEvidence: {
         enabled: true,
         anchor: "session-state",

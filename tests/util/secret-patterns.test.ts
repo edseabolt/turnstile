@@ -343,7 +343,7 @@ function coreWith(config: Partial<TurnstileConfig>): { ctx: TurnstileContext; me
   const metricsDir = tmpDir()
   const ctx = createHooksCore({
     env: isolatedEnv(metricsDir),
-    config: { metricsDir, alwaysEnforce: false, ...config },
+    config: { home: metricsDir, alwaysEnforce: false, ...config },
   })
   return { ctx, metricsDir }
 }

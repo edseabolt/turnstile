@@ -211,7 +211,7 @@ async function boot(): Promise<{ h: FakeHost; dispose: () => void; metricsDir: s
   const metricsDir = tmpDir()
   const setup = turnstile(h.host, {
     env: isolatedEnv(metricsDir),
-    config: { metricsDir, alwaysEnforce: true },
+    config: { home: metricsDir, alwaysEnforce: true },
   })
   const dispose = (await setup(h.host)) as () => void
   return { h, dispose, metricsDir }

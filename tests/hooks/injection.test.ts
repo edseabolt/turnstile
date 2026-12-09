@@ -79,10 +79,10 @@ async function boot(
   const h = makeFakeHost({ sessionRecords })
   const setup = turnstile(h.host, {
     env: isolatedEnv(metricsDir),
-    config: { metricsDir, alwaysEnforce: true, ...config },
+    config: { home: metricsDir, alwaysEnforce: true, ...config },
   })
   const dispose = (await setup(h.host)) as () => void
-  return { h, dispose, metricsDir, policy: expectedPolicy({ metricsDir, ...config }) }
+  return { h, dispose, metricsDir, policy: expectedPolicy({ home: metricsDir, ...config }) }
 }
 
 /**

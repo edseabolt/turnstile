@@ -123,7 +123,7 @@ function runEvidence(
       // always exercise the global scan, never this suite's own session.
       OPENCODE_SESSION_ID: "",
       ...(opts.session !== undefined ? { OPENCODE_SESSION_ID: opts.session } : {}),
-      TURNSTILE_METRICS_DIR: dir,
+      TURNSTILE_HOME: dir,
       TURNSTILE_CONFIG: join(dir, "absent-config.json"),
       // Sandbox the XDG data home so the legacy-default read fallbacks resolve
       // into the fixture dir (absent) instead of the real user journals.
@@ -703,7 +703,7 @@ test("evidence: the reviewer bar is the ensemble size, not the dispatch cap", ()
       env: {
         ...process.env,
         OPENCODE_SESSION_ID: "",
-        TURNSTILE_METRICS_DIR: dir,
+        TURNSTILE_HOME: dir,
         TURNSTILE_CONFIG: cfgPath,
         XDG_DATA_HOME: join(dir, "xdg"),
       },
@@ -744,7 +744,7 @@ test("evidence: advise mode sets the bar at one reviewer APPROVE", () => {
       env: {
         ...process.env,
         OPENCODE_SESSION_ID: "",
-        TURNSTILE_METRICS_DIR: dir,
+        TURNSTILE_HOME: dir,
         TURNSTILE_CONFIG: cfgPath,
         XDG_DATA_HOME: join(dir, "xdg"),
       },
@@ -1255,7 +1255,7 @@ test("evidence: the replay-tail bound limits the folded window", () => {
         env: {
           ...process.env,
           OPENCODE_SESSION_ID: "",
-          TURNSTILE_METRICS_DIR: dir,
+          TURNSTILE_HOME: dir,
           TURNSTILE_CONFIG: cfgPath,
           XDG_DATA_HOME: join(dir, "xdg"),
         },
@@ -1479,7 +1479,7 @@ test("evidence: the evidence subcommand is routed from the CLI router", () => {
         env: {
           ...process.env,
           OPENCODE_SESSION_ID: "",
-          TURNSTILE_METRICS_DIR: dir,
+          TURNSTILE_HOME: dir,
           XDG_DATA_HOME: join(dir, "xdg"),
         },
         encoding: "utf8",
@@ -1814,7 +1814,7 @@ test("evidence: an unchained emit row leaves a chained journal verifiable", () =
       env: {
         ...process.env,
         OPENCODE_SESSION_ID: "",
-        TURNSTILE_METRICS_DIR: dir,
+        TURNSTILE_HOME: dir,
         XDG_DATA_HOME: join(dir, "xdg"),
       },
       encoding: "utf8",
@@ -1872,7 +1872,7 @@ test("evidence: a quiet session's rows are not evicted by a hot shared tail", ()
         env: {
           ...process.env,
           OPENCODE_SESSION_ID: "",
-          TURNSTILE_METRICS_DIR: dir,
+          TURNSTILE_HOME: dir,
           TURNSTILE_CONFIG: cfgPath,
           XDG_DATA_HOME: join(dir, "xdg"),
         },
@@ -2356,7 +2356,7 @@ test("evidence: a CC emit rotates the evidence sink past a small configured boun
       env: {
         ...process.env,
         OPENCODE_SESSION_ID: "",
-        TURNSTILE_METRICS_DIR: dir,
+        TURNSTILE_HOME: dir,
         TURNSTILE_CONFIG: cfgPath,
         XDG_DATA_HOME: join(dir, "xdg"),
       },

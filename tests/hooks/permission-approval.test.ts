@@ -90,7 +90,7 @@ async function bootWithPlan(
       escalation: "ask" as const,
       alwaysEnforce: true,
       ...config,
-      metricsDir,
+      home: metricsDir,
       gitGates: { emptyDiffExempt: false, ...config.gitGates },
     },
   })
@@ -130,7 +130,7 @@ async function bootLanding(
       escalation: "ask" as const,
       alwaysEnforce: true,
       ...config,
-      metricsDir,
+      home: metricsDir,
       gitGates: { emptyDiffExempt: false, ...config.gitGates },
     },
   })
@@ -196,7 +196,7 @@ test("evaluate: a nullish event payload escalates nothing and never throws", asy
   const h = makeFakeHost()
   await turnstile(h.host, {
     env: isolatedEnv(metricsDir),
-    config: { metricsDir, alwaysEnforce: true },
+    config: { home: metricsDir, alwaysEnforce: true },
   })(h.host)
   for (const bad of [null, undefined] as const) {
     await callPermission(h, "evaluate", bad)
@@ -443,7 +443,7 @@ test("setup: a throwing permission.hook journals the failure (fail-open)", async
   try {
     const setup = turnstile(h.host, {
       env: isolatedEnv(metricsDir),
-      config: { metricsDir, alwaysEnforce: true },
+      config: { home: metricsDir, alwaysEnforce: true },
     })
     await setup(h.host)
   } catch {
@@ -463,7 +463,7 @@ test("setup: a host without the permission surface degrades without registering"
   const h = makeFakeHost({ permission: false })
   const setup = turnstile(h.host, {
     env: isolatedEnv(metricsDir),
-    config: { metricsDir, alwaysEnforce: true },
+    config: { home: metricsDir, alwaysEnforce: true },
   })
   await setup(h.host)
   assert.equal(h.permissionHooks.evaluate, undefined)
@@ -1111,7 +1111,7 @@ test("replay: a session-prompt PLAN APPROVE restores across restart with grace",
   try {
     const setup = turnstile(h.host, {
       env: isolatedEnv(metricsDir),
-      config: { metricsDir, alwaysEnforce: true },
+      config: { home: metricsDir, alwaysEnforce: true },
     })
     const dispose = (await setup(h.host)) as () => void
     // The first post-restart prompt is the grace prompt: the restored approval
@@ -2026,7 +2026,7 @@ test("status-inert: the three permission sub-kinds leave the PERM counters untou
       ].join("\n") + "\n",
     )
     const res = spawnSync(process.execPath, [statusScript, "--json"], {
-      env: { ...process.env, TURNSTILE_METRICS_DIR: dir },
+      env: { ...process.env, TURNSTILE_HOME: dir },
       encoding: "utf8",
     })
     assert.equal(code(res), 0, "status.mjs exits 0")

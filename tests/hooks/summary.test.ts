@@ -376,7 +376,7 @@ async function bootIdle(
   const metricsDir = tmpDir()
   const setup = turnstile(host, {
     env: isolatedEnv(metricsDir),
-    config: { metricsDir, ...configOverrides },
+    config: { home: metricsDir, ...configOverrides },
   })
   const dispose = (await setup(host)) as () => void
   return { dispose, metricsDir, fake: host as FakeHost }
@@ -630,7 +630,7 @@ test("session-summary proof row lands even when the anchor never resolves", asyn
   const metricsDir = tmpDir()
   const ctx = createHooksCore({
     env: isolatedEnv(metricsDir),
-    config: { metricsDir, sessionSummary: "on" },
+    config: { home: metricsDir, sessionSummary: "on" },
   })
   ctx.journaler.anchorAsync = () => new Promise(() => {})
   const controller = new AbortController()

@@ -1,7 +1,8 @@
 # Journal: catalog, replay, and tamper evidence
 
 The journal is the plugin's only persistence edge. It lives outside the
-repo at `~/.local/share/turnstile/` (the OpenCode family under
+repo under the turnstile home `~/.turnstile` (override with the
+absolute-only `TURNSTILE_HOME`; the OpenCode family under
 `opencode/`, the Claude Code adapter's under `claude-code/`; see
 [journal/file-layout.md](journal/file-layout.md)). This document is the
 developer reference for the file layout, the entry-type catalog, rotation,

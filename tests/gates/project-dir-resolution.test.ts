@@ -95,7 +95,7 @@ async function boot(opts?: {
     // fires under `escalation: "ask"`; the guard blocks identically in both
     // modes, so the block-message assertions are mode-independent.
     config: {
-      metricsDir,
+      home: metricsDir,
       alwaysEnforce: true,
       escalation: "ask",
       ...toolPolicy,

@@ -412,7 +412,7 @@ To confirm what a machine is actually running, read the newest `setup` row in
 the journal; it stamps the plugin version and load time:
 
 ```sh
-grep '"type":"setup"' ~/.local/share/turnstile/opencode/turnstile.jsonl | tail -1
+grep '"type":"setup"' ~/.turnstile/opencode/turnstile.jsonl | tail -1
 ```
 
 If that row's version is older than the installed package, a process still
@@ -498,7 +498,7 @@ for known keys warn and keep the default. Warnings are journaled and
 summarized once into the session
 context; a malformed config file never breaks the host. The full table
 (every key, default, and environment variable: `TURNSTILE_TRACE`,
-`TURNSTILE_METRICS_DIR`, `TURNSTILE_CONFIG`, `TURNSTILE_PROJECT_CONFIG`) is in
+`TURNSTILE_HOME`, `TURNSTILE_CONFIG`, `TURNSTILE_PROJECT_CONFIG`) is in
 [`docs/usage/configuration.md`](docs/usage/configuration.md);
 `schemas/turnstile.schema.json` ships with the package for editor
 completion.
@@ -509,8 +509,8 @@ The journal is per-machine; your teammates never see it. Turn the last
 task's evidence into a shareable artifact: derived counts, canonical marker
 lines, and shas, never session IDs or prompts. Claude Code adapter sessions
 are included: the evidence surface walks both harnesses' journal trees, and
-the Claude Code metrics root follows the same `TURNSTILE_METRICS_DIR` env
-or config `metricsDir` key as the OpenCode side:
+the Claude Code family root follows the same `TURNSTILE_HOME` env or config
+`home` key as the OpenCode side:
 
     npx opencode-turnstile evidence --task latest --out .turnstile/evidence.json
 
@@ -627,7 +627,7 @@ shared policy builders and kept under the 10,000-char cap. With
 plan-reviewer dispatch until the user's own prompt carries the accept or
 reject literal. Reviewer dispatches journal a running ensemble count so the
 reviewer `<n>/2` state stays meaningful. State lives per session under
-`~/.local/share/turnstile/claude-code/`, guarded by a pidfile lock.
+`~/.turnstile/claude-code/`, guarded by a pidfile lock.
 The adapter reads the same layered configuration as the OpenCode plugin
 (`~/.config/opencode/turnstile.json`, project file, env), so the configured
 markers, caps, and switches apply on both hosts unchanged.

@@ -63,7 +63,7 @@ function coreWith(config: Partial<TurnstileConfig>): { ctx: TurnstileContext; me
   const metricsDir = tmpDir()
   const ctx = createHooksCore({
     env: isolatedEnv(metricsDir),
-    config: { metricsDir, alwaysEnforce: true, ...config },
+    config: { home: metricsDir, alwaysEnforce: true, ...config },
   })
   return { ctx, metricsDir }
 }
@@ -430,7 +430,7 @@ test("planUserReview: a pending pause survives a restart; the accept then unbloc
     const h: FakeHost = makeFakeHost()
     const setup = turnstile(h.host, {
       env: isolatedEnv(metricsDir),
-      config: { metricsDir, alwaysEnforce: true, planUserReview: true },
+      config: { home: metricsDir, alwaysEnforce: true, planUserReview: true },
     })
     const dispose1 = (await setup(h.host)) as () => void
     await callSession(h, "prompt", { sessionID: "p1", text: "plan it" })

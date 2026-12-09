@@ -220,7 +220,7 @@ stated feature; devDependencies are tooling only.)
 - Fail-open by design: every hook body is guarded; internal errors are
   journaled, never block tool calls. Only deliberate `BLOCKED by turnstile:`
   errors throw. Keep that distinction when editing hooks.
-- Journal replay: `GATE: PASS` entries from `~/.local/share/turnstile/opencode/turnstile.jsonl`
+- Journal replay: `GATE: PASS` entries from `~/.turnstile/opencode/turnstile.jsonl`
   and the per-session `sessions/<parentID>.jsonl` sinks restore gate state on
   restart (the newest `replayTailLines` lines, default
   2000, walked across journal generations newest-first and merged
@@ -256,14 +256,15 @@ stated feature; devDependencies are tooling only.)
 
 ## Operational notes
 
-- Journals live outside the repo at `~/.local/share/turnstile/` (the
-  metrics home; the OpenCode family nests under `opencode/`, the Claude
-  Code adapter's under `claude-code/`; the pre-rename
+- Journals live outside the repo under the turnstile home `~/.turnstile`
+  (override with the absolute-only `TURNSTILE_HOME`; the OpenCode family
+  nests under `opencode/`, the Claude Code adapter's under `claude-code/`;
+  the pre-rename `~/.local/share/turnstile` and
   `~/.local/share/opencode/metrics` trees stay readable as a fallback).
   (`turnstile.jsonl` and each `sessions/<parentID>.jsonl` rotate at 5 MB,
   5 generations per file). Retention is bounded: each journal family is
   (1 current + 5 generations) × 5 MB ≈ ~30 MB, so the two families together
-  are ≈ ~60 MB. With archive-on-rotate (default `journalArchiveGenerations: 5`)
+  are ≈ ~60 MB. With archive-on-rotate (5 archived generations per family)
   each family additionally keeps up to 5 gzip-compressed pruned generations
   (~5 MB ÷ ~10 compression each, ≈ ~2.5 MB per family), so the worst case
   per journal family is ≈ ~32.5 MB. Archiving starts with the first
@@ -338,9 +339,13 @@ document describe, update them in the same change set, not as a follow-up.
   update it in the same change set. CONTRIBUTING.md defers detail to this
   file; keep it a summary, not a second source of truth.
 - **`examples/turnstile.example.json` mirrors `defaultConfig()`**: the
-  example carries every key from the defaults in `src/config/config.ts` verbatim,
-  with exactly one deliberate omission (`metricsDir`, computed at load
-  time). When a default value, key, or sub-block (`agents`, `toolPolicy`,
+  example carries every user-facing key from the defaults in
+  `src/config/config.ts` verbatim. Omitted: `home` (computed at load
+  time) and the internal journal scalars (`journalPerSession` plus the
+  per-file rotation keys) that the file-backend machinery still consumes;
+  those are tracked by `NON_USER_FACING_KEYS` in
+  `tests/config/schema.test.ts` until the file sinks are deleted. When a
+  default value, key, or sub-block (`agents`, `toolPolicy`,
   `gitGates`) changes in `defaultConfig()`, update the example in the same
   change set, including the marker regex sources when `GATE_RE` /
   `VERDICT_RE` change. The README documents the example as matching the

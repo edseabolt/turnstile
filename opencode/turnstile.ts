@@ -33,7 +33,7 @@
  *   policy. Per-agent instruction lines live in each `agents/<name>.md`.
  * - Config resolves once at setup: code defaults ⊕
  *   `~/.config/opencode/turnstile.json` ⊕ env (`TURNSTILE_TRACE`,
- *   `TURNSTILE_METRICS_DIR`, `TURNSTILE_CONFIG`) ⊕ injected options.
+ *   `TURNSTILE_HOME`, `TURNSTILE_CONFIG`) ⊕ injected options.
  *   Invalid keys are ignored and journaled; restart to apply.
  *
  * Module layout: one boundary per file; this file stays the thin entry

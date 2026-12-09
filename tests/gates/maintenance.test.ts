@@ -158,7 +158,7 @@ async function bootMaint(opts: {
     // (inert under the block-mode default); the guard throws identically in
     // both modes, so the dispatch-flow assertions are mode-independent.
     config: {
-      metricsDir,
+      home: metricsDir,
       alwaysEnforce: true,
       escalation: "ask",
       ...(opts.plansDir ? { plansDir: opts.plansDir } : {}),
@@ -478,7 +478,7 @@ test("maintenance flow: a classification failure fails open to the ordinary path
   process.chdir(project)
   const setup = turnstile(h.host, {
     env: isolatedEnv(metricsDir),
-    config: { metricsDir, alwaysEnforce: true },
+    config: { home: metricsDir, alwaysEnforce: true },
   })
   const dispose = (await setup(h.host)) as () => void
   try {

@@ -650,10 +650,10 @@ describe("Claude Code config resolution", () => {
     const file = join(dir, "turnstile.json")
     writeFileSync(file, JSON.stringify({ planUserReview: true }))
     const prevConfig = process.env.TURNSTILE_CONFIG
-    const prevMetrics = process.env.TURNSTILE_METRICS_DIR
+    const prevMetrics = process.env.TURNSTILE_HOME
     const prevProjectDir = process.env.CLAUDE_PROJECT_DIR
     process.env.TURNSTILE_CONFIG = file
-    process.env.TURNSTILE_METRICS_DIR = join(dir, "metrics")
+    process.env.TURNSTILE_HOME = join(dir, "metrics")
     delete process.env.CLAUDE_PROJECT_DIR
     try {
       // With CLAUDE_PROJECT_DIR unset, the config walk starts at process.cwd().
@@ -662,7 +662,7 @@ describe("Claude Code config resolution", () => {
       if (prevProjectDir === undefined) delete process.env.CLAUDE_PROJECT_DIR
       else process.env.CLAUDE_PROJECT_DIR = prevProjectDir
       restoreEnv("TURNSTILE_CONFIG", prevConfig)
-      restoreEnv("TURNSTILE_METRICS_DIR", prevMetrics)
+      restoreEnv("TURNSTILE_HOME", prevMetrics)
     }
   })
 
@@ -671,14 +671,14 @@ describe("Claude Code config resolution", () => {
     const file = join(dir, "turnstile.json")
     writeFileSync(file, JSON.stringify({ planUserReview: true }))
     const prevConfig = process.env.TURNSTILE_CONFIG
-    const prevMetrics = process.env.TURNSTILE_METRICS_DIR
+    const prevMetrics = process.env.TURNSTILE_HOME
     process.env.TURNSTILE_CONFIG = file
-    process.env.TURNSTILE_METRICS_DIR = join(dir, "metrics")
+    process.env.TURNSTILE_HOME = join(dir, "metrics")
     try {
       assert.equal(resolveCcConfig().planUserReview, true)
     } finally {
       restoreEnv("TURNSTILE_CONFIG", prevConfig)
-      restoreEnv("TURNSTILE_METRICS_DIR", prevMetrics)
+      restoreEnv("TURNSTILE_HOME", prevMetrics)
     }
   })
 
@@ -687,9 +687,9 @@ describe("Claude Code config resolution", () => {
     const file = join(dir, "turnstile.json")
     writeFileSync(file, JSON.stringify({ notARealKey: 1 }))
     const prevConfig = process.env.TURNSTILE_CONFIG
-    const prevMetrics = process.env.TURNSTILE_METRICS_DIR
+    const prevMetrics = process.env.TURNSTILE_HOME
     process.env.TURNSTILE_CONFIG = file
-    process.env.TURNSTILE_METRICS_DIR = join(dir, "metrics")
+    process.env.TURNSTILE_HOME = join(dir, "metrics")
     const errChunks: string[] = []
     const originalStderr = process.stderr
     const stderr = new Writable({
@@ -731,7 +731,7 @@ describe("Claude Code config resolution", () => {
         configurable: true,
       })
       restoreEnv("TURNSTILE_CONFIG", prevConfig)
-      restoreEnv("TURNSTILE_METRICS_DIR", prevMetrics)
+      restoreEnv("TURNSTILE_HOME", prevMetrics)
     }
   })
 

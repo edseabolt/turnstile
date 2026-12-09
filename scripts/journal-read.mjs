@@ -33,20 +33,20 @@ export const DEFAULT_REPLAY_TAIL_LINES = 2000
 const DEFAULT_REVIEWER_AGENT = "reviewer"
 
 /**
- * Resolves the default metrics home (standalone one-line copy of
- * `defaultMetricsDir` in src/journal/journal.ts, the canonical source; the
- * pair is checked by test). The home is the parent directory shared by both
- * harnesses: OpenCode journals nest under `<home>/opencode` and Claude Code
- * journals under `<home>/claude-code`. Honors an absolute XDG_DATA_HOME or
- * HOME; anything relative falls back to the OS-provided value.
+ * Resolves the default turnstile home (standalone one-line copy of
+ * `defaultTurnstileHome` in src/journal/journal.ts, the canonical source;
+ * the pair is checked by test). The home is the parent directory shared by
+ * both harnesses: OpenCode journals nest under `<home>/opencode` and Claude
+ * Code journals under `<home>/claude-code`. Honors an absolute HOME;
+ * anything relative falls back to the OS-provided home. XDG_DATA_HOME no
+ * longer influences the default.
  * @param {Record<string, string | undefined>} env Environment to consult.
- * @returns {string} The absolute default metrics home.
+ * @returns {string} The absolute default turnstile home.
  */
 export function defaultMetricsDir(env) {
   const abs = (v) => (typeof v === "string" && path.isAbsolute(v) ? v : undefined)
   const home = abs(env.HOME) ?? os.homedir()
-  const base = abs(env.XDG_DATA_HOME) ?? path.join(home, ".local/share")
-  return path.join(base, "turnstile")
+  return path.join(home, ".turnstile")
 }
 
 /**
@@ -66,19 +66,37 @@ export function legacyDefaultMetricsDir(env) {
 }
 
 /**
- * Whether the metrics home came from an explicit source (the
- * TURNSTILE_METRICS_DIR env or the config file's `metricsDir` key) rather
- * than the default. The old explicit layout nested the OpenCode journals
- * flat at the configured root, so the read side walks `<home>/sessions/`
- * and `<home>/turnstile.jsonl` as a legacy fallback only while an explicit
- * home is set.
+ * Resolves the pre-upgrade default metrics tree (the default home before the
+ * turnstile home moved to `~/.turnstile`): `$XDG_DATA_HOME/turnstile`, or
+ * `~/.local/share/turnstile` without XDG. Read fallback only: the read
+ * surfaces walk this tree so a pre-upgrade default install's journals stay
+ * visible; nothing writes here.
+ * @param {Record<string, string | undefined>} env Environment to consult.
+ * @returns {string} The absolute pre-upgrade default metrics directory.
+ */
+export function oldDefaultMetricsDir(env) {
+  const abs = (v) => (typeof v === "string" && path.isAbsolute(v) ? v : undefined)
+  const home = abs(env.HOME) ?? os.homedir()
+  const base = abs(env.XDG_DATA_HOME) ?? path.join(home, ".local/share")
+  return path.join(base, "turnstile")
+}
+
+/**
+ * Whether the home came from an explicit source (an absolute `TURNSTILE_HOME`
+ * or deprecated `TURNSTILE_METRICS_DIR` env, or an absolute config `home` /
+ * legacy `metricsDir` key) rather than the default; relative values mirror
+ * the runtime layer (warned about and ignored, never explicit). The old
+ * explicit layout nested the OpenCode journals flat at the configured root,
+ * so the read side walks `<home>/sessions/` and `<home>/turnstile.jsonl` as
+ * a legacy fallback only while an explicit home is set.
  * @param {Record<string, string | undefined>} env Environment to consult.
  * @returns {boolean} True when the home is explicitly configured.
  */
 export function isExplicitHome(env) {
-  if (typeof env.TURNSTILE_METRICS_DIR === "string" && env.TURNSTILE_METRICS_DIR) return true
+  const abs = (v) => (typeof v === "string" && path.isAbsolute(v) && v ? v : undefined)
+  if (abs(env.TURNSTILE_HOME) || abs(env.TURNSTILE_METRICS_DIR)) return true
   const config = loadConfigFile(env)
-  return !!(config && typeof config.metricsDir === "string" && config.metricsDir)
+  return !!(config && (abs(config.home) || abs(config.metricsDir)))
 }
 
 /**
@@ -95,9 +113,10 @@ function homeOfFamilyRoot(metricsDir) {
 /**
  * Lists the per-tree `sessions/` directories the read side walks, in the
  * fixed resolution order: the resolved OpenCode family, the resolved Claude
- * Code family, the old-default OpenCode tree, the old-default Claude Code
- * tree, and — only when the home came from an explicit source — the old
- * explicit flat OpenCode layout. A path appearing twice (a legacy root equal
+ * Code family, the pre-rename OpenCode tree, the pre-rename Claude Code
+ * tree, the pre-upgrade default OpenCode and Claude Code trees, and — only
+ * when the home came from an explicit source — the old explicit flat
+ * OpenCode layout. A path appearing twice (a legacy root equal
  * to a resolved root) is deduplicated, so each directory is visited once and
  * reads are deterministic: a session id present in several trees resolves to
  * the first tree in this order.
@@ -108,11 +127,14 @@ function homeOfFamilyRoot(metricsDir) {
  */
 export function listSinkFamilies(home, env = process.env) {
   const legacy = legacyDefaultMetricsDir(env)
+  const oldDefault = oldDefaultMetricsDir(env)
   const families = [
     path.join(home, "opencode", "sessions"),
     path.join(home, "claude-code", "sessions"),
     path.join(legacy, "sessions"),
     path.join(legacy, "claude-code", "sessions"),
+    path.join(oldDefault, "opencode", "sessions"),
+    path.join(oldDefault, "claude-code", "sessions"),
   ]
   if (isExplicitHome(env)) families.push(path.join(home, "sessions"))
   return [...new Set(families)]
@@ -120,9 +142,9 @@ export function listSinkFamilies(home, env = process.env) {
 
 /**
  * Lists the shared journal files the read side walks across the trees: the
- * resolved OpenCode family's `turnstile.jsonl`, the old-default tree's, and
- * — only when the home came from an explicit source — the old explicit flat
- * layout's. The Claude Code family has no shared `turnstile.jsonl` (its rows
+ * resolved OpenCode family's `turnstile.jsonl`, the pre-rename tree's, the
+ * pre-upgrade default tree's, and — only when the home came from an explicit
+ * source — the old explicit flat layout's. The Claude Code family has no shared `turnstile.jsonl` (its rows
  * live in per-session sinks and the dedicated evidence sink), so it
  * contributes none.
  * @param {string} home The metrics home (the OpenCode family root's parent).
@@ -132,9 +154,11 @@ export function listSinkFamilies(home, env = process.env) {
  */
 function listSharedJournals(home, env = process.env) {
   const legacy = legacyDefaultMetricsDir(env)
+  const oldDefault = oldDefaultMetricsDir(env)
   const paths = [
     path.join(home, "opencode", "turnstile.jsonl"),
     path.join(legacy, "turnstile.jsonl"),
+    path.join(oldDefault, "opencode", "turnstile.jsonl"),
   ]
   if (isExplicitHome(env)) paths.push(path.join(home, "turnstile.jsonl"))
   return [...new Set(paths)]
@@ -186,8 +210,31 @@ function fileReviewerOf(config) {
 }
 
 /**
- * Resolves the metrics home, tail bound, and reviewer agent name (precedence
- * env → file → default, mirroring config.ts). The returned `metricsDir` is
+ * Resolves the turnstile home the read surface reads: an absolute
+ * `TURNSTILE_HOME` wins, then an absolute config `home`, then the deprecated
+ * absolute `TURNSTILE_METRICS_DIR`, then an absolute legacy config
+ * `metricsDir`, then the legacy XDG default. Mirrors the runtime env/file
+ * layering in src/config/config.ts.
+ * @param {Record<string, string | undefined>} env The process environment.
+ * @param {Record<string, unknown> | undefined} config The parsed config file.
+ * @returns {string} The absolute turnstile home.
+ */
+function resolveHome(env, config) {
+  const abs = (v) => (typeof v === "string" && path.isAbsolute(v) ? v : undefined)
+  const file = (key) =>
+    config && typeof config[key] === "string" && config[key] ? config[key] : undefined
+  return (
+    abs(env.TURNSTILE_HOME) ??
+    abs(file("home")) ??
+    abs(env.TURNSTILE_METRICS_DIR) ??
+    abs(file("metricsDir")) ??
+    defaultMetricsDir(env)
+  )
+}
+
+/**
+ * Resolves the metrics home, tail bound, and reviewer agent name (the home via the shared chain, mirroring
+ * config.ts). The returned `metricsDir` is
  * the OpenCode family root (`<home>/opencode`): the home is the parent
  * directory shared by both harnesses, and every consumer's
  * `path.join(metricsDir, "turnstile.jsonl")` / `<metricsDir>/sessions`
@@ -200,13 +247,7 @@ function fileReviewerOf(config) {
  */
 export function resolveConfig(env, tailFlag) {
   const config = loadConfigFile(env)
-  const envDir =
-    typeof env.TURNSTILE_METRICS_DIR === "string" && env.TURNSTILE_METRICS_DIR
-      ? env.TURNSTILE_METRICS_DIR
-      : ""
-  const fileDir =
-    config && typeof config.metricsDir === "string" && config.metricsDir ? config.metricsDir : ""
-  const home = envDir || fileDir || defaultMetricsDir(env)
+  const home = resolveHome(env, config)
   return {
     metricsDir: path.join(home, "opencode"),
     tailLines: tailFlag ?? resolveReplayTailLines(config?.replayTailLines),

@@ -25,7 +25,7 @@ import { journalEntries, makeFakeHost, tmpDir, isolatedEnv } from "../support/he
  * @returns The options for createHooksCore / createTurnstile.
  */
 function optsFor(dir: string): TurnstileOptions {
-  return { env: { ...isolatedEnv(dir), TURNSTILE_METRICS_DIR: dir } }
+  return { env: { ...isolatedEnv(dir), TURNSTILE_HOME: dir } }
 }
 
 /**

@@ -62,7 +62,7 @@ async function boot(
   const metricsDir = tmpDir()
   const setup = turnstile(h.host, {
     env: isolatedEnv(metricsDir),
-    config: { metricsDir, ...configOverrides },
+    config: { home: metricsDir, ...configOverrides },
   })
   const dispose = (await setup(h.host)) as () => void
   return { dispose, metricsDir, fake: h }
@@ -520,7 +520,7 @@ test("session.execution.succeeded without a sessionID is inert", async () => {
  *  awaits `runSessionEnd`, so the loop's per-event catch sees the throw. */
 test("a throwing execution handler journals the failure via the consume loop", async () => {
   const metricsDir = tmpDir()
-  const ctx = createHooksCore({ env: isolatedEnv(metricsDir), config: { metricsDir } })
+  const ctx = createHooksCore({ env: isolatedEnv(metricsDir), config: { home: metricsDir } })
   ctx.journaler.anchorAsync = async () => {
     throw new Error("boom")
   }
@@ -583,7 +583,7 @@ test("rollup row lands even when the session-end anchor never resolves", async (
   const metricsDir = tmpDir()
   const ctx = createHooksCore({
     env: isolatedEnv(metricsDir),
-    config: { metricsDir, tokenUsage: "summary" },
+    config: { home: metricsDir, tokenUsage: "summary" },
   })
   ctx.journaler.anchorAsync = () => new Promise(() => {})
   const { controller } = startOrderingStream(ctx)
@@ -599,7 +599,7 @@ test("rollup row lands when the session-end verify throws after the anchor", asy
   const ctx = createHooksCore({
     env: isolatedEnv(metricsDir),
     config: {
-      metricsDir,
+      home: metricsDir,
       tokenUsage: "summary",
       tamperEvidence: {
         enabled: true,

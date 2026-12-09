@@ -457,22 +457,22 @@ describe("CLI plumbing", () => {
 describe("inline telemetry sink", () => {
   test("ccMetricsRoot nests the claude-code family under the metrics home", () => {
     const config = defaultConfig({})
-    config.metricsDir = join(makeTempDir(), "m")
-    tempDirs.push(config.metricsDir)
-    assert.equal(ccMetricsRoot(config), join(config.metricsDir, "claude-code"))
+    config.home = join(makeTempDir(), "m")
+    tempDirs.push(config.home)
+    assert.equal(ccMetricsRoot(config), join(config.home, "claude-code"))
   })
 
   test("defaultDeps appends telemetry rows as JSON lines under the resolved root", () => {
     const home = makeTempDir()
     tempDirs.push(home)
-    const prev = process.env.TURNSTILE_METRICS_DIR
-    process.env.TURNSTILE_METRICS_DIR = home
+    const prev = process.env.TURNSTILE_HOME
+    process.env.TURNSTILE_HOME = home
     try {
       defaultDeps().journalTelemetry({ type: "unmatched-agent-type", agentType: "nobody" })
       const lines = readTelemetryLines(join(home, "claude-code"))
       assert.deepEqual(lines, [{ type: "unmatched-agent-type", agentType: "nobody" }])
     } finally {
-      restoreEnv("TURNSTILE_METRICS_DIR", prev)
+      restoreEnv("TURNSTILE_HOME", prev)
     }
   })
 

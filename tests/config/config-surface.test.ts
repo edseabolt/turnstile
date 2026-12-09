@@ -41,7 +41,7 @@ async function boot(
   const h = makeFakeHost()
   const setup = turnstile(h.host, {
     env: isolatedEnv(metricsDir),
-    config: { metricsDir, alwaysEnforce: true, ...config },
+    config: { home: metricsDir, alwaysEnforce: true, ...config },
   })
   const dispose = (await setup(h.host)) as () => void
   return { h, dispose, metricsDir }
@@ -185,7 +185,7 @@ test("config surfacing: a hostile result whose mutation throws fails open", asyn
  *  entry each. */
 test("config surfacing: on a task delivery the policy lands above the config block", async () => {
   const { h, dispose, metricsDir } = await boot(WARNING_CONFIG)
-  const policy = expectedPolicy({ metricsDir })
+  const policy = expectedPolicy({ home: metricsDir })
   try {
     const event = { tool: "task", sessionID: "p1", result: { output: "child-body" } }
     await callTool(h, "execute.after", event)

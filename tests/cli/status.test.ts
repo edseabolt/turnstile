@@ -92,7 +92,7 @@ function runStatus(dir: string, args: string[] = [], extraEnv: Record<string, st
   return spawnSync(process.execPath, [statusScript, ...args], {
     env: {
       ...process.env,
-      TURNSTILE_METRICS_DIR: dir,
+      TURNSTILE_HOME: dir,
       // Pin the host-config probe off the real ~/.config/opencode/cli.json so
       // the autoaccept advisory never leaks into an assertion unexpectedly.
       TURNSTILE_CLI_CONFIG: join(dir, "absent-cli.json"),
@@ -350,7 +350,7 @@ test("honors a config-file replayTailLines even when the metrics-dir env is set"
     // aggregate.
     writeFileSync(cfgPath, JSON.stringify({ replayTailLines: 3 }))
     const res = spawnSync(process.execPath, [statusScript, "--json"], {
-      env: { ...process.env, TURNSTILE_METRICS_DIR: dir, TURNSTILE_CONFIG: cfgPath },
+      env: { ...process.env, TURNSTILE_HOME: dir, TURNSTILE_CONFIG: cfgPath },
       encoding: "utf8",
     })
     assert.equal(code(res), 0)
@@ -377,7 +377,7 @@ test("falls back to the default 2000-line tail when the env is set and no config
     const res = spawnSync(process.execPath, [statusScript, "--json"], {
       env: {
         ...process.env,
-        TURNSTILE_METRICS_DIR: dir,
+        TURNSTILE_HOME: dir,
         TURNSTILE_CONFIG: join(cfgDir, "absent.json"),
       },
       encoding: "utf8",
@@ -401,7 +401,7 @@ test("honors a configured replayTailLines from the config file when the env is u
     // tail bound, so only the last three entries aggregate.
     writeFileSync(cfgPath, JSON.stringify({ metricsDir: dir, replayTailLines: 3 }))
     const res = spawnSync(process.execPath, [statusScript, "--json"], {
-      env: { ...process.env, TURNSTILE_METRICS_DIR: "", TURNSTILE_CONFIG: cfgPath },
+      env: { ...process.env, TURNSTILE_HOME: "", TURNSTILE_CONFIG: cfgPath },
       encoding: "utf8",
     })
     assert.equal(code(res), 0)
@@ -427,7 +427,7 @@ test("an invalid config replayTailLines falls back silently to the default tail"
     // the script journals nothing) keeps the default 2000-line tail.
     writeFileSync(cfgPath, JSON.stringify({ metricsDir: dir, replayTailLines: 0 }))
     const res = spawnSync(process.execPath, [statusScript, "--json"], {
-      env: { ...process.env, TURNSTILE_METRICS_DIR: "", TURNSTILE_CONFIG: cfgPath },
+      env: { ...process.env, TURNSTILE_HOME: "", TURNSTILE_CONFIG: cfgPath },
       encoding: "utf8",
     })
     assert.equal(code(res), 0)
@@ -797,7 +797,7 @@ test("status subcommand is routed from the CLI router", () => {
       process.execPath,
       [join(repoRoot, "bin", "cli.mjs"), "status", "--json"],
       {
-        env: { ...process.env, TURNSTILE_METRICS_DIR: dir },
+        env: { ...process.env, TURNSTILE_HOME: dir },
         encoding: "utf8",
       },
     )
@@ -818,7 +818,7 @@ test("status subcommand is routed from the CLI router", () => {
  */
 function runStatusWithConfig(dir: string, cfgPath: string, args: string[] = []) {
   return spawnSync(process.execPath, [statusScript, ...args], {
-    env: { ...process.env, TURNSTILE_METRICS_DIR: dir, TURNSTILE_CONFIG: cfgPath },
+    env: { ...process.env, TURNSTILE_HOME: dir, TURNSTILE_CONFIG: cfgPath },
     encoding: "utf8",
   })
 }
@@ -1328,7 +1328,7 @@ async function runStatusAsync(
     const child = spawn(process.execPath, [statusScript, ...args], {
       env: {
         ...process.env,
-        TURNSTILE_METRICS_DIR: dir,
+        TURNSTILE_HOME: dir,
         // Same host-config pin as the sync helper above.
         TURNSTILE_CLI_CONFIG: join(dir, "absent-cli.json"),
         ...extraEnv,

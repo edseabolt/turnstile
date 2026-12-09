@@ -10,39 +10,36 @@
       "type": "string",
       "description": "Editor convention pointing at this file; ignored at load when a string (not a turnstile key)."
     },
-    "metricsDir": {
+    "home": {
       "type": "string",
-      "description": "Directory for both telemetry files; must be an absolute path (not expanded). Computed at load time when omitted."
-    },
-    "journalMaxBytes": {
-      "type": "integer",
-      "minimum": 1,
-      "description": "Rotate a journal file past this many bytes (default 5242880)."
-    },
-    "journalMaxGenerations": {
-      "type": "integer",
-      "minimum": 1,
-      "description": "Number of rotated journal generations to keep (default 5)."
-    },
-    "journalArchiveGenerations": {
-      "type": "integer",
-      "minimum": 0,
-      "description": "Archived generations kept per journal family in the sibling archive/ directory; 0 disables archiving (default 5)."
-    },
-    "journalRotateEveryEntries": {
-      "type": "integer",
-      "minimum": 1,
-      "description": "Size-check/rotation cadence in appends (default 512)."
-    },
-    "journalPerSession": {
-      "type": "boolean",
-      "default": true,
-      "description": "Segment the journal per parent session under sessions/<parentID>.jsonl (default true)."
+      "description": "Turnstile home directory: the parent home shared by both harnesses (the OpenCode family nests under <home>/opencode, the Claude Code family under <home>/claude-code); must be an absolute path (not expanded). Defaults to ~/.turnstile, overridable with the TURNSTILE_HOME environment variable; computed at load time when omitted."
     },
     "replayTailLines": {
       "type": "integer",
       "minimum": 1,
       "description": "Journal lines replayed per boot, walked newest-first across all retained generations, stopping early once the bound is met (default 2000)."
+    },
+    "journal": {
+      "type": "object",
+      "additionalProperties": false,
+      "properties": {
+        "retention": {
+          "type": "object",
+          "additionalProperties": false,
+          "properties": {
+            "maxRows": {
+              "type": "integer",
+              "minimum": 0,
+              "description": "Maximum rows kept per journal family; the oldest are dropped first; 0 (default) means unbounded."
+            },
+            "maxAgeDays": {
+              "type": "integer",
+              "minimum": 0,
+              "description": "Maximum age in days for kept rows; older rows are dropped; 0 (default) means unbounded."
+            }
+          }
+        }
+      }
     },
     "maxReviewerRounds": {
       "type": "integer",

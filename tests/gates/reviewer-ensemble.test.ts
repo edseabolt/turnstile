@@ -55,7 +55,7 @@ async function boot(
     // repo's git state at process.cwd() (nondeterministic). The dedicated
     // empty-diff tests opt back in explicitly.
     config: {
-      metricsDir,
+      home: metricsDir,
       alwaysEnforce: true,
       // Ask mode: these suites exercise the interactive ask ladder (see
       // permission-approval bootWithPlan); the block-mode default has
@@ -1041,7 +1041,7 @@ test("a no-input plan-reviewer APPROVE attributes through the session record", a
   try {
     const setup = turnstile(h.host, {
       env: isolatedEnv(metricsDir),
-      config: { metricsDir, ...DELIVER_ENFORCE },
+      config: { home: metricsDir, ...DELIVER_ENFORCE },
     })
     const dispose = (await setup(h.host)) as () => void
     await deliverStructured(h, "p1", "c1", `${APPROVE}\n`)

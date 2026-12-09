@@ -194,19 +194,15 @@ test("a stale archive that cannot be deleted never breaks rotation", () => {
   )
 })
 
-test("journalArchiveGenerations validates as a non-negative integer", () => {
+test("journalArchiveGenerations is rejected as a removed key", () => {
   const base = defaultConfig({})
   assert.equal(base.journalArchiveGenerations, 5)
-  const zero = mergeConfig(base, { journalArchiveGenerations: 0 })
-  assert.deepEqual(zero.warnings, [])
-  assert.equal(zero.config.journalArchiveGenerations, 0)
-  const three = mergeConfig(base, { journalArchiveGenerations: 3 })
-  assert.deepEqual(three.warnings, [])
-  assert.equal(three.config.journalArchiveGenerations, 3)
-  for (const bad of [-1, 1.5, "2", true]) {
-    const { config, warnings } = mergeConfig(base, { journalArchiveGenerations: bad } as never)
+  for (const value of [0, 3, -1, 1.5, "2", true]) {
+    const { config, warnings } = mergeConfig(base, { journalArchiveGenerations: value } as never)
     assert.deepEqual(warnings, [
-      `config: invalid value for "journalArchiveGenerations"; keeping default`,
+      'config: unknown key "journalArchiveGenerations" removed: the journal is partitioned ' +
+        "per family; configure retention with journal.retention.maxRows and " +
+        "journal.retention.maxAgeDays",
     ])
     assert.equal(config.journalArchiveGenerations, 5)
   }

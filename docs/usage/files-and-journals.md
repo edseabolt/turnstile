@@ -1,23 +1,24 @@
 # Files and journals
 
-- Journals live outside the repo in `~/.local/share/turnstile/` (the
+- Journals live outside the repo under the turnstile home `~/.turnstile`
+  (override with the absolute-only `TURNSTILE_HOME`; the
   metrics home; the OpenCode family nests under `opencode/`, the Claude
   Code adapter's under `claude-code/`). Inside the OpenCode family:
   - `turnstile.jsonl`: shared JSONL audit trail (the fallback sink for
     entries without a sessionID); hot path is append-only and rotates
-    once per `journalRotateEveryEntries` (default 512) writes under a
-    lock-guarded rename, keeps `journalMaxGenerations` (default 5)
+    once per the internal rotation cadence (512 writes) under a
+    lock-guarded rename, keeps 5
     generations; pruned generations are gzip-archived under `archive/`
-    (default depth 5, `journalArchiveGenerations: 0` disables); a lock left
+    (default depth 5); a lock left
     behind by a crash between create and remove of
     `<file>.lock` is stolen once its age passes a staleness bound
     (`ROTATION_LOCK_STALE_MS`, 60s) and the rotation proceeds, and journaling
     keeps appending through fresh contention
   - `sessions/<parentID>.jsonl`: per-parent-session segments (when
-    `journalPerSession` is on, the default); every entry with a resolvable
+    per-session segmentation is on, the default); every entry with a resolvable
     parent sessionID appends here, so one session's story reads
     top-to-bottom; same rotation bounds per file. Grep one session's
-    history with `rg … ~/.local/share/turnstile/opencode/sessions/<parentID>.jsonl`
+    history with `rg … ~/.turnstile/opencode/sessions/<parentID>.jsonl`
   - `gate-events.log`: human-readable
     `YYYY-MM-DD HH:MM | agent | event | detail` lines, with an optional
     trailing ` | <sessionID>` segment when the trace line is wired to a
@@ -50,11 +51,11 @@
   × 5 MB ≈ ~30 MB, so the two families together are ≈ ~60 MB, plus gzip
   archives (≤ 5 pruned generations, ~2.5 MB per journal; worst case ~65 MB
   total) plus the approved-plan sidecar (≤ 256 short records). With
-  `journalPerSession` on, each live
+  per-session segmentation on, each live
   session adds its own `sessions/<parentID>.jsonl` with the same per-file
   bounds, so aggregate retention and boot replay read cost scale with the
   live session count. Rotate overshoot is another
-  `journalRotateEveryEntries` (default 512) entries × ~2 KB per journal,
+  the 512-append rotation cadence × ~2 KB per journal,
   taken between the size check and the rename on the lock tick.
 - `.opencode/plans/*.md` containing `## Decomposition` are load-bearing:
   their presence activates the executor chunk-citation gate.

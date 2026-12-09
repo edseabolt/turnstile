@@ -36,7 +36,7 @@ async function boot(opts?: {
   const setup = turnstile(h.host, {
     env: isolatedEnv(metricsDir),
     config: {
-      metricsDir,
+      home: metricsDir,
       alwaysEnforce: true,
       ...(opts?.gateEvidence ? { gateEvidence: opts.gateEvidence } : {}),
     },
@@ -335,7 +335,7 @@ test("a restart restores journaled test executions and a re-delivered PASS verif
   const h = makeFakeHost()
   const setup = turnstile(h.host, {
     env: isolatedEnv(first.metricsDir),
-    config: { metricsDir: first.metricsDir, alwaysEnforce: true },
+    config: { home: first.metricsDir, alwaysEnforce: true },
   })
   const dispose = (await setup(h.host)) as () => void
   await resolveEdgeViaCreated(h, "c1", "p1", first.metricsDir)
@@ -379,7 +379,7 @@ test("a restart-restored stale child execution names the child in the refusal su
   const h = makeFakeHost()
   const setup = turnstile(h.host, {
     env: isolatedEnv(first.metricsDir),
-    config: { metricsDir: first.metricsDir, alwaysEnforce: true },
+    config: { home: first.metricsDir, alwaysEnforce: true },
   })
   const dispose = (await setup(h.host)) as () => void
   // The prompt stamps the new task's window while the edge is still

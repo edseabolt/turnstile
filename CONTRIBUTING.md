@@ -94,8 +94,8 @@ Rules for shipped artifacts and docs:
 ## Tests
 
 Tests live in `tests/` and run the real plugin source against a fake host
-(`tests/support/helpers.ts`) with injected temp `metricsDir`; no test writes to
-the real metrics directory. When changing behavior, update the goldens in
+(`tests/support/helpers.ts`) with injected temp `home`; no test writes to
+the real journal home. When changing behavior, update the goldens in
 `tests/journal/default-golden.test.ts` deliberately: they pin journal entry shapes,
 trace format, and the exact block messages.
 

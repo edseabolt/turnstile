@@ -52,7 +52,7 @@ function runProv(dir: string, args: string[] = []) {
   return spawnSync(process.execPath, [provScript, ...args], {
     env: {
       ...process.env,
-      TURNSTILE_METRICS_DIR: dir,
+      TURNSTILE_HOME: dir,
       XDG_DATA_HOME: join(dir, "xdg"),
     },
     encoding: "utf8",
@@ -508,7 +508,7 @@ test("the prov subcommand is routed from the CLI router", () => {
     const cli = spawnSync(process.execPath, [join(repoRoot, "bin", "cli.mjs"), "prov"], {
       env: {
         ...process.env,
-        TURNSTILE_METRICS_DIR: dir,
+        TURNSTILE_HOME: dir,
         XDG_DATA_HOME: join(dir, "xdg"),
       },
       encoding: "utf8",

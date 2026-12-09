@@ -79,7 +79,7 @@ function coreWith(config: Partial<TurnstileConfig>): { ctx: TurnstileContext; me
   const metricsDir = tmpDir()
   const ctx = createHooksCore({
     env: isolatedEnv(metricsDir),
-    config: { metricsDir, alwaysEnforce: true, ...config },
+    config: { home: metricsDir, alwaysEnforce: true, ...config },
   })
   return { ctx, metricsDir }
 }
@@ -104,7 +104,7 @@ async function bootWithPlan(
   process.chdir(project)
   const setup = turnstile(h.host, {
     env: isolatedEnv(metricsDir),
-    config: { metricsDir, alwaysEnforce: true, ...config },
+    config: { home: metricsDir, alwaysEnforce: true, ...config },
   })
   const dispose = (await setup(h.host)) as () => void
   return {
@@ -338,7 +338,7 @@ test("suspend: TURNSTILE ON resumes with fresh state (no stale credit)", async (
   try {
     const ctx = createHooksCore({
       env: isolatedEnv(metricsDir),
-      config: { metricsDir, alwaysEnforce: true },
+      config: { home: metricsDir, alwaysEnforce: true },
     })
     ctx.admitPrompt("p1", { text: `${OFF} iterate` }, "")
     await ctx.guardedTaskDispatch("p1", "executor", "do the work", "go")
@@ -438,7 +438,7 @@ test("suspend: permission evaluate arms are inert while suspended", async () => 
       env: isolatedEnv(metricsDir),
       // Ask mode: the task-arm control asserts the plan-gate ask, which only
       // fires under `escalation: "ask"`.
-      config: { metricsDir, escalation: "ask" },
+      config: { home: metricsDir, escalation: "ask" },
     })
     const { evaluate } = createPermissionHooks(ctx)
     // Control arm: with a live red plan gate the task arm forces the ask.
@@ -641,7 +641,7 @@ test("suspend: a failing suspension read journals and fails toward enforce", asy
   try {
     const ctx = createHooksCore({
       env: isolatedEnv(metricsDir),
-      config: { metricsDir, alwaysEnforce: true },
+      config: { home: metricsDir, alwaysEnforce: true },
     })
     const ledger = ctx.ledger as unknown as Record<string, unknown>
     ledger.isSuspended = (): boolean => {

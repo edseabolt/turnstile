@@ -11,7 +11,7 @@ opencode-turnstile status --check-updates
 ```
 
 It is read-only: it never writes to the journal or config. The one write it
-can make is `--check-updates`' cache file (`<metricsDir>/update-check.json`,
+can make is `--check-updates`' cache file (`<home>/opencode/update-check.json`,
 24h TTL), an opt-in npm lookup for a newer turnstile; failures are never cached.
 
 Per session it

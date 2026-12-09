@@ -36,7 +36,7 @@ async function bootDefault(): Promise<{ h: FakeHost; dispose: () => void; metric
     // alwaysEnforce: the goldens pin the enforcement-time entry shapes and
     // block messages (the legacy always-armed behavior); the dormant default
     // lifecycle is covered by tests/engagement.test.ts.
-    config: { metricsDir, alwaysEnforce: true },
+    config: { home: metricsDir, alwaysEnforce: true },
   })
   const dispose = (await setup(h.host)) as () => void
   return { h, dispose, metricsDir }
@@ -133,7 +133,7 @@ test("golden: gate entry shape stamping flag under gateEvidence:flag", async () 
   const h = makeFakeHost()
   const setup = turnstile(h.host, {
     env: isolatedEnv(metricsDir),
-    config: { metricsDir, gateEvidence: "flag" },
+    config: { home: metricsDir, gateEvidence: "flag" },
   })
   const dispose = (await setup(h.host)) as () => void
   await callTool(h, "execute.after", {
@@ -336,7 +336,7 @@ async function bootDefaultPlan(): Promise<{
     // Ask mode: the plan-gate ask golden exercises the evaluate ask entry,
     // which only fires under `escalation: "ask"`; the prompt-channel goldens
     // are mode-independent.
-    config: { metricsDir, alwaysEnforce: true, escalation: "ask" },
+    config: { home: metricsDir, alwaysEnforce: true, escalation: "ask" },
   })
   const dispose = (await setup(h.host)) as () => void
   return {

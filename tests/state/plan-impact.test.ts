@@ -120,7 +120,7 @@ async function bootImpact(
   const setup = turnstile(h.host, {
     env: isolatedEnv(metricsDir),
     config: {
-      metricsDir,
+      home: metricsDir,
       alwaysEnforce: opts.alwaysEnforce ?? true,
       ...(opts.strict ? { planImpactStrict: true } : {}),
     },
@@ -456,7 +456,7 @@ test("plan-impact: a throwing classification journals and proceeds to the hands-
   )
   const ctx = createHooksCore({
     env: isolatedEnv(metricsDir),
-    config: { metricsDir, alwaysEnforce: true },
+    config: { home: metricsDir, alwaysEnforce: true },
   })
   const prev = process.cwd()
   process.chdir(project)
@@ -539,7 +539,7 @@ test("plan-impact: planImpactFor fails open on an empty plan, a missing plan, an
   fs.writeFileSync(path.join(plansDir, "plan.md"), PLAN_BODY)
   const ctx = createHooksCore({
     env: isolatedEnv(metricsDir),
-    config: { metricsDir, alwaysEnforce: true },
+    config: { home: metricsDir, alwaysEnforce: true },
   })
   const target = path.join(project, "a.ts")
   assert.equal(ctx.gates.planImpact(project, "", target, false), "none", "no plan bound")
@@ -580,7 +580,7 @@ test("plan-impact: absolute targets relativize against the project dir", (t) => 
   fs.writeFileSync(path.join(plansDir, "plan.md"), PLAN_BODY)
   const ctx = createHooksCore({
     env: isolatedEnv(metricsDir),
-    config: { metricsDir, alwaysEnforce: true },
+    config: { home: metricsDir, alwaysEnforce: true },
   })
   assert.equal(
     ctx.gates.planImpact(project, "plan.md", path.join(project, "README.md"), false),
@@ -619,7 +619,7 @@ test("plan-impact: the plan-file-self rule matches the plans-dir-relative path o
   fs.writeFileSync(path.join(plansDir, "plan.md"), PLAN_BODY)
   const ctx = createHooksCore({
     env: isolatedEnv(metricsDir),
-    config: { metricsDir, alwaysEnforce: true },
+    config: { home: metricsDir, alwaysEnforce: true },
   })
   assert.equal(
     ctx.gates.planImpact(
@@ -653,7 +653,7 @@ test("plan-impact: the scope cache reuses an unchanged plan and rebuilds on edit
   fs.writeFileSync(planPath, PLAN_BODY)
   const ctx = createHooksCore({
     env: isolatedEnv(metricsDir),
-    config: { metricsDir, alwaysEnforce: true },
+    config: { home: metricsDir, alwaysEnforce: true },
   })
   const target = path.join(project, "README.md")
   assert.equal(ctx.gates.planImpact(project, "plan.md", target, false), "advisory")

@@ -70,12 +70,27 @@ test("schema is draft 2020-12 with additionalProperties disabled", () => {
   assert.equal(schema.additionalProperties, false)
 })
 
+/**
+ * Keys `defaultConfig()` still carries for the file-backend machinery but
+ * that are not user-configurable anymore: the schema and the shipped example
+ * drop them, and the merge layer rejects user patches for all but
+ * `journalPerSession` (still honored until the file sinks are deleted).
+ */
+const NON_USER_FACING_KEYS = [
+  "journalPerSession",
+  "journalMaxBytes",
+  "journalMaxGenerations",
+  "journalArchiveGenerations",
+  "journalRotateEveryEntries",
+]
+
 /** (9) Top-level and nested property names are exactly the `defaultConfig()`
- *  key sets (sorted compare). */
+ *  key sets (sorted compare), minus the non-user-facing journal scalars. */
 test("schema property names match the defaultConfig key sets exactly", () => {
   const cfg = defaultConfig({})
   const schemaKeys = Object.keys(schema.properties).filter((k) => k !== "$schema")
-  assert.deepEqual(schemaKeys.sort(), Object.keys(cfg).sort(), "top-level key set")
+  const runtimeKeys = Object.keys(cfg).filter((k) => !NON_USER_FACING_KEYS.includes(k))
+  assert.deepEqual(schemaKeys.sort(), runtimeKeys.sort(), "top-level key set")
   assert.deepEqual(
     Object.keys(schema.properties.agents!.properties!).sort(),
     Object.keys(cfg.agents).sort(),

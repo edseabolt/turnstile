@@ -497,6 +497,31 @@ export interface TurnstileTamperEvidence {
 export const DEFAULT_EPOCH_ENTRIES = 512
 
 /**
+ * Journal retention bounds. Both limits are per journal family; `0` (the
+ * default for both) means unbounded. The approval carve-out that protects
+ * credited approvals from an age-based cut is enforced by the retention
+ * step, not by these values.
+ */
+export interface TurnstileJournalRetention {
+  /**
+   * Maximum rows kept per journal family; the oldest are dropped first.
+   * `0` (default) means unbounded.
+   */
+  maxRows: number
+  /**
+   * Maximum age in days for kept rows; older rows are dropped. `0`
+   * (default) means unbounded.
+   */
+  maxAgeDays: number
+}
+
+/** Journal backend configuration (retention bounds). */
+export interface TurnstileJournal {
+  /** Retention bounds applied per journal family. */
+  retention: TurnstileJournalRetention
+}
+
+/**
  * One publishable anchor reference: a committed epoch's Merkle root and
  * head, published to anchor sinks. `source` names the journal file family
  * ("shared" or the parent session ID) so verify can match a ref to the
@@ -1058,8 +1083,14 @@ export interface TurnstileAgents {
  * options (tests). Read once at setup; restart sessions to apply.
  */
 export interface TurnstileConfig {
-  /** Directory holding the JSONL journal and trace files. */
-  metricsDir: string
+  /**
+   * The turnstile home directory: the parent home shared by both harnesses
+   * (the OpenCode family nests under `<home>/opencode`, the Claude Code
+   * family under `<home>/claude-code`). Defaults to `~/.turnstile`,
+   * overridable with the `TURNSTILE_HOME` environment variable; must be an
+   * absolute path.
+   */
+  home: string
   /** Rotate a journal file when it exceeds this many bytes. */
   journalMaxBytes: number
   /** Number of rotated journal generations to keep. */
@@ -1428,6 +1459,11 @@ export interface TurnstileConfig {
    * and `src/journal/anchor.ts`.
    */
   tamperEvidence: TurnstileTamperEvidence
+  /**
+   * Journal backend configuration: the retention bounds applied per journal
+   * family (`journal.retention.maxRows` / `maxAgeDays`, `0` = unbounded).
+   */
+  journal: TurnstileJournal
   /**
    * Secret-detection configuration: the extra secret patterns (`patterns`,
    * appended to the built-ins for both journal redaction and the write-time

@@ -78,6 +78,7 @@ import {
   familyDirsHolding,
   isExplicitHome,
   legacyDefaultMetricsDir,
+  oldDefaultMetricsDir,
   listSinkFamilies,
   parseLine,
   readSessionTreeLines,
@@ -305,20 +306,20 @@ const JOURNAL_FILE_OK = /^[A-Za-z0-9][A-Za-z0-9._-]{0,63}\.jsonl(?:\.\d+)?$/
 const FORBIDDEN_KEYS = new Set(["sessionID", "raw", "command", "description", "waiver", "error"])
 
 /**
- * Resolves the default metrics home (standalone one-line copy of
- * `defaultMetricsDir` in src/journal/journal.ts, the canonical source; the
- * pair is checked by test). The home is the parent directory shared by both
- * harnesses: OpenCode journals nest under `<home>/opencode` and Claude Code
- * journals under `<home>/claude-code`. Honors an absolute XDG_DATA_HOME or
- * HOME; anything relative falls back to the OS-provided value.
+ * Resolves the default turnstile home (standalone one-line copy of
+ * `defaultTurnstileHome` in src/journal/journal.ts, the canonical source;
+ * the pair is checked by test). The home is the parent directory shared by
+ * both harnesses: OpenCode journals nest under `<home>/opencode` and Claude
+ * Code journals under `<home>/claude-code`. Honors an absolute HOME;
+ * anything relative falls back to the OS-provided home. XDG_DATA_HOME no
+ * longer influences the default.
  * @param {Record<string, string | undefined>} env Environment to consult.
- * @returns {string} The absolute default metrics home.
+ * @returns {string} The absolute default turnstile home.
  */
 function defaultMetricsDir(env) {
   const abs = (v) => (typeof v === "string" && path.isAbsolute(v) ? v : undefined)
   const home = abs(env.HOME) ?? os.homedir()
-  const base = abs(env.XDG_DATA_HOME) ?? path.join(home, ".local/share")
-  return path.join(base, "turnstile")
+  return path.join(home, ".turnstile")
 }
 
 /**
@@ -376,11 +377,35 @@ function ensembleBar(mode) {
 }
 
 /**
+ * Resolves the turnstile home the read surface reads: an absolute
+ * `TURNSTILE_HOME` wins, then an absolute config `home`, then the deprecated
+ * absolute `TURNSTILE_METRICS_DIR`, then an absolute legacy config
+ * `metricsDir`, then the legacy XDG default. Mirrors the runtime env/file
+ * layering in src/config/config.ts.
+ * @param {Record<string, string | undefined>} env The process environment.
+ * @param {Record<string, unknown> | undefined} config The parsed config file.
+ * @returns {string} The absolute turnstile home.
+ */
+function resolveHome(env, config) {
+  const abs = (v) => (typeof v === "string" && path.isAbsolute(v) ? v : undefined)
+  const file = (key) =>
+    config && typeof config[key] === "string" && config[key] ? config[key] : undefined
+  return (
+    abs(env.TURNSTILE_HOME) ??
+    abs(file("home")) ??
+    abs(env.TURNSTILE_METRICS_DIR) ??
+    abs(file("metricsDir")) ??
+    defaultMetricsDir(env)
+  )
+}
+
+/**
  * Resolves the metrics home and the two config values the evidence surface
  * uses. The config file is parsed once (silently-failing, fail-open) and
- * always supplies the tail bound and the ensemble mode; the
- * TURNSTILE_METRICS_DIR env overrides only the metrics home (precedence
- * env → file → default). The resolved home is the parent directory shared by
+ * always supplies the tail bound and the ensemble mode; the home resolves
+ * through the shared chain (`resolveHome`: TURNSTILE_HOME → config home →
+ * deprecated TURNSTILE_METRICS_DIR → legacy default). The resolved home is
+ * the parent directory shared by
  * both harnesses; the family roots derive from it by the same one-line joins
  * the TS helpers use (`opencodeMetricsDir` / `ccMetricsRoot`).
  * @param {NodeJS.ProcessEnv} env The process environment.
@@ -388,13 +413,7 @@ function ensembleBar(mode) {
  */
 function resolveConfig(env) {
   const config = loadConfigFile(env)
-  const envDir =
-    typeof env.TURNSTILE_METRICS_DIR === "string" && env.TURNSTILE_METRICS_DIR
-      ? env.TURNSTILE_METRICS_DIR
-      : ""
-  const fileDir =
-    config && typeof config.metricsDir === "string" && config.metricsDir ? config.metricsDir : ""
-  const home = envDir || fileDir || defaultMetricsDir(env)
+  const home = resolveHome(env, config)
   const positive = (v) => (typeof v === "number" && Number.isFinite(v) && v > 0 ? v : null)
   return {
     home,
@@ -459,9 +478,11 @@ function readFileGenerations(file, tailLines) {
 function readJournal(home, tailLines) {
   if (tailLines <= 0) return { files: [], lines: [] }
   const legacy = legacyDefaultMetricsDir(process.env)
+  const oldDefault = oldDefaultMetricsDir(process.env)
   const sharedFiles = [
     path.join(home, "opencode", "turnstile.jsonl"),
     path.join(legacy, "turnstile.jsonl"),
+    path.join(oldDefault, "opencode", "turnstile.jsonl"),
     path.join(home, "claude-code", "evidence", "evidence.jsonl"),
   ]
   if (isExplicitHome(process.env)) sharedFiles.push(path.join(home, "turnstile.jsonl"))
@@ -1292,11 +1313,16 @@ function resolveEmitRouting(home, ocRoot, ccRoot, sessionID) {
   const ocSessions = path.join(ocRoot, "sessions")
   const ocTarget = { sink: path.join(ocSessions, sessionID + ".jsonl"), mirrorDir: ocSessions }
   const legacy = legacyDefaultMetricsDir(process.env)
+  const oldDefault = oldDefaultMetricsDir(process.env)
   const ccSessions = new Set([
     path.join(ccRoot, "sessions"),
     path.join(legacy, "claude-code", "sessions"),
+    path.join(oldDefault, "claude-code", "sessions"),
   ])
-  const legacyOcSessions = new Set([path.join(legacy, "sessions")])
+  const legacyOcSessions = new Set([
+    path.join(legacy, "sessions"),
+    path.join(oldDefault, "opencode", "sessions"),
+  ])
   if (isExplicitHome(process.env)) legacyOcSessions.add(path.join(home, "sessions"))
   const dirs = familyDirsHolding(ocRoot, sessionID)
   if (dirs.length > 0) {

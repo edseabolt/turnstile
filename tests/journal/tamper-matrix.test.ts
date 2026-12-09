@@ -92,7 +92,7 @@ function runProvVerify(dir: string, config: Record<string, unknown> = {}) {
   writeFileSync(configPath, JSON.stringify(config))
   try {
     return spawnSync(process.execPath, [provScript, "--verify"], {
-      env: { ...process.env, TURNSTILE_CONFIG: configPath, TURNSTILE_METRICS_DIR: dir },
+      env: { ...process.env, TURNSTILE_CONFIG: configPath, TURNSTILE_HOME: dir },
       encoding: "utf8",
     })
   } finally {

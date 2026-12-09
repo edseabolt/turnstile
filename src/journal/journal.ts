@@ -75,6 +75,30 @@ export function legacyDefaultMetricsDir(
   return path.join(xdgDataHome(env), "opencode", "metrics")
 }
 
+/**
+ * Environment variable that overrides the turnstile home. Defined here (the
+ * lowest persistence boundary, which `src/config/config.ts` imports) so the
+ * name has one canonical source without an import cycle.
+ */
+export const TURNSTILE_HOME_ENV = "TURNSTILE_HOME"
+
+/**
+ * Resolves the turnstile home from an environment: an absolute
+ * `TURNSTILE_HOME` value wins; anything else (unset, empty, or relative)
+ * falls back to `~/.turnstile` under an absolute `HOME` (or the OS home),
+ * so the result is never relative.
+ * @param env Environment to consult; defaults to `process.env`.
+ * @returns The absolute turnstile home directory.
+ */
+export function defaultTurnstileHome(
+  env: Record<string, string | undefined> = process.env,
+): string {
+  const override = env[TURNSTILE_HOME_ENV]
+  if (override !== undefined && path.isAbsolute(override)) return override
+  const home = env.HOME !== undefined && path.isAbsolute(env.HOME) ? env.HOME : os.homedir()
+  return path.join(home, ".turnstile")
+}
+
 /** Default metrics directory, used only before config resolves (e.g. to
  * journal a malformed config file). */
 export const DEFAULT_METRICS_DIR: string = defaultMetricsDir()

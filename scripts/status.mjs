@@ -59,19 +59,18 @@ Options:
   --help            Show this help`
 
 /**
- * Resolves the default metrics home (standalone one-line copy of
- * `defaultMetricsDir` in src/journal/journal.ts, the canonical source; the
- * pair is checked by test). The home is the parent directory shared by both
- * harnesses. Honors an absolute XDG_DATA_HOME or HOME; anything relative
- * falls back to the OS-provided value.
+ * Resolves the default turnstile home (standalone one-line copy of
+ * `defaultTurnstileHome` in src/journal/journal.ts, the canonical source;
+ * the pair is checked by test). The home is the parent directory shared by
+ * both harnesses. Honors an absolute HOME; anything relative falls back to
+ * the OS-provided home. XDG_DATA_HOME no longer influences the default.
  * @param {Record<string, string | undefined>} env Environment to consult.
- * @returns {string} The absolute default metrics home.
+ * @returns {string} The absolute default turnstile home.
  */
 function defaultMetricsDir(env) {
   const abs = (v) => (typeof v === "string" && path.isAbsolute(v) ? v : undefined)
   const home = abs(env.HOME) ?? os.homedir()
-  const base = abs(env.XDG_DATA_HOME) ?? path.join(home, ".local/share")
-  return path.join(base, "turnstile")
+  return path.join(home, ".turnstile")
 }
 
 /**
@@ -323,8 +322,42 @@ function resolveSuspension(env) {
  * Resolves both the metrics directory and the replay tail bound the status
  * surface uses. The config file is parsed once (silently-failing, fail-open)
  * and always supplies the replay tail bound and the observe period; the
- * TURNSTILE_METRICS_DIR env overrides only the metrics home (precedence
- * env → file → default). The returned `metricsDir` is the OpenCode family
+ * home resolves through the shared chain (`resolveHome`: TURNSTILE_HOME →
+ * config home → deprecated TURNSTILE_METRICS_DIR → legacy default). The
+ * returned `metricsDir` is the OpenCode family
+ * root (`<home>/opencode`), the same rule as journal-read.mjs's
+ * `resolveConfig`; the display surface walks the resolved OpenCode family
+ * only (no legacy-tree or Claude Code walk).
+/**
+ * Resolves the turnstile home the read surface reads: an absolute
+ * `TURNSTILE_HOME` wins, then an absolute config `home`, then the deprecated
+ * absolute `TURNSTILE_METRICS_DIR`, then an absolute legacy config
+ * `metricsDir`, then the legacy XDG default. Mirrors the runtime env/file
+ * layering in src/config/config.ts.
+ * @param {Record<string, string | undefined>} env The process environment.
+ * @param {Record<string, unknown> | undefined} config The parsed config file.
+ * @returns {string} The absolute turnstile home.
+ */
+function resolveHome(env, config) {
+  const abs = (v) => (typeof v === "string" && path.isAbsolute(v) ? v : undefined)
+  const file = (key) =>
+    config && typeof config[key] === "string" && config[key] ? config[key] : undefined
+  return (
+    abs(env.TURNSTILE_HOME) ??
+    abs(file("home")) ??
+    abs(env.TURNSTILE_METRICS_DIR) ??
+    abs(file("metricsDir")) ??
+    defaultMetricsDir(env)
+  )
+}
+
+/**
+ * Resolves both the metrics directory and the replay tail bound the status
+ * surface uses. The config file is parsed once (silently-failing, fail-open)
+ * and always supplies the replay tail bound and the observe period; the
+ * home resolves through the shared chain (`resolveHome`: TURNSTILE_HOME →
+ * config home → deprecated TURNSTILE_METRICS_DIR → legacy default). The
+ * returned `metricsDir` is the OpenCode family
  * root (`<home>/opencode`), the same rule as journal-read.mjs's
  * `resolveConfig`; the display surface walks the resolved OpenCode family
  * only (no legacy-tree or Claude Code walk).
@@ -333,13 +366,7 @@ function resolveSuspension(env) {
  */
 function resolveConfig(env) {
   const config = loadConfigFile(env)
-  const envDir =
-    typeof env.TURNSTILE_METRICS_DIR === "string" && env.TURNSTILE_METRICS_DIR
-      ? env.TURNSTILE_METRICS_DIR
-      : ""
-  const fileDir =
-    config && typeof config.metricsDir === "string" && config.metricsDir ? config.metricsDir : ""
-  const home = envDir || fileDir || defaultMetricsDir(env)
+  const home = resolveHome(env, config)
   return {
     metricsDir: path.join(home, "opencode"),
     replayTailLines: resolveReplayTailLines(config?.replayTailLines),

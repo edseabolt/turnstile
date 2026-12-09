@@ -9,6 +9,7 @@
 import { test } from "node:test"
 import assert from "node:assert/strict"
 import * as fs from "node:fs"
+import * as os from "node:os"
 import * as path from "node:path"
 
 import { BlockError, createGates } from "../../src/gates/gates.ts"
@@ -67,7 +68,7 @@ async function boot(
   const h = makeFakeHost()
   const setup = turnstile(h.host, {
     env: isolatedEnv(metricsDir),
-    config: { metricsDir, alwaysEnforce: true, ...config },
+    config: { home: metricsDir, alwaysEnforce: true, ...config },
   })
   const dispose = (await setup(h.host)) as () => void
   return { h, dispose, metricsDir }
@@ -554,7 +555,7 @@ test("journal replay restores a parent-keyed GATE: PASS across restarts", async 
   const h = makeFakeHost()
   const setup = turnstile(h.host, {
     env: isolatedEnv(metricsDir),
-    config: { metricsDir, alwaysEnforce: true },
+    config: { home: metricsDir, alwaysEnforce: true },
   })
   const dispose = (await setup(h.host)) as () => void
   await callTool(h, "execute.before", {
@@ -577,7 +578,7 @@ test("journal replay keeps a trailing GATE: FAIL red after an earlier PASS", asy
   const h = makeFakeHost()
   const setup = turnstile(h.host, {
     env: isolatedEnv(metricsDir),
-    config: { metricsDir, alwaysEnforce: true },
+    config: { home: metricsDir, alwaysEnforce: true },
   })
   const dispose = (await setup(h.host)) as () => void
   await assert.rejects(
@@ -602,7 +603,7 @@ test("legacy raw-keyed replay entries do not gate the parent session", async () 
   const h = makeFakeHost()
   const setup = turnstile(h.host, {
     env: isolatedEnv(metricsDir),
-    config: { metricsDir, alwaysEnforce: true },
+    config: { home: metricsDir, alwaysEnforce: true },
   })
   const dispose = (await setup(h.host)) as () => void
   await assert.rejects(
@@ -652,7 +653,7 @@ test("read horizon: an unresolved child's first read keys the parent's budget", 
   const h = makeFakeHost({ sessionRecords: new Map([["c1", { parentID: "p1" }]]) })
   const setup = turnstile(h.host, {
     env: isolatedEnv(metricsDir),
-    config: { readWarn: 2, readBlock: 3, alwaysEnforce: true, metricsDir },
+    config: { readWarn: 2, readBlock: 3, alwaysEnforce: true, home: metricsDir },
   })
   const dispose = (await setup(h.host)) as () => void
   // Three before/after read pairs on the parent p1 (self-keyed, no edge yet)
@@ -690,7 +691,7 @@ test("read horizon: an unresolvable child self-keys and journals a bounded signa
   const h = makeFakeHost({ throwingGet: true })
   const setup = turnstile(h.host, {
     env: isolatedEnv(metricsDir),
-    config: { metricsDir, alwaysEnforce: true },
+    config: { home: metricsDir, alwaysEnforce: true },
   })
   const dispose = (await setup(h.host)) as () => void
   // Four+ unresolved before-reads: each resolves, self-keys, and fires the
@@ -716,7 +717,7 @@ test("read horizon: a parent-less root read self-keys without journaling", async
   const h = makeFakeHost({ sessionRecords: new Map([["p1", {}]]) })
   const setup = turnstile(h.host, {
     env: isolatedEnv(metricsDir),
-    config: { metricsDir, alwaysEnforce: true },
+    config: { home: metricsDir, alwaysEnforce: true },
   })
   const dispose = (await setup(h.host)) as () => void
   for (let i = 0; i < 5; i++) {
@@ -995,7 +996,7 @@ test("replayed GATE: PASS survives the first post-restart prompt", async () => {
   const h = makeFakeHost()
   const setup = turnstile(h.host, {
     env: isolatedEnv(metricsDir),
-    config: { metricsDir, alwaysEnforce: true },
+    config: { home: metricsDir, alwaysEnforce: true },
   })
   const dispose = (await setup(h.host)) as () => void
   // The resume prompt fires resetState before the first enforcing dispatch.
@@ -1024,7 +1025,7 @@ test("replayed PASS survives exactly one prompt", async () => {
   const h = makeFakeHost()
   const setup = turnstile(h.host, {
     env: isolatedEnv(metricsDir),
-    config: { metricsDir, alwaysEnforce: true, continuationCarry: false },
+    config: { home: metricsDir, alwaysEnforce: true, continuationCarry: false },
   })
   const dispose = (await setup(h.host)) as () => void
   // Two prompts after replay: the grace covers only the first, so the gate is
@@ -1054,7 +1055,7 @@ test("live GATE: FAIL after replay is not resurrected by the grace prompt", asyn
   const h = makeFakeHost()
   const setup = turnstile(h.host, {
     env: isolatedEnv(metricsDir),
-    config: { metricsDir, alwaysEnforce: true },
+    config: { home: metricsDir, alwaysEnforce: true },
   })
   const dispose = (await setup(h.host)) as () => void
   // A live FAIL (latest-wins) un-greens the replayed gate before the prompt.
@@ -1102,7 +1103,7 @@ test("replayed APPROVE survives the grace prompt and stamps", async () => {
   try {
     const setup = turnstile(h.host, {
       env: isolatedEnv(metricsDir),
-      config: { metricsDir, alwaysEnforce: true },
+      config: { home: metricsDir, alwaysEnforce: true },
     })
     const dispose = (await setup(h.host)) as () => void
     await callSession(h, "prompt", { sessionID: "p1" })
@@ -1192,7 +1193,7 @@ test("event loop: message.part.updated markers resolve the parent via session.ge
   })
   const setup = turnstile(h.host, {
     env: isolatedEnv(metricsDir),
-    config: { metricsDir, alwaysEnforce: true },
+    config: { home: metricsDir, alwaysEnforce: true },
   })
   const dispose = (await setup(h.host)) as () => void
   h.pushEvent({
@@ -1312,7 +1313,7 @@ test("journal replay is LRU-capped: sessions beyond maxSessions are evicted", as
   const h = makeFakeHost()
   const setup = turnstile(h.host, {
     env: isolatedEnv(metricsDir),
-    config: { metricsDir, alwaysEnforce: true, maxSessions: 2 },
+    config: { home: metricsDir, alwaysEnforce: true, maxSessions: 2 },
   })
   const dispose = (await setup(h.host)) as () => void
   // s3 survived the cap (most recent) and gates its dispatch.
@@ -1340,7 +1341,7 @@ test("event loop: failed parent lookups are negatively cached", async () => {
   const h = makeFakeHost()
   const setup = turnstile(h.host, {
     env: isolatedEnv(metricsDir),
-    config: { metricsDir, alwaysEnforce: true },
+    config: { home: metricsDir, alwaysEnforce: true },
   })
   const dispose = (await setup(h.host)) as () => void
   let calls = 0
@@ -1366,7 +1367,7 @@ test("event loop: thrown parent lookups retry and resolve once the record appear
   const h = makeFakeHost()
   const setup = turnstile(h.host, {
     env: isolatedEnv(metricsDir),
-    config: { metricsDir, alwaysEnforce: true },
+    config: { home: metricsDir, alwaysEnforce: true },
   })
   const dispose = (await setup(h.host)) as () => void
   let calls = 0
@@ -1398,51 +1399,50 @@ test("event loop: thrown parent lookups retry and resolve once the record appear
 /** The trace file rotates on a tick with the same bytes/generations bound as
  *  the journal: rotation runs once per rotateEveryEntries (default 512) writes
  *  under the lock, so feeding more than a tick's worth of trace lines produces
- *  a rotated generation under the configured generation bound. */
+ *  a rotated generation under the configured generation bound. Driven through
+ *  the journaler directly: the rotation bounds are internal defaults now, not
+ *  user-configurable keys. */
 test("trace file rotates with the same bound as the journal", async () => {
-  const { h, dispose, metricsDir } = await boot({
-    journalMaxBytes: 200,
-    journalMaxGenerations: 2,
+  const metricsDir = fs.mkdtempSync(path.join(os.tmpdir(), "turnstile-trace-rot-"))
+  const j = createJournaler({
+    metricsDir,
+    trace: true,
+    maxBytes: 200,
+    maxGenerations: 2,
+    archiveGenerations: 5,
+    rotateEveryEntries: 512,
   })
   // Trace writes are rotation-ticked (once per rotateEveryEntries), so a tick's
-  // worth of dispatches is needed to observe the byte-bound rotation.
+  // worth of writes is needed to observe the byte-bound rotation.
   for (let i = 0; i < 600; i++) {
-    await callTool(h, "execute.before", {
-      tool: "task",
-      sessionID: "p1",
-      input: { agent: "test-runner", prompt: `run tests ${i}` },
-    }).catch(() => {})
+    j.traceEvent("test-runner", "dispatch", `run tests ${i}`)
   }
-  const tracePath = path.join(metricsDir, "opencode", "gate-events.log")
-  const gens = [1, 2].filter((g) => fs.existsSync(`${tracePath}.${g}`))
+  const gens = [1, 2].filter((g) => fs.existsSync(`${j.tracePath}.${g}`))
   assert.ok(gens.length >= 1, "expected at least one rotated trace generation")
-  dispose()
 })
-
-/** The journalRotateEveryEntries config key reaches the journaler through
- *  setup: a tiny size bound plus a two-append cadence rotates the journal
- *  within a handful of dispatches (the default 512 cadence never would). */
-test("journalRotateEveryEntries from config drives the rotation tick", async () => {
-  const { h, dispose, metricsDir } = await boot({
-    journalMaxBytes: 100,
-    journalMaxGenerations: 2,
-    journalRotateEveryEntries: 2,
+/** The journaler's rotation cadence option drives the tick: a tiny size bound
+ *  plus a two-append cadence rotates the journal within a handful of appends
+ *  (the default 512 cadence never would). Driven through the journaler
+ *  directly: the rotation bounds are internal defaults now, not
+ *  user-configurable keys. */
+test("the rotation cadence option drives the rotation tick", async () => {
+  const metricsDir = fs.mkdtempSync(path.join(os.tmpdir(), "turnstile-rot-tick-"))
+  const j = createJournaler({
+    metricsDir,
+    trace: false,
+    maxBytes: 100,
+    maxGenerations: 2,
+    archiveGenerations: 5,
+    rotateEveryEntries: 2,
   })
-  const journalPath = path.join(metricsDir, "opencode", "turnstile.jsonl")
   for (let i = 0; i < 3; i++) {
-    await callTool(h, "execute.before", {
-      tool: "task",
-      sessionID: "p1",
-      input: { agent: "test-runner", prompt: `run tests ${i}` },
-    }).catch(() => {})
+    j.journal({ type: "tool", tool: "task", sessionID: "p1" })
   }
   assert.ok(
-    fs.existsSync(`${journalPath}.1`),
-    "a two-append cadence under a 100-byte bound rotates within three dispatches",
+    fs.existsSync(`${j.journalPath}.1`),
+    "a two-append cadence under a 100-byte bound rotates within three appends",
   )
-  dispose()
 })
-
 /** Setup journals exactly one load heartbeat with version, digest, and hook count. */
 test("setup journals one load heartbeat with version, digest, and hook count", async () => {
   const { dispose, metricsDir } = await boot()
@@ -1495,7 +1495,7 @@ test("setup journals hooks === 7 when event.subscribe is absent", async () => {
   delete (h.host as { event?: unknown }).event
   const setup = turnstile(h.host, {
     env: isolatedEnv(metricsDir),
-    config: { metricsDir, alwaysEnforce: true },
+    config: { home: metricsDir, alwaysEnforce: true },
   })
   const dispose = (await setup(h.host)) as () => void
   const setups = journalEntries(metricsDir).filter((l) => l.type === "setup")
@@ -1512,7 +1512,7 @@ test("setup journals hooks === 7 when the permission surface is absent", async (
   const h = makeFakeHost({ permission: false })
   const setup = turnstile(h.host, {
     env: isolatedEnv(metricsDir),
-    config: { metricsDir, alwaysEnforce: true },
+    config: { home: metricsDir, alwaysEnforce: true },
   })
   const dispose = (await setup(h.host)) as () => void
   const setups = journalEntries(metricsDir).filter((l) => l.type === "setup")
@@ -1535,7 +1535,7 @@ test("setup degrades cleanly when the session and tool surfaces are absent", asy
   assert.equal(h.host.tool, undefined)
   const setup = turnstile(h.host, {
     env: isolatedEnv(metricsDir),
-    config: { metricsDir, alwaysEnforce: true },
+    config: { home: metricsDir, alwaysEnforce: true },
   })
   // Registration must not throw despite the missing surfaces.
   const dispose = (await setup(h.host)) as () => void
@@ -1773,7 +1773,7 @@ test("a dead event stream resumes ingestion on re-subscribe within the restart b
   }
   const setup = turnstile(h.host, {
     env: isolatedEnv(metricsDir),
-    config: { metricsDir, gateEvidence: "flag" },
+    config: { home: metricsDir, gateEvidence: "flag" },
   })
   const dispose = (await setup(h.host)) as () => void
   // The first (dead) consume has finished and the supervisor re-subscribed.
@@ -1822,7 +1822,7 @@ test("consume journals a stream-ended error when the stream completes without ab
   ;(h.host as { event?: unknown }).event = { subscribe }
   const setup = turnstile(h.host, {
     env: isolatedEnv(metricsDir),
-    config: { metricsDir, alwaysEnforce: true },
+    config: { home: metricsDir, alwaysEnforce: true },
   })
   const dispose = (await setup(h.host)) as () => void
   await waitUntil(() => journalEntries(metricsDir).some((l) => l.error === "event stream ended"))
@@ -1885,7 +1885,7 @@ test("replay ignores non-gate entries and restores gate state from a mixed journ
   const h = makeFakeHost()
   const setup = turnstile(h.host, {
     env: isolatedEnv(metricsDir),
-    config: { metricsDir, alwaysEnforce: true },
+    config: { home: metricsDir, alwaysEnforce: true },
   })
   const dispose = (await setup(h.host)) as () => void
   // Gate restored: the reviewer dispatches (no BlockError); the setup/error
@@ -2716,7 +2716,7 @@ test("trace lines carry a trailing ` | <sessionID>` for a child verdict", async 
   })
   const setup = turnstile(h.host, {
     env: isolatedEnv(metricsDir),
-    config: { metricsDir, alwaysEnforce: true },
+    config: { home: metricsDir, alwaysEnforce: true },
   })
   const dispose = (await setup(h.host)) as () => void
   h.pushEvent({
@@ -2813,7 +2813,7 @@ test("journal replay restores a GATE: PASS from the previous generation alone", 
   const h = makeFakeHost()
   const setup = turnstile(h.host, {
     env: isolatedEnv(metricsDir),
-    config: { metricsDir, alwaysEnforce: true },
+    config: { home: metricsDir, alwaysEnforce: true },
   })
   const dispose = (await setup(h.host)) as () => void
   await callTool(h, "execute.before", {
@@ -2840,7 +2840,7 @@ test("journal replay: current-file entry wins over the previous generation for t
   const h = makeFakeHost()
   const setup = turnstile(h.host, {
     env: isolatedEnv(metricsDir),
-    config: { metricsDir, alwaysEnforce: true },
+    config: { home: metricsDir, alwaysEnforce: true },
   })
   const dispose = (await setup(h.host)) as () => void
   await assert.rejects(
@@ -2870,7 +2870,7 @@ test("journal replay skips malformed lines in both generations and restores the 
   const h = makeFakeHost()
   const setup = turnstile(h.host, {
     env: isolatedEnv(metricsDir),
-    config: { metricsDir, alwaysEnforce: true },
+    config: { home: metricsDir, alwaysEnforce: true },
   })
   const dispose = (await setup(h.host)) as () => void
   await callTool(h, "execute.before", {
@@ -2912,7 +2912,7 @@ test("journal replay tail is bounded at 2000 lines across both generations", asy
   const h = makeFakeHost()
   const setup = turnstile(h.host, {
     env: isolatedEnv(metricsDir),
-    config: { metricsDir, alwaysEnforce: true },
+    config: { home: metricsDir, alwaysEnforce: true },
   })
   const dispose = (await setup(h.host)) as () => void
   // pDropped's only entry (line 1 of `.1`) is beyond the last 2000 combined
@@ -2968,7 +2968,7 @@ test("replayTailLines from config truncates the boot replay", async () => {
   const h = makeFakeHost()
   const setup = turnstile(h.host, {
     env: isolatedEnv(metricsDir),
-    config: { metricsDir, alwaysEnforce: true, replayTailLines: 1 },
+    config: { home: metricsDir, alwaysEnforce: true, replayTailLines: 1 },
   })
   const dispose = (await setup(h.host)) as () => void
   // pOld's only entry is truncated by the one-line tail, so its reviewer
@@ -3253,7 +3253,7 @@ test("replay: FAIL wins over a later unverified enforce PASS", async () => {
   const h = makeFakeHost()
   const setup = turnstile(h.host, {
     env: isolatedEnv(metricsDir),
-    config: { metricsDir, alwaysEnforce: true },
+    config: { home: metricsDir, alwaysEnforce: true },
   })
   const dispose = (await setup(h.host)) as () => void
   await assert.rejects(
@@ -3508,7 +3508,7 @@ test("replay restores a verified:true PASS", async () => {
   const h = makeFakeHost()
   const dispose = (await turnstile(h.host, {
     env: isolatedEnv(metricsDir),
-    config: { metricsDir, alwaysEnforce: true },
+    config: { home: metricsDir, alwaysEnforce: true },
   })(h.host)) as () => void
   await callTool(h, "execute.before", {
     tool: "task",
@@ -3528,7 +3528,7 @@ test("replay skips an enforce-mode verified:false PASS", async () => {
   const h = makeFakeHost()
   const dispose = (await turnstile(h.host, {
     env: isolatedEnv(metricsDir),
-    config: { metricsDir, alwaysEnforce: true },
+    config: { home: metricsDir, alwaysEnforce: true },
   })(h.host)) as () => void
   await assert.rejects(
     () =>
@@ -3552,7 +3552,7 @@ test("replay skips a verified:false PASS with no mode field", async () => {
   const h = makeFakeHost()
   const dispose = (await turnstile(h.host, {
     env: isolatedEnv(metricsDir),
-    config: { metricsDir, alwaysEnforce: true },
+    config: { home: metricsDir, alwaysEnforce: true },
   })(h.host)) as () => void
   await assert.rejects(
     () =>
@@ -3576,7 +3576,7 @@ test("replay restores a flag-mode verified:false PASS green", async () => {
   const h = makeFakeHost()
   const dispose = (await turnstile(h.host, {
     env: isolatedEnv(metricsDir),
-    config: { metricsDir, alwaysEnforce: true },
+    config: { home: metricsDir, alwaysEnforce: true },
   })(h.host)) as () => void
   await callTool(h, "execute.before", {
     tool: "task",
@@ -3593,7 +3593,7 @@ test("replay restores a field-less legacy PASS (fail-open)", async () => {
   const h = makeFakeHost()
   const dispose = (await turnstile(h.host, {
     env: isolatedEnv(metricsDir),
-    config: { metricsDir, alwaysEnforce: true },
+    config: { home: metricsDir, alwaysEnforce: true },
   })(h.host)) as () => void
   await callTool(h, "execute.before", {
     tool: "task",
@@ -3614,7 +3614,7 @@ test("replay keeps the gate green when a verified:true PASS trails past an unver
   const h = makeFakeHost()
   const dispose = (await turnstile(h.host, {
     env: isolatedEnv(metricsDir),
-    config: { metricsDir, alwaysEnforce: true },
+    config: { home: metricsDir, alwaysEnforce: true },
   })(h.host)) as () => void
   await callTool(h, "execute.before", {
     tool: "task",
@@ -3634,7 +3634,7 @@ test("replay does not restore unverifiedPass", async () => {
   const h = makeFakeHost()
   const dispose = (await turnstile(h.host, {
     env: isolatedEnv(metricsDir),
-    config: { metricsDir, alwaysEnforce: true },
+    config: { home: metricsDir, alwaysEnforce: true },
   })(h.host)) as () => void
   await assert.rejects(
     () =>

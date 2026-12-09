@@ -68,7 +68,7 @@ async function bootWithPlan(
   const h = makeFakeHost(hostOpts)
   const setup = turnstile(h.host, {
     env: isolatedEnv(metricsDir),
-    config: { metricsDir, alwaysEnforce: true, agentMarkerRetry },
+    config: { home: metricsDir, alwaysEnforce: true, agentMarkerRetry },
   })
   const dispose = (await setup(h.host)) as () => void
   return {
@@ -232,7 +232,7 @@ test("every plan entry is keyed raw = a child id across both edge routes", async
   try {
     const setup = turnstile(host.host, {
       env: isolatedEnv(metricsDir2),
-      config: { metricsDir: metricsDir2 },
+      config: { home: metricsDir2 },
     })
     await setup(host.host)
     await host.pushEvent({
@@ -352,7 +352,7 @@ test("continued subagent session attributes through session records, emits verdi
   try {
     const setup = turnstile(h.host, {
       env: isolatedEnv(metricsDir),
-      config: { metricsDir: metricsDir },
+      config: { home: metricsDir },
     })
     await setup(h.host)
     // The child streams its verdict before any task result; the edge is
@@ -784,7 +784,7 @@ test("an agreeing unresolved child never regresses attribution into fail-open", 
   try {
     const setup = turnstile(h.host, {
       env: isolatedEnv(metricsDir),
-      config: { metricsDir, alwaysEnforce: true },
+      config: { home: metricsDir, alwaysEnforce: true },
     })
     const dispose = (await setup(h.host)) as () => void
     // c1 registered via session.created (edge); c2 unresolved.
@@ -904,7 +904,7 @@ test("a replayed approval stays independent from a self-keyed fix for a new pare
   try {
     const setup = turnstile(h.host, {
       env: isolatedEnv(metricsDir),
-      config: { metricsDir, alwaysEnforce: true },
+      config: { home: metricsDir, alwaysEnforce: true },
     })
     const dispose = (await setup(h.host)) as () => void
     // New parent p2 runs the self-keyed repro with an unresolved child c2.
@@ -1023,7 +1023,7 @@ test("an attributed self-keyed delivery never clobbers and the parent-less case 
   try {
     const setup = turnstile(h2.host, {
       env: isolatedEnv(metricsDir2),
-      config: { metricsDir: metricsDir2 },
+      config: { home: metricsDir2 },
     })
     const dispose = (await setup(h2.host)) as () => void
     await callSession(h2, "prompt", { sessionID: "p1" })
