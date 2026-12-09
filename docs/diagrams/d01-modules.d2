@@ -101,6 +101,10 @@ core: "src/ — one concern per boundary" {
   chain: "chain.ts\nrow hash chain + Merkle epoch\npromotion (pure)"
   anchor: "anchor.ts\ntamper-evidence anchor: session-state\nsnapshot + durable anchor file"
   verify: "verify.ts\njournal chain verification\n(CLI + verifyOnSessionEnd)"
+  dbschema: "journal/schema.mjs\nsingle DDL source: pragmas, core tables,\nFTS5 virtual tables + triggers (plain JS,\nshared by db.ts and the scripts)"
+  dbopen: "journal/db.ts\ndatabase open boundary: pragmas, DDL,\nschema-version guard, FTS capability\n(nothing above sees the raw handle)"
+  storeport: "journal/store.ts\nstorage port: JournalStore types only\n(one implementation, no engine knowledge)"
+  dbstore: "journal/db-store.mjs\nSQLite adapter: prepare-once statements,\nwithImmediateWrite (BEGIN IMMEDIATE),\nFTS probe, opaque cursor token"
   overrideadjacency: "override-adjacency.ts\nchild-write adjacency for prov:override\ncapture (bounded, in-memory)"
   posture: "posture.ts\nlive gate posture: transition-type set,\npending-posture arm/consume, journaler wrap\narming a posture on each gate transition"
   reviewcredit: "review-credit.ts\nreviewer-credit grounding: correlates an\nAPPROVE against the task's journaled\nverification facts (pure decision)"
@@ -286,6 +290,9 @@ core.toolhooksafter -> core.chain
 core.dispatchguard -> core.chain
 core.journal -> core.chain
 core.verify -> core.chain
+core.dbopen -> core.dbschema: "applies the shared DDL"
+core.dbopen -> core.dbstore: "hands the opened handle"
+core.dbstore -> core.storeport: "implements"
 core.setup -> core.anchor
 core.journal -> core.anchor
 core.verify -> core.anchor

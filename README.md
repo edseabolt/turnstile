@@ -387,6 +387,11 @@ Turnstile ships as the npm package
 Pick one way to install it; do not combine the plugin-array path with the
 CLI install:
 
+**Runtime requirement**: Node >= 22.13, the first version where the builtin
+`node:sqlite` module (`DatabaseSync`) ships unflagged. The journal database
+uses it; full-text search degrades to a scan on runtimes whose SQLite build
+lacks FTS5.
+
 1. **Plugin only**: add `"plugins": ["opencode-turnstile"]` to
    `~/.config/opencode/opencode.json` and restart. Gates enforce; agent
    definitions are not installed.

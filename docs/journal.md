@@ -9,6 +9,20 @@ developer reference for the file layout, the entry-type catalog, rotation,
 replay, and tamper evidence. The state-machine view lives in
 [architecture/persistence.md](architecture/persistence.md).
 
+## Runtime requirements
+
+The journal's storage engine is the builtin `node:sqlite` module
+(`DatabaseSync`), which ships unflagged from Node 22.13; the package's
+`engines` floor matches. Full-text search is a probed capability, not a
+requirement: on a runtime whose SQLite build lacks FTS5, search degrades to
+a sequential scan over the same columns with the same row shape. The two
+modes' match semantics differ slightly: the index mode is a tokenized
+phrase match (punctuation in the query is matched as text, not parsed as
+query syntax), while the scan mode is a case-insensitive substring match,
+so a query matching only inside a word hits in scan mode only. The scan
+mode is also the more thorough matcher for queries inside an unsegmented
+script run (for example CJK text), which the tokenizer keeps as one token.
+
 ## Contents
 
 | Section                                         | File                                             |

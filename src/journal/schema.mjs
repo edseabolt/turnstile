@@ -1,0 +1,228 @@
+/**
+ * @fileoverview The single DDL source for the turnstile SQLite database.
+ * Plain JavaScript, not TypeScript, so both the plugin runtime (which runs
+ * the real source through type stripping) and the plain-node scripts import
+ * the same statements: there is no scripts-side mirror to keep in sync.
+ * `src/journal/db.ts` applies the core and FTS statements when it opens a
+ * database that has no schema version yet; the pragmas run on every open.
+ */
+
+/**
+ * The schema version this module defines. `db.ts` stamps it into the `meta`
+ * table after a fresh init and refuses to open a database stamped with any
+ * other version: there is no file fallback to degrade into, so a foreign or
+ * mismatched database is a hard stop with an actionable message.
+ * @type {number}
+ */
+export const SCHEMA_VERSION = 1
+
+/**
+ * Connection pragmas, applied on every open before any other statement,
+ * in this order: the busy timeout and sync level are set before the WAL
+ * switch so a first-open `journal_mode = WAL` under contention waits for
+ * the current writer instead of failing fast.
+ *
+ * WAL keeps readers off the writer's lock; NORMAL sync is the recommended
+ * pairing for WAL; the busy timeout lets a second writer wait for the
+ * current `BEGIN IMMEDIATE` window instead of failing immediately.
+ * @type {string[]}
+ */
+export const PRAGMA_STATEMENTS = [
+  "PRAGMA busy_timeout = 5000",
+  "PRAGMA synchronous = NORMAL",
+  "PRAGMA journal_mode = WAL",
+]
+
+/**
+ * Core tables and indexes, applied once at fresh init.
+ *
+ * Invariants:
+ * - `harness` is vendor data, not schema. The valid set ('opencode',
+ *   'claude-code', and future harness names) is validated at the config
+ *   layer; a new harness inserts rows and never changes these statements.
+ *   A database-level check would be a third, weaker copy of that rule.
+ * - `entries.payload` is the canonical JSON of the row's data fields and is
+ *   the chain input: `hash` covers `{ prevHash, ts, payload }` exactly as
+ *   stored, so a fold over the rows re-derives every hash.
+ * - `chain_heads` holds the per-`(harness, family)` chain head so a chained
+ *   append is a read-modify-write inside one serialized write transaction;
+ *   `epoch_leaves` is a JSON array of the open epoch's data-row hashes
+ *   (epochs are bounded, so the array stays small).
+ * - `trace_events` is deliberately separate from `entries`: trace rows are
+ *   unchained, higher-volume, and on a different retention profile.
+ * @type {string[]}
+ */
+export const BASE_STATEMENTS = [
+  `CREATE TABLE IF NOT EXISTS meta (
+    key TEXT PRIMARY KEY,
+    value TEXT NOT NULL
+  )`,
+  `CREATE TABLE IF NOT EXISTS entries (
+    id INTEGER PRIMARY KEY AUTOINCREMENT,
+    harness TEXT NOT NULL,
+    family TEXT NOT NULL,
+    seq INTEGER NOT NULL,
+    ts TEXT NOT NULL,
+    type TEXT NOT NULL,
+    session_id TEXT,
+    payload TEXT NOT NULL,
+    prev_hash TEXT NOT NULL,
+    hash TEXT NOT NULL,
+    UNIQUE (harness, family, seq)
+  )`,
+  "CREATE INDEX IF NOT EXISTS entries_ts ON entries (harness, ts)",
+  "CREATE INDEX IF NOT EXISTS entries_session ON entries (harness, session_id, ts)",
+  "CREATE INDEX IF NOT EXISTS entries_type ON entries (harness, type, ts)",
+  `CREATE TABLE IF NOT EXISTS chain_heads (
+    harness TEXT NOT NULL,
+    family TEXT NOT NULL,
+    seq INTEGER NOT NULL,
+    head_hash TEXT NOT NULL,
+    epoch_index INTEGER NOT NULL,
+    epoch_leaves TEXT NOT NULL,
+    updated_at TEXT NOT NULL,
+    PRIMARY KEY (harness, family)
+  )`,
+  `CREATE TABLE IF NOT EXISTS anchors (
+    harness TEXT NOT NULL,
+    source TEXT NOT NULL,
+    epoch INTEGER NOT NULL,
+    sink TEXT NOT NULL,
+    root TEXT NOT NULL,
+    head TEXT NOT NULL,
+    ts TEXT NOT NULL,
+    PRIMARY KEY (harness, source, epoch, sink)
+  )`,
+  `CREATE TABLE IF NOT EXISTS evidence (
+    harness TEXT NOT NULL,
+    session_id TEXT NOT NULL,
+    bundle_id TEXT NOT NULL,
+    created_at TEXT NOT NULL,
+    committed_at TEXT,
+    pushed_at TEXT,
+    doc TEXT NOT NULL,
+    PRIMARY KEY (harness, session_id, bundle_id)
+  )`,
+  `CREATE TABLE IF NOT EXISTS trace_events (
+    id INTEGER PRIMARY KEY AUTOINCREMENT,
+    harness TEXT NOT NULL,
+    ts TEXT NOT NULL,
+    agent TEXT NOT NULL,
+    event TEXT NOT NULL,
+    detail TEXT NOT NULL,
+    session_id TEXT
+  )`,
+  `CREATE TABLE IF NOT EXISTS approvals (
+    harness TEXT NOT NULL,
+    key TEXT NOT NULL,
+    record TEXT NOT NULL,
+    updated_at TEXT NOT NULL,
+    PRIMARY KEY (harness, key)
+  )`,
+  `CREATE TABLE IF NOT EXISTS follow_cursors (
+    name TEXT NOT NULL,
+    harness TEXT NOT NULL,
+    last_id INTEGER NOT NULL,
+    updated_at TEXT NOT NULL,
+    PRIMARY KEY (name, harness)
+  )`,
+  `CREATE TABLE IF NOT EXISTS config (
+    scope TEXT NOT NULL,
+    key TEXT NOT NULL,
+    value TEXT NOT NULL,
+    layer TEXT NOT NULL,
+    updated_at TEXT NOT NULL,
+    PRIMARY KEY (scope, key)
+  )`,
+]
+
+/**
+ * Full-text search virtual tables, applied at fresh init only when the
+ * runtime's FTS5 capability probe passes. Invariant: these tables are
+ * derived, rebuildable indexes, not records. They are unchained (excluded
+ * from the hash chain, from verify, and from retention carve-outs) and can
+ * be dropped and rebuilt from their source tables at any time. Each rowid
+ * mirrors its source table's `id` and each is maintained by the triggers
+ * below inside the same transaction as the source insert or delete.
+ * @type {string[]}
+ */
+export const FTS_STATEMENTS = [
+  "CREATE VIRTUAL TABLE IF NOT EXISTS entries_fts USING fts5(text, tokenize='porter unicode61')",
+  "CREATE VIRTUAL TABLE IF NOT EXISTS trace_fts USING fts5(text, tokenize='porter unicode61')",
+  "CREATE VIRTUAL TABLE IF NOT EXISTS evidence_fts USING fts5(text, tokenize='porter unicode61')",
+]
+
+/**
+ * Insert/delete triggers that keep the FTS tables in step with their source
+ * tables. The indexed text is `entries.payload`, `trace_events.detail`, and
+ * `evidence.doc`. Applied together with the virtual tables, never without
+ * them. @type {string[]}
+ */
+export const FTS_TRIGGERS = [
+  `CREATE TRIGGER IF NOT EXISTS entries_fts_insert AFTER INSERT ON entries BEGIN
+    INSERT INTO entries_fts (rowid, text) VALUES (new.id, new.payload);
+  END;`,
+  `CREATE TRIGGER IF NOT EXISTS entries_fts_delete AFTER DELETE ON entries BEGIN
+    DELETE FROM entries_fts WHERE rowid = old.id;
+  END;`,
+  `CREATE TRIGGER IF NOT EXISTS trace_fts_insert AFTER INSERT ON trace_events BEGIN
+    INSERT INTO trace_fts (rowid, text) VALUES (new.id, new.detail);
+  END;`,
+  `CREATE TRIGGER IF NOT EXISTS trace_fts_delete AFTER DELETE ON trace_events BEGIN
+    DELETE FROM trace_fts WHERE rowid = old.id;
+  END;`,
+  `CREATE TRIGGER IF NOT EXISTS evidence_fts_insert AFTER INSERT ON evidence BEGIN
+    INSERT INTO evidence_fts (rowid, text) VALUES (new.rowid, new.doc);
+  END;`,
+  `CREATE TRIGGER IF NOT EXISTS evidence_fts_delete AFTER DELETE ON evidence BEGIN
+    DELETE FROM evidence_fts WHERE rowid = old.rowid;
+  END;`,
+]
+
+/**
+ * Backfill statements that index source rows the FTS tables do not cover
+ * yet. Applying them is idempotent (the NOT IN guard skips indexed rows),
+ * so an open under a probe-passing runtime repairs a database whose FTS
+ * tables are missing or stale, and the same statements are the rebuild
+ * path. @type {string[]}
+ */
+export const FTS_BACKFILL_STATEMENTS = [
+  "INSERT INTO entries_fts (rowid, text)" +
+    " SELECT id, payload FROM entries WHERE id NOT IN (SELECT rowid FROM entries_fts)",
+  "INSERT INTO trace_fts (rowid, text)" +
+    " SELECT id, detail FROM trace_events WHERE id NOT IN (SELECT rowid FROM trace_fts)",
+  "INSERT INTO evidence_fts (rowid, text)" +
+    " SELECT rowid, doc FROM evidence WHERE rowid NOT IN (SELECT rowid FROM evidence_fts)",
+]
+
+/**
+ * The core table names, derived from the DDL above so the list cannot
+ * drift from the statements: the index statements yield nothing, the table
+ * statements yield their names.
+ * @type {string[]}
+ */
+export const CORE_TABLES = BASE_STATEMENTS.flatMap((sql) => {
+  const match = /^CREATE TABLE IF NOT EXISTS (\w+)/.exec(sql)
+  return match === null ? [] : [match[1]]
+})
+
+/**
+ * Every table name a turnstile init may create: the core tables, the FTS
+ * virtual tables, and their shadow tables (`<name>_data`, `_idx`,
+ * `_content`, `_docsize`, `_config`). The database-open guard uses this to
+ * refuse a foreign SQLite file instead of silently adopting it.
+ * @type {Set<string>}
+ */
+export const OWN_TABLES = new Set([
+  ...CORE_TABLES,
+  ...FTS_STATEMENTS.map(
+    (sql) => /CREATE VIRTUAL TABLE IF NOT EXISTS (\w+) USING fts5/.exec(sql)[1],
+  ).flatMap((name) => [
+    name,
+    `${name}_data`,
+    `${name}_idx`,
+    `${name}_content`,
+    `${name}_docsize`,
+    `${name}_config`,
+  ]),
+])
