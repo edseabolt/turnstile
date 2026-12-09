@@ -1,14 +1,15 @@
 /**
  * @fileoverview Tests for the JSONL primitives in `src/journal/journal-fs.ts`
  * whose dedicated suites were deleted with the file journaler: the archive
- * prune's fail-open unlink path (the rotation-parity and lock suites cover
- * the rest).
+ * prune's fail-open unlink path, the archive-name collision bump, and the
+ * torn-tail repair (the rotation-parity and lock suites cover the rest).
  */
 
 import assert from "node:assert/strict"
 import * as fs from "node:fs"
 import * as os from "node:os"
 import * as path from "node:path"
+import * as zlib from "node:zlib"
 import { test } from "node:test"
 
 import { repairTornTail, rotateIfLarge } from "../../src/journal/journal-fs.ts"
@@ -47,10 +48,12 @@ test("the archive prune tolerates an unremovable archive entry", () => {
 test("rotation skips symlinked generations and never rotates a symlinked live file", () => {
   const dir = scratch()
   try {
-    // A symlinked generation is never promoted into the chain.
+    // The symlink target is larger than the rotation bound so the size
+    // check (statSync follows symlinks) passes and the live-file symlink
+    // guard itself, not the early return, is what stops the rotation.
     const file = path.join(dir, "j.jsonl")
     const target = path.join(dir, "outside.jsonl")
-    fs.writeFileSync(target, "outside")
+    fs.writeFileSync(target, "x".repeat(40))
     fs.writeFileSync(file, "x".repeat(40))
     fs.writeFileSync(`${file}.1`, "gen1")
     fs.unlinkSync(`${file}.1`)
@@ -62,6 +65,37 @@ test("rotation skips symlinked generations and never rotates a symlinked live fi
     fs.symlinkSync(target, linked)
     rotateIfLarge(linked, 10, 2, 0)
     assert.equal(fs.readlinkSync(linked), target, "the live symlink was not renamed")
+  } finally {
+    fs.rmSync(dir, { recursive: true, force: true })
+  }
+})
+
+test("the archive name collision bumps the sequence instead of overwriting", () => {
+  const dir = scratch()
+  try {
+    const file = path.join(dir, "j.jsonl")
+    fs.writeFileSync(file, "x".repeat(40))
+    fs.writeFileSync(`${file}.2`, "gen2")
+    // Pre-create the `-000` archive names for the next few milliseconds so
+    // the outgoing generation's archive must bump its sequence to `-001`
+    // regardless of where the millisecond ticks fall.
+    const archiveDir = path.join(dir, "archive")
+    fs.mkdirSync(archiveDir, { recursive: true })
+    const base = "j.jsonl.2"
+    const now = Date.now()
+    for (let k = 0; k <= 5; k++) {
+      const ts = String(now + k).padStart(15, "0")
+      fs.writeFileSync(path.join(archiveDir, `${base}.${ts}-000.gz`), "occupied")
+    }
+    // A keep bound above the archive count keeps the prune inert so the
+    // bumped `-001` archive survives for inspection.
+    rotateIfLarge(file, 10, 2, 10)
+    const bumped = fs
+      .readdirSync(archiveDir)
+      .filter((name) => name.endsWith("-001.gz"))
+      .map((name) => path.join(archiveDir, name))
+    assert.equal(bumped.length, 1, "the collision bumped the sequence to -001")
+    assert.equal(zlib.gunzipSync(fs.readFileSync(bumped[0]!)).toString(), "gen2")
   } finally {
     fs.rmSync(dir, { recursive: true, force: true })
   }
