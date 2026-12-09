@@ -10,7 +10,8 @@
 
 /** Column list for entry reads; `id` stays internal (it renders into the
  * cursor token and orders results). @type {string} */
-const ENTRY_COLUMNS = "id, harness, family, seq, ts, type, session_id, payload, prev_hash, hash"
+const ENTRY_COLUMNS =
+  "id, harness, family, seq, ts, type, session_id, payload, prev_hash, hash, trust_root"
 
 /** Entry equality and range filters, as filter-field/SQL-predicate pairs.
  * The column names match `trace_events` and `evidence` too, so the same
@@ -87,6 +88,7 @@ function entryFromRow(row) {
     payload: row.payload,
     prevHash: row.prev_hash,
     hash: row.hash,
+    trustRoot: row.trust_root === 1,
     cursor: `e:${row.id}`,
   }
 }
@@ -336,8 +338,8 @@ function insertEntry(prepare, row) {
   )
   const seq = /** @type {{ next: number }} */ (head).next
   const result = prepare(
-    "INSERT INTO entries (harness, family, seq, ts, type, session_id, payload, prev_hash, hash)" +
-      " VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)",
+    "INSERT INTO entries (harness, family, seq, ts, type, session_id, payload, prev_hash, hash, trust_root)" +
+      " VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)",
   ).run(
     row.harness,
     row.family,
@@ -348,8 +350,42 @@ function insertEntry(prepare, row) {
     row.payload,
     row.prevHash,
     row.hash,
+    row.trustRoot === true ? 1 : 0,
   )
   return { seq, cursor: `e:${result.lastInsertRowid}` }
+}
+
+/**
+ * Stamps the trust-root marker on the family's oldest surviving row (its
+ * lowest `id`). Idempotent: the stamp column is simply set again.
+ * @param {Prepare} prepare The prepare-once cache.
+ * @param {string} harness The harness value.
+ * @param {string} family The family key.
+ * @returns {void}
+ */
+function stampTrustRoot(prepare, harness, family) {
+  prepare(
+    "UPDATE entries SET trust_root = 1" +
+      " WHERE id = (SELECT MIN(id) FROM entries WHERE harness = ? AND family = ?)",
+  ).run(harness, family)
+}
+
+/**
+ * Deletes the family's expired prefix: every entry up to and including the
+ * boundary cursor. The FTS delete trigger maintains the search index in the
+ * same statement.
+ * @param {Prepare} prepare The prepare-once cache.
+ * @param {string} harness The harness value.
+ * @param {string} family The family key.
+ * @param {string} through The opaque boundary cursor token.
+ * @returns {void}
+ */
+function deleteEntriesThrough(prepare, harness, family, through) {
+  prepare("DELETE FROM entries WHERE harness = ? AND family = ? AND id <= ?").run(
+    harness,
+    family,
+    parseCursor(through),
+  )
 }
 
 /**
@@ -837,6 +873,9 @@ export function createDbStore(db, options) {
     insertEntry: (row) => insertEntry(prepare, row),
     writeChainHead: (head) => writeChainHead(prepare, head),
     readEntries: (filter) => readEntries(prepare, filter),
+    stampTrustRoot: (harness, family) => stampTrustRoot(prepare, harness, family),
+    deleteEntriesThrough: (harness, family, through) =>
+      deleteEntriesThrough(prepare, harness, family, through),
   }
   return {
     capabilities: { fullTextSearch },

@@ -34,7 +34,9 @@ export interface EntryFilter {
 
 /** A new entry row to insert. `payload` is the canonical JSON of the row's
  * data fields (the exact chain input), and `hash` covers
- * `{ prevHash, ts, payload }` over that string. */
+ * `{ prevHash, ts, payload }` over that string. `trustRoot` stamps the
+ * provenance boundary (the trust-root marker): only the migration and the
+ * retention cut set it; the journaler never does. */
 export interface NewEntry {
   harness: string
   family: string
@@ -44,11 +46,13 @@ export interface NewEntry {
   payload: string
   prevHash: string
   hash: string
+  trustRoot?: boolean
 }
 
 /** One stored entry row. `payload` is the canonical JSON string as stored
  * (parsing it is a consumer concern); `cursor` is the opaque monotonic
- * token the adapter renders: never a rowid or an integer in consumer code. */
+ * token the adapter renders: never a rowid or an integer in consumer code.
+ * `trustRoot` carries the trust-root marker back to the verify fold. */
 export interface EntryRow {
   harness: string
   family: string
@@ -59,6 +63,7 @@ export interface EntryRow {
   payload: string
   prevHash: string
   hash: string
+  trustRoot: boolean
   cursor: string
 }
 
@@ -204,6 +209,16 @@ export interface WriteTx {
   insertEntry(row: NewEntry): InsertedEntry
   writeChainHead(head: ChainHead): void
   readEntries(filter?: EntryFilter): EntryRow[]
+  /** Stamps the trust-root marker on the family's oldest surviving row
+   * (its lowest id). The retention cut stamps after its prefix delete, so
+   * the survivor's stored `prev_hash` keeps naming the deleted predecessor
+   * while the fold waives continuity there. */
+  stampTrustRoot(harness: string, family: string): void
+  /** Deletes the family's expired prefix: every entry up to and including
+   * the boundary cursor `through` (the opaque token `insertEntry` returned).
+   * The cut computes the boundary outside the port; the port owns only the
+   * prefix delete. */
+  deleteEntriesThrough(harness: string, family: string, through: string): void
 }
 
 /** The storage port. Every persistence consumer depends on this type only;

@@ -968,3 +968,83 @@ test("createDbStore probes the handle itself when no capability is passed", () =
   } as never)
   assert.equal(degraded.capabilities.fullTextSearch, false)
 })
+
+test("stampTrustRoot stamps the family's oldest surviving row only", () => {
+  const { opened, dir } = openedStore()
+  try {
+    const a1 = appendChained(opened.store, "oc", "f", { n: 1 })
+    appendChained(opened.store, "oc", "f", { n: 2 })
+    appendChained(opened.store, "oc", "g", { n: 3 })
+    appendChained(opened.store, "other", "f", { n: 4 })
+    opened.store.withImmediateWrite((tx) => {
+      tx.stampTrustRoot("oc", "f")
+    })
+    const rows = opened.store.readEntries()
+    const stamped = rows.filter((r) => r.trustRoot)
+    assert.equal(stamped.length, 1, "exactly one row stamped")
+    assert.equal(stamped[0]!.cursor, a1.cursor, "the family's oldest row is stamped")
+    // Idempotent: a second stamp changes nothing.
+    opened.store.withImmediateWrite((tx) => {
+      tx.stampTrustRoot("oc", "f")
+    })
+    assert.equal(opened.store.readEntries().filter((r) => r.trustRoot).length, 1)
+  } finally {
+    cleanup(opened, dir)
+  }
+})
+
+test("stampTrustRoot after a prefix delete stamps the new oldest survivor", () => {
+  const { opened, dir } = openedStore()
+  try {
+    appendChained(opened.store, "oc", "f", { n: 1 })
+    const second = appendChained(opened.store, "oc", "f", { n: 2 })
+    appendChained(opened.store, "oc", "f", { n: 3 })
+    opened.store.withImmediateWrite((tx) => {
+      tx.deleteEntriesThrough("oc", "f", second.cursor)
+      tx.stampTrustRoot("oc", "f")
+    })
+    const rows = opened.store.readEntries({ harness: "oc", family: "f" })
+    assert.equal(rows.length, 1)
+    assert.equal(rows[0]!.trustRoot, true, "the oldest survivor carries the stamp")
+    assert.equal(rows[0]!.seq, 3, "the survivor keeps its allocated sequence number")
+  } finally {
+    cleanup(opened, dir)
+  }
+})
+
+test("deleteEntriesThrough deletes the prefix through the cursor token", () => {
+  const { opened, dir } = openedStore()
+  try {
+    const first = appendChained(opened.store, "oc", "f", { needle: "one" })
+    const second = appendChained(opened.store, "oc", "f", { needle: "two" })
+    appendChained(opened.store, "oc", "f", { needle: "three" })
+    opened.store.withImmediateWrite((tx) => {
+      tx.deleteEntriesThrough("oc", "f", second.cursor)
+    })
+    const rows = opened.store.readEntries({ harness: "oc", family: "f" })
+    assert.deepEqual(
+      rows.map((r) => r.seq),
+      [3],
+      "only rows after the boundary cursor survive",
+    )
+    // The FTS delete trigger maintained the index: the deleted payloads no
+    // longer match, the survivor still does.
+    assert.deepEqual(opened.store.searchText("one"), [])
+    assert.equal(opened.store.searchText("three").length, 1)
+    // Other families are untouched, and the boundary token of a deleted row
+    // is simply a no-op on a second run.
+    assert.equal(opened.store.countEntries({ harness: "oc", family: "g" }), 0)
+    opened.store.withImmediateWrite((tx) => {
+      tx.deleteEntriesThrough("oc", "f", first.cursor)
+    })
+    assert.equal(opened.store.readEntries({ harness: "oc", family: "f" }).length, 1)
+    // A token this adapter never produced is rejected, not partially applied.
+    assert.throws(() =>
+      opened.store.withImmediateWrite((tx) => {
+        tx.deleteEntriesThrough("oc", "f", "row:7")
+      }),
+    )
+  } finally {
+    cleanup(opened, dir)
+  }
+})

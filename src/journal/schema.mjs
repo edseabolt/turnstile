@@ -11,10 +11,15 @@
  * The schema version this module defines. `db.ts` stamps it into the `meta`
  * table after a fresh init and refuses to open a database stamped with any
  * other version: there is no file fallback to degrade into, so a foreign or
- * mismatched database is a hard stop with an actionable message.
+ * mismatched database is a hard stop with an actionable message. Version 2
+ * adds the `entries.trust_root` column; `CREATE TABLE IF NOT EXISTS` never
+ * adds a column to an existing table, so a version-1 database is discarded
+ * on the version guard's "Move or delete the file" path (the ALTER TABLE
+ * path arrives with the migration feature; no release has shipped a
+ * database yet).
  * @type {number}
  */
-export const SCHEMA_VERSION = 1
+export const SCHEMA_VERSION = 2
 
 /**
  * Connection pragmas, applied on every open before any other statement,
@@ -50,6 +55,14 @@ export const PRAGMA_STATEMENTS = [
  *   (epochs are bounded, so the array stays small).
  * - `trace_events` is deliberately separate from `entries`: trace rows are
  *   unchained, higher-volume, and on a different retention profile.
+ * - `entries.trust_root` is the trust-root marker: `1` on the first
+ *   converted row of a migrated family or the oldest survivor after a
+ *   retention cut, whose stored `prev_hash` carries out-of-database
+ *   provenance. The verify fold waives the prevHash-continuity and
+ *   expected-seq checks there; an unstamped first row with a non-empty
+ *   `prev_hash` folds broken, so a prefix deletion without a stamped
+ *   boundary is detected. The stamp sits outside the hash: the journaler
+ *   never sets it.
  * @type {string[]}
  */
 export const BASE_STATEMENTS = [
@@ -68,6 +81,7 @@ export const BASE_STATEMENTS = [
     payload TEXT NOT NULL,
     prev_hash TEXT NOT NULL,
     hash TEXT NOT NULL,
+    trust_root INTEGER NOT NULL DEFAULT 0,
     UNIQUE (harness, family, seq)
   )`,
   "CREATE INDEX IF NOT EXISTS entries_ts ON entries (harness, ts)",
