@@ -13,7 +13,7 @@ import * as path from "node:path"
 import { execFileSync } from "node:child_process"
 import type { StdioOptions } from "node:child_process"
 
-import { repairTornTail } from "./journal-sinks.ts"
+import { repairTornTail } from "./journal-fs.ts"
 
 import type { AnchorRef, AnchorSelection, AnchorSink, AnchorVerdict } from "../util/types.ts"
 

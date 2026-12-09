@@ -24,6 +24,7 @@ import {
   maintenanceMarkerSensitive,
 } from "../../src/gates/maintenance.ts"
 import {
+  testJournaler,
   callPermission,
   callTool,
   isolatedEnv,
@@ -532,24 +533,12 @@ test("maintenance flow: an absolute custom plansDir is recognized (relativized a
 
 test("plan keying: a spec-region edit invalidates the bound approval (plan-edited)", async () => {
   const { defaultConfig } = await import("../../src/config/config.ts")
-  const { createJournaler } = await import("../../src/journal/journal.ts")
   const project = tmpDir()
   fs.mkdirSync(path.join(project, ".opencode", "plans"), { recursive: true })
   const body = "# Progress\n\n- x\n\n# Objective\n\nSpec.\n"
   fs.writeFileSync(path.join(project, ".opencode", "plans", "plan.md"), body)
   const metricsDir = tmpDir()
-  const gates = createGates(
-    defaultConfig(),
-    createJournaler({
-      metricsDir: path.join(metricsDir, "opencode"),
-      trace: false,
-      maxBytes: 1_000_000,
-      maxGenerations: 1,
-
-      archiveGenerations: 0,
-      rotateEveryEntries: 0,
-    }),
-  )
+  const gates = createGates(defaultConfig(), testJournaler(metricsDir))
   const edited = body.replace("Spec.", "Spec 2.")
   fs.writeFileSync(path.join(project, ".opencode", "plans", "plan.md"), edited)
   const before = gates.planApprovalBinding(project, ["plan.md"])!.key

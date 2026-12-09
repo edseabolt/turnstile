@@ -25,6 +25,7 @@ import { newState } from "../../src/state/state-carry.ts"
 import type { TurnstileConfig } from "../../src/util/types.ts"
 import { turnstile } from "../../opencode/turnstile.ts"
 import {
+  ledgerOverJournalerRows,
   callSession,
   callTool,
   expectedPolicy,
@@ -270,9 +271,7 @@ async function bootWith(config: Partial<TurnstileConfig>): Promise<{
  * @returns The replayed gate state bucket, or undefined.
  */
 function replayedState(metricsDir: string, sessionID: string): Record<string, unknown> | undefined {
-  return createLedger(path.join(metricsDir, "opencode", "turnstile.jsonl"), 64, 2000).peek(
-    sessionID,
-  ) as Record<string, unknown> | undefined
+  return ledgerOverJournalerRows(metricsDir).peek(sessionID) as Record<string, unknown> | undefined
 }
 
 test("executor QUESTION pauses the pipeline; the answer dispatch resumes it", async () => {

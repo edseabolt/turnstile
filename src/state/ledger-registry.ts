@@ -11,7 +11,7 @@
 
 import { evictTo } from "../util/bounded.ts"
 import type { ChildVerdict, GateState } from "../util/types.ts"
-import { appendLine, now } from "../journal/journal.ts"
+import { appendLine, now } from "../journal/journal-fs.ts"
 import { clearMeteringCounters } from "./state.ts"
 
 /**

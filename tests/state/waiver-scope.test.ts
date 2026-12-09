@@ -15,11 +15,11 @@ import * as path from "node:path"
 
 import { BlockError, createGates } from "../../src/gates/gates.ts"
 import { defaultConfig } from "../../src/config/config.ts"
-import { createJournaler } from "../../src/journal/journal.ts"
 import { createLedger } from "../../src/state/ledger.ts"
 import { parseWaiverScope } from "../../src/markers/markers.ts"
 import { turnstile } from "../../opencode/turnstile.ts"
 import {
+  testJournaler,
   callSession,
   callTool,
   isolatedEnv,
@@ -118,15 +118,7 @@ function bootGates(): {
 } {
   const metricsDir = tmpDir()
   const ledger = createLedger(path.join(metricsDir, "opencode", "turnstile.jsonl"), 64, 2000)
-  const journaler = createJournaler({
-    metricsDir: path.join(metricsDir, "opencode"),
-    trace: false,
-    maxBytes: 1e6,
-    maxGenerations: 1,
-
-    archiveGenerations: 0,
-    rotateEveryEntries: 512,
-  })
+  const journaler = testJournaler(metricsDir)
   return { gates: createGates(defaultConfig(), journaler), ledger, metricsDir }
 }
 
@@ -460,14 +452,7 @@ test("the WAIVED journal entry carries scope only when the waiver is scoped", ()
 test("a primary-scoped waiver covers a second reviewer-set member's dispatch", () => {
   const metricsDir = tmpDir()
   const ledger = createLedger(path.join(metricsDir, "opencode", "turnstile.jsonl"), 64, 2000)
-  const journaler = createJournaler({
-    metricsDir: path.join(metricsDir, "opencode"),
-    trace: false,
-    maxBytes: 1e6,
-    maxGenerations: 1,
-    archiveGenerations: 0,
-    rotateEveryEntries: 512,
-  })
+  const journaler = testJournaler(metricsDir)
   const config = defaultConfig()
   config.agents.reviewerSet = ["reviewer", "reviewer2"]
   const gates = createGates(config, journaler)

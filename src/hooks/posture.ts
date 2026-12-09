@@ -87,9 +87,6 @@ export function wrapJournalerForPosture(
 ): Journaler {
   return {
     journalPath: journaler.journalPath,
-    sessionsDir: journaler.sessionsDir,
-    tracePath: journaler.tracePath,
-    journalPathFor: (parentID) => journaler.journalPathFor(parentID),
     journal: (entry) => {
       journaler.journal(entry)
       try {

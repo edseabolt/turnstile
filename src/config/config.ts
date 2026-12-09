@@ -17,7 +17,8 @@ import * as fs from "node:fs"
 import * as os from "node:os"
 import * as path from "node:path"
 
-import { TURNSTILE_HOME_ENV, appendLine, defaultTurnstileHome } from "../journal/journal.ts"
+import { appendLine } from "../journal/journal-fs.ts"
+import { TURNSTILE_HOME_ENV, defaultTurnstileHome } from "../journal/journal.ts"
 import { GATE_RE, VERDICT_RE, formatDiagnosticBlock } from "../markers/markers.ts"
 import {
   defaultAgents,

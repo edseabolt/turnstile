@@ -12,12 +12,16 @@
 
 import { test } from "node:test"
 import assert from "node:assert/strict"
-import * as path from "node:path"
 
 import { turnstile } from "../../opencode/turnstile.ts"
-import { createLedger } from "../../src/state/ledger.ts"
 import type { FakeHost } from "../support/helpers.ts"
-import { isolatedEnv, journalEntries, makeFakeHost, tmpDir } from "../support/helpers.ts"
+import {
+  ledgerOverJournalerRows,
+  isolatedEnv,
+  journalEntries,
+  makeFakeHost,
+  tmpDir,
+} from "../support/helpers.ts"
 
 /** A canonical plan-reviewer verdict marker matching the default regex. */
 const APPROVE = "VERDICT: APPROVE crit=0 high=0 med=0 low=0"
@@ -122,11 +126,7 @@ test("synthetic plan-reviewer completion credits the plan gate", async () => {
     assert.equal(plan.raw, "c1", "the plan entry attributes the child")
     assert.equal(plan.result, "APPROVE", "the approval is credited")
     assert.equal(plan.source, "task-result", "the journaled source is the replay-creditable one")
-    const restored = createLedger(
-      path.join(metricsDir, "opencode", "turnstile.jsonl"),
-      64,
-      2000,
-    ).state("p1")
+    const restored = ledgerOverJournalerRows(metricsDir).state("p1")
     assert.equal(restored.hasPlanVerdict, true, "a restart's replay restores the plan gate")
   } finally {
     dispose()
@@ -150,11 +150,7 @@ test("synthetic reviewer completion credits the reviewer approval", async () => 
     await seedGatePass(h, "p1")
     await seedChildEdge(h, "c1", "p1", "reviewer")
     await pushSynthetic(h, "p1", syntheticItem("c1", APPROVE, "reviewer"))
-    const restored = createLedger(
-      path.join(metricsDir, "opencode", "turnstile.jsonl"),
-      64,
-      2000,
-    ).state("p1")
+    const restored = ledgerOverJournalerRows(metricsDir).state("p1")
     assert.equal(restored.hasReviewApprove, true, "the reviewer approval is credited")
   } finally {
     dispose()
@@ -174,11 +170,7 @@ test("synthetic reviewer approval is suppressed at an incomplete ensemble", asyn
     })
     await seedChildEdge(h, "c1", "p1", "reviewer")
     await pushSynthetic(h, "p1", syntheticItem("c1", APPROVE, "reviewer"))
-    const restored = createLedger(
-      path.join(metricsDir, "opencode", "turnstile.jsonl"),
-      64,
-      2000,
-    ).state("p1")
+    const restored = ledgerOverJournalerRows(metricsDir).state("p1")
     assert.equal(restored.hasReviewApprove, false, "the incomplete ensemble suppresses the credit")
   } finally {
     dispose()
@@ -193,11 +185,7 @@ test("synthetic non-pipeline-agent completion is parsed but credits nothing", as
     await seedChildEdge(h, "c1", "p1", "executor")
     await pushSynthetic(h, "p1", syntheticItem("c1", APPROVE, "executor"))
     assert.equal(entriesOf(metricsDir, "plan").length, 0, "no plan entry for a non-plan-reviewer")
-    const restored = createLedger(
-      path.join(metricsDir, "opencode", "turnstile.jsonl"),
-      64,
-      2000,
-    ).state("p1")
+    const restored = ledgerOverJournalerRows(metricsDir).state("p1")
     assert.equal(restored.hasPlanVerdict, false, "the plan gate stays red")
   } finally {
     dispose()
@@ -287,11 +275,7 @@ test("a prior refusedApprove suppresses a synthetic reviewer approval", async ()
     // dedup scope) must still be suppressed by the standing refusal.
     await seedChildEdge(h, "c2", "p1", "reviewer")
     await pushSynthetic(h, "p1", syntheticItem("c2", APPROVE, "reviewer"), "inb-2")
-    const restored = createLedger(
-      path.join(metricsDir, "opencode", "turnstile.jsonl"),
-      64,
-      2000,
-    ).state("p1")
+    const restored = ledgerOverJournalerRows(metricsDir).state("p1")
     assert.equal(restored.hasReviewApprove, false, "the refusal outranks the later approval")
   } finally {
     dispose()

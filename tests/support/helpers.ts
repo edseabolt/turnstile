@@ -11,6 +11,9 @@ import * as path from "node:path"
 import type { TestContext } from "node:test"
 import { defaultConfig, mergeConfig } from "../../src/config/config.ts"
 import { orchestratorPolicyFor } from "../../src/policy/policy.ts"
+import { createLedger, type GateLedger } from "../../src/state/ledger.ts"
+import { createJournalerForConfig, type Journaler } from "../../src/journal/journal.ts"
+import { closeDatabase, openDatabase } from "../../src/journal/db.ts"
 import type { Host } from "../../src/util/types.ts"
 
 // Fake-host payloads are intentionally loose (typed `any`); assertions
@@ -334,26 +337,162 @@ export function isolatedEnv(dir: string): Record<string, string> {
 }
 
 /**
- * Reads and parses the JSONL journal of a metrics home's OpenCode family
- * root.
- * @param metricsDir The metrics home (the config `metricsDir` value).
+ * Reads and parses the JSON journal entries of a metrics home, oldest-first.
+ * The journaler writes to the one SQLite database per turnstile home, so the
+ * reader opens that database read-only-style (open, read, close) and returns
+ * the rows in the same parsed shape the JSONL journal files held: the
+ * payload's data fields plus the chain fields. `relative` keeps the old
+ * file-path signature: the shared journal (`turnstile.jsonl`, the default)
+ * selects every family, a `sessions/<id>.jsonl` path selects that session's
+ * family, and any other name selects the family named by the basename.
+ * @param metricsDir The metrics home (the config `home` value).
  * @param relative Journal file path relative to the family root (defaults
- *     to the shared `turnstile.jsonl`; pass `sessions/<id>.jsonl` for a
- *     per-session sink).
- * @returns Parsed journal entries (empty when the file does not exist).
+ *     to the shared `turnstile.jsonl`).
+ * @returns Parsed journal entries (empty when the database does not exist).
  */
 export function journalEntries(
   metricsDir: string,
   relative = "turnstile.jsonl",
 ): Array<Record<string, any>> {
-  const p = path.join(metricsDir, "opencode", relative)
-  if (!fs.existsSync(p)) return []
-  return fs
-    .readFileSync(p, "utf8")
-    .trim()
-    .split("\n")
-    .filter(Boolean)
-    .map((line) => JSON.parse(line))
+  return journalChainRows(metricsDir, relative).map(
+    ({ seq: _seq, prevHash: _prevHash, hash: _hash, ...entry }) => entry,
+  )
+}
+
+/**
+ * Reads the journal database rows with their chain fields attached, for the
+ * suites that assert chaining. Same read path and ordering as
+ * {@link journalEntries}.
+ * @param metricsDir The metrics home (the config `home` value).
+ * @param relative Journal file path relative to the family root (defaults
+ *     to the shared `turnstile.jsonl`).
+ * @returns Parsed rows: the payload's data fields plus `seq`, `prevHash`,
+ *     and `hash` (empty when the database does not exist).
+ */
+export function journalChainRows(
+  metricsDir: string,
+  relative = "turnstile.jsonl",
+): Array<Record<string, any>> {
+  const dbPath = path.join(metricsDir, "turnstile.db")
+  if (!fs.existsSync(dbPath)) return []
+  const opened = openDatabase(dbPath)
+  try {
+    const family = relative === "turnstile.jsonl" ? undefined : path.basename(relative, ".jsonl")
+    return opened.store.readEntries({ family }).map((row) => ({
+      ...JSON.parse(row.payload),
+      seq: row.seq,
+      prevHash: row.prevHash,
+      hash: row.hash,
+    }))
+  } finally {
+    closeDatabase(opened)
+  }
+}
+
+/**
+ * Builds a ledger whose boot replay folds the rows the journaler wrote to
+ * the metrics home's journal database. The interim bridge for the
+ * restart-restoration scenarios: the production replay still walks the
+ * frozen last-file journal until the ledger is rewritten over the database,
+ * so tests materialize the journaler's rows into a throwaway JSONL file and
+ * boot the production ledger over it — the same rows through the same fold.
+ * @param metricsDir The metrics home (the config `home` value).
+ * @param opts Optional ledger arguments: `maxSessions` (default 64),
+ *     `replayTailLines` (default 2000), `verifyReplay` (default false),
+ *     `sessionsDir`, and `approvalLedgerPath`.
+ * @returns The booted ledger.
+ */
+export function ledgerOverJournalerRows(
+  metricsDir: string,
+  opts?: {
+    maxSessions?: number
+    replayTailLines?: number
+    verifyReplay?: boolean
+    sessionsDir?: string
+    approvalLedgerPath?: string
+  },
+): GateLedger {
+  const rows = journalChainRows(metricsDir)
+  // The frozen last-file journal's rows precede the database's: a test that
+  // seeds a legacy file and boots the plugin replays both channels.
+  const frozen: string[] = []
+  try {
+    frozen.push(
+      ...fs
+        .readFileSync(path.join(metricsDir, "opencode", "turnstile.jsonl"), "utf8")
+        .split("\n")
+        .filter(Boolean),
+    )
+  } catch {
+    // no frozen file: the database holds everything
+  }
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), "turnstile-replay-"))
+  try {
+    const file = path.join(dir, "opencode", "turnstile.jsonl")
+    fs.mkdirSync(path.dirname(file), { recursive: true })
+    fs.writeFileSync(file, [...frozen, ...rows.map((r) => JSON.stringify(r))].join("\n") + "\n")
+    return createLedger(
+      file,
+      opts?.maxSessions ?? 64,
+      opts?.replayTailLines ?? 2000,
+      opts?.approvalLedgerPath,
+      0,
+      "reviewer",
+      opts?.sessionsDir,
+      undefined,
+      opts?.verifyReplay,
+    )
+  } finally {
+    fs.rmSync(dir, { recursive: true, force: true })
+  }
+}
+
+/**
+ * Copies the journaler's database rows into the frozen last-file journal at
+ * the metrics home's legacy path, so a subsequent plugin boot's replay (which
+ * walks the frozen file until the ledger is rewritten over the database)
+ * restores what the previous boot wrote. The interim stand-in for the DB
+ * replay fold; deleted with the file channel.
+ * @param metricsDir The metrics home (the config `home` value).
+ */
+export function syncDbRowsToFrozenJournal(metricsDir: string): void {
+  const rows = journalChainRows(metricsDir)
+  const file = path.join(metricsDir, "opencode", "turnstile.jsonl")
+  fs.mkdirSync(path.dirname(file), { recursive: true })
+  fs.appendFileSync(
+    file,
+    rows.map((r) => JSON.stringify(r)).join("\n") + (rows.length > 0 ? "\n" : ""),
+  )
+}
+
+/**
+ * Creates a DB-backed journaler over a temp turnstile home, the test-side
+ * twin of the production wiring (`createJournalerForConfig` with the OpenCode
+ * harness). The caller owns the returned home directory's lifetime.
+ * @param home The turnstile home (the database is created inside it).
+ * @param opts Optional overrides: `trace` (default false), `epochEntries`
+ *     (default 512), and `tamperEnabled` (default true).
+ * @returns The journaler.
+ */
+export function testJournaler(
+  home: string,
+  opts?: { trace?: boolean; epochEntries?: number; tamperEnabled?: boolean },
+): Journaler {
+  const base = defaultConfig({})
+  return createJournalerForConfig(
+    {
+      ...base,
+      home,
+      trace: opts?.trace ?? false,
+      tamperEvidence: {
+        ...base.tamperEvidence,
+        enabled: opts?.tamperEnabled ?? true,
+        epochEntries: opts?.epochEntries ?? 512,
+      },
+    },
+    {},
+    "opencode",
+  )
 }
 
 /**
@@ -394,13 +533,27 @@ export async function callPermission(h: FakeHost, name: string, event: unknown):
 }
 
 /**
- * Reads the raw trace text of a metrics directory.
- * @param metricsDir The metrics directory.
- * @returns Trace file contents, or "" when the file does not exist.
+ * Reads the rendered trace text of a metrics directory: the trace rows the
+ * journaler wrote to the database, joined one line per row in the trace
+ * contract's segment order (`ts | agent | event | detail[ | sessionID]`).
+ * @param metricsDir The metrics directory (the turnstile home).
+ * @returns The rendered trace lines, or "" when the database does not exist.
  */
 export function traceText(metricsDir: string): string {
-  const p = path.join(metricsDir, "opencode", "gate-events.log")
-  return fs.existsSync(p) ? fs.readFileSync(p, "utf8") : ""
+  const dbPath = path.join(metricsDir, "turnstile.db")
+  if (!fs.existsSync(dbPath)) return ""
+  const opened = openDatabase(dbPath)
+  try {
+    return opened.store
+      .readTrace({})
+      .map(
+        (r) =>
+          `${r.ts} | ${r.agent} | ${r.event} | ${r.detail}${r.sessionID ? ` | ${r.sessionID}` : ""}`,
+      )
+      .join("\n")
+  } finally {
+    closeDatabase(opened)
+  }
 }
 
 /**

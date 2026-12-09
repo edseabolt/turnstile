@@ -1,17 +1,18 @@
 /**
- * @fileoverview Journal-persistence boundary: the append/rotate primitives
- * (`appendLine`, `rotateIfLarge`, `now`), the session-ID shape rule, the
- * per-file sink resolution, rotation locking, and trace-line formatting
- * behind `createJournaler` in `src/journal/journal.ts`. Extracted so the journaler
- * factory stays a thin composition over one persistence boundary; every
- * write remains fail-open by contract.
+ * @fileoverview The JSONL file primitives that outlive the file journaler:
+ * the append/rotate helpers, the timestamp, the session-ID shape rule, the
+ * torn-tail repair, and the cross-process mkdir file lock. Carved out of the
+ * deleted `journal-sinks.ts` / `lockfile.ts` unchanged so their surviving
+ * importers (the anchor session-state sink, the Claude Code adapter, the
+ * ledger sidecar lock, and the config-error sink) keep compiling; no sink
+ * routing, rotation scheduling, or journaler machinery lives here. Every
+ * write stays fail-open by contract. This module is deleted with its last
+ * consumers.
  */
 
 import * as fs from "node:fs"
 import * as path from "node:path"
 import * as zlib from "node:zlib"
-
-import { withFileLock } from "./lockfile.ts"
 
 /**
  * Host session-ID alphabet, length-capped: the only shapes that may name a
@@ -150,7 +151,7 @@ function archiveGeneration(gen: string, keep: number): void {
  * or a row without a `hash` field).
  * @param file The file to inspect and repair.
  */
-function repairTornTail(file: string): void {
+export function repairTornTail(file: string): void {
   let fd: number
   try {
     fd = fs.openSync(file, "r")
@@ -213,23 +214,6 @@ function ensureDirOnce(dir: string): void {
 }
 
 /**
- * Creates the parent directory of a journal file before its append lock is
- * taken (the lock mkdir needs the parent to exist), at most once per
- * directory per process (the shared `ensuredDirs` memo — the same memo set
- * `appendLine` uses, so its retry-once invalidation covers this path too).
- * Fail-open: a failure here surfaces again at the append and is swallowed
- * there.
- * @param file The journal file whose parent must exist.
- */
-export function ensureParentDirOnce(file: string): void {
-  try {
-    ensureDirOnce(path.dirname(file))
-  } catch {
-    // unwritable parent: the append path reports it (silently)
-  }
-}
-
-/**
  * Runs the torn-tail repair for a journal file, at most once per file per
  * process (the first write by this process).
  * @param file The file to repair before its first append in this process.
@@ -245,13 +229,11 @@ function repairOnce(file: string): void {
  * and running the torn-tail repair once per file per process (a torn tail can
  * only be left by a prior process's crash, which the next process's first
  * write repairs); a failed append drops both memos for the path and retries
- * once. The caller is still responsible for rotating when a size bound applies
- * (the journaler's `journal()`/`traceEvent()` call `tickRotate` on an
- * entry-count tick, under a lock-guarded rename). A torn final line (no
- * trailing newline, left by a crash mid-append) is separated with one `\n`
- * first so the new line always parses on its own. A symlinked journal file
- * is never appended to: the row is dropped (fail-open, no throw). Silent
- * on any failure: journaling must never break execution.
+ * once. A torn final line (no trailing newline, left by a crash mid-append)
+ * is separated with one `\n` first so the new line always parses on its own.
+ * A symlinked journal file is never appended to: the row is dropped
+ * (fail-open, no throw). Silent on any failure: journaling must never break
+ * execution.
  * @param file Path of the file to append to.
  * @param text The line to append (a trailing newline is added).
  */
@@ -286,170 +268,152 @@ function tryAppend(file: string, text: string): boolean {
   }
 }
 
-export { repairTornTail }
+/** Options for the cross-process file lock. */
+export interface FileLockOptions {
+  /** Max milliseconds to retry acquiring before degrading (default 1000;
+   *  `0` makes a single attempt). */
+  timeoutMs?: number
+  /** A lock whose mtime is older than this is stale and stolen once
+   *  (default 10_000; rotation passes 60_000). */
+  staleMs?: number
+  /** Called with the lock held, before `fn` runs. Production callers omit
+   *  it; tests inject it to force deterministic critical-section
+   *  interleaving. */
+  onAcquired?: () => void
+  /** Called after a stale lock was successfully stolen, before the retry
+   *  mkdir. Rotation journals its `rotation-lock-stale:` row here so the
+   *  row lands before the rotation rename (inside the rotated generation). */
+  onStaleSteal?: () => void
+}
+
+/** The lock outcome: whether `fn` ran under the lock and whether a stale
+ *  lock had to be stolen to acquire it. */
+export interface FileLockResult {
+  /** True when the lock was held and `fn` ran inside it. */
+  held: boolean
+  /** True when a stale lock was stolen on the way to acquiring. */
+  stoleStale: boolean
+}
+
+/** Default retry bound: milliseconds-wide critical sections never wait
+ *  longer than this before degrading. */
+const DEFAULT_TIMEOUT_MS = 1_000
+
+/** Default staleness bound: a lock older than this marks a crashed holder
+ *  (the guarded critical sections are far shorter). */
+const DEFAULT_STALE_MS = 10_000
+
+/** Sleep between acquisition retries. */
+const RETRY_BACKOFF_MS = 25
+
+/** The outcome of one acquisition attempt. */
+type Attempt = "acquired" | "stale-stolen" | "busy"
 
 /**
- * Resolves the per-session journal file for a parent session ID.
- * @param metricsDir The metrics directory.
- * @param parentID The parent session ID.
- * @returns The absolute path `<metricsDir>/sessions/<parentID>.jsonl`.
+ * Blocks synchronously for `ms` milliseconds. The lock protocol is
+ * synchronous (callers append with `fs.appendFileSync`), so the retry wait
+ * parks the thread via `Atomics.wait` instead of a timer.
+ * @param ms The milliseconds to wait.
  */
-export function sessionJournalPath(metricsDir: string, parentID: string): string {
-  return path.join(metricsDir, "sessions", `${parentID}.jsonl`)
-}
-
-/** A created `<file>.lock` older than this cannot be held by a live
- *  rotation (the hold spans one stat + at most maxGenerations renames):
- *  it marks a crashed process. Steal it. */
-const ROTATION_LOCK_STALE_MS = 60_000
-
-/** Options accepted by `createJournaler`, threaded into the sink helpers. */
-export interface JournalSinksOptions {
-  /** Directory that receives both telemetry files. */
-  metricsDir: string
-  /** Whether trace lines are written (journal always is). */
-  trace: boolean
-  /** Rotation threshold per journal file. */
-  maxBytes: number
-  /** Rotated generations kept per journal file. */
-  maxGenerations: number
-  /** Archived generations kept per family in the sibling `archive/`
-   *  directory; 0 = off. Threaded from config (`journalArchiveGenerations`,
-   *  default 5); no fallback here, so a missing thread is a type error. */
-  archiveGenerations: number
-  /** Hot path is append-only; the size check and rotation run once per this
-   *  many appends. Entries between the check and the rename are the bounded
-   *  overshoot. */
-  rotateEveryEntries: number
-  /** When true, entries carrying a resolvable parent sessionID route to
-   *  `sessions/<parentID>.jsonl`; everything else stays on the shared
-   *  `turnstile.jsonl`. */
-  perSession?: boolean
-  /** Resolves the parent sessionID whose file owns an entry, or `""` for the
-   *  shared sink. Bound late by the wiring (the ledger is built after the
-   *  journaler). */
-  sinkFor?: (sessionID: string) => string
-}
-
-/** The sink capability `createJournaler` composes over. */
-export interface JournalSinks {
-  /** Absolute path of the shared (legacy fallback) JSONL journal file. */
-  journalPath: string
-  /** Absolute path of the per-session journal directory. */
-  sessionsDir: string
-  /** Absolute path of the human-readable trace file. */
-  tracePath: string
-  /** Resolves the sink file that owns one journal entry. */
-  sinkFor(entry: Record<string, unknown>): string
-  /** Rotates `file` once per `rotateEveryEntries` writes. */
-  tickRotate(file: string, counter: { n: number }): void
+function sleep(ms: number): void {
+  Atomics.wait(new Int32Array(new SharedArrayBuffer(4)), 0, 0, ms)
 }
 
 /**
- * Resolves the sink file that owns one journal entry: the parent session's
- * file when per-session segmentation is on, the entry carries a string
- * `sessionID`, the resolver yields a parent, and that parent passes the
- * session-ID shape rule; the shared file otherwise.
- * @param options The journaler options (segmentation + resolver).
- * @param journalPath The shared journal file path (the fallback sink).
- * @param entry The journal entry about to be appended.
- * @returns The absolute path of the owning journal file.
+ * Resolves the lock directory path guarding a file.
+ * @param file The guarded file path.
+ * @returns The `<file>.lock` directory path.
  */
-function sinkFor(
-  options: JournalSinksOptions,
-  journalPath: string,
-  entry: Record<string, unknown>,
-): string {
-  const sessionID = entry.sessionID
-  if (!options.perSession || typeof sessionID !== "string") return journalPath
-  const parent = options.sinkFor?.(sessionID) ?? ""
-  if (parent === "" || !REPLAY_SESSION_RE.test(parent)) return journalPath
-  return sessionJournalPath(options.metricsDir, parent)
+function lockPath(file: string): string {
+  return `${file}.lock`
 }
 
 /**
- * Rotates `file` once per `rotateEveryEntries` writes, under a created
- * `<file>.lock` directory that is an atomic mutex (mkdir fails with EEXIST
- * while another session holds it) so concurrent sessions never both rename
- * the shared file. The lock protocol is the shared `withFileLock` boundary:
- * a single attempt (`timeoutMs: 0`: a fresh contention is a silent skip,
- * not a retry), a stale lock (its mtime past the staleness bound, proving
- * its creator crashed) stolen once (journaled as a `rotation-lock-stale:`
- * error entry via the steal seam, before the rotation rename so the row
- * lands in the rotated generation). Non-EEXIST mkdir errors and steal-path
- * throws degrade to `{held:false}` inside the boundary, which skips the
- * tick. The error row always lands on the shared journal file, even when
- * the contended file is a session sink (one fixed audit location for
- * rotation errors). Fail-open: a failed release or any lock-state error
- * never propagates out of `journal()`. The per-write hot path never calls
- * this past the counter gate.
- * @param options The journaler options (rotation bounds).
- * @param journalPath The shared journal file path (the error row's sink).
- * @param file Path of the file to rotate.
- * @param counter A per-file `{ n }` counter; callers pass one bound here.
+ * Makes one acquisition attempt: mkdir the mutex; on `EEXIST` steal a stale
+ * lock (mtime past `staleMs`) once (rmdir, notify, one mkdir retry) and
+ * report a fresh contention as busy. Unexpected lock-state errors (a
+ * non-EEXIST mkdir failure, an unstealable stale lock, a vanished lock, a
+ * lost re-acquire race) throw to the caller's fail-open catch, mirroring
+ * the rotation path's outer catch: a lock in an unexpected state is never
+ * forced open.
+ * @param file The guarded file path.
+ * @param staleMs The staleness bound for stealing.
+ * @param onStaleSteal Optional steal notification (see {@link FileLockOptions}).
+ * @returns The attempt outcome.
  */
-function tickRotate(
-  options: JournalSinksOptions,
-  journalPath: string,
+function attemptAcquire(file: string, staleMs: number, onStaleSteal?: () => void): Attempt {
+  try {
+    fs.mkdirSync(lockPath(file))
+    return "acquired"
+  } catch (e) {
+    if ((e as NodeJS.ErrnoException).code !== "EEXIST") throw e
+  }
+  if (Date.now() - fs.statSync(lockPath(file)).mtimeMs < staleMs) return "busy"
+  fs.rmdirSync(lockPath(file))
+  onStaleSteal?.()
+  fs.mkdirSync(lockPath(file)) // raced again: the throw fails the acquire
+  return "stale-stolen"
+}
+
+/**
+ * Runs `fn` under the held lock and releases it. Release failure is
+ * swallowed (the rotation path's finally contract): a lock that cannot be
+ * removed is left for the stale steal, never turned into a caller error.
+ * An exception from `fn` propagates after release: the caller owns its
+ * body's error handling, and swallowing it here would make the caller
+ * re-run work that already (partially) happened.
+ * @param file The guarded file path.
+ * @param opts The lock options (the `onAcquired` seam).
+ * @param fn The critical-section body.
+ * @param outcome The acquisition outcome (distinguishes a stale steal).
+ * @returns The lock result (always `held: true`).
+ */
+function runLocked(
   file: string,
-  counter: { n: number },
-): void {
-  if (++counter.n < options.rotateEveryEntries) return
-  counter.n = 0
-  withFileLock(
-    file,
-    {
-      timeoutMs: 0,
-      staleMs: ROTATION_LOCK_STALE_MS,
-      onStaleSteal: () =>
-        appendLine(
-          journalPath,
-          JSON.stringify({ ts: now(), type: "error", error: `rotation-lock-stale: ${file}` }),
-        ),
-    },
-    () => rotateIfLarge(file, options.maxBytes, options.maxGenerations, options.archiveGenerations),
-  )
+  opts: FileLockOptions,
+  fn: () => void,
+  outcome: Attempt,
+): FileLockResult {
+  try {
+    opts.onAcquired?.()
+    fn()
+  } finally {
+    try {
+      fs.rmdirSync(lockPath(file))
+    } catch {
+      // a failed release cannot break the caller
+    }
+  }
+  return { held: true, stoleStale: outcome === "stale-stolen" }
 }
 
 /**
- * Formats one trace line in the AGENTS.md trace contract format
- * (`YYYY-MM-DD HH:MM | agent | event | detail`).
- * @param agent The acting agent label (e.g. `orchestrator`, `reviewer`).
- * @param event The event kind (e.g. `dispatch`, `gate`, `verdict`).
- * @param detail Free-form event detail, truncated to 200 characters.
- * @param sessionID Optional session ID; when provided it is appended as a
- *     trailing ` | <id>` segment after `detail`. Omitting it leaves the
- *     four documented segments (`ts | agent | event | detail`) byte-identical.
- * @returns The formatted trace line (no trailing newline).
+ * Runs `fn` while holding an atomic mkdir mutex at `<file>.lock`. Fails
+ * open: after the retry bound (or on any unexpected lock-state error) it
+ * returns `{ held: false }` instead of throwing, and `fn` never ran: the
+ * caller degrades to its unlocked path. A stale lock (mtime past
+ * `staleMs`) is stolen once, mirroring the rotation protocol's single
+ * retry. An exception from `fn` propagates after release (see
+ * {@link runLocked}).
+ * @param file The guarded file path.
+ * @param opts The lock options (bounds, seams).
+ * @param fn The critical-section body.
+ * @returns Whether the lock was held and whether a stale lock was stolen.
  */
-function formatTraceLine(agent: string, event: string, detail: string, sessionID?: string): string {
-  const d = new Date()
-  const pad = (n: number): string => String(n).padStart(2, "0")
-  // The session segment is optional and appended last; the first four
-  // segments (ts | agent | event | detail) stay byte-identical for every
-  // existing `split("|")` consumer when it is omitted.
-  const tail = sessionID ? ` | ${sessionID}` : ""
-  return `${d.getFullYear()}-${pad(d.getMonth() + 1)}-${pad(d.getDate())} ${pad(d.getHours())}:${pad(d.getMinutes())} | ${agent} | ${event} | ${String(detail).slice(0, 200)}${tail}`
-}
-
-/**
- * Builds the journal sink capability: the three fixed paths plus the sink
- * resolution, rotation locking, and tick cadence the journaler's write
- * methods delegate to.
- * @param options The journaler options (paths, rotation bounds, segmentation).
- * @returns The sink capability bound to the given options.
- */
-export function createJournalSinks(options: JournalSinksOptions): JournalSinks {
-  const journalPath = path.join(options.metricsDir, "turnstile.jsonl")
-  const sessionsDir = path.join(options.metricsDir, "sessions")
-  const tracePath = path.join(options.metricsDir, "gate-events.log")
-  return {
-    journalPath,
-    sessionsDir,
-    tracePath,
-    sinkFor: (entry) => sinkFor(options, journalPath, entry),
-    tickRotate: (file, counter) => tickRotate(options, journalPath, file, counter),
+export function withFileLock(file: string, opts: FileLockOptions, fn: () => void): FileLockResult {
+  const timeoutMs = opts.timeoutMs ?? DEFAULT_TIMEOUT_MS
+  const staleMs = opts.staleMs ?? DEFAULT_STALE_MS
+  const deadline = Date.now() + timeoutMs
+  for (;;) {
+    let outcome: Attempt
+    try {
+      outcome = attemptAcquire(file, staleMs, opts.onStaleSteal)
+    } catch {
+      // unexpected lock state: fail open, fn never ran
+      return { held: false, stoleStale: false }
+    }
+    if (outcome !== "busy") return runLocked(file, opts, fn, outcome)
+    if (Date.now() >= deadline) return { held: false, stoleStale: false }
+    sleep(RETRY_BACKOFF_MS)
   }
 }
-
-export { formatTraceLine }

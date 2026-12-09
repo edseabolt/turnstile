@@ -14,6 +14,7 @@ import assert from "node:assert/strict"
 
 import { turnstile } from "../../opencode/turnstile.ts"
 import {
+  syncDbRowsToFrozenJournal,
   callSession,
   callTool,
   isolatedEnv,
@@ -329,6 +330,7 @@ test("a restart restores journaled test executions and a re-delivered PASS verif
     false,
   )
   first.dispose()
+  syncDbRowsToFrozenJournal(first.metricsDir)
 
   // Second boot over the same metrics dir: the replay restores the hit (and
   // the session.created edge re-attributes it to the parent).
@@ -373,6 +375,7 @@ test("a restart-restored stale child execution names the child in the refusal su
     result: { metadata: { exit: 0 } },
   })
   first.dispose()
+  syncDbRowsToFrozenJournal(first.metricsDir)
 
   // Second boot over the same metrics dir: the replay restores the hit under
   // the child; the new task's window stamp then strictly postdates it.

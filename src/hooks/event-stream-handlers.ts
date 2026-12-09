@@ -883,7 +883,10 @@ async function handleExecutionEnded(
  * @returns The composed summary line, or `null` when no row was journaled.
  */
 function composeSessionSummary(ctx: TurnstileContext, sid: string): string | null {
-  const sink = summarySinkPath(ctx, sid)
+  // The DB journaler keeps `journalPath` as the database file path; the
+  // legacy JSONL read fail-opens to [] until the read surface is rewritten,
+  // so the summary composes from an empty activity set in the interim.
+  const sink = ctx.journaler.journalPath
   const entries = readJournalEntries(sink)
   const counts = countSessionActivity(entries, sid)
   const tokens = sessionTokenTotals(entries, sid)
@@ -897,21 +900,6 @@ function composeSessionSummary(ctx: TurnstileContext, sid: string): string | nul
     text: line.slice(0, SUMMARY_TEXT_BOUND),
   })
   return line
-}
-
-/**
- * Resolves the journal file the session-end summary reads, mirroring the
- * write path's `sinkFor` routing: under `journalPerSession`, the owning
- * session's sink (the parent's file; a parent failing the replay-session
- * shape rule falls back to the shared path via `journalPathFor`), else the
- * shared journal.
- * @param ctx The shared per-setup context.
- * @param sid The idling session's ID.
- * @returns The absolute path of the journal file to read.
- */
-function summarySinkPath(ctx: TurnstileContext, sid: string): string {
-  if (!ctx.config.journalPerSession) return ctx.journaler.journalPath
-  return ctx.journaler.journalPathFor(ctx.ledger.parentOf(sid))
 }
 
 /**

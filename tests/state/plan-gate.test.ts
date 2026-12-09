@@ -18,10 +18,11 @@ import { createHash } from "node:crypto"
 import { turnstile } from "../../opencode/turnstile.ts"
 import { createGates, type Gates } from "../../src/gates/gates.ts"
 import { defaultConfig } from "../../src/config/config.ts"
-import { createJournaler } from "../../src/journal/journal.ts"
 import { createLedger, type GateLedger } from "../../src/state/ledger.ts"
 import { planSpecRegion } from "../../src/gates/plan-region.ts"
 import {
+  syncDbRowsToFrozenJournal,
+  testJournaler,
   callPermission,
   callSession,
   callTool,
@@ -328,15 +329,7 @@ test("plan gate: an absolute plansDir blocks the executor decomposition check", 
   fs.mkdirSync(absPlans, { recursive: true })
   fs.writeFileSync(path.join(absPlans, "plan.md"), "# P\n## Decomposition\n- chunk-1\n")
   const metricsDir = tmpDir()
-  const journaler = createJournaler({
-    metricsDir: path.join(metricsDir, "opencode"),
-    trace: false,
-    maxBytes: 1e6,
-    maxGenerations: 1,
-
-    archiveGenerations: 0,
-    rotateEveryEntries: 512,
-  })
+  const journaler = testJournaler(metricsDir)
   const config = defaultConfig()
   config.plansDir = absPlans
   const gates = createGates(config, journaler)
@@ -1030,15 +1023,7 @@ test("plan gate: absent plans dir at APPROVE stamps empty; accept-once then stam
  * @returns The dir content signature, or "" when the dir is absent/unreadable.
  */
 function dirSignature(project: string): string {
-  const journaler = createJournaler({
-    metricsDir: tmpDir(),
-    trace: false,
-    maxBytes: 1e6,
-    maxGenerations: 1,
-
-    archiveGenerations: 0,
-    rotateEveryEntries: 512,
-  })
+  const journaler = testJournaler(tmpDir())
   const gates = createGates(defaultConfig(), journaler)
   return gates.plansSignature(project) ?? ""
 }
@@ -1287,6 +1272,7 @@ test("plan gate: an offline plan edit invalidates the replayed prompt approval",
   )
   assert.ok(stamped?.plansSig, "the live approval journaled a stamp")
   restore() // dispose + restore cwd
+  syncDbRowsToFrozenJournal(metricsDir)
   // The offline edit: the plan changes while the process is down.
   fs.writeFileSync(path.join(project, ".opencode", "plans", "plan.md"), "# P revised\n")
   const h2 = makeFakeHost()
@@ -1504,15 +1490,7 @@ test("plan gate: plansSignature is a content signature (name:sha256hex)", async 
   const plansDir = path.join(project, ".opencode", "plans")
   const metricsDir = tmpDir()
   const config = { ...defaultConfig(process.env), metricsDir }
-  const journaler = createJournaler({
-    metricsDir: path.join(metricsDir, "opencode"),
-    trace: false,
-    maxBytes: 5 * 1024 * 1024,
-    maxGenerations: 5,
-
-    archiveGenerations: 0,
-    rotateEveryEntries: 512,
-  })
+  const journaler = testJournaler(metricsDir)
   const gates = createGates(config, journaler)
   const ledger = createLedger(path.join(metricsDir, "state.jsonl"), 64, 2000)
   // Empty dir ⇒ the path-free empty sentinel, never "": an approval stamped on
@@ -1837,15 +1815,7 @@ function bootUnitPlans(planFiles: Record<string, string>): {
     fs.writeFileSync(path.join(plansDir, name), body)
   }
   const metricsDir = tmpDir()
-  const journaler = createJournaler({
-    metricsDir: path.join(metricsDir, "opencode"),
-    trace: false,
-    maxBytes: 5 * 1024 * 1024,
-    maxGenerations: 5,
-
-    archiveGenerations: 0,
-    rotateEveryEntries: 512,
-  })
+  const journaler = testJournaler(metricsDir)
   const gates = createGates({ ...defaultConfig(process.env), home: metricsDir }, journaler)
   const ledger = createLedger(path.join(metricsDir, "state.jsonl"), 64, 2000)
   return { project, plansDir, gates, ledger, metricsDir }
@@ -2949,7 +2919,16 @@ test("plan gate: a legacy whole-file-keyed record covers an unchanged plan and i
   )
   // A fresh ledger over the same metrics dir (the production wiring: the
   // ledger's journal is the journaler's turnstile.jsonl).
-  const ledger2 = createLedger(path.join(metricsDir, "opencode", "turnstile.jsonl"), 64, 2000)
+  const ledger2 = createLedger(
+    path.join(metricsDir, "opencode", "turnstile.jsonl"),
+    64,
+    2000,
+    undefined,
+    0,
+    "reviewer",
+    undefined,
+    testJournaler(metricsDir),
+  )
   assert.deepEqual(gates.planGateStatus(project, ledger2, "p1", "implement plan.md"), {
     red: false,
   })

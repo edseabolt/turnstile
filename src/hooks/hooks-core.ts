@@ -11,9 +11,10 @@
 
 import { evictTo } from "../util/bounded.ts"
 import * as os from "node:os"
+import * as path from "node:path"
 import { loadConfig, opencodeMetricsDir } from "../config/config.ts"
 import { sha256Hex16 } from "../journal/chain.ts"
-import { createJournaler, type Journaler } from "../journal/journal.ts"
+import { createJournalerForConfig, type Journaler } from "../journal/journal.ts"
 import {
   compileMarkerRegex,
   deltaWindowFloorChars,
@@ -1872,28 +1873,12 @@ function buildCoreConfig(opts: TurnstileOptions, st: CoreState): void {
   st.anchorSinks = []
 }
 
-function buildCoreJournaler(st: CoreState): void {
-  // Per-session sink routing resolves through the ledger's parent map. The
-  // resolver closure reads `ledger` before its declaration line, but it only
-  // fires once hooks run: after `createHooksCore` finished constructing both
-  // the journaler and the ledger. `parentOf` returns the session itself for
-  // unregistered parents (a parent's own entries → its own file) and falls
-  // back to the session when a child's edge is not yet resolved; both files
-  // are read by replay, so nothing is lost.
-  st.journaler = createJournaler({
-    metricsDir: opencodeMetricsDir(st.config),
-    trace: st.config.trace,
-    maxBytes: st.config.journalMaxBytes,
-    maxGenerations: st.config.journalMaxGenerations,
-    archiveGenerations: st.config.journalArchiveGenerations,
-    rotateEveryEntries: st.config.journalRotateEveryEntries,
-    perSession: st.config.journalPerSession,
-    sinkFor: (sessionID) => st.ledger.parentOf(sessionID),
-    tamper: {
-      enabled: st.config.tamperEvidence.enabled,
-      epochEntries: st.config.tamperEvidence.epochEntries,
-    },
-  })
+function buildCoreJournaler(opts: TurnstileOptions, st: CoreState): void {
+  // The DB journaler over the resolved config: one database per turnstile
+  // home, the OpenCode harness as the family-root data key. Family routing
+  // is the journaler's pinned rule (shared, or the entry's session key), so
+  // no per-session sink resolver is threaded anymore.
+  st.journaler = createJournalerForConfig(st.config, opts.env ?? process.env, "opencode")
 }
 
 function buildCorePosture(st: CoreState): void {
@@ -1970,13 +1955,21 @@ function buildCoreFlags(st: CoreState): void {
 
 function buildCoreLedger(opts: TurnstileOptions, st: CoreState): void {
   st.ledger = createLedger(
-    st.journaler.journalPath,
+    // The replay walk reads the frozen last-file journal at its legacy path
+    // (rows now land in the database; the DB replay fold lands with the
+    // ledger rewrite), so a restart still folds what earlier file-journaler
+    // versions wrote.
+    path.join(opencodeMetricsDir(st.config), "turnstile.jsonl"),
     st.config.maxSessions,
     st.config.replayTailLines,
     opts.approvalLedgerPath,
     st.config.observeSessions,
     st.config.agents.reviewer,
-    st.journaler.sessionsDir,
+    // The per-session family root inside the OpenCode home: the same
+    // one-line join `opencodeMetricsDir` applies (the journaler no longer
+    // carries a sessionsDir; the file-walk replay reads this tree until it
+    // is rewritten over the DB).
+    path.join(opencodeMetricsDir(st.config), "sessions"),
     st.journaler,
     // One switch, one meaning: tamper evidence on chains every row at
     // append time and chain-verifies the replay; off keeps the legacy
@@ -2910,7 +2903,7 @@ export function createHooksCore(opts: TurnstileOptions): TurnstileContext {
 function createCoreState(opts: TurnstileOptions): CoreState {
   const st = {} as CoreState
   buildCoreConfig(opts, st)
-  buildCoreJournaler(st)
+  buildCoreJournaler(opts, st)
   buildCorePosture(st)
   buildCoreRegexes(st)
   buildCoreServices(st)

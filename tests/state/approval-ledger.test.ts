@@ -15,7 +15,7 @@ import * as fs from "node:fs"
 import * as path from "node:path"
 
 import { createLedger, type GateLedger } from "../../src/state/ledger.ts"
-import { journalEntries, tmpDir } from "../support/helpers.ts"
+import { journalEntries, testJournaler, tmpDir } from "../support/helpers.ts"
 
 /**
  * A well-shaped sha256-hex content key with a stable, readable character.
@@ -43,7 +43,18 @@ function sidecarPath(metricsDir: string): string {
  * @returns The booted ledger.
  */
 function boot(metricsDir: string, sidecar?: string): GateLedger {
-  return createLedger(path.join(metricsDir, "opencode", "turnstile.jsonl"), 64, 2000, sidecar)
+  // Journaler-backed: the telemetry error rows land in the journal database
+  // (the production wiring shape).
+  return createLedger(
+    path.join(metricsDir, "opencode", "turnstile.jsonl"),
+    64,
+    2000,
+    sidecar,
+    0,
+    "reviewer",
+    undefined,
+    testJournaler(metricsDir),
+  )
 }
 
 /**

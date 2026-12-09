@@ -33,9 +33,6 @@ function captureJournaler(metricsDir: string): { journaler: Journaler; entries: 
     anchor() {},
     async anchorAsync() {},
     journalPath: path.join(metricsDir, JOURNAL),
-    sessionsDir: path.join(metricsDir, "opencode", "sessions"),
-    journalPathFor: () => "",
-    tracePath: "",
     journal(entry) {
       entries.push({ ...entry })
     },
@@ -333,9 +330,6 @@ test("journal guard fails open when the journal sink rejects the block row", () 
     anchor() {},
     async anchorAsync() {},
     journalPath: path.join(metricsDir, JOURNAL),
-    sessionsDir: path.join(metricsDir, "opencode", "sessions"),
-    journalPathFor: () => "",
-    tracePath: "",
     journal(entry) {
       if (entry.reason === "journal-guard") throw new Error("sink down")
       entries.push({ ...entry })

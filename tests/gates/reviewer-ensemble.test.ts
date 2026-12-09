@@ -21,6 +21,7 @@ import { createLedger } from "../../src/state/ledger.ts"
 import { LANDING_REQUIREMENT } from "../../src/tool-policy/tool-policy.ts"
 import { turnstile } from "../../opencode/turnstile.ts"
 import {
+  ledgerOverJournalerRows,
   callPermission,
   callSession,
   callTool,
@@ -357,7 +358,7 @@ test("a human always-grant survives restart via the clearing entry", async () =>
     await waitUntil(() =>
       journalEntries(metricsDir).some((e) => e.type === "permission" && e.decision === "always"),
     )
-    const ledger = createLedger(path.join(metricsDir, "opencode", "turnstile.jsonl"), 64, 2000)
+    const ledger = ledgerOverJournalerRows(metricsDir)
     assert.equal(
       ledger.state("p1").hasReviewApprove,
       true,
@@ -423,7 +424,7 @@ test("a post-grant APPROVE delivery at a smaller count keeps the human release",
     )
     // Fresh replay: the human's clearing entry still wins, so the release
     // survives the post-grant delivery.
-    const ledger = createLedger(path.join(metricsDir, "opencode", "turnstile.jsonl"), 64, 2000)
+    const ledger = ledgerOverJournalerRows(metricsDir)
     assert.equal(
       ledger.state("p1").hasReviewApprove,
       true,
@@ -881,7 +882,7 @@ test("a no-input delivery credit survives replay and one grace prompt", async ()
     await greenGate(h, "p1")
     await dispatchReviewers(h, "p1")
     await deliverStructured(h, "p1", "c1", `${APPROVE}\n`)
-    const ledger = createLedger(path.join(metricsDir, "opencode", "turnstile.jsonl"), 64, 2000)
+    const ledger = ledgerOverJournalerRows(metricsDir)
     assert.equal(ledger.state("p1").hasReviewApprove, true, "replay restores the credit")
     // Grace prompt: the restored flag carries exactly one reset.
     ledger.resetState("p1")
@@ -1052,7 +1053,7 @@ test("a no-input plan-reviewer APPROVE attributes through the session record", a
     assert.equal(plan.sessionID, "p1", "the plan entry keys on the resolved parent")
     assert.equal(plan.result, "APPROVE")
     assert.equal(plan.source, "task-result")
-    const ledger = createLedger(path.join(metricsDir, "opencode", "turnstile.jsonl"), 64, 2000)
+    const ledger = ledgerOverJournalerRows(metricsDir)
     assert.equal(
       ledger.state("p1").hasPlanVerdict,
       true,
@@ -1260,6 +1261,6 @@ function ledgerState(
 ): {
   hasReviewApprove: boolean
 } {
-  const ledger = createLedger(path.join(metricsDir, "opencode", "turnstile.jsonl"), 64, 2000)
+  const ledger = ledgerOverJournalerRows(metricsDir)
   return { hasReviewApprove: ledger.state(sessionID).hasReviewApprove }
 }

@@ -14,8 +14,8 @@ import * as fs from "node:fs"
 import * as path from "node:path"
 
 import { createLedger, type GateLedger } from "../../src/state/ledger.ts"
-import { createJournaler, type Journaler } from "../../src/journal/journal.ts"
-import { tmpDir } from "../support/helpers.ts"
+import { journalChainRows, testJournaler, tmpDir } from "../support/helpers.ts"
+import type { Journaler } from "../../src/journal/journal.ts"
 
 /** The shared journal file name inside a metrics dir. */
 const JOURNAL = path.join("opencode", "turnstile.jsonl")
@@ -221,29 +221,22 @@ test("the journaled row is replay-inert: a second boot folds nothing from it", (
 
 test("the replay-truncated row appends chained through the journaler when supplied", () => {
   const metricsDir = tmpDir()
-  const journaler: Journaler = createJournaler({
-    metricsDir: path.join(metricsDir, "opencode"),
-    trace: false,
-    maxBytes: 1024 * 1024,
-    maxGenerations: 5,
-    archiveGenerations: 0,
-    rotateEveryEntries: 512,
-    tamper: { enabled: true, epochEntries: 8 },
-  })
+  const journaler: Journaler = testJournaler(metricsDir, { epochEntries: 8 })
   writeLines(metricsDir, JOURNAL, [gateLine("p1"), observeLine("t", "p1"), observeLine("t", "p1")])
   const ledger = createLedger(
-    journaler.journalPath,
+    // The replay walk reads the frozen last-file journal at its legacy path.
+    path.join(metricsDir, JOURNAL),
     64,
     1,
     undefined,
     0,
     "reviewer",
-    journaler.sessionsDir,
+    path.join(metricsDir, "opencode", "sessions"),
     journaler,
   )
   assert.equal(ledger.replayTruncated(), true)
-  const row = sharedRows(metricsDir).find((r) => r.type === "replay-truncated")
-  assert.ok(row, "the row landed on the shared journal")
+  const row = journalChainRows(metricsDir).find((r) => r.type === "replay-truncated")
+  assert.ok(row, "the row landed in the journal database")
   assert.equal(typeof row!.seq, "number", "chained: numeric seq")
   assert.equal(typeof row!.prevHash, "string", "chained: string prevHash")
   assert.equal(typeof row!.hash, "string", "chained: string hash")

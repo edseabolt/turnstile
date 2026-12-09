@@ -21,21 +21,6 @@ import { createLedger } from "../../src/state/ledger.ts"
 import { worktreeFingerprint } from "../../src/state/fingerprint.ts"
 import { defaultConfig, mergeConfig } from "../../src/config/config.ts"
 
-/**
- * Reads and parses a journal file at an exact path (the journaler's own
- * `journalPath`, which already includes the family root).
- * @param journalPath The absolute journal file path.
- * @returns Parsed journal entries (empty when the file does not exist).
- */
-function readJournalFile(journalPath: string): Array<Record<string, any>> {
-  if (!fs.existsSync(journalPath)) return []
-  return fs
-    .readFileSync(journalPath, "utf8")
-    .trim()
-    .split("\n")
-    .filter(Boolean)
-    .map((line) => JSON.parse(line) as Record<string, any>)
-}
 import type { TurnstileConfig } from "../../src/util/types.ts"
 import { turnstile } from "../../opencode/turnstile.ts"
 import {
@@ -142,7 +127,26 @@ function suspendedLine(sessionID: string, extra: Record<string, unknown> = {}): 
  *  @param metricsDir The metrics dir to read.
  *  @returns The `suppressed` entries with `kind:"replay"`. */
 function replayDrops(metricsDir: string): Array<Record<string, any>> {
-  return journalEntries(metricsDir).filter((e) => e.type === "suppressed" && e.kind === "replay")
+  // The drop telemetry appends to the journal file (the ledger's legacy
+  // channel), not through the journaler.
+  const p = path.join(metricsDir, "opencode", "turnstile.jsonl")
+  let lines: string[]
+  try {
+    lines = fs.readFileSync(p, "utf8").split("\n").filter(Boolean)
+  } catch {
+    return []
+  }
+  return lines
+    .map((line) => {
+      try {
+        return JSON.parse(line) as Record<string, any>
+      } catch {
+        return null
+      }
+    })
+    .filter(
+      (e): e is Record<string, any> => e !== null && e.type === "suppressed" && e.kind === "replay",
+    )
 }
 
 /** An allowed OFF prompt suspends the session: the `action:"off"` entry is
@@ -576,7 +580,9 @@ test("suspend: a read-budget block is suppressed while suspended", async () => {
 test("suspend: an OFF without registered children journals no child-reset", () => {
   const { ctx } = coreWith({})
   ctx.admitPrompt("p1", { text: `${OFF} pause` }, "")
-  const resets = readJournalFile(ctx.journaler.journalPath).filter((e) => e.type === "child-reset")
+  const resets = journalEntries(path.dirname(ctx.journaler.journalPath)).filter(
+    (e) => e.type === "child-reset",
+  )
   assert.equal(resets.length, 0)
 })
 

@@ -13,7 +13,7 @@ import * as path from "node:path"
 
 import { createLedger, sanitizeFingerprint } from "../../src/state/ledger.ts"
 import { REVIEW_ENSEMBLE_SIZE } from "../../src/state/state.ts"
-import { journalEntries, tmpDir } from "../support/helpers.ts"
+import { tmpDir } from "../support/helpers.ts"
 
 /**
  * Writes the given raw lines as the journal of a fresh temp metrics dir.
@@ -479,17 +479,32 @@ test("replay telemetry is inert on the next boot", () => {
     Array.from({ length: 18 }, () => hostile),
   )
   createLedger(journalPath, 64, 2000)
-  assert.equal(journalEntries(metricsDir).length, 35, "18 hostile lines plus 17 telemetry entries")
+  assert.equal(fileRowCount(metricsDir), 35, "18 hostile lines plus 17 telemetry entries")
   const secondBoot = createLedger(journalPath, 64, 2000)
   assert.equal(secondBoot.peek("p1"), undefined, "hostile and telemetry lines never mint a bucket")
-  const entries = journalEntries(metricsDir)
-  assert.equal(entries.length, 52, "the second boot re-drops the hostile lines, not the telemetry")
+  const entries = replayDrops(metricsDir)
+  assert.equal(
+    fileRowCount(metricsDir),
+    52,
+    "the second boot re-drops the hostile lines, not the telemetry",
+  )
   const summaries = entries.filter(
     (e) => e.type === "suppressed" && e.kind === "replay" && e.event === "summary",
   )
   assert.equal(summaries.length, 2, "one summary per boot")
   assert.equal(summaries[1]!.dropped, 18, "the drop count does not compound across boots")
 })
+
+/**
+ * Counts every non-empty line of the metrics dir's shared journal file.
+ * @param metricsDir The temp metrics dir.
+ * @returns The raw line count (0 when the file is absent).
+ */
+function fileRowCount(metricsDir: string): number {
+  const p = path.join(metricsDir, "opencode", "turnstile.jsonl")
+  if (!fs.existsSync(p)) return 0
+  return fs.readFileSync(p, "utf8").split("\n").filter(Boolean).length
+}
 
 /** Replay stamps its own telemetry with the current ISO timestamp rather
  *  than reusing a journaled field. */

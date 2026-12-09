@@ -41,9 +41,6 @@ function captureJournaler(): { journaler: Journaler; entries: any[]; traces: str
     anchor() {},
     async anchorAsync() {},
     journalPath: "",
-    sessionsDir: "",
-    journalPathFor: () => "",
-    tracePath: "",
     journal(entry) {
       entries.push({ ...entry })
     },

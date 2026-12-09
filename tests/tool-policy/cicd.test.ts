@@ -39,9 +39,6 @@ function captureJournaler(): { journaler: Journaler; entries: any[]; traces: str
     anchor() {},
     async anchorAsync() {},
     journalPath: "",
-    sessionsDir: "",
-    journalPathFor: () => "",
-    tracePath: "",
     journal(entry) {
       entries.push({ ...entry })
     },
@@ -292,9 +289,6 @@ test("cicd guard fails open when the journal sink rejects the block row", () => 
     anchor() {},
     async anchorAsync() {},
     journalPath: "",
-    sessionsDir: "",
-    journalPathFor: () => "",
-    tracePath: "",
     journal(entry) {
       if (entry.reason === "cicd-guard") throw new Error("sink down")
       entries.push({ ...entry })

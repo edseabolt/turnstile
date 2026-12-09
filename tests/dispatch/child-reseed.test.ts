@@ -41,6 +41,25 @@ function writeJournal(dir: string, lines: string[]): string {
 }
 
 /**
+ * Reads the registry's JSONL journal rows (the `child-edge` channel appends
+ * to the file at `journalPath`, not through the journaler).
+ * @param dir The temp metrics dir.
+ * @returns The parsed rows, oldest-first.
+ */
+function fileRows(dir: string): Array<Record<string, any>> {
+  const p = path.join(dir, "opencode", "turnstile.jsonl")
+  try {
+    return fs
+      .readFileSync(p, "utf8")
+      .split("\n")
+      .filter(Boolean)
+      .map((line) => JSON.parse(line))
+  } catch {
+    return []
+  }
+}
+
+/**
  * A well-shaped `child-edge` entry line.
  * @param child The child session ID.
  * @param parent The parent session ID.
@@ -63,7 +82,7 @@ test("setParent journals a child-edge row carrying the emitter agent", () => {
   const dir = tmpDir()
   const ledger = createLedger(path.join(dir, "opencode", "turnstile.jsonl"), 64, 200)
   ledger.setParent("c1", "p1", "test-runner")
-  const entries = journalEntries(dir)
+  const entries = fileRows(dir)
   const rows = entries.filter((e) => e.type === "child-edge")
   assert.equal(rows.length, 1)
   assert.deepEqual(rows[0], {
@@ -79,7 +98,7 @@ test("setParent omits the agent field when unresolved", () => {
   const dir = tmpDir()
   const ledger = createLedger(path.join(dir, "opencode", "turnstile.jsonl"), 64, 200)
   ledger.setParent("c1", "p1")
-  const rows = journalEntries(dir).filter((e) => e.type === "child-edge")
+  const rows = fileRows(dir).filter((e) => e.type === "child-edge")
   assert.equal(rows.length, 1)
   assert.equal(rows[0]!.agent, undefined)
 })
@@ -90,7 +109,7 @@ test("setParent journals once for an unchanged re-set and again on change", () =
   ledger.setParent("c1", "p1", "reviewer")
   ledger.setParent("c1", "p1", "reviewer")
   ledger.setParent("c1", "p2")
-  const rows = journalEntries(dir).filter((e) => e.type === "child-edge")
+  const rows = fileRows(dir).filter((e) => e.type === "child-edge")
   assert.equal(rows.length, 2)
   assert.equal(rows[0]!.parent, "p1")
   assert.equal(rows[1]!.parent, "p2")
@@ -107,7 +126,7 @@ test("setParent re-journals when an agent-less row gains its resolved agent", ()
   ledger.setParent("c1", "p1")
   // A genuine agent change re-journals.
   ledger.setParent("c1", "p1", "reviewer")
-  const rows = journalEntries(dir).filter((e) => e.type === "child-edge")
+  const rows = fileRows(dir).filter((e) => e.type === "child-edge")
   assert.equal(rows.length, 3)
   assert.equal(rows[0]!.agent, undefined)
   assert.equal(rows[1]!.agent, "test-runner")
@@ -133,7 +152,7 @@ test("replay folds child-edge rows and the re-seed re-applies them", () => {
   // markParent ran: the restored parent's bucket is registered as live.
   assert.equal(ledger.isParent("p1"), true)
   // A re-seed must not re-append the rows it just folded.
-  assert.equal(journalEntries(dir).filter((e) => e.type === "child-edge").length, 2)
+  assert.equal(fileRows(dir).filter((e) => e.type === "child-edge").length, 2)
 })
 
 test("replay child-edge fold is last-wins per child", () => {
@@ -152,7 +171,7 @@ test("replay drops a child-edge row whose parent fails the session shape", () =>
   const edges = ledger.reseedEdges()
   assert.equal(edges.length, 1)
   assert.equal(edges[0]!.child, "c2")
-  const drops = journalEntries(dir).filter((e) => e.type === "suppressed" && e.kind === "replay")
+  const drops = fileRows(dir).filter((e) => e.type === "suppressed" && e.kind === "replay")
   assert.ok(drops.some((e) => e.reason === "session-id"))
 })
 
@@ -164,7 +183,7 @@ test("replay degrades a non-string or over-length agent to empty without droppin
   assert.equal(edges.length, 2)
   for (const edge of edges) assert.equal(edge.agent, "")
   assert.equal(
-    journalEntries(dir).filter((e) => e.type === "suppressed" && e.kind === "replay").length,
+    fileRows(dir).filter((e) => e.type === "suppressed" && e.kind === "replay").length,
     0,
   )
 })

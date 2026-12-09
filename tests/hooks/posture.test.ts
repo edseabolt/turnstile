@@ -59,9 +59,6 @@ function fakeJournaler(): Journaler & { entries: Array<Record<string, unknown>> 
   return {
     entries,
     journalPath: "/metrics/turnstile.jsonl",
-    sessionsDir: "/metrics/sessions",
-    tracePath: "/metrics/gate-events.log",
-    journalPathFor: (parentID) => `/metrics/sessions/${parentID}.jsonl`,
     journal: (entry) => {
       entries.push(entry)
     },
@@ -99,9 +96,6 @@ test("the wrapper arms on a transition entry and delegates the rest of the journ
   assert.deepEqual(original.entries, [{ type: "gate", sessionID: "c1" }])
   // Delegation: every non-journal member reaches the original journaler.
   assert.equal(wrapped.journalPath, original.journalPath)
-  assert.equal(wrapped.sessionsDir, original.sessionsDir)
-  assert.equal(wrapped.tracePath, original.tracePath)
-  assert.equal(wrapped.journalPathFor("p1"), original.journalPathFor("p1"))
   wrapped.traceEvent("orchestrator", "dispatch", "d")
   wrapped.bindAnchorSinks([])
   wrapped.anchor("task-complete")
@@ -225,9 +219,6 @@ test("a throwing suspension read degrades to not suspended and still renders", a
   const st = {
     journaler: {
       journalPath: "",
-      sessionsDir: "",
-      tracePath: "",
-      journalPathFor: () => "",
       journal: (e: Record<string, unknown>) => {
         entries.push(e)
       },

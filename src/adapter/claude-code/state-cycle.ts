@@ -14,7 +14,7 @@
 import * as fs from "node:fs"
 import * as path from "node:path"
 
-import { now, rotateIfLarge } from "../../journal/journal-sinks.ts"
+import { now, rotateIfLarge } from "../../journal/journal-fs.ts"
 import { withCcLock } from "./lock-acquire.ts"
 import type { CcLockOptions } from "./lock-acquire.ts"
 import {

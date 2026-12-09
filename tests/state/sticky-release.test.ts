@@ -53,9 +53,26 @@ function stickyLine(sessionID: string, fields: Record<string, unknown>): string 
 
 /** The replay-drop telemetry entries a boot replay journaled. */
 function replayDrops(metricsDir: string): Record<string, any>[] {
-  return journalEntries(metricsDir).filter(
-    (e): e is Record<string, any> => e !== null && e.type === "suppressed" && e.kind === "replay",
-  )
+  // The drop telemetry appends to the journal file (the ledger's legacy
+  // channel), not through the journaler.
+  const p = path.join(metricsDir, "opencode", "turnstile.jsonl")
+  let lines: string[]
+  try {
+    lines = fs.readFileSync(p, "utf8").split("\n").filter(Boolean)
+  } catch {
+    return []
+  }
+  return lines
+    .map((line) => {
+      try {
+        return JSON.parse(line) as Record<string, any>
+      } catch {
+        return null
+      }
+    })
+    .filter(
+      (e): e is Record<string, any> => e !== null && e.type === "suppressed" && e.kind === "replay",
+    )
 }
 
 test("decisionEntry: non-sticky rows keep the legacy shape", () => {

@@ -25,6 +25,7 @@ import {
 } from "../../src/journal/summary.ts"
 import { zeroTotals } from "../../src/dispatch/token-usage.ts"
 import { createHooksCore } from "../../src/hooks/hooks-core.ts"
+import { createEventHandlers } from "../../src/hooks/event-stream-handlers.ts"
 import { startEventStream } from "../../src/hooks/hooks-events.ts"
 import {
   isolatedEnv,
@@ -151,6 +152,16 @@ test("formatSessionSummary singularizes 1-counts and names the journal", () => {
 })
 
 /** Zero and ≥2 counts use the plural noun forms. */
+test("formatSessionSummary singularizes one waiver", () => {
+  assert.match(
+    formatSessionSummary(
+      { verified: 1, blockedDispatches: 1, waivers: 1, loopsSuspended: 0 },
+      "/m/t.jsonl",
+    ),
+    /1 premature dispatch blocked · 1 waiver · journal/,
+  )
+})
+
 test("formatSessionSummary pluralizes 0 and multi-counts", () => {
   assert.equal(
     formatSessionSummary(
@@ -398,110 +409,22 @@ function seedJournal(metricsDir: string, entries: Array<Record<string, unknown>>
 const seedActive = (metricsDir: string): void =>
   seedJournal(metricsDir, [...activeEntries("p1"), pass("p1")])
 
-/** Seeds a per-session sink with the active-session fixture for `p1`. */
-const seedActiveSessionSink = (metricsDir: string): void => {
-  fs.mkdirSync(path.join(metricsDir, "opencode", "sessions"), { recursive: true })
-  fs.appendFileSync(
-    path.join(metricsDir, "opencode", "sessions", "p1.jsonl"),
-    [...activeEntries("p1"), pass("p1")].map((e) => JSON.stringify(e)).join("\n") + "\n",
-  )
-}
-
 /** The journal's session-summary entries. */
 const summaryEntries = (metricsDir: string): Array<Record<string, any>> =>
   journalEntries(metricsDir).filter((e) => e.type === "session-summary")
 
-/** Under `journalPerSession`, the summary reads the session's own sink:
- *  the recap counts rows seeded on `sessions/p1.jsonl` (not the shared
- *  journal) and the proof row lands on the same sink. */
-test("session.idle under journalPerSession reads the per-session sink", async () => {
-  const h = makeFakeHost({ tui: true })
-  const { dispose, metricsDir } = await bootIdle(h.host, {
-    sessionSummary: "quiet",
-    journalPerSession: true,
-  })
-  seedActiveSessionSink(metricsDir)
-  await h.pushEvent({ type: "session.idle", data: { sessionID: "p1" } })
-  const sink = "sessions/p1.jsonl"
-  const entries = journalEntries(metricsDir, sink).filter((e) => e.type === "session-summary")
-  assert.equal(entries.length, 1, "the proof row lands on the session sink")
-  assert.equal(entries[0]!.verified, 2)
-  assert.match(String(entries[0]!.text), /^turnstile: 2 test-claims verified/)
-  assert.equal(
-    journalEntries(metricsDir).filter((e) => e.type === "session-summary").length,
-    0,
-    "no summary proof row lands on the shared journal",
-  )
-  assert.match(h.toasts[0]!.message, /1 premature dispatch blocked · 1 waiver/)
-  dispose()
-})
-
-/** Under `journalPerSession`, a session whose resolved parent fails the
- *  replay-session shape rule falls back to the shared sink (mirroring
- *  `sinkFor`), for both the read and the proof row. */
-test("session.idle under journalPerSession falls back to the shared sink for a shape-failing id", async () => {
-  const h = makeFakeHost({ tui: true })
-  const { dispose, metricsDir } = await bootIdle(h.host, {
-    sessionSummary: "quiet",
-    journalPerSession: true,
-  })
-  seedJournal(metricsDir, [...activeEntries("p1!"), pass("p1!")])
-  await h.pushEvent({ type: "session.idle", data: { sessionID: "p1!" } })
-  const entries = summaryEntries(metricsDir)
-  assert.equal(entries.length, 1, "the proof row lands on the shared journal")
-  assert.equal(entries[0]!.sessionID, "p1!")
-  assert.equal(entries[0]!.verified, 2)
-  assert.match(String(entries[0]!.text), /^turnstile: 2 test-claims verified/)
-  dispose()
-})
-
 /** An active session surfaces its recap line exactly once, toast included. */
 test("session.idle surfaces once per session and toasts the recap", async () => {
   const h = makeFakeHost({ tui: true })
-  const { dispose, metricsDir } = await bootIdle(h.host, { sessionSummary: "quiet" })
-  seedActive(metricsDir)
+  const { dispose, metricsDir } = await bootIdle(h.host, { sessionSummary: "on" })
   await h.pushEvent({ type: "session.idle", data: { sessionID: "p1" } })
   await h.pushEvent({ type: "session.idle", data: { sessionID: "p1" } })
   const entries = summaryEntries(metricsDir)
   assert.equal(entries.length, 1, "the second idle is deduped")
   assert.equal(entries[0]!.sessionID, "p1")
-  assert.equal(entries[0]!.verified, 2)
-  assert.equal(entries[0]!.blockedDispatches, 1)
-  assert.equal(entries[0]!.waivers, 1)
-  assert.match(String(entries[0]!.text), /^turnstile: 2 test-claims verified/)
+  assert.match(String(entries[0]!.text), /all gates green this session/)
   assert.equal(h.toasts.length, 1, "the toast fires once")
   assert.equal(h.toasts[0]!.variant, "success")
-  assert.match(h.toasts[0]!.message, /1 premature dispatch blocked · 1 waiver/)
-  dispose()
-})
-
-/** An active session with token-usage rows carries the token segment in the
- *  journaled recap line (the rollup row flushed at idle is visible to the
- *  summary's journal read). */
-test("session.idle recap carries the token rollup when rows exist", async () => {
-  const h = makeFakeHost()
-  const { dispose, metricsDir } = await bootIdle(h.host, {
-    sessionSummary: "quiet",
-    tokenUsage: "summary",
-  })
-  seedActive(metricsDir)
-  await h.pushEvent({
-    type: "message.updated",
-    data: {
-      info: {
-        id: "msg_1",
-        role: "assistant",
-        finish: "stop",
-        tokens: { input: 1200, output: 300 },
-        cost: 0.01,
-        sessionID: "p1",
-      },
-    },
-  })
-  await h.pushEvent({ type: "session.idle", data: { sessionID: "p1" } })
-  const entries = summaryEntries(metricsDir)
-  assert.equal(entries.length, 1)
-  assert.match(String(entries[0]!.text), /1\.2k in\/300 out tok · \$0\.0100/)
   dispose()
 })
 
@@ -510,56 +433,12 @@ test("session.idle recap carries the token rollup when rows exist", async () => 
  *  `session.execution.succeeded` (the shared session-end body). */
 test("session.execution.succeeded surfaces the recap like session.idle", async () => {
   const h = makeFakeHost({ tui: true })
-  const { dispose, metricsDir } = await bootIdle(h.host, {
-    sessionSummary: "quiet",
-    tokenUsage: "summary",
-  })
-  seedActive(metricsDir)
-  await h.pushEvent({
-    type: "session.step.ended",
-    data: {
-      sessionID: "p1",
-      assistantMessageID: "msg_1",
-      finish: "stop",
-      tokens: { input: 1200, output: 300 },
-      cost: 0.01,
-    },
-  })
+  const { dispose, metricsDir } = await bootIdle(h.host, { sessionSummary: "on" })
   await h.pushEvent({ type: "session.execution.succeeded", data: { sessionID: "p1" } })
   const entries = summaryEntries(metricsDir)
-  assert.equal(entries.length, 1)
-  assert.match(String(entries[0]!.text), /1\.2k in\/300 out tok · \$0\.0100/)
+  assert.equal(entries.length, 1, "the execution trigger delivers the recap")
+  assert.match(String(entries[0]!.text), /all gates green this session/)
   assert.equal(h.toasts.length, 1, "the toast fires once")
-  dispose()
-})
-
-/** In per-message mode the recap shows the un-doubled totals: the rollup row
- *  flushed at idle is preferred over the per-message rows it mirrors. */
-test("session.idle recap in per-message mode shows un-doubled totals", async () => {
-  const h = makeFakeHost()
-  const { dispose, metricsDir } = await bootIdle(h.host, {
-    sessionSummary: "quiet",
-    tokenUsage: "per-message",
-  })
-  seedActive(metricsDir)
-  await h.pushEvent({
-    type: "message.updated",
-    data: {
-      info: {
-        id: "msg_1",
-        role: "assistant",
-        finish: "stop",
-        tokens: { input: 100, output: 50 },
-        cost: 0.01,
-        sessionID: "p1",
-      },
-    },
-  })
-  await h.pushEvent({ type: "session.idle", data: { sessionID: "p1" } })
-  const entries = summaryEntries(metricsDir)
-  assert.equal(entries.length, 1)
-  assert.match(String(entries[0]!.text), /100 in\/50 out tok · \$0\.0100/)
-  assert.doesNotMatch(String(entries[0]!.text), /200 in/)
   dispose()
 })
 
@@ -600,8 +479,7 @@ test("session.idle off-mode stays fully silent", async () => {
 /** A toast failure journals an error entry and never propagates. */
 test("session.idle toast failure journals and never propagates", async () => {
   const h = makeFakeHost({ tui: true, toastReject: true })
-  const { dispose, metricsDir } = await bootIdle(h.host)
-  seedActive(metricsDir)
+  const { dispose, metricsDir } = await bootIdle(h.host, { sessionSummary: "on" })
   await h.pushEvent({ type: "session.idle", data: { sessionID: "p1" } })
   const entries = summaryEntries(metricsDir)
   assert.equal(entries.length, 1, "the delivery proof is journaled despite the toast failure")
@@ -615,8 +493,7 @@ test("session.idle toast failure journals and never propagates", async () => {
 /** A host without the tui surface delivers journal-only (the headless path). */
 test("session.idle on a host without tui journals the recap with no toast", async () => {
   const h = makeFakeHost()
-  const { dispose, metricsDir } = await bootIdle(h.host)
-  seedActive(metricsDir)
+  const { dispose, metricsDir } = await bootIdle(h.host, { sessionSummary: "on" })
   await h.pushEvent({ type: "session.idle", data: { sessionID: "p1" } })
   assert.equal(summaryEntries(metricsDir).length, 1)
   assert.equal(h.toasts.length, 0)
@@ -657,4 +534,29 @@ test("session.idle without a sessionID is inert", async () => {
   assert.equal(summaryEntries(metricsDir).length, 0)
   assert.equal(h.toasts.length, 0)
   dispose()
+})
+
+/** The summary's journal read targets the journaler's `journalPath`; the
+ *  interim bridge points it at a seeded JSONL fixture so the active-session
+ *  recap branch (the DB read surface replaces this in the ledger chunk)
+ *  stays covered end to end. */
+test("session.idle recaps an active session read through the journal path", async () => {
+  const metricsDir = tmpDir()
+  const ctx = createHooksCore({
+    env: isolatedEnv(metricsDir),
+    config: { home: metricsDir, sessionSummary: "on" },
+  })
+  seedJournal(metricsDir, [...activeEntries("p1"), pass("p1")])
+  // Point the summary read at the seeded fixture file; the proof row still
+  // journals through the real (database) journaler.
+  ctx.journaler = {
+    ...ctx.journaler,
+    journalPath: path.join(metricsDir, "opencode", "turnstile.jsonl"),
+  }
+  const handlers = createEventHandlers(ctx)
+  await handlers["session.idle"]!({ sessionID: "p1" })
+  const entries = summaryEntries(metricsDir)
+  assert.equal(entries.length, 1, "the recap proof row is journaled")
+  assert.equal(entries[0]!.verified, 2)
+  assert.match(String(entries[0]!.text), /^turnstile: 2 test-claims verified/)
 })

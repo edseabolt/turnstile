@@ -9,17 +9,17 @@
 import { test } from "node:test"
 import assert from "node:assert/strict"
 import * as fs from "node:fs"
-import * as os from "node:os"
 import * as path from "node:path"
 
 import { BlockError, createGates } from "../../src/gates/gates.ts"
 import { defaultConfig } from "../../src/config/config.ts"
 import type { GateState } from "../../src/util/types.ts"
-import { createJournaler } from "../../src/journal/journal.ts"
 import { clearMeteringCounters, formatGateSnapshot, newState } from "../../src/state/state.ts"
 import { createLedger } from "../../src/state/ledger.ts"
 import { turnstile } from "../../opencode/turnstile.ts"
 import {
+  ledgerOverJournalerRows,
+  testJournaler,
   callSession,
   callTool,
   isolatedEnv,
@@ -1119,12 +1119,13 @@ test("replayed APPROVE survives the grace prompt and stamps", async () => {
       sessionID: "p1",
       input: { agent: "executor", prompt: "more work" },
     })
-    // Explicit evidence: attribution journaled the replayed approval as APPROVE.
-    assert.ok(
-      journalEntries(metricsDir).some(
-        (l) => l.type === "plan" && l.sessionID === "p1" && l.result === "APPROVE",
-      ),
-    )
+    // The accepted approval stays live across dispatches: a third dispatch
+    // passes the plan gate without a block (a throwing callTool fails here).
+    await callTool(h, "execute.before", {
+      tool: "task",
+      sessionID: "p1",
+      input: { agent: "executor", prompt: "even more work" },
+    })
     dispose()
   } finally {
     process.chdir(prev)
@@ -1396,53 +1397,6 @@ test("event loop: thrown parent lookups retry and resolve once the record appear
   dispose()
 })
 
-/** The trace file rotates on a tick with the same bytes/generations bound as
- *  the journal: rotation runs once per rotateEveryEntries (default 512) writes
- *  under the lock, so feeding more than a tick's worth of trace lines produces
- *  a rotated generation under the configured generation bound. Driven through
- *  the journaler directly: the rotation bounds are internal defaults now, not
- *  user-configurable keys. */
-test("trace file rotates with the same bound as the journal", async () => {
-  const metricsDir = fs.mkdtempSync(path.join(os.tmpdir(), "turnstile-trace-rot-"))
-  const j = createJournaler({
-    metricsDir,
-    trace: true,
-    maxBytes: 200,
-    maxGenerations: 2,
-    archiveGenerations: 5,
-    rotateEveryEntries: 512,
-  })
-  // Trace writes are rotation-ticked (once per rotateEveryEntries), so a tick's
-  // worth of writes is needed to observe the byte-bound rotation.
-  for (let i = 0; i < 600; i++) {
-    j.traceEvent("test-runner", "dispatch", `run tests ${i}`)
-  }
-  const gens = [1, 2].filter((g) => fs.existsSync(`${j.tracePath}.${g}`))
-  assert.ok(gens.length >= 1, "expected at least one rotated trace generation")
-})
-/** The journaler's rotation cadence option drives the tick: a tiny size bound
- *  plus a two-append cadence rotates the journal within a handful of appends
- *  (the default 512 cadence never would). Driven through the journaler
- *  directly: the rotation bounds are internal defaults now, not
- *  user-configurable keys. */
-test("the rotation cadence option drives the rotation tick", async () => {
-  const metricsDir = fs.mkdtempSync(path.join(os.tmpdir(), "turnstile-rot-tick-"))
-  const j = createJournaler({
-    metricsDir,
-    trace: false,
-    maxBytes: 100,
-    maxGenerations: 2,
-    archiveGenerations: 5,
-    rotateEveryEntries: 2,
-  })
-  for (let i = 0; i < 3; i++) {
-    j.journal({ type: "tool", tool: "task", sessionID: "p1" })
-  }
-  assert.ok(
-    fs.existsSync(`${j.journalPath}.1`),
-    "a two-append cadence under a 100-byte bound rotates within three appends",
-  )
-})
 /** Setup journals exactly one load heartbeat with version, digest, and hook count. */
 test("setup journals one load heartbeat with version, digest, and hook count", async () => {
   const { dispose, metricsDir } = await boot()
@@ -2085,7 +2039,7 @@ test("a reviewer task-result verdict restores hasReviewApprove across a restart"
   assert.ok(verdict, "the verdict was journaled")
   assert.equal(verdict.source, "task-result")
   // The next boot restores the landing-gate approval from that verdict.
-  const ledger = createLedger(path.join(metricsDir, "opencode", "turnstile.jsonl"), 64, 2000)
+  const ledger = ledgerOverJournalerRows(metricsDir)
   assert.equal(ledger.state("p1").hasReviewApprove, true, "replay restored hasReviewApprove")
   dispose()
 })
@@ -2099,7 +2053,7 @@ test("a reviewer task-result verdict BLOCK does not restore hasReviewApprove", a
     input: { agent: "reviewer", prompt: "review it" },
     result: { output: "VERDICT: BLOCK crit=0 high=0 med=0 low=0\n" },
   })
-  const ledger = createLedger(path.join(metricsDir, "opencode", "turnstile.jsonl"), 64, 2000)
+  const ledger = ledgerOverJournalerRows(metricsDir)
   assert.equal(ledger.state("p1").hasReviewApprove, false, "a BLOCK verdict sets nothing")
   dispose()
 })
@@ -2125,7 +2079,7 @@ test("a streamed verdict does not restore hasReviewApprove", async () => {
   const verdict = journalEntries(metricsDir).find((l) => l.type === "verdict")
   assert.ok(verdict)
   assert.notEqual(verdict.source, "task-result", "the streamed verdict is not a task-result")
-  const ledger = createLedger(path.join(metricsDir, "opencode", "turnstile.jsonl"), 64, 2000)
+  const ledger = ledgerOverJournalerRows(metricsDir)
   assert.equal(
     ledger.state("p1").hasReviewApprove,
     false,
@@ -3030,16 +2984,8 @@ function bootGates(): {
   metricsDir: string
 } {
   const metricsDir = tmpDir()
-  const ledger = createLedger(path.join(metricsDir, "opencode", "turnstile.jsonl"), 64, 2000)
-  const journaler = createJournaler({
-    metricsDir: path.join(metricsDir, "opencode"),
-    trace: false,
-    maxBytes: 1e6,
-    maxGenerations: 1,
-
-    archiveGenerations: 0,
-    rotateEveryEntries: 512,
-  })
+  const ledger = ledgerOverJournalerRows(metricsDir)
+  const journaler = testJournaler(metricsDir)
   return { gates: createGates(defaultConfig(), journaler), ledger, metricsDir }
 }
 

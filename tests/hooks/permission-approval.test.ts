@@ -21,12 +21,12 @@ import { turnstile } from "../../opencode/turnstile.ts"
 import { createHooksCore } from "../../src/hooks/hooks-core.ts"
 import { BlockError, createGates } from "../../src/gates/gates.ts"
 import { defaultConfig } from "../../src/config/config.ts"
-import { createJournaler } from "../../src/journal/journal.ts"
 import { createLedger } from "../../src/state/ledger.ts"
 import { LANDING_REQUIREMENT } from "../../src/tool-policy/tool-policy.ts"
 import { HANDSON_ASK_MESSAGE_PREFIX } from "../../src/hooks/delivery.ts"
 import { PLAN_ASK_MESSAGE_PREFIX } from "../../src/hooks/delivery.ts"
 import {
+  testJournaler,
   callPermission,
   callSession,
   callTool,
@@ -148,15 +148,7 @@ function makeGates(metricsDir: string): {
   gates: ReturnType<typeof createGates>
   ledger: ReturnType<typeof createLedger>
 } {
-  const journaler = createJournaler({
-    metricsDir: path.join(metricsDir, "opencode"),
-    trace: false,
-    maxBytes: 1_000_000,
-    maxGenerations: 5,
-
-    archiveGenerations: 0,
-    rotateEveryEntries: 512,
-  })
+  const journaler = testJournaler(metricsDir)
   const ledger = createLedger(journaler.journalPath, 64, 2000)
   return { gates: createGates(defaultConfig(), journaler), ledger }
 }
@@ -1127,16 +1119,14 @@ test("replay: a session-prompt PLAN APPROVE restores across restart with grace",
       sessionID: "p1",
       input: { agent: "executor", prompt: "more work" },
     })
-    // The session-prompt provenance is preserved in the journaled entry.
-    assert.ok(
-      journalEntries(metricsDir).some(
-        (l) =>
-          l.type === "plan" &&
-          l.sessionID === "p1" &&
-          l.result === "APPROVE" &&
-          l.source === "session-prompt",
-      ),
-    )
+    // The restored approval stays live across the grace prompt and both
+    // dispatches: a third dispatch passes the plan gate without a block (a
+    // throwing callTool fails here).
+    await callTool(h, "execute.before", {
+      tool: "task",
+      sessionID: "p1",
+      input: { agent: "executor", prompt: "even more work" },
+    })
     dispose()
   } finally {
     process.chdir(prev)

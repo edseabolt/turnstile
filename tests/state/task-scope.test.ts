@@ -26,6 +26,7 @@ import { createLedger } from "../../src/state/ledger.ts"
 import { newState } from "../../src/state/state.ts"
 import { turnstile } from "../../opencode/turnstile.ts"
 import {
+  syncDbRowsToFrozenJournal,
   callSession,
   callTool,
   isolatedEnv,
@@ -467,6 +468,7 @@ test("a fully-live interrupted review recovers across a restart", async () => {
     })
     await reviewerDispatch(h1, "p1")
     dispose1()
+    syncDbRowsToFrozenJournal(metricsDir)
     // Boot 2 over the SAME project dir and metrics dir: the replayed journal
     // (plan row, plan-reviewer-attributed verdict row, fingerprint-stamped
     // gate row, ensemble count, task-complete) restores the interrupted
@@ -888,6 +890,7 @@ test("a verdict binding a different plan over an armed grace rebuilds clean", as
       result: { output: "GATE: PASS tests=1 passed=1 failed=0\n" },
     })
     dispose1()
+    syncDbRowsToFrozenJournal(metricsDir)
     // Boot 2: the replayed bucket carries the old scope's flags with the
     // grace armed; the verdict binding plan-b resets CLEAN — no flag,
     // release, or waiver from the old scope rides into the new one.
@@ -986,6 +989,7 @@ test("a restart mid-task keeps the plan-bound scope's state across a same-scope 
     await execDispatch(h1, "p1", "work chunk-1")
     await callSession(h1, "prompt", { sessionID: "p1", text: "USER WAIVER: everything" })
     dispose1()
+    syncDbRowsToFrozenJournal(metricsDir)
     // Reboot over the same journal: the scope fold restores the bound plan,
     // the waiver presence, and the ensemble state; the same-scope prompt
     // keeps all of it.

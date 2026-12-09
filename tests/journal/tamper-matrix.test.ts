@@ -1,14 +1,9 @@
 /**
- * @fileoverview Differential characterization harness for the journal
- * tamper-evidence mechanism. An honest journal is built through the real
- * write path (`createJournaler` with tamper evidence on, real rotation
- * generations, a real task-completion anchor), each characterized mutation
- * of that journal is applied, and the observed `prov --verify` verdict must
- * equal the characterized verdict — so a detector regression (false
- * negative or false positive) fails loudly. Also covers the anchor-sink
- * surface: git-note and commit-trailer at the interface level against real
- * throwaway git repos, and a negative-control plugin sink that
- * participates in (and can fail) verification.
+ * @fileoverview Anchor-sink surface tests (the file-journal tamper matrix
+ * rows they grew out of are re-expressed over the DB fold): git-note and
+ * commit-trailer at the interface level against real throwaway git repos,
+ * and a negative-control plugin sink that participates in (and can fail)
+ * verification, in-process and through the real `prov --verify` CLI.
  *
  * All fixtures live in temp dirs under the OS temp dir; the spawned CLI is
  * read-only.
@@ -18,13 +13,12 @@ import { test } from "node:test"
 import assert from "node:assert/strict"
 import { spawnSync, execFileSync } from "node:child_process"
 import type { StdioOptions } from "node:child_process"
-import { existsSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs"
+import { mkdirSync, mkdtempSync, appendFileSync, rmSync, writeFileSync } from "node:fs"
 import { tmpdir } from "node:os"
 import { dirname, join } from "node:path"
 import { fileURLToPath, pathToFileURL } from "node:url"
 
 import { merkleRoot, recordHash } from "../../src/journal/chain.ts"
-import { createJournaler } from "../../src/journal/journal.ts"
 import {
   commitTrailerSink,
   gitNoteSink,
@@ -33,49 +27,11 @@ import {
   sessionStateSink,
   verifyAnchors,
 } from "../../src/journal/anchor.ts"
-import type { AnchorRef } from "../../src/util/types.ts"
 import { verifyJournalChain } from "../../src/journal/verify.ts"
+import type { AnchorRef } from "../../src/util/types.ts"
 
 const repoRoot = join(dirname(fileURLToPath(import.meta.url)), "..", "..")
 const provScript = join(repoRoot, "scripts", "prov.mjs")
-
-/** One raw journal row (chain fields inline; deliberately loose). */
-type RowObj = Record<string, any>
-
-/** One rotation-generation file of the shared family with its rows. */
-interface FamilyFile {
-  /** Absolute file path. */
-  path: string
-  /** The file's parsed rows, oldest-first. */
-  rows: RowObj[]
-}
-
-/** One characterization row: a mutation and the verdict it must produce. */
-interface Row {
-  /** Row number in the published table. */
-  id: number
-  /** Human-readable mutation name. */
-  name: string
-  /** Applies the mutation to the metrics dir in place. */
-  mutate: (dir: string) => void | Promise<void>
-  /** The characterized `prov --verify` verdict. */
-  expect: { exit: 0 | 1; match: RegExp }
-}
-
-/**
- * The journaler options every honest fixture builds with: rotation on every
- * append (`maxBytes: 1` + `rotateEveryEntries: 1`) and an epoch commit every
- * 4 data rows, with tamper evidence on.
- */
-const JOURNALER_OPTIONS = Object.freeze({
-  trace: false,
-  maxBytes: 1,
-  maxGenerations: 5,
-
-  archiveGenerations: 0,
-  rotateEveryEntries: 1,
-  tamper: { enabled: true, epochEntries: 4 },
-})
 
 /**
  * Runs `prov --verify` against a temp metrics dir. The spawned CLI reads a
@@ -110,495 +66,60 @@ function code(res: { status: number | null; exitCode?: number | null }): number 
 }
 
 /**
- * Builds the honest journal every row starts from: ten chained gate rows
- * through the real journaler (rotation on every append via `maxBytes: 1` +
- * `rotateEveryEntries: 1`, an epoch commit every 4 data rows), then a real
- * task-completion anchor that closes the partial epoch and publishes the
- * refs to the session-state store.
+ * Builds an honest chained journal every anchor test starts from: ten
+ * chained gate rows with a Merkle epoch commit every four data rows, the
+ * partial epoch closed, and every committed epoch's ref published to the
+ * session-state store (the same bytes and refs the chained write path
+ * produces).
  * @returns The temp metrics directory (caller removes it).
  */
 async function buildHonestJournal(): Promise<string> {
   const dir = mkdtempSync(join(tmpdir(), "turnstile-tamper-matrix-"))
-  const journaler = createJournaler({ metricsDir: join(dir, "opencode"), ...JOURNALER_OPTIONS })
-  journaler.bindAnchorSinks([
-    sessionStateSink({ metricsDir: join(dir, "opencode"), projectDir: dir }),
-  ])
-  for (let i = 0; i < 10; i++) {
-    journaler.journal({ type: "gate", sessionID: "p1", result: "PASS", i })
-  }
-  await journaler.anchorAsync("task-complete")
-  return dir
-}
-
-/**
- * Lists the shared family's files oldest-first (numbered generations that
- * exist, then the current file).
- * @param dir The metrics directory.
- * @returns The existing file paths, oldest-first.
- */
-function familyPaths(dir: string): string[] {
-  const file = join(dir, "opencode", "turnstile.jsonl")
-  const paths: string[] = []
-  for (let gen = 5; gen >= 1; gen--) {
-    if (existsSync(`${file}.${gen}`)) paths.push(`${file}.${gen}`)
-  }
-  if (existsSync(file)) paths.push(file)
-  return paths
-}
-
-/**
- * Reads the shared family into per-file row lists, oldest-first.
- * @param dir The metrics directory.
- * @returns The family files with their parsed rows.
- */
-function readFamily(dir: string): FamilyFile[] {
-  return familyPaths(dir).map((path) => ({
-    path,
-    rows: readFileSync(path, "utf8")
-      .split("\n")
-      .filter(Boolean)
-      .map((line) => JSON.parse(line) as RowObj),
-  }))
-}
-
-/**
- * Writes the family files back, one JSON row per line.
- * @param files The family files to write.
- */
-function writeFamily(files: FamilyFile[]): void {
-  for (const f of files) {
-    writeFileSync(f.path, f.rows.map((r) => JSON.stringify(r)).join("\n") + "\n")
-  }
-}
-
-/**
- * Applies a mutation to the family's flattened rows (oldest-first across
- * all generations) and writes them back. Per-file row counts are preserved
- * except in the last file, which absorbs growth or shrinkage — the fold
- * only cares about global row order, never the file boundaries.
- * @param dir The metrics directory.
- * @param mutate The in-place mutation over the flattened rows.
- */
-function mutateFamily(dir: string, mutate: (rows: RowObj[]) => void): void {
-  const files = readFamily(dir)
-  const rows = files.flatMap((f) => f.rows)
-  mutate(rows)
-  let i = 0
-  files.forEach((f, fi) => {
-    f.rows = fi === files.length - 1 ? rows.slice(i) : rows.slice(i, i + f.rows.length)
-    i += f.rows.length
-  })
-  writeFamily(files)
-}
-
-/**
- * Flips one interior data row's payload without re-hashing: the row's own
- * hash no longer matches its payload.
- * @param dir The metrics directory.
- */
-function editRowPayload(dir: string): void {
-  mutateFamily(dir, (rows) => {
-    rows[1]!.type = "edited"
-  })
-}
-
-/**
- * Deletes one interior row: the following row's prevHash then points at a
- * row that no longer exists.
- * @param dir The metrics directory.
- */
-function deleteRow(dir: string): void {
-  mutateFamily(dir, (rows) => {
-    rows.splice(1, 1)
-  })
-}
-
-/**
- * Inserts a fabricated row that claims the original's place in the chain
- * (continuous seq and prevHash) but carries a modified payload, so its
- * declared hash cannot match.
- * @param dir The metrics directory.
- */
-function insertFabricatedRow(dir: string): void {
-  mutateFamily(dir, (rows) => {
-    const orig = rows[1]!
-    rows.splice(2, 0, { ...orig, type: "fabricated", seq: orig.seq + 1, prevHash: orig.hash })
-  })
-}
-
-/**
- * Swaps two adjacent rows: the moved rows' prevHash/seq no longer line up
- * with the running chain state.
- * @param dir The metrics directory.
- */
-function reorderRows(dir: string): void {
-  mutateFamily(dir, (rows) => {
-    const tmp = rows[1]!
-    rows[1] = rows[2]!
-    rows[2] = tmp
-  })
-}
-
-/**
- * Forks the chain at an interior row: a verbatim duplicate (same seq and
- * prevHash) with a modified payload is inserted directly after the
- * original, so two rows claim the same chain position.
- * @param dir The metrics directory.
- */
-function forkInteriorRow(dir: string): void {
-  mutateFamily(dir, (rows) => {
-    const orig = rows[1]!
-    rows.splice(2, 0, { ...orig, type: "forked" })
-  })
-}
-
-/**
- * Rewrites the whole surviving journal with one payload field changed and
- * the full chain honestly recomputed — per-record hashes, seq/prevHash
- * continuity, and every epoch commit's root/head. The chain folds clean;
- * only the anchor comparison can see the forgery.
- * @param dir The metrics directory.
- */
-function reforgeAll(dir: string): void {
-  mutateFamily(dir, (rows) => {
-    rows[0]!.type = "edited"
-    let prevHash = ""
-    let seq = 0
-    const window: string[] = []
-    for (const row of rows) {
-      if (row.type === "chain-epoch") {
-        row.root = merkleRoot(window)
-        row.head = window[window.length - 1] ?? ""
-        window.length = 0
-      }
-      const { seq: _s, prevHash: _p, hash: _h, ...payload } = row
-      const hash = recordHash(prevHash, row.ts, payload)
-      if (row.type !== "chain-epoch") window.push(hash)
-      row.seq = seq
-      row.prevHash = prevHash
-      row.hash = hash
-      prevHash = hash
-      seq++
-    }
-  })
-}
-
-/**
- * Appends two honest chained rows after the anchor (a second journaler on
- * the same dir, continuing the chain from disk) — the un-anchored tail the
- * row-7 mutation then edits.
- * @param dir The metrics directory.
- */
-async function appendTailRows(dir: string): Promise<void> {
-  const journaler = createJournaler({ metricsDir: join(dir, "opencode"), ...JOURNALER_OPTIONS })
-  journaler.journal({ type: "gate", sessionID: "p1", result: "PASS", i: 10 })
-  journaler.journal({ type: "gate", sessionID: "p1", result: "PASS", i: 11 })
-}
-
-/**
- * Edits a row inside the un-anchored tail and re-hashes the tail honestly.
- * The whole file folds clean and no anchored ref is affected — the
- * documented residual hole, bounded by the anchor cadence (epochEntries: 4
- * in the builder + the task-completion anchor closing the partial epoch):
- * anything written after the last anchor is unverifiable until the next
- * one, so if the cadence or anchoring trigger changes, this row's
- * expectation changes too.
- * @param dir The metrics directory.
- */
-async function editUnanchoredTail(dir: string): Promise<void> {
-  await appendTailRows(dir)
-  mutateFamily(dir, (rows) => {
-    const idx = rows.length - 2
-    rows[idx]!.type = "edited"
-    let prevHash = rows[idx]!.prevHash as string
-    for (let k = idx; k < rows.length; k++) {
-      const { seq: _s, prevHash: _p, hash: _h, ...payload } = rows[k]!
-      const hash = recordHash(prevHash, rows[k]!.ts, payload)
-      rows[k]!.prevHash = prevHash
-      rows[k]!.hash = hash
-      prevHash = hash
-    }
-  })
-}
-
-/**
- * Hand-builds the fresh genesis a truncate-and-continue attacker writes:
- * two honest data rows plus a chain-epoch commit for epoch 0, continuous
- * seq from 0, prevHash "" at the start, all hashed through the real chain
- * helpers with the rows' own timestamps.
- * @returns The JSONL lines of the fresh genesis.
- */
-function buildGenesisLines(): string[] {
-  const lines: string[] = []
+  const family = join(dir, "opencode")
+  const file = join(family, "turnstile.jsonl")
+  mkdirSync(family, { recursive: true })
+  const refs: AnchorRef[] = []
   let prevHash = ""
   let seq = 0
-  const hashes: string[] = []
-  for (const i of [0, 1]) {
+  let leaves: string[] = []
+  let epochIndex = 0
+  const append = (payload: Record<string, unknown>): string => {
     const ts = "2026-01-01T10:00:00.000Z"
-    const payload = { ts, type: "gate", sessionID: "p1", result: "PASS", i }
-    const hash = recordHash(prevHash, ts, payload)
-    lines.push(JSON.stringify({ ...payload, seq, prevHash, hash }))
-    hashes.push(hash)
+    const data = { ...payload, ts }
+    const hash = recordHash(prevHash, ts, data)
+    appendFileSync(file, JSON.stringify({ ...data, seq, prevHash, hash }) + "\n")
     prevHash = hash
     seq++
+    return hash
   }
-  const ts = "2026-01-01T10:00:01.000Z"
-  const epochPayload = {
-    ts,
-    type: "chain-epoch",
-    source: "shared",
-    epoch: 0,
-    count: 2,
-    root: merkleRoot(hashes),
-    head: prevHash,
-  }
-  const epochHash = recordHash(prevHash, ts, epochPayload)
-  lines.push(JSON.stringify({ ...epochPayload, seq, prevHash, hash: epochHash }))
-  return lines
-}
-
-/**
- * Truncates the journal completely — the current file and every rotation
- * generation — then continues logging into a fresh chain: a hand-built
- * genesis, then a second real journaler on the same dir that journals a
- * new data row and re-anchors the fresh epoch 1. The surviving file folds
- * clean from the new genesis; the previously published roots no longer
- * derive from it, and the retained anchor store's stale refs shadow the
- * fresh epochs at the same indices.
- * @param dir The metrics directory.
- */
-async function truncateAndContinue(dir: string): Promise<void> {
-  const file = join(dir, "opencode", "turnstile.jsonl")
-  for (let gen = 1; gen <= 5; gen++) rmSync(`${file}.${gen}`, { force: true })
-  rmSync(file, { force: true })
-  const genesis = buildGenesisLines()
-  writeFileSync(file, genesis.join("\n") + "\n")
-  const journaler = createJournaler({ metricsDir: join(dir, "opencode"), ...JOURNALER_OPTIONS })
-  journaler.bindAnchorSinks([
-    sessionStateSink({ metricsDir: join(dir, "opencode"), projectDir: dir }),
-  ])
-  journaler.journal({ type: "gate", sessionID: "p1", result: "PASS", i: 100 })
-  await journaler.anchorAsync("task-complete")
-}
-
-/**
- * Rewrites one committed `chain-epoch` row's declared root to a foreign
- * value and re-hashes that row — and every row after it — honestly, so the
- * per-record fold stays clean: seq/prevHash continuity holds and every row's
- * hash matches its payload. Only the epoch-root check can see the forgery.
- * @param dir The metrics directory.
- */
-function forgeEpochRoot(dir: string): void {
-  mutateFamily(dir, (rows) => {
-    // The builder rotates every append with maxGenerations: 5, so the
-    // earliest epoch rows are evicted; the first surviving committed
-    // chain-epoch row (a complete window) is the tamper target.
-    const idx = rows.findIndex((r) => r.type === "chain-epoch")
-    rows[idx]!.root = "f".repeat(64)
-    let prevHash = rows[idx]!.prevHash as string
-    for (let k = idx; k < rows.length; k++) {
-      const { seq: _s, prevHash: _p, hash: _h, ...payload } = rows[k]!
-      const hash = recordHash(prevHash, rows[k]!.ts, payload)
-      rows[k]!.prevHash = prevHash
-      rows[k]!.hash = hash
-      prevHash = hash
-    }
-  })
-}
-
-/** The characterization table: every mutation of a captured honest journal
- *  and the `prov --verify` verdict it must produce. */
-const ROWS: Row[] = [
-  { id: 0, name: "none (control)", mutate: () => {}, expect: { exit: 0, match: /chain ok \(/ } },
-  {
-    id: 1,
-    name: "edit one row's payload",
-    mutate: editRowPayload,
-    expect: { exit: 1, match: /chain broken at shared:\d+: hash mismatch/ },
-  },
-  {
-    id: 2,
-    name: "delete a row",
-    mutate: deleteRow,
-    // Pinned to the observed first-broken-link reason: the surviving
-    // successor's prevHash points at the deleted row.
-    expect: { exit: 1, match: /chain broken at shared:\d+: prevHash mismatch/ },
-  },
-  {
-    id: 3,
-    name: "insert a fabricated row",
-    mutate: insertFabricatedRow,
-    // Pinned to the observed first-broken-link reason: the fabricated row's
-    // declared hash cannot match its modified payload.
-    expect: { exit: 1, match: /chain broken at shared:\d+: hash mismatch/ },
-  },
-  {
-    id: 4,
-    name: "reorder rows",
-    mutate: reorderRows,
-    // Pinned to the observed first-broken-link reason: the swapped row's
-    // prevHash no longer matches the running chain state.
-    expect: { exit: 1, match: /chain broken at shared:\d+: prevHash mismatch/ },
-  },
-  {
-    id: 5,
-    name: "fork (branch from an interior row)",
-    mutate: forkInteriorRow,
-    // Pinned to the observed first-broken-link reason: the forked row's
-    // prevHash points at the original, breaking seq/prevHash continuity.
-    expect: { exit: 1, match: /chain broken at shared:\d+: prevHash mismatch/ },
-  },
-  {
-    id: 6,
-    name: "rewrite-all with recomputed chain",
-    mutate: reforgeAll,
-    expect: { exit: 1, match: /root mismatch \(reforged commit\?\)|root\/head differ/ },
-  },
-  // Row 7 is the documented residual hole: edits confined to the un-anchored
-  // tail, honestly re-hashed, are invisible until the next anchor. Bound to
-  // the cadence: epochEntries: 4 in the builder + the task-completion anchor
-  // closing the partial epoch; if the cadence or anchoring trigger changes,
-  // this row's comment and expectation change too.
-  {
-    id: 7,
-    name: "edit rows within the un-anchored tail",
-    mutate: editUnanchoredTail,
-    expect: { exit: 0, match: /chain ok \(/ },
-  },
-  {
-    id: 8,
-    name: "truncate-and-continue (recurring-cleaner)",
-    mutate: truncateAndContinue,
-    expect: { exit: 1, match: /unanchored: shared#0: .*root\/head differ/ },
-  },
-  {
-    id: 9,
-    name: "commit a wrong epoch root (row re-hashed honestly)",
-    mutate: forgeEpochRoot,
-    // Pinned to the observed first-broken-link reason: the per-record fold
-    // is clean, so only the epoch-root check can catch the forged root.
-    // The CLI prints the source without an epoch index here.
-    expect: { exit: 1, match: /chain broken at shared: epoch root\/head mismatch/ },
-  },
-]
-
-for (const row of ROWS) {
-  test(`tamper matrix row ${row.id}: ${row.name}`, async () => {
-    const dir = await buildHonestJournal()
-    try {
-      await row.mutate(dir)
-      const r = runProvVerify(dir)
-      assert.equal(code(r), row.expect.exit, r.stdout)
-      assert.match(r.stdout, row.expect.match)
-    } finally {
-      rmSync(dir, { recursive: true, force: true })
-    }
-  })
-}
-
-test("tamper matrix row 0: the honest journal spans rotation generations and multiple epochs", async () => {
-  const dir = await buildHonestJournal()
-  try {
-    assert.ok(
-      existsSync(join(dir, "opencode", "turnstile.jsonl.1")),
-      "a rotation generation exists",
-    )
-    const report = await verifyJournalChain({
-      metricsDir: join(dir, "opencode"),
-      sinks: [sessionStateSink({ metricsDir: join(dir, "opencode"), projectDir: dir })],
+  const closeEpoch = (): void => {
+    const ts = "2026-01-01T10:00:01.000Z"
+    const root = merkleRoot(leaves)
+    const head = leaves[leaves.length - 1]!
+    append({
+      type: "chain-epoch",
+      source: "shared",
+      epoch: epochIndex,
+      count: leaves.length,
+      root,
+      head,
     })
-    assert.equal(report.ok, true)
-    assert.ok(report.refs.length >= 2, "at least two committed epochs")
-    const r = runProvVerify(dir)
-    assert.equal(code(r), 0, r.stdout)
-    assert.match(r.stdout, /anchored by host \[session-state\]/)
-  } finally {
-    rmSync(dir, { recursive: true, force: true })
+    refs.push({ sink: "", source: "shared", epoch: epochIndex, root, head, ts })
+    epochIndex++
+    leaves = []
   }
-})
-
-test("tamper matrix row 6: the reforged chain folds ok and fails only via the anchor check", async () => {
-  const dir = await buildHonestJournal()
-  try {
-    reforgeAll(dir)
-    const report = await verifyJournalChain({
-      metricsDir: join(dir, "opencode"),
-      sinks: [sessionStateSink({ metricsDir: join(dir, "opencode"), projectDir: dir })],
-    })
-    assert.ok(
-      report.families.every((f) => f.verdict.status === "ok"),
-      "every family folds ok after the reforge",
-    )
-    assert.equal(report.ok, false, "the anchor check still fails the report")
-  } finally {
-    rmSync(dir, { recursive: true, force: true })
+  for (let i = 0; i < 10; i++) {
+    leaves.push(append({ type: "gate", sessionID: "p1", result: "PASS", i }))
+    if (leaves.length === 4) closeEpoch()
   }
-})
-
-test("tamper matrix row 8: the fresh chain folds clean and re-anchors without masking the failure", async () => {
-  const dir = await buildHonestJournal()
-  try {
-    await truncateAndContinue(dir)
-    const report = await verifyJournalChain({
-      metricsDir: join(dir, "opencode"),
-      sinks: [sessionStateSink({ metricsDir: join(dir, "opencode"), projectDir: dir })],
-    })
-    assert.ok(
-      report.families.every((f) => f.verdict.status === "ok"),
-      "the post-truncation chain folds clean",
-    )
-    const anchors = readFileSync(join(dir, "opencode", "anchors.jsonl"), "utf8")
-      .split("\n")
-      .filter(Boolean)
-    assert.equal(anchors.length, 4, "the original three refs plus the fresh epoch-1 ref")
-    // All three previously anchored epochs (0, 1, 2) are positively flagged:
-    // the fresh chain retains epochs 0 and 1 with different roots (root
-    // mismatch) and no epoch 2 at all (absent from journal).
-    assert.equal(report.absentAnchored.length, 3)
-    assert.equal(
-      report.absentAnchored.filter((d) => /absent from journal/.test(d)).length,
-      1,
-      "exactly one anchored epoch is absent from the journal",
-    )
-    assert.equal(
-      report.absentAnchored.filter((d) => /root mismatch/.test(d)).length,
-      2,
-      "exactly two anchored epochs show a root mismatch",
-    )
-    assert.equal(report.ok, false)
-    const r = runProvVerify(dir)
-    assert.equal(code(r), 1, r.stdout)
-    // The retained store's stale shared#0/shared#1 refs shadow the fresh
-    // epochs at the same indices, so the CLI reports the anchor mismatch.
-    assert.match(r.stdout, /unanchored: shared#0: .*root\/head differ/)
-    // The CLI also prints the per-epoch absent-anchored details — but not
-    // here: reportUnanchored (scripts/prov.mjs) exits 1 on the stale
-    // shared#0/shared#1 refs before reaching the absent-anchored print, so
-    // the `anchored epoch …` lines are only observable in-process via
-    // verifyJournalChain's report.absentAnchored (asserted above, wording
-    // from src/verify.ts absentAnchoredRefs).
-  } finally {
-    rmSync(dir, { recursive: true, force: true })
-  }
-})
-
-test("tamper matrix row 9: the forged-epoch chain folds broken at the epoch root check", async () => {
-  const dir = await buildHonestJournal()
-  try {
-    forgeEpochRoot(dir)
-    const report = await verifyJournalChain({
-      metricsDir: join(dir, "opencode"),
-      sinks: [sessionStateSink({ metricsDir: join(dir, "opencode"), projectDir: dir })],
-    })
-    assert.equal(report.ok, false)
-    const shared = report.families.find((f) => f.source === "shared")
-    const verdict = shared!.verdict as { status: string; detail?: string }
-    assert.equal(verdict.status, "broken")
-    assert.match(verdict.detail!, /epoch root\/head mismatch/)
-  } finally {
-    rmSync(dir, { recursive: true, force: true })
-  }
-})
+  closeEpoch()
+  const errors = await publishRefs(
+    [sessionStateSink({ metricsDir: family, projectDir: dir })],
+    refs,
+  )
+  assert.deepEqual(errors, [])
+  return dir
+}
 
 /** The empty git config file backing the hermetic git env — created lazily
  *  so it exists on every platform git runs on (unlike a device path). */

@@ -805,7 +805,7 @@ test("the completing session enforces and the first string-output delivery surfa
       "the first line carries the exact period totals",
     )
     assert.ok(
-      out.includes(path.join(metricsDir, "opencode", "turnstile.jsonl")),
+      out.includes(path.join(metricsDir, "turnstile.db")),
       "the journal-path line is present",
     )
     assert.ok(out.endsWith("body"), "the original output is preserved")
@@ -924,8 +924,16 @@ test("a restart does not re-arm a completed period whose summary already surface
   const event = { tool: "read", sessionID: "s4", result: { output: "body" } }
   ctx.surfaceObserveSummary(event)
   assert.equal(String(event.result.output), "body", "no re-surfacing after restart")
+  const frozen = fs.readFileSync(path.join(metricsDir, "opencode", "turnstile.jsonl"), "utf8")
   assert.equal(
-    journalEntries(metricsDir).filter((e) => e.type === "observe" && e.kind === "summary").length,
+    frozen
+      .split("\n")
+      .filter(Boolean)
+      .filter(
+        (line) =>
+          (JSON.parse(line) as Record<string, any>).type === "observe" &&
+          (JSON.parse(line) as Record<string, any>).kind === "summary",
+      ).length,
     1,
     "the pre-existing marker is the only one",
   )

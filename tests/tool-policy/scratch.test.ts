@@ -33,9 +33,6 @@ function captureJournaler(): { journaler: Journaler; entries: any[] } {
     anchor() {},
     async anchorAsync() {},
     journalPath: "",
-    sessionsDir: "",
-    journalPathFor: () => "",
-    tracePath: "",
     journal(entry) {
       entries.push({ ...entry })
     },
@@ -226,9 +223,6 @@ test("observeScratchWrite: a journal failure fails open", () => {
     anchor() {},
     async anchorAsync() {},
     journalPath: "",
-    sessionsDir: "",
-    journalPathFor: () => "",
-    tracePath: "",
     journal(entry) {
       entries.push({ ...entry })
       if (entry.type === "tool") throw new Error("disk full")

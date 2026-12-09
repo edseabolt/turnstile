@@ -18,7 +18,10 @@ import { dirname, join } from "node:path"
 import { fileURLToPath } from "node:url"
 import { describe, test } from "node:test"
 import { defaultTurnstileHome as tsDefaultTurnstileHome } from "../../src/journal/journal.ts"
-import { legacyDefaultMetricsDir as tsLegacyDefaultMetricsDir } from "../../src/journal/journal.ts"
+import {
+  defaultMetricsDir as tsDefaultMetricsDir,
+  legacyDefaultMetricsDir as tsLegacyDefaultMetricsDir,
+} from "../../src/journal/journal.ts"
 
 /** The script-side surface this test pins (plain JS, imported dynamically). */
 interface JournalRead {
@@ -54,6 +57,10 @@ function readSource(name: string): string {
 describe("script default-turnstile-home copies", () => {
   test("the canonical default resolves to `<HOME>/.turnstile` (XDG ignored)", () => {
     assert.equal(tsDefaultTurnstileHome(SANDBOX_ENV), "/home/sandboxed/.turnstile")
+  })
+
+  test("the canonical default metrics home resolves to `<XDG base>/turnstile`", () => {
+    assert.equal(tsDefaultMetricsDir(SANDBOX_ENV), "/data/sandboxed/turnstile")
   })
 
   test("the canonical legacy default resolves to `<XDG base>/opencode/metrics`", () => {

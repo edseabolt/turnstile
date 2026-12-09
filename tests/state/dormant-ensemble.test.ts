@@ -16,9 +16,9 @@ import * as path from "node:path"
 import { test } from "node:test"
 import assert from "node:assert/strict"
 
-import { createLedger } from "../../src/state/ledger.ts"
 import { turnstile } from "../../opencode/turnstile.ts"
 import {
+  ledgerOverJournalerRows,
   callTool,
   isolatedEnv,
   journalEntries,
@@ -84,9 +84,7 @@ function entriesOf(metricsDir: string, type: string): Array<Record<string, any>>
 
 /** Reads a session's replayed ledger state from a boot's metrics dir. */
 function replayState(metricsDir: string, sessionID: string) {
-  return createLedger(path.join(metricsDir, "opencode", "turnstile.jsonl"), 64, 2000).state(
-    sessionID,
-  )
+  return ledgerOverJournalerRows(metricsDir).state(sessionID)
 }
 
 /** a dormant reviewer dispatch counts toward the ensemble and credits the

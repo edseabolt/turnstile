@@ -18,10 +18,10 @@ import * as path from "node:path"
 import { test } from "node:test"
 import assert from "node:assert/strict"
 
-import { createLedger } from "../../src/state/ledger.ts"
 import { worktreeFingerprint } from "../../src/state/fingerprint.ts"
 import { turnstile } from "../../opencode/turnstile.ts"
 import {
+  ledgerOverJournalerRows,
   callSession,
   callTool,
   isolatedEnv,
@@ -106,9 +106,7 @@ function entriesOf(metricsDir: string, type: string): Array<Record<string, any>>
 
 /** Reads a session's replayed ledger state from a boot's metrics dir. */
 function replayState(metricsDir: string, sessionID: string) {
-  return createLedger(path.join(metricsDir, "opencode", "turnstile.jsonl"), 64, 2000).state(
-    sessionID,
-  )
+  return ledgerOverJournalerRows(metricsDir).state(sessionID)
 }
 
 /** A post-retire reviewer dispatch re-arms the ensemble metering: after the

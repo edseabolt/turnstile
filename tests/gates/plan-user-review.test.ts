@@ -22,6 +22,7 @@ import { orchestratorPolicyFor } from "../../src/policy/policy.ts"
 import type { TurnstileConfig } from "../../src/util/types.ts"
 import { turnstile } from "../../opencode/turnstile.ts"
 import {
+  syncDbRowsToFrozenJournal,
   callSession,
   callTool,
   expectedPolicy,
@@ -440,6 +441,7 @@ test("planUserReview: a pending pause survives a restart; the accept then unbloc
       input: { agent: "planner", prompt: "plan it" },
     })
     dispose1()
+    syncDbRowsToFrozenJournal(metricsDir)
     // Simulated restart: a fresh plugin over the same journal.
     const dispose2 = (await setup(h.host)) as () => void
     try {

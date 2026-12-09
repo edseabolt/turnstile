@@ -14,10 +14,11 @@ import { test } from "node:test"
 import assert from "node:assert/strict"
 import * as fs from "node:fs"
 import * as path from "node:path"
+import { createHash } from "node:crypto"
 
 import { createLedger, type GateLedger } from "../../src/state/ledger.ts"
-import { createJournaler, type Journaler } from "../../src/journal/journal.ts"
-import { tmpDir } from "../support/helpers.ts"
+import { journalChainRows, testJournaler, tmpDir } from "../support/helpers.ts"
+import type { Journaler } from "../../src/journal/journal.ts"
 
 /**
  * A well-shaped sha256-hex content key with a stable, readable character.
@@ -49,50 +50,33 @@ function sidecarPath(metricsDir: string): string {
 function bootChained(
   metricsDir: string,
   opts?: {
-    rotateEveryEntries?: number
-    maxBytes?: number
-    lockTimeoutMs?: number
     sidecar?: string
     seed?: (journaler: Journaler) => void
   },
 ): { journaler: Journaler; ledger: GateLedger } {
-  const journaler = createJournaler({
-    metricsDir: path.join(metricsDir, "opencode"),
-    trace: false,
-    maxBytes: opts?.maxBytes ?? 1024 * 1024,
-    maxGenerations: 5,
-    archiveGenerations: 0,
-    rotateEveryEntries: opts?.rotateEveryEntries ?? 512,
-    lockTimeoutMs: opts?.lockTimeoutMs,
-    tamper: { enabled: true, epochEntries: 8 },
-  })
+  const journaler = testJournaler(metricsDir, { epochEntries: 8 })
   opts?.seed?.(journaler)
   const ledger = createLedger(
-    journaler.journalPath,
+    // The replay walk reads the frozen last-file journal at its legacy path.
+    path.join(metricsDir, "opencode", "turnstile.jsonl"),
     64,
     2000,
     opts?.sidecar,
     0,
     "reviewer",
-    journaler.sessionsDir,
+    path.join(metricsDir, "opencode", "sessions"),
     journaler,
   )
   return { journaler, ledger }
 }
 
 /**
- * Reads every row of the shared journal file.
- * @param metricsDir The metrics dir holding `turnstile.jsonl`.
- * @returns The parsed rows, in file order.
+ * Reads every row the journaler wrote, in append order.
+ * @param metricsDir The turnstile home holding the journal database.
+ * @returns The parsed rows, oldest-first.
  */
 function sharedRows(metricsDir: string): Array<Record<string, any>> {
-  const p = path.join(metricsDir, "opencode", "turnstile.jsonl")
-  return fs
-    .readFileSync(p, "utf8")
-    .trim()
-    .split("\n")
-    .filter(Boolean)
-    .map((line) => JSON.parse(line))
+  return journalChainRows(metricsDir)
 }
 
 /**
@@ -203,25 +187,6 @@ test("the plan-rekey row is chained when the ledger is journaler-backed", () => 
   assert.equal(rekeys[0]!.sessionID, "p1")
 })
 
-/** Journaler-backed telemetry rows advance the rotation tick: a burst of
- *  error rows rotates the shared journal instead of bypassing the tick. */
-test("journaler-backed error rows still rotation-tick", () => {
-  const metricsDir = tmpDir()
-  const project = tmpDir()
-  const { ledger } = bootChained(metricsDir, {
-    rotateEveryEntries: 2,
-    maxBytes: 200,
-    lockTimeoutMs: 10,
-  })
-  fs.mkdirSync(`${sidecarPath(metricsDir)}.lock`) // every record journals one error row
-  for (let i = 0; i < 3; i++) ledger.recordPlanApprovalDurable(`plan-${i}.md`, keyOf("a"), project)
-  assert.equal(
-    fs.existsSync(path.join(metricsDir, "opencode", "turnstile.jsonl.1")),
-    true,
-    "the shared journal rotated under the error-row burst",
-  )
-})
-
 /** The strict-verifier property: after a mix of journaler-backed telemetry
  *  rows, every row in the fresh chained journal carries a hash — no
  *  hash-less row short of the sanctioned unchained class (not triggered
@@ -229,14 +194,10 @@ test("journaler-backed error rows still rotation-tick", () => {
 test("every row in a fresh journaler-backed journal carries a hash", () => {
   const metricsDir = tmpDir()
   const project = tmpDir()
-  const journalPath = path.join(metricsDir, "opencode", "turnstile.jsonl")
   fs.mkdirSync(`${sidecarPath(metricsDir)}.lock`)
   const { ledger } = bootChained(metricsDir, {
-    lockTimeoutMs: 10,
-    // The current file must exist for the replay walk to reach generation 1;
-    // seed it with a chained row so the strict walk covers only chained rows.
+    // Seed one chained row so the strict walk covers journaler-written rows.
     seed: (j) => {
-      fs.mkdirSync(`${journalPath}.1`)
       // A replay-inert row (unknown type folds without a drop) so the strict
       // walk covers only chained rows — the out-of-scope `suppressed` row
       // stays untriggered.
@@ -246,6 +207,50 @@ test("every row in a fresh journaler-backed journal carries a hash", () => {
   ledger.planApprovalState("plan.md", keyOf("a"), keyOf("b"), project, "p1")
   ledger.recordPlanApprovalDurable("plan.md", keyOf("a"), project)
   const rows = sharedRows(metricsDir)
-  assert.ok(rows.length >= 3, "the scenario produced rows")
+  assert.ok(rows.length >= 2, "the scenario produced rows")
   for (const row of rows) assertChained(row, `row type ${row.type}`)
+})
+
+/** A journaler-less ledger keeps the legacy unchained append for its
+ *  telemetry rows: the sidecar lock error lands on the journal file. */
+test("a journaler-less ledger appends the approval-lock row to the journal file", () => {
+  const metricsDir = tmpDir()
+  const project = tmpDir()
+  fs.mkdirSync(`${sidecarPath(metricsDir)}.lock`) // held by "another process"
+  const ledger = createLedger(path.join(metricsDir, "opencode", "turnstile.jsonl"), 64, 2000)
+  ledger.recordPlanApprovalDurable("plan.md", keyOf("a"), project)
+  const p = path.join(metricsDir, "opencode", "turnstile.jsonl")
+  const rows = fs
+    .readFileSync(p, "utf8")
+    .split("\n")
+    .filter(Boolean)
+    .map((line) => JSON.parse(line) as Record<string, any>)
+  const locks = rows.filter(
+    (e) => e.type === "error" && String(e.error).startsWith("journal-lock:"),
+  )
+  assert.equal(locks.length, 1, "the lock row landed on the journal file")
+  assert.equal(locks[0]!.seq, undefined, "the legacy append is unchained")
+})
+
+/** A journaler-less ledger appends the plan-rekey row to the journal file. */
+test("a journaler-less ledger appends the plan-rekey row to the journal file", () => {
+  const metricsDir = tmpDir()
+  // The sidecar record's project is the 16-hex scope token of the project
+  // dir the probe queries with.
+  const scope = createHash("sha256").update(path.resolve(metricsDir)).digest("hex").slice(0, 16)
+  fs.writeFileSync(
+    sidecarPath(metricsDir),
+    `${JSON.stringify({ name: "plan.md", key: keyOf("b"), project: scope })}\n`,
+  )
+  const ledger = createLedger(path.join(metricsDir, "opencode", "turnstile.jsonl"), 64, 2000)
+  ledger.planApprovalState("plan.md", keyOf("a"), keyOf("b"), metricsDir, "p1")
+  const p = path.join(metricsDir, "opencode", "turnstile.jsonl")
+  const rows = fs
+    .readFileSync(p, "utf8")
+    .split("\n")
+    .filter(Boolean)
+    .map((line) => JSON.parse(line) as Record<string, any>)
+  const rekeys = rows.filter((e) => e.type === "plan-rekey")
+  assert.equal(rekeys.length, 1, "the rekey row landed on the journal file")
+  assert.equal(rekeys[0]!.seq, undefined, "the legacy append is unchained")
 })

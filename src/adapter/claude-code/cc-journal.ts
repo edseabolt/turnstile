@@ -2,7 +2,7 @@
  * @fileoverview Claude Code journal sinks: per-`sessionKey` JSONL sink files
  * under the metrics directory (`sessions/<sessionKey>.jsonl`) and the
  * rotation-bounded telemetry sink. Rotation, torn-tail repair, and the
- * session-key shape rule are reused from `src/journal/journal-sinks.ts` by
+ * session-key shape rule are reused from `src/journal/journal-fs.ts` by
  * import (never copied), so the Claude Code journal family carries the same
  * size bound, generation count, and gzip-archive parity as the OpenCode
  * journals. Every write is fail-open: a sink failure never throws.
@@ -11,8 +11,12 @@
 import * as fs from "node:fs"
 import * as path from "node:path"
 
-import { REPLAY_SESSION_RE, appendLine, rotateIfLarge } from "../../journal/journal-sinks.ts"
-import { withFileLock } from "../../journal/lockfile.ts"
+import {
+  REPLAY_SESSION_RE,
+  appendLine,
+  rotateIfLarge,
+  withFileLock,
+} from "../../journal/journal-fs.ts"
 
 /** Rotation threshold per Claude Code sink file, in bytes (5 MB). */
 export const CC_MAX_BYTES = 5 * 1024 * 1024

@@ -18,10 +18,10 @@ import * as path from "node:path"
 
 import { createGates } from "../../src/gates/gates.ts"
 import { defaultConfig } from "../../src/config/config.ts"
-import { createJournaler } from "../../src/journal/journal.ts"
 import { createLedger } from "../../src/state/ledger.ts"
 import { turnstile } from "../../opencode/turnstile.ts"
 import {
+  testJournaler,
   callSession,
   callTool,
   isolatedEnv,
@@ -42,15 +42,7 @@ function bootGates(): {
 } {
   const metricsDir = tmpDir()
   const ledger = createLedger(path.join(metricsDir, "opencode", "turnstile.jsonl"), 64, 2000)
-  const journaler = createJournaler({
-    metricsDir: path.join(metricsDir, "opencode"),
-    trace: false,
-    maxBytes: 1e6,
-    maxGenerations: 1,
-
-    archiveGenerations: 0,
-    rotateEveryEntries: 512,
-  })
+  const journaler = testJournaler(metricsDir)
   return { gates: createGates(CONFIG, journaler), ledger }
 }
 

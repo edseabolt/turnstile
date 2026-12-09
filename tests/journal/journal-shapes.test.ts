@@ -243,11 +243,13 @@ test("suspend and resume admissions journal the suspended rows with their exact 
   ])
 })
 
-test("the journaler prepends exactly one ts field ahead of the entry keys", () => {
+test("the journaler stamps exactly one ISO ts field on the stored entry", () => {
   const { ctx, metricsDir } = coreWith({})
   ctx.journaler.journal(reviewerEnsembleEntry("p1", "reviewer", 1))
   const entry = journalEntries(metricsDir)[0] as Record<string, unknown>
-  assert.deepEqual(Object.keys(entry), ["ts", "type", "sessionID", "agent", "count"])
+  // The database stores the payload canonically (keys sorted), so the shape
+  // contract is the field set plus the single ISO ts, not key order.
+  assert.deepEqual(Object.keys(entry).sort(), ["agent", "count", "sessionID", "ts", "type"])
   assert.equal(typeof entry.ts, "string")
   assert.ok(!Number.isNaN(Date.parse(entry.ts as string)), "ts is an ISO timestamp")
 })
