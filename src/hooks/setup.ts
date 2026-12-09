@@ -446,8 +446,12 @@ async function runSetup(
  */
 async function bindAnchorSinks(ctx: TurnstileContext): Promise<void> {
   try {
+    // The session-state sink records into the journaler's database through
+    // the port; the harness matches the family-root data key the journaler
+    // writes under (the OpenCode side, as in buildCoreJournaler).
     const { sinks, warnings } = await resolveAnchorSinks(ctx.config.tamperEvidence.anchor, {
-      metricsDir: opencodeMetricsDir(ctx.config),
+      store: ctx.journaler.store,
+      harness: "opencode",
       projectDir: ctx.currentProjectDir(""),
     })
     for (const warning of warnings) {

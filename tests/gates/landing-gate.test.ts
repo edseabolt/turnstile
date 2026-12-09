@@ -21,6 +21,7 @@ import { defaultConfig } from "../../src/config/config.ts"
 import { BlockError } from "../../src/gates/gates.ts"
 import type { Journaler } from "../../src/journal/journal.ts"
 import type { TurnstileConfig, TurnstileGitGates } from "../../src/util/types.ts"
+import { stubStore } from "../support/helpers.ts"
 
 /**
  * Builds a capturing Journaler: every journal entry is deep-copied into
@@ -34,6 +35,7 @@ function captureJournaler(): { journaler: Journaler; entries: any[]; traces: str
     bindAnchorSinks() {},
     anchor() {},
     async anchorAsync() {},
+    store: stubStore(),
     journalPath: "",
     journal(entry) {
       entries.push({ ...entry })

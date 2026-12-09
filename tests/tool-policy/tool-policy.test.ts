@@ -24,6 +24,7 @@ import {
   isolatedEnv,
   journalEntries,
   makeFakeHost,
+  stubStore,
   tmpDir,
   type FakeHost,
 } from "../support/helpers.ts"
@@ -40,6 +41,7 @@ function captureJournaler(): { journaler: Journaler; entries: any[]; traces: str
     bindAnchorSinks() {},
     anchor() {},
     async anchorAsync() {},
+    store: stubStore(),
     journalPath: "",
     journal(entry) {
       entries.push({ ...entry })

@@ -3,9 +3,11 @@
  * epoch's Merkle root is published to and later verified against. Three
  * builtin sinks (session-state, git-note, commit-trailer) plus external
  * `{plugin}` sinks resolved by lazy `import()` with a factory shape-check.
- * Every failure path degrades fail-open: resolution problems become warning
- * strings, publish/verify rejections are returned or thrown to a caller that
- * journals them; nothing here breaks the host.
+ * The session-state sink records into the journal database's `anchors`
+ * table through the storage port; the git-backed sinks are external stores
+ * by design. Every failure path degrades fail-open: resolution problems
+ * become warning strings, publish/verify rejections are returned or thrown
+ * to a caller that journals them; nothing here breaks the host.
  */
 
 import * as fs from "node:fs"
@@ -13,18 +15,25 @@ import * as path from "node:path"
 import { execFileSync } from "node:child_process"
 import type { StdioOptions } from "node:child_process"
 
-import { repairTornTail } from "./journal-fs.ts"
-
 import type { AnchorRef, AnchorSelection, AnchorSink, AnchorVerdict } from "../util/types.ts"
+import type { JournalStore } from "./store.ts"
 
 export type { AnchorRef, AnchorSelection, AnchorSink, AnchorVerdict } from "../util/types.ts"
 
 /** Options threaded to sink factories and resolution. */
 export interface AnchorOptions {
-  /** The metrics directory (hosts `anchors.jsonl`). */
-  metricsDir: string
   /** The project directory (cwd for git-backed sinks). */
   projectDir: string
+}
+
+/** Options for the port-backed session-state sink and for sink resolution:
+ *  the storage port hosting the `anchors` table plus the harness data key
+ *  matching the journaler's (`AnchorRow.harness` is NOT NULL). */
+export interface PortAnchorOptions extends AnchorOptions {
+  /** The storage port over the opened journal database. */
+  store: JournalStore
+  /** The harness data key ('opencode' or 'claude-code'). */
+  harness: string
 }
 
 /** The command-execution seam for git-backed sinks (overridable in tests). */
@@ -48,56 +57,36 @@ function git(exec: ExecFile, projectDir: string, args: string[]): string {
 }
 
 /**
- * Builds the builtin `session-state` sink: refs are appended as JSON lines
- * to `<metricsDir>/anchors.jsonl` and verified by scanning that file. An
- * honest host-domain anchor: a second file a journal rewriter must also
- * forge; it defeats lazy edit-in-place only.
- * @param options The anchor options (metrics dir).
+ * Builds the builtin `session-state` sink: refs are recorded as rows in the
+ * journal database's `anchors` table through the storage port and verified
+ * by reading that table back. An honest host-domain anchor: a second store
+ * an attacker must also forge; it defeats lazy edit-in-place only. The
+ * `(harness, source, epoch, sink)` primary key is the dedup identity
+ * (`INSERT OR IGNORE`), so the first anchored root survives a reforge
+ * attempt that re-publishes the same epoch under a different root.
+ * @param options The port-backed anchor options (store + harness).
  * @returns The sink.
  */
-export function sessionStateSink(options: AnchorOptions): AnchorSink {
-  const file = path.join(options.metricsDir, "anchors.jsonl")
-  // Per-line parse, skipping malformed lines (journal fail-open row
-  // semantics): one torn or garbage line must not blind the whole store.
-  const readRefs = (): AnchorRef[] => {
-    try {
-      return fs
-        .readFileSync(file, "utf8")
-        .split("\n")
-        .filter(Boolean)
-        .flatMap((line) => {
-          try {
-            return [JSON.parse(line) as AnchorRef]
-          } catch {
-            return []
-          }
-        })
-    } catch {
-      return []
-    }
-  }
+export function sessionStateSink(options: PortAnchorOptions): AnchorSink {
+  const { store, harness } = options
   return {
     id: "session-state",
     trustDomain: "host",
     publish(ref: AnchorRef): void {
-      // Skip a ref the store already holds (same source, epoch, root, head):
-      // repeated anchor triggers must not accumulate duplicate lines.
-      const duplicate = readRefs().some(
-        (r) =>
-          r.source === ref.source &&
-          r.epoch === ref.epoch &&
-          r.root === ref.root &&
-          r.head === ref.head,
-      )
-      if (duplicate) return
-      // Same torn-tail repair as the journal: a crash mid-append must not
-      // concatenate the next ref onto a partial line.
-      repairTornTail(file)
-      fs.mkdirSync(path.dirname(file), { recursive: true })
-      fs.appendFileSync(file, JSON.stringify(ref) + "\n")
+      store.recordAnchor({
+        harness,
+        source: ref.source,
+        epoch: ref.epoch,
+        sink: ref.sink,
+        root: ref.root,
+        head: ref.head,
+        ts: ref.ts,
+      })
     },
     verify(ref: AnchorRef): AnchorVerdict {
-      const hit = readRefs().find((r) => r.source === ref.source && r.epoch === ref.epoch)
+      const hit = store
+        .anchorsForVerify()
+        .find((r) => r.harness === harness && r.source === ref.source && r.epoch === ref.epoch)
       if (!hit) return { status: "missing", detail: `${ref.source}#${ref.epoch} not anchored` }
       if (hit.root !== ref.root || hit.head !== ref.head) {
         return { status: "mismatch", detail: `${ref.source}#${ref.epoch} root/head differ` }
@@ -249,13 +238,13 @@ export interface ResolvedSinks {
 /**
  * Resolves one selection element to a sink, or a warning on failure.
  * @param element The selection element (builtin name or `{plugin}`).
- * @param options The anchor options.
+ * @param options The port-backed anchor options.
  * @param warnings The warning list to append malformed-entry warnings to.
  * @returns The sink, or undefined when the element is malformed.
  */
 async function resolveSinkElement(
   element: string | { plugin: string; options?: Record<string, unknown> },
-  options: AnchorOptions,
+  options: PortAnchorOptions,
   warnings: string[],
 ): Promise<AnchorSink | undefined> {
   if (typeof element === "string") {
@@ -333,12 +322,14 @@ function isAnchorSink(value: unknown): value is AnchorSink {
  * every element (all publish, verify intersects). Malformed entries yield a
  * warning and no sink, never a throw.
  * @param anchor The configured selection.
- * @param options The anchor options (metrics + project dir).
+ * @param options The port-backed anchor options (store + harness + project
+ *     dir); the store and harness are required so a "session-state"
+ *     selection can never resolve without them.
  * @returns The resolved sinks plus the degradation warnings.
  */
 export async function resolveAnchorSinks(
   anchor: AnchorSelection,
-  options: AnchorOptions,
+  options: PortAnchorOptions,
 ): Promise<ResolvedSinks> {
   const warnings: string[] = []
   const elements = Array.isArray(anchor) ? anchor : [anchor]

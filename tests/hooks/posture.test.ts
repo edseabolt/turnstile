@@ -20,6 +20,7 @@ import {
   isolatedEnv,
   journalEntries,
   makeFakeHost,
+  stubStore,
   tmpDir,
   type FakeHost,
 } from "../support/helpers.ts"
@@ -59,6 +60,7 @@ function fakeJournaler(): Journaler & { entries: Array<Record<string, unknown>> 
   return {
     entries,
     journalPath: "/metrics/turnstile.jsonl",
+    store: stubStore(),
     journal: (entry) => {
       entries.push(entry)
     },
@@ -219,6 +221,7 @@ test("a throwing suspension read degrades to not suspended and still renders", a
   const st = {
     journaler: {
       journalPath: "",
+      store: stubStore(),
       journal: (e: Record<string, unknown>) => {
         entries.push(e)
       },

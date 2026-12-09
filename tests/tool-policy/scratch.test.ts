@@ -17,6 +17,7 @@ import { defaultConfig } from "../../src/config/config.ts"
 import type { Journaler } from "../../src/journal/journal.ts"
 import type { TurnstileConfig } from "../../src/util/types.ts"
 import { createToolPolicy, type ToolPolicy } from "../../src/tool-policy/tool-policy.ts"
+import { stubStore } from "../support/helpers.ts"
 
 /** The repo root (never under the platform temp dir). */
 const repoRoot = path.join(path.dirname(fileURLToPath(import.meta.url)), "..", "..")
@@ -32,6 +33,7 @@ function captureJournaler(): { journaler: Journaler; entries: any[] } {
     bindAnchorSinks() {},
     anchor() {},
     async anchorAsync() {},
+    store: stubStore(),
     journalPath: "",
     journal(entry) {
       entries.push({ ...entry })
@@ -222,6 +224,7 @@ test("observeScratchWrite: a journal failure fails open", () => {
     bindAnchorSinks() {},
     anchor() {},
     async anchorAsync() {},
+    store: stubStore(),
     journalPath: "",
     journal(entry) {
       entries.push({ ...entry })

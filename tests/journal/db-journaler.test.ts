@@ -201,7 +201,7 @@ test("anchor closes the partial epoch and publishes refs to the bound sinks", as
       .filter((r) => r.type === "chain-epoch")
     assert.equal(epochs.length, 1, "the partial epoch closed")
     assert.equal(published.length, 1)
-    assert.equal(published[0]!["source"], "shared")
+    assert.equal(published[0]!["source"], "opencode/shared")
     // With tamper evidence off the anchor is a no-op.
     const off = createDbJournaler({
       ...journalerOptions(opened.store, opened.path),
@@ -457,7 +457,7 @@ test("a failed epoch-close unit leaves no ref and no epoch row behind", async ()
     jb.anchor("task-complete")
     await new Promise((resolve) => setTimeout(resolve, 10))
     assert.equal(published.length, 1, "the healthy append's epoch ref published")
-    assert.equal(published[0]!["source"], "shared")
+    assert.equal(published[0]!["source"], "opencode/shared")
   } finally {
     cleanup(opened, dir)
   }

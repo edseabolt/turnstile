@@ -24,7 +24,7 @@ import {
 import type { Journaler } from "../../src/journal/journal.ts"
 import type { TurnstileConfig, TurnstileToolPolicy } from "../../src/util/types.ts"
 import { createHooksCore, type TurnstileContext } from "../../src/hooks/hooks-core.ts"
-import { isolatedEnv, journalEntries, tmpDir } from "../support/helpers.ts"
+import { isolatedEnv, journalEntries, stubStore, tmpDir } from "../support/helpers.ts"
 
 /**
  * Builds a capturing Journaler: every journal entry is deep-copied into
@@ -38,6 +38,7 @@ function captureJournaler(): { journaler: Journaler; entries: any[]; traces: str
     bindAnchorSinks() {},
     anchor() {},
     async anchorAsync() {},
+    store: stubStore(),
     journalPath: "",
     journal(entry) {
       entries.push({ ...entry })
@@ -288,6 +289,7 @@ test("cicd guard fails open when the journal sink rejects the block row", () => 
     bindAnchorSinks() {},
     anchor() {},
     async anchorAsync() {},
+    store: stubStore(),
     journalPath: "",
     journal(entry) {
       if (entry.reason === "cicd-guard") throw new Error("sink down")

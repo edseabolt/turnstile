@@ -14,6 +14,9 @@ import { orchestratorPolicyFor } from "../../src/policy/policy.ts"
 import { createLedger, type GateLedger } from "../../src/state/ledger.ts"
 import { createJournalerForConfig, type Journaler } from "../../src/journal/journal.ts"
 import { closeDatabase, openDatabase } from "../../src/journal/db.ts"
+import type { JournalStore } from "../../src/journal/store.ts"
+import { canonicalJson, merkleRoot, recordHash } from "../../src/journal/chain.ts"
+import type { AnchorRef } from "../../src/util/types.ts"
 import type { Host } from "../../src/util/types.ts"
 
 // Fake-host payloads are intentionally loose (typed `any`); assertions
@@ -301,6 +304,154 @@ export function makeFakeHost(opts?: {
       : {}),
   }
   return { host, toolHooks, sessionHooks, permissionHooks, pushEvent: push, toasts, sessionPrompts }
+}
+
+/**
+ * Builds a storage-port stub for fake `Journaler` literals whose exercised
+ * paths never touch the store. Every member throws, so an accidental
+ * dereference fails the test loudly instead of silently misbehaving.
+ * @returns The stub store.
+ */
+export function stubStore(): JournalStore {
+  const unreachable = (): never => {
+    throw new Error("stubStore: the fake journaler's exercised paths never touch the store")
+  }
+  return {
+    capabilities: { fullTextSearch: false },
+    withImmediateWrite: unreachable,
+    appendTrace: unreachable,
+    recordAnchor: unreachable,
+    recordEvidence: unreachable,
+    markEvidencePushed: unreachable,
+    upsertApproval: unreachable,
+    deleteApproval: unreachable,
+    putConfigRow: unreachable,
+    setMeta: unreachable,
+    saveFollowCursor: unreachable,
+    readEntries: unreachable,
+    countEntries: unreachable,
+    readTrace: unreachable,
+    listFamilies: unreachable,
+    entriesAfterCursor: unreachable,
+    searchText: unreachable,
+    anchorsForVerify: unreachable,
+    evidenceBundles: unreachable,
+    getApproval: unreachable,
+    configRows: unreachable,
+    getMeta: unreachable,
+    getFollowCursor: unreachable,
+  }
+}
+
+/** Fixed timestamp for every row the chain seeder writes: the fold
+ *  re-derives hashes from the stored ts, so a constant keeps the seed math
+ *  simple. */
+export const SEED_TS = "2026-01-01T00:00:00.000Z"
+
+/**
+ * Seeds one chained row through the port inside a write unit: hashes the
+ * canonical payload over the running head, inserts, and advances the state.
+ * @param store The store to insert through.
+ * @param harness The harness data key.
+ * @param family The family key.
+ * @param state The running chain state (mutated: `prevHash`).
+ * @param entry The entry's data fields.
+ * @param trustRoot Stamps the trust-root marker (provenance boundary).
+ * @returns The inserted row's hash, seq, and cursor token.
+ */
+function seedRow(
+  store: JournalStore,
+  harness: string,
+  family: string,
+  state: { prevHash: string },
+  entry: Record<string, unknown>,
+  trustRoot = false,
+): { hash: string; seq: number; cursor: string } {
+  return store.withImmediateWrite((tx) => {
+    const data = { ...entry, ts: SEED_TS }
+    const hash = recordHash(state.prevHash, SEED_TS, data)
+    const inserted = tx.insertEntry({
+      harness,
+      family,
+      ts: SEED_TS,
+      type: typeof entry.type === "string" ? entry.type : "",
+      payload: canonicalJson(data),
+      prevHash: state.prevHash,
+      hash,
+      trustRoot,
+    })
+    state.prevHash = hash
+    return { hash, seq: inserted.seq, cursor: inserted.cursor }
+  })
+}
+
+/**
+ * Builds a family seeder for hand-seeded journal fixtures: chained rows
+ * plus epoch closes at the configured cadence, collecting the
+ * published-shaped refs (composite source label).
+ * @param store The store to seed through.
+ * @param harness The harness data key.
+ * @param family The family key.
+ * @param epochEvery Data rows per committed epoch (0 = never close).
+ * @returns The seeder with its collected refs and running state.
+ */
+export function chainSeeder(
+  store: JournalStore,
+  harness: string,
+  family: string,
+  epochEvery = 0,
+): {
+  refs: AnchorRef[]
+  state: { prevHash: string }
+  append: (
+    entry: Record<string, unknown>,
+    trustRoot?: boolean,
+  ) => {
+    hash: string
+    seq: number
+    cursor: string
+  }
+  closeEpoch: () => AnchorRef
+} {
+  const state = { prevHash: "" }
+  const refs: AnchorRef[] = []
+  let leaves: string[] = []
+  let epochIndex = 0
+  const closeEpoch = (): AnchorRef => {
+    const root = merkleRoot(leaves)
+    const head = leaves[leaves.length - 1]!
+    seedRow(store, harness, family, state, {
+      type: "chain-epoch",
+      source: family,
+      epoch: epochIndex,
+      count: leaves.length,
+      root,
+      head,
+    })
+    const ref: AnchorRef = {
+      sink: "",
+      source: `${harness}/${family}`,
+      epoch: epochIndex,
+      root,
+      head,
+      ts: SEED_TS,
+    }
+    refs.push(ref)
+    epochIndex += 1
+    leaves = []
+    return ref
+  }
+  return {
+    refs,
+    state,
+    append(entry, trustRoot = false) {
+      const row = seedRow(store, harness, family, state, entry, trustRoot)
+      leaves.push(row.hash)
+      if (epochEvery > 0 && leaves.length >= epochEvery) closeEpoch()
+      return { hash: row.hash, seq: row.seq, cursor: row.cursor }
+    },
+    closeEpoch,
+  }
 }
 
 /**

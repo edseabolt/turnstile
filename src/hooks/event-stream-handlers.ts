@@ -22,7 +22,6 @@ import {
 } from "./delivery.ts"
 import { decisionEntry, reviewerEnsembleEntry } from "../gates/gates-common.ts"
 import { isReviewerAgent } from "../config/reviewers.ts"
-import { opencodeMetricsDir } from "../config/config.ts"
 import { readJournalEntries } from "../journal/journal.ts"
 import { verifyJournalChain } from "../journal/verify.ts"
 import { provDeniedEntry, type ProvDeniedKind } from "../journal/decision-ledger.ts"
@@ -759,9 +758,8 @@ async function runSessionEndVerify(ctx: TurnstileContext, sid: string): Promise<
   if (!ctx.config.tamperEvidence.verifyOnSessionEnd) return
   try {
     const report = await verifyJournalChain({
-      metricsDir: opencodeMetricsDir(ctx.config),
+      store: ctx.journaler.store,
       sinks: ctx.anchorSinks,
-      maxGenerations: ctx.config.journalMaxGenerations,
     })
     const broken = report.families.find((f) => f.verdict.status === "broken")
     const detail =

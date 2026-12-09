@@ -327,7 +327,17 @@ function closeEpochInTx(
       epochIndex: open.epochIndex + 1,
       epochLeaves: [],
     },
-    ref: { sink: "", source: family, epoch: open.epochIndex, root, head, ts },
+    ref: {
+      sink: "",
+      // The published ref carries the composite source label the report and
+      // the anchors table key on: two harnesses sharing a family name then
+      // cannot collide in the anchor stores.
+      source: `${harness}/${family}`,
+      epoch: open.epochIndex,
+      root,
+      head,
+      ts,
+    },
   }
 }
 
@@ -543,6 +553,7 @@ export function createDbJournaler(options: DbJournalerOptions): Journaler {
   const anchors = createAnchorFanout(store, harness, options.tamper.enabled, degradation.recordDrop)
   const journaler: Journaler = {
     journalPath: options.dbPath,
+    store,
     journal(entry: Record<string, unknown>): void {
       guardedWrite(degradation, () => {
         const appended = appendChainedEntry(store, harness, entry, options.tamper.epochEntries)

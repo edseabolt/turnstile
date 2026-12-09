@@ -16,7 +16,13 @@ import { createToolPolicy, type ToolPolicy } from "../../src/tool-policy/tool-po
 import { createHooksCore, type TurnstileContext } from "../../src/hooks/hooks-core.ts"
 import type { Journaler } from "../../src/journal/journal.ts"
 import type { TurnstileConfig, TurnstileToolPolicy } from "../../src/util/types.ts"
-import { isolatedEnv, journalEntries, testJournaler, tmpDir } from "../support/helpers.ts"
+import {
+  isolatedEnv,
+  journalEntries,
+  stubStore,
+  testJournaler,
+  tmpDir,
+} from "../support/helpers.ts"
 
 /** The shared journal file name inside a metrics dir. */
 const JOURNAL = path.join("opencode", "turnstile.jsonl")
@@ -32,6 +38,7 @@ function captureJournaler(metricsDir: string): { journaler: Journaler; entries: 
     bindAnchorSinks() {},
     anchor() {},
     async anchorAsync() {},
+    store: stubStore(),
     journalPath: path.join(metricsDir, JOURNAL),
     journal(entry) {
       entries.push({ ...entry })
@@ -329,6 +336,7 @@ test("journal guard fails open when the journal sink rejects the block row", () 
     bindAnchorSinks() {},
     anchor() {},
     async anchorAsync() {},
+    store: stubStore(),
     journalPath: path.join(metricsDir, JOURNAL),
     journal(entry) {
       if (entry.reason === "journal-guard") throw new Error("sink down")

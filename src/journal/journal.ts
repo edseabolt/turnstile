@@ -19,6 +19,7 @@ import { createDbJournaler } from "./db-journaler.ts"
 import { openDatabase } from "./db.ts"
 import type { AnchorSink } from "../util/types.ts"
 import type { TurnstileConfig } from "../util/types.ts"
+import type { JournalStore } from "./store.ts"
 
 /**
  * Resolves the XDG data base from an environment. Relative `XDG_DATA_HOME`
@@ -133,6 +134,11 @@ export function readJournalEntries(journalPath: string): JournalEntry[] {
 export interface Journaler {
   /** Absolute path of the journal database file (display surfaces). */
   journalPath: string
+  /** The storage port the journaler is built over, for consumers that read
+   *  or write persistence directly (the session-end verify fold, the
+   *  session-state anchor sink). Every consumer stays on this port type;
+   *  nothing above the adapter sees the raw engine handle. */
+  readonly store: JournalStore
   /**
    * Appends one structured entry to the journal, timestamped. Fail-open: a
    * database error drops the write, latches the degradation, and counts it

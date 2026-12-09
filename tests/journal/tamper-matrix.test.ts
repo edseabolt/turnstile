@@ -1,9 +1,11 @@
 /**
- * @fileoverview Anchor-sink surface tests (the file-journal tamper matrix
- * rows they grew out of are re-expressed over the DB fold): git-note and
- * commit-trailer at the interface level against real throwaway git repos,
- * and a negative-control plugin sink that participates in (and can fail)
- * verification, in-process and through the real `prov --verify` CLI.
+ * @fileoverview Anchor-sink surface tests and the database tamper matrix:
+ * the honest journal is seeded through the storage port, mutations run
+ * through a raw second connection (exactly what the port cannot do), and
+ * the verify fold must detect every one. The git-note and commit-trailer
+ * sinks run at the interface level against real throwaway git repos, a
+ * negative-control plugin sink participates in (and can fail) verification
+ * in-process and through the real `prov --verify` CLI.
  *
  * All fixtures live in temp dirs under the OS temp dir; the spawned CLI is
  * read-only.
@@ -13,12 +15,14 @@ import { test } from "node:test"
 import assert from "node:assert/strict"
 import { spawnSync, execFileSync } from "node:child_process"
 import type { StdioOptions } from "node:child_process"
-import { mkdirSync, mkdtempSync, appendFileSync, rmSync, writeFileSync } from "node:fs"
+import { mkdtempSync, rmSync, writeFileSync, appendFileSync, mkdirSync } from "node:fs"
 import { tmpdir } from "node:os"
 import { dirname, join } from "node:path"
 import { fileURLToPath, pathToFileURL } from "node:url"
+import { DatabaseSync } from "node:sqlite"
 
-import { merkleRoot, recordHash } from "../../src/journal/chain.ts"
+import { closeDatabase, openDatabase } from "../../src/journal/db.ts"
+import type { OpenedDatabase } from "../../src/journal/db.ts"
 import {
   commitTrailerSink,
   gitNoteSink,
@@ -28,7 +32,9 @@ import {
   verifyAnchors,
 } from "../../src/journal/anchor.ts"
 import { verifyJournalChain } from "../../src/journal/verify.ts"
+import { canonicalJson, merkleRoot, recordHash } from "../../src/journal/chain.ts"
 import type { AnchorRef } from "../../src/util/types.ts"
+import { chainSeeder, SEED_TS, stubStore } from "../support/helpers.ts"
 
 const repoRoot = join(dirname(fileURLToPath(import.meta.url)), "..", "..")
 const provScript = join(repoRoot, "scripts", "prov.mjs")
@@ -66,34 +72,77 @@ function code(res: { status: number | null; exitCode?: number | null }): number 
 }
 
 /**
- * Builds an honest chained journal every anchor test starts from: ten
- * chained gate rows with a Merkle epoch commit every four data rows, the
- * partial epoch closed, and every committed epoch's ref published to the
- * session-state store (the same bytes and refs the chained write path
- * produces).
+ * Builds an honest journal database through the storage port: ten chained
+ * gate rows with a Merkle epoch commit every four data rows, the partial
+ * epoch closed, and every committed epoch's ref recorded in the anchors
+ * table (the session-state leg, the same rows and refs the chained write
+ * path produces).
+ * @returns The opened database, its temp dir, and the committed refs.
+ */
+function buildHonestDb(): { opened: OpenedDatabase; dir: string; refs: AnchorRef[] } {
+  const dir = mkdtempSync(join(tmpdir(), "turnstile-tamper-matrix-"))
+  const opened = openDatabase(join(dir, "turnstile.db"))
+  const seed = chainSeeder(opened.store, "opencode", "shared", 4)
+  for (let i = 0; i < 10; i++) {
+    seed.append({ type: "gate", sessionID: "p1", result: "PASS", i })
+  }
+  seed.closeEpoch()
+  for (const ref of seed.refs) {
+    opened.store.recordAnchor({
+      harness: "opencode",
+      source: ref.source,
+      epoch: ref.epoch,
+      sink: "session-state",
+      root: ref.root,
+      head: ref.head,
+      ts: ref.ts,
+    })
+  }
+  return { opened, dir, refs: seed.refs }
+}
+
+/**
+ * Runs one raw mutation against the database file from a second connection
+ * (tampering is exactly what the storage port cannot do).
+ * @param dbPath The database file path.
+ * @param mutate The raw mutation.
+ */
+function tamperRaw(dbPath: string, mutate: (db: DatabaseSync) => void): void {
+  const db = new DatabaseSync(dbPath)
+  try {
+    mutate(db)
+  } finally {
+    db.close()
+  }
+}
+
+/**
+ * Builds an honest chained file journal for the `prov --verify` CLI leg:
+ * the CLI's standalone fold mirror still reads the legacy file world (until
+ * the scripts port to the database), so its fixture is a hand-seeded JSONL
+ * journal with the same bytes the chained write path used to produce. The
+ * CLI test's verdict comes from its configured plugin sink alone, so no
+ * session-state store is seeded.
  * @returns The temp metrics directory (caller removes it).
  */
-async function buildHonestJournal(): Promise<string> {
+function buildHonestFileJournal(): string {
   const dir = mkdtempSync(join(tmpdir(), "turnstile-tamper-matrix-"))
   const family = join(dir, "opencode")
   const file = join(family, "turnstile.jsonl")
   mkdirSync(family, { recursive: true })
-  const refs: AnchorRef[] = []
   let prevHash = ""
   let seq = 0
   let leaves: string[] = []
   let epochIndex = 0
   const append = (payload: Record<string, unknown>): string => {
-    const ts = "2026-01-01T10:00:00.000Z"
-    const data = { ...payload, ts }
-    const hash = recordHash(prevHash, ts, data)
+    const data = { ...payload, ts: SEED_TS }
+    const hash = recordHash(prevHash, SEED_TS, data)
     appendFileSync(file, JSON.stringify({ ...data, seq, prevHash, hash }) + "\n")
     prevHash = hash
     seq++
     return hash
   }
   const closeEpoch = (): void => {
-    const ts = "2026-01-01T10:00:01.000Z"
     const root = merkleRoot(leaves)
     const head = leaves[leaves.length - 1]!
     append({
@@ -104,7 +153,6 @@ async function buildHonestJournal(): Promise<string> {
       root,
       head,
     })
-    refs.push({ sink: "", source: "shared", epoch: epochIndex, root, head, ts })
     epochIndex++
     leaves = []
   }
@@ -113,11 +161,6 @@ async function buildHonestJournal(): Promise<string> {
     if (leaves.length === 4) closeEpoch()
   }
   closeEpoch()
-  const errors = await publishRefs(
-    [sessionStateSink({ metricsDir: family, projectDir: dir })],
-    refs,
-  )
-  assert.deepEqual(errors, [])
   return dir
 }
 
@@ -209,10 +252,9 @@ function cleanup(...dirs: string[]): void {
 }
 
 test("git-note sink publishes a real note and verifies ok, then mismatch on a foreign head", async () => {
-  const metricsDir = mkdtempSync(join(tmpdir(), "turnstile-tamper-metrics-"))
   const projectDir = initHermeticRepo()
   try {
-    const sink = gitNoteSink({ metricsDir, projectDir }, hermeticExec)
+    const sink = gitNoteSink({ projectDir }, hermeticExec)
     sink.publish(testRef())
     const notes = execFileSync("git", ["notes", "--ref=refs/notes/turnstile", "list"], {
       cwd: projectDir,
@@ -222,15 +264,14 @@ test("git-note sink publishes a real note and verifies ok, then mismatch on a fo
     assert.deepEqual(await sink.verify(testRef()), { status: "ok", anchoredAt: testRef().ts })
     assert.equal((await sink.verify(testRef({ head: "f".repeat(64) }))).status, "mismatch")
   } finally {
-    cleanup(metricsDir, projectDir)
+    cleanup(projectDir)
   }
 })
 
 test("commit-trailer sink: missing before the trailer, ok after, mismatch on a foreign head", async () => {
-  const metricsDir = mkdtempSync(join(tmpdir(), "turnstile-tamper-metrics-"))
   const projectDir = initHermeticRepo()
   try {
-    const sink = commitTrailerSink({ metricsDir, projectDir }, hermeticExec)
+    const sink = commitTrailerSink({ projectDir }, hermeticExec)
     sink.publish(testRef())
     assert.equal((await sink.verify(testRef())).status, "missing")
     const trailer = "Turnstile-Anchor: source=shared epoch=0 root=root-0 head=head-0"
@@ -241,7 +282,7 @@ test("commit-trailer sink: missing before the trailer, ok after, mismatch on a f
     assert.deepEqual(await sink.verify(testRef()), { status: "ok", anchoredAt: testRef().ts })
     assert.equal((await sink.verify(testRef({ head: "f".repeat(64) }))).status, "mismatch")
   } finally {
-    cleanup(metricsDir, projectDir)
+    cleanup(projectDir)
   }
 })
 
@@ -267,35 +308,119 @@ const NEGATIVE_CONTROL_SINK_MJS = `export default () => {
 }
 `
 
+test("an honest DB journal folds ok and every anchored ref verifies", async () => {
+  const { opened, dir } = buildHonestDb()
+  try {
+    const sink = sessionStateSink({
+      store: opened.store,
+      harness: "opencode",
+      projectDir: dir,
+    })
+    const report = await verifyJournalChain({ store: opened.store, sinks: [sink] })
+    assert.equal(report.ok, true)
+    assert.equal(report.families.length, 1)
+    assert.equal(report.families[0]!.source, "opencode/shared")
+    assert.equal(report.refs.length, 3, "epochs 0, 1, and the closed partial epoch 2")
+    assert.ok(report.weakest.every((w) => w.domain === "host"))
+  } finally {
+    closeDatabase(opened)
+    rmSync(dir, { recursive: true, force: true })
+  }
+})
+
+test("payload, epoch-root, and prefix-truncation mutations are detected", async () => {
+  // Each mutation runs against a freshly seeded honest database: the fold
+  // reports the first break, so a shared fixture would only ever show one.
+  const mutations: Array<{ name: string; mutate: (db: DatabaseSync) => void; detail: RegExp }> = [
+    {
+      name: "payload edit",
+      mutate: (db) => {
+        const row = db.prepare("SELECT payload FROM entries WHERE seq = 1").get() as {
+          payload: string
+        }
+        const payload = JSON.parse(row.payload) as Record<string, unknown>
+        payload.result = "FORGED"
+        db.prepare("UPDATE entries SET payload = ? WHERE seq = 1").run(canonicalJson(payload))
+      },
+      detail: /hash mismatch/,
+    },
+    {
+      name: "epoch root re-signed",
+      mutate: (db) => {
+        // Epoch 0's window opens at the family's trust root (declared root
+        // recorded as declared); epoch 1's window is complete, so its root
+        // is recomputed and a honestly re-signed wrong root is caught.
+        const rows = db
+          .prepare(
+            "SELECT payload, prev_hash, ts FROM entries WHERE type = 'chain-epoch' ORDER BY seq",
+          )
+          .all() as Array<{ payload: string; prev_hash: string; ts: string }>
+        const row = rows
+          .map((r) => ({ ...r, parsed: JSON.parse(r.payload) as Record<string, unknown> }))
+          .find((r) => r.parsed.epoch === 1)!
+        row.parsed.root = "forged-root"
+        db.prepare("UPDATE entries SET payload = ?, hash = ? WHERE prev_hash = ?").run(
+          canonicalJson(row.parsed),
+          recordHash(row.prev_hash, row.ts, row.parsed),
+          row.prev_hash,
+        )
+      },
+      detail: /epoch root\/head mismatch/,
+    },
+    {
+      name: "prefix truncation without a stamp",
+      mutate: (db) => {
+        db.prepare("DELETE FROM entries WHERE seq <= 2").run()
+      },
+      detail: /prevHash mismatch/,
+    },
+  ]
+  for (const m of mutations) {
+    const { opened, dir } = buildHonestDb()
+    try {
+      tamperRaw(opened.path, m.mutate)
+      const report = await verifyJournalChain({ store: opened.store, sinks: [] })
+      assert.equal(report.ok, false, m.name)
+      const shared = report.families.find((f) => f.source === "opencode/shared")!
+      assert.equal(shared.verdict.status, "broken", m.name)
+      assert.match((shared.verdict as { detail: string }).detail, m.detail)
+    } finally {
+      closeDatabase(opened)
+      rmSync(dir, { recursive: true, force: true })
+    }
+  }
+})
+
 test("a plugin anchor sink participates in verification and can fail it", async () => {
-  const dir = await buildHonestJournal()
+  const { opened, dir, refs } = buildHonestDb()
   try {
     const mod = join(dir, "negative-control-sink.mjs")
     writeFileSync(mod, NEGATIVE_CONTROL_SINK_MJS)
     const { sinks, warnings } = await resolveAnchorSinks(
       [{ plugin: pathToFileURL(mod).href, options: {} }],
-      { metricsDir: join(dir, "opencode"), projectDir: dir },
+      { store: stubStore(), harness: "opencode", projectDir: dir },
     )
     assert.deepEqual(warnings, [])
     assert.equal(sinks.length, 1)
     const sink = sinks[0]!
     // Before the plugin publishes anything, its mismatch verdict fails the
     // full verify — the extension point participates in verification.
-    const before = await verifyJournalChain({ metricsDir: join(dir, "opencode"), sinks: [sink] })
+    const before = await verifyJournalChain({ store: opened.store, sinks: [sink] })
     assert.equal(before.ok, false)
     const errors = await publishRefs([sink], before.refs)
     assert.deepEqual(errors, [])
-    const after = await verifyJournalChain({ metricsDir: join(dir, "opencode"), sinks: [sink] })
+    const after = await verifyJournalChain({ store: opened.store, sinks: [sink] })
     assert.equal(after.ok, true, "the plugin vouches for the refs it published")
-    const { weakest } = await verifyAnchors([sink], [{ ...before.refs[0]!, head: "f".repeat(64) }])
+    const { weakest } = await verifyAnchors([sink], [{ ...refs[0]!, head: "f".repeat(64) }])
     assert.equal(weakest[0]!.domain, null, "a mismatched head is unanchored")
   } finally {
+    closeDatabase(opened)
     rmSync(dir, { recursive: true, force: true })
   }
 })
 
-test("a mismatched plugin sink fails the real prov --verify CLI", async () => {
-  const dir = await buildHonestJournal()
+test("a mismatched plugin sink fails the real prov --verify CLI", () => {
+  const dir = buildHonestFileJournal()
   try {
     const mod = join(dir, "negative-control-sink.mjs")
     writeFileSync(mod, NEGATIVE_CONTROL_SINK_MJS)
