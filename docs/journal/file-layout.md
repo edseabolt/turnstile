@@ -61,11 +61,17 @@ Code, old explicit flat.
   crashed holder's; the steal is journaled. Released (rmdir) when the
   guarded write returns; a lock left behind means a crashed process and
   disappears on the next contended write past the bound.
-- **`anchors.jsonl`**: the session-state anchor store, written only when
-  `tamperEvidence.enabled` is `true` (see [tamper evidence: the hash
-  chain](chain.md) and [anchors](anchors.md)). One published epoch ref per
-  line, appended by the `session-state`
-  sink at the task-completion and session-end triggers.
+- **`turnstile.db`**: the journal database (the one SQLite database per
+  turnstile home, at the home root; see [the chain doc](chain.md)). The
+  session-state anchor store lives here as the `anchors` table, written
+  only when `tamperEvidence.enabled` is `true` (see
+  [tamper evidence: the hash chain](chain.md) and
+  [anchors](anchors.md)): one row per published epoch ref, recorded by the
+  `session-state` sink at the task-completion and session-end triggers.
+- **`anchors.jsonl`** (legacy, read-only): the pre-database session-state
+  anchor store. Nothing writes it anymore; the migration feature will
+  convert it, and the CLI mirror still reads it until the scripts port to
+  the database.
 - **`approved-plans.jsonl`**: the durable approved-plan store (beside the
   journal by default; the factory's injected option redirects it). Each line
   is one record: a plan file name, its content key, and the project scope

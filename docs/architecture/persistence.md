@@ -5,11 +5,13 @@
 The journal is the plugin's only persistence edge. It lives outside the
 repo under the turnstile home `~/.turnstile` (override with the
 absolute-only `TURNSTILE_HOME`; the OpenCode family under
-`opencode/`). The store is a shared
-`turnstile.jsonl` plus a per-session `sessions/<parentID>.jsonl` sink
-(per-session segmentation, default on). `gate-events.log` (trace only),
-`anchors.jsonl`, and `approved-plans.jsonl` sit beside them. Retention is
-bounded: 5 MB per file, 5 generations per file, plus gzip-archived pruned
+`opencode/`). The store is the one SQLite database per home
+(`<home>/turnstile.db`): rows are keyed by the harness data key and routed
+to the `shared` family or a per-session family (the session-key shape
+rule). `gate-events.log` (trace only) and `approved-plans.jsonl` sit
+beside the database; the session-state anchor store is the database's
+`anchors` table. Retention is bounded: 5 MB per file, 5 generations per
+file, plus gzip-archived pruned
 generations (5 archived per family; cold storage, replay
 never reads them, verify and the CLI surfaces do). `replayTailLines` (default 2000) bounds the boot window.
 The standalone `evidence` emitter is the one external writer: each

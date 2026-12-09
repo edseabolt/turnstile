@@ -3,7 +3,8 @@
 When `tamperEvidence.enabled` is `true` (default `false`; the legacy
 unchained row shape stays the default so existing journal consumers are
 untouched), every journaled row carries three chain fields appended after
-the payload: `seq` (per-file monotonic counter starting at 0), `prevHash`
+the payload: `seq` (per-family monotonic counter, allocated by the storage
+port from 1), `prevHash`
 (the previous row's hash, `""` for the first), and `hash`, the SHA-256 over
 the canonical JSON (RFC 8785-style: sorted keys, no whitespace) of
 `{prevHash, ts, payload}` (`src/journal/chain.ts`, `node:crypto` only, zero runtime
@@ -33,20 +34,32 @@ chain: `chain-epoch` (the commit above) and `chain-verify` (the session-end
 verdict; verification is described below, anchor sinks in
 [anchors.md](anchors.md)).
 
-**Verification.** `verifyJournalChain` (`src/journal/verify.ts`) folds every journal
-file family (shared + per-session sinks) across its rotation generations
-oldest-first, re-derives each row's hash and each epoch's Merkle root, and
-reports the first broken link (`<family>:<line>: prevHash|seq|hash mismatch`
-or an epoch root/head mismatch). Epoch indices are monotonic per family
-across rotations: a seeding or resyncing journaler continues from the max
-committed index in the surviving generations, so a `source#epoch` ref
-identity is stable for the anchor cross-check.
+**Verification.** `verifyJournalChain` (`src/journal/verify.ts`) folds the
+journal database over the storage port: every distinct `(harness, family)`
+pair folds oldest-first, the fold re-derives each row's hash and each
+epoch's Merkle root, and the report names the first broken link
+(`<harness>/<family>:<seq position>: prevHash|seq|hash mismatch` or an
+epoch root/head mismatch). Family labels are the composite
+`<harness>/<family>` (for example `opencode/shared`), so two harnesses
+sharing a family name cannot collide in the report or in the anchor
+cross-check. Epoch indices are monotonic per family, so a `source#epoch`
+ref identity is stable for the anchor cross-check.
 
-When rotation has pruned
-generations (the oldest surviving file is a numbered generation other than
-`.1`), its first chained row folds as a **trust root**: its `prevHash`
-points into a pruned generation. The prevHash continuity check is waived
-for that row only (its own hash and a plausible `seq` are still verified).
+Every database row is chained (the journaler writes no unchained rows and
+allocates `seq` from 1), so the fold has no unchained-row class. A family's
+first row folds as a **trust root** when it carries the `trust_root` stamp
+(its `prev_hash` carries out-of-database provenance: the first converted
+row of a migrated family, or the oldest survivor after a retention cut) or
+when its `prev_hash` is `""` (a genuine chain start): the prevHash
+continuity and expected-seq checks are waived for that row only (its own
+hash and a plausible `seq` are still verified), and the epoch window in
+progress there is incomplete until the next committed epoch (its declared
+root is recorded as declared). Any other first row folds broken
+(`prevHash mismatch`): deleting a prefix of rows without leaving a stamped
+boundary is detected, so truncation cannot masquerade as a legitimate
+family start. The stamp is a column, not payload, so it sits outside the
+hash; a writer able to stamp a truncated family can also re-chain rows
+wholesale, which only the external anchor sinks detect.
 
 When `tamperEvidence.verifyOnSessionEnd` is `true` (default `false`), the
 session-idle handler runs it once per session and journals the
@@ -153,11 +166,12 @@ Steady-state `verify` exit 0 is the expected signal; a red verify means
 either genuine truncation within retained history or a store/journal
 mismatch worth investigating.
 
-One deletion caveat remains: because pruning makes the oldest surviving
-generation's first row a trust root, deleting the oldest generations resets
-the chain root, the same trust domain as deleting the journal outright. And
-verify over an empty or wholly deleted journal with an empty anchor store
-is vacuously ok: absence of rows is not evidence of integrity. That is why
-the anchors live in a second file (or sink domain) that still names the
-epochs the deleted journal should have contained. With anchors retained,
-that deletion is exactly what the absence check reports.
+One deletion caveat remains: because a retention cut or migration stamps
+the oldest surviving row as the trust root, deleting a prefix resets the
+chain root there, the same trust domain as deleting the journal outright
+(unstamped prefix deletion, by contrast, folds broken). And verify over an
+empty or wholly deleted journal with an empty anchor store is vacuously
+ok: absence of rows is not evidence of integrity. That is why the anchors
+live in a second store (or sink domain) that still names the epochs the
+deleted journal should have contained. With anchors retained, that
+deletion is exactly what the absence check reports.

@@ -23,7 +23,7 @@ enforce: "execute.before guards"
 cli: "opencode-turnstile status\n(read-only aggregation)"
 chain: "hash chain (tamperEvidence.enabled)\nhash = sha256(canonical(\n  prevHash + ts + payload))\nper row: seq, prevHash, hash"
 epoch: "chain-epoch rows\nper epochEntries (512):\nMerkle root + head\nover the epoch's data rows"
-anchors: "anchors.jsonl\npublished epoch refs\n(session-state sink)" {
+anchors: "anchors table\n(turnstile.db)\npublished epoch refs\n(session-state sink)\nPK (harness, source,\nepoch, sink)" {
   shape: cylinder
 }
 sinks: "anchor sinks\nsession-state (host)\ngit-note / commit-trailer (repo)\n{plugin} (external)"
@@ -45,8 +45,8 @@ writers.hooks -> chain: "task-complete + session-end triggers:\nappend chained r
 chain -> epoch: "every epochEntries rows"
 chain -> jsonl: "rows carry seq/prevHash/hash"
 epoch -> sinks: "publish epoch ref\n(fire-and-forget on task-complete,\nawaited before the session-end\nverify, fail-open)"
-sinks -> anchors: "session-state sink appends"
-jsonl -> verify: "fold families across\ngenerations, re-derive roots"
+sinks -> anchors: "session-state sink records\na row through the port\n(first root wins on the PK)"
+jsonl -> verify: "fold (harness, family) pairs\nacross the DB, re-derive roots\n(trust-root rule on the\nfirst row)"
 anchors -> verify: "verify refs against sinks"
 verify -> sinks: "session idle: anchorAsync\n(session-end) publishes first,\nthen the verify runs"
 ccwriters: "CC adapter writers\n(shim + profile + state cycle)"

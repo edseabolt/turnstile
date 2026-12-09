@@ -5,19 +5,27 @@ verification is described in [chain.md](chain.md). This file covers the
 anchor sinks.
 
 **Anchoring (the anchor-sink boundary, `src/journal/anchor.ts`).** A Merkle root in
-the same file an attacker can rewrite proves nothing by itself. So each
+the same database an attacker can rewrite proves nothing by itself. So each
 committed epoch's ref (`{sink, source, epoch, root, head, ts}`) is
 published to independent durable stores (the anchor sinks) at the
 task-completion trigger, fire-and-forget: every publish runs concurrently,
 a rejection journals an `anchor-publish:` `error` row, and nothing blocks
-the pipeline. Sinks are selected by `tamperEvidence.anchor`:
+the pipeline. The `source` field carries the composite family label
+`<harness>/<family>` (for example `opencode/shared`), the same label the
+verify report keys on. Sinks are selected by `tamperEvidence.anchor`:
 
-| Sink                      | Trust domain | Store                                                                                                                                              | Defeats                                                                       |
-| ------------------------- | ------------ | -------------------------------------------------------------------------------------------------------------------------------------------------- | ----------------------------------------------------------------------------- |
-| `session-state` (default) | host         | `<home>/opencode/anchors.jsonl`                                                                                                                    | lazy edit-in-place of the journal: a rewriter must also forge the second file |
-| `git-note`                | repo         | git notes on HEAD, `refs/notes/turnstile`                                                                                                          | anything short of rewriting the git object store                              |
-| `commit-trailer`          | repo         | `Turnstile-Anchor:` trailers on landing commits (pending refs parked in `.git/turnstile/trailer-anchors.jsonl` until the landing flow stamps them) | same, plus ties the epoch to project history                                  |
-| `{plugin: "<specifier>"}` | external     | whatever the imported factory implements                                                                                                           | strongest: a store outside the host's control                                 |
+| Sink                      | Trust domain | Store                                                                                                                                              | Defeats                                                                        |
+| ------------------------- | ------------ | -------------------------------------------------------------------------------------------------------------------------------------------------- | ------------------------------------------------------------------------------ |
+| `session-state` (default) | host         | the `anchors` table in `<home>/turnstile.db`                                                                                                       | lazy edit-in-place of the journal: a rewriter must also forge the second store |
+| `git-note`                | repo         | git notes on HEAD, `refs/notes/turnstile`                                                                                                          | anything short of rewriting the git object store                               |
+| `commit-trailer`          | repo         | `Turnstile-Anchor:` trailers on landing commits (pending refs parked in `.git/turnstile/trailer-anchors.jsonl` until the landing flow stamps them) | same, plus ties the epoch to project history                                   |
+| `{plugin: "<specifier>"}` | external     | whatever the imported factory implements                                                                                                           | strongest: a store outside the host's control                                  |
+
+The `session-state` sink records rows through the storage port with the
+`(harness, source, epoch, sink)` primary key as its dedup identity
+(`INSERT OR IGNORE`): a re-publish of the same key is a no-op, so the
+**first anchored root survives** a reforge attempt that re-publishes the
+same epoch under a different root.
 
 An array selects several: all publish, verify intersects (a ref is anchored
 when any sink vouches; the report names the **weakest vouching trust
@@ -130,8 +138,9 @@ incomplete" reason), while `epochs[].count` still reports the commit row's
 declared committed count. `--json` is honored in scoped mode only; plain
 `--verify` keeps its human-only output.
 
-The anchor store grows by one ref per epoch commit (duplicates skipped by
-the session-state sink), is host-local, and is bounded only by the epoch
-commit rate. A hostile writer can also forge an arbitrarily large epoch
-index and pollute identity numbering, but the forged commit's ref then
-verifies unanchored, the host-trust-domain ceiling already described above.
+The anchor store grows by one row per epoch commit (re-publishes are
+no-ops under the primary key), is host-local, and is bounded only by the
+epoch commit rate. A hostile writer can also forge an arbitrarily large
+epoch index and pollute identity numbering, but the forged commit's ref
+then verifies unanchored, the host-trust-domain ceiling already described
+above.
