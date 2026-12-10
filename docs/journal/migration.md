@@ -111,6 +111,25 @@ family's oldest converted epoch) is reported, and the command exits `3`
 when that happens (exit `0` on a clean run, `1` on a failure, `2` on a
 usage error).
 
+One verify failure does not self-heal: an anchor recorded while its family's
+file was absent keeps the legacy root the sidecar declared, and the run that
+recorded it stamped the anchors sidecar as completed. Every later run skips
+that sidecar, so the stale root is never re-pointed, and the verify fold
+reports `root mismatch (reforged commit?)` for the anchor (exit `3`) on
+every run, even after the family's file reappears. The state is permanent
+for that anchor until you repair the database (`turnstile.db` at the
+turnstile home) by hand:
+
+1. Delete the stale row from the `anchors` table (the row whose
+   `(harness, source, epoch, sink)` names the anchored epoch).
+2. To have the anchor re-point at the recomputed root, also drop the anchors
+   sidecar's path from the `migration:<root>` meta row and re-run the
+   migration with the family's file present: the re-run records the anchor
+   at the recomputed root and stamps the sidecar again.
+3. When the anchored history is gone for good, deleting the row alone is
+   enough: nothing then claims an epoch the journal cannot vouch for, and
+   the meta stamp keeps later runs from re-recording it.
+
 ## The startup guards
 
 Plugin setup runs two guards once per process, before the journaler is

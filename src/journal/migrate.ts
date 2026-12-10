@@ -1047,6 +1047,37 @@ function existingRowIdentityKey(
   return null
 }
 
+/** A family's conversion head after its lines: how many rows landed and
+ * the last inserted row's hash. */
+interface EntryHead {
+  /** How many rows landed. */
+  inserted: number
+  /** The last inserted row's hash (empty when none landed). */
+  headHash: string
+}
+
+/**
+ * Converts each line in order inside the caller's write unit and returns
+ * the family's conversion head.
+ * @param lines The family's raw lines, oldest-first.
+ * @param convertLine Converts one line inside the caller's write unit and
+ *     returns the inserted row's hash, or null when it was a duplicate.
+ * @returns The head after the last landed row.
+ */
+function convertEntryHead(
+  lines: readonly string[],
+  convertLine: (line: string) => string | null,
+): EntryHead {
+  const head: EntryHead = { inserted: 0, headHash: "" }
+  for (const line of lines) {
+    const hash = convertLine(line)
+    if (hash === null) continue
+    head.inserted += 1
+    head.headHash = hash
+  }
+  return head
+}
+
 /**
  * Converts each line in order inside the caller's write unit and writes the
  * family's advanced chain head back when anything landed (a no-op
@@ -1072,26 +1103,10 @@ function convertEntryLines(
   report: SourceReport,
   headerTs: string,
 ): void {
-  let inserted = 0
-  let headHash = ""
-  for (const line of lines) {
-    const hash = convertOneEntryLine(
-      tx,
-      harness,
-      family,
-      line,
-      sim,
-      seen,
-      epochRoots,
-      report,
-      headerTs,
-    )
-    if (hash !== null) {
-      inserted += 1
-      headHash = hash
-    }
-  }
-  writeAdvancedHead(tx, harness, family, sim, headHash, inserted)
+  const head = convertEntryHead(lines, (line) =>
+    convertOneEntryLine(tx, harness, family, line, sim, seen, epochRoots, report, headerTs),
+  )
+  writeAdvancedHead(tx, harness, family, sim, head.headHash, head.inserted)
 }
 
 /**
@@ -1449,12 +1464,62 @@ function approvalRecordStored(store: JournalStore, row: ApprovalRow): boolean {
   return stored !== null && stored.record === row.record
 }
 
+/** What one non-entry line's claim decided: the line was unusable, the
+ * record was already present, or the record landed. */
+type ClaimVerdict = "skip" | "duplicate" | "row"
+
+/**
+ * Claims one prepared non-entry line in the run's dedup set: the shared
+ * skip/duplicate decision behind the live conversion and the dry-run count,
+ * so both paths apply the same per-line rules. A first claim marks the key
+ * seen, and an approval whose identical record is already stored counts as
+ * a duplicate (the upsert would be a silent no-op).
+ * @param store The storage port to read through, or null when the home has
+ *     no database yet.
+ * @param write The live path's write, or null on a dry run (nothing lands).
+ * @param prepared The prepared line, or null when the line is not a usable
+ *     record.
+ * @param seen The run's dedup set (mutated on a first claim).
+ * @returns "skip" for an unusable line, "duplicate" when the record is
+ *     already present, "row" when the record landed (live) or would land
+ *     (dry run).
+ */
+function claimPreparedRecord(
+  store: JournalStore | null,
+  write: ((record: PreparedRecord) => void) | null,
+  prepared: PreparedLine<PreparedRecord> | null,
+  seen: Set<string>,
+): ClaimVerdict {
+  if (prepared === null) return "skip"
+  if (seen.has(prepared.key)) return "duplicate"
+  seen.add(prepared.key)
+  if (
+    store !== null &&
+    prepared.record.kind === "approvals" &&
+    approvalRecordStored(store, prepared.record.row)
+  ) {
+    return "duplicate"
+  }
+  if (write !== null) write(prepared.record)
+  return "row"
+}
+
+/**
+ * Adds one line's claim verdict to the source's summary.
+ * @param report The summary to mutate.
+ * @param verdict The verdict claimed for one line.
+ */
+function countClaimVerdict(report: SourceReport, verdict: ClaimVerdict): void {
+  if (verdict === "row") report.rows += 1
+  else if (verdict === "skip") report.skip += 1
+  else report.duplicates += 1
+}
+
 /**
  * Converts one non-entry source: parses and keys every line through the
  * shared prepare functions, marks the kind's existing database rows so a
- * re-run after a lost meta stamp counts them as duplicates, dedups against
- * the run's seen set, and writes each new record through its kind's port
- * method.
+ * re-run after a lost meta stamp counts them as duplicates, and claims and
+ * writes each new record through the shared claim path.
  * @param store The storage port to write through.
  * @param source The source to convert.
  * @param seen The run's dedup set.
@@ -1470,23 +1535,10 @@ function convertNonEntrySource(
   const report = emptyReport(source)
   const fromDb = dbEpochRootLookup(store)
   markExistingNonEntryRows(store, source.kind, seen)
+  const write = (record: PreparedRecord): void => writePreparedRecord(store, record)
   for (const line of readGenerationLines(source.generations, report)) {
     const prepared = prepareNonEntryLine(source, line, epochRoots, fromDb)
-    if (prepared === null) {
-      report.skip += 1
-      continue
-    }
-    if (seen.has(prepared.key)) {
-      report.duplicates += 1
-      continue
-    }
-    seen.add(prepared.key)
-    if (prepared.record.kind === "approvals" && approvalRecordStored(store, prepared.record.row)) {
-      report.duplicates += 1
-      continue
-    }
-    writePreparedRecord(store, prepared.record)
-    report.rows += 1
+    countClaimVerdict(report, claimPreparedRecord(store, write, prepared, seen))
   }
   return report
 }
@@ -2125,12 +2177,12 @@ function dryRunEntriesSource(
 }
 
 /**
- * Counts one non-entry source's convertible rows without writing, keying
- * through the same prepare functions the live run writes through, so the
- * listing's keys are exactly the live run's. The kind's existing database
- * rows seed the dedup set first, exactly as the live run's conversion marks
- * them, and an approval whose identical record is already stored counts as
- * a duplicate the same way.
+ * Counts one non-entry source's convertible rows without writing, claiming
+ * each line through the same shared path the live run writes through, so
+ * the listing's counts are exactly the live run's. The kind's existing
+ * database rows seed the dedup set first, exactly as the live run's
+ * conversion marks them, and an approval whose identical record is already
+ * stored counts as a duplicate the same way.
  * @param store The read-only store to consult for existing rows, or null
  *     when the home has no database yet.
  * @param source The non-entry source to count.
@@ -2150,24 +2202,7 @@ function dryRunNonEntrySource(
     // fallback to consult (the dedup key excludes the root and head, so the
     // counts match the live run's either way).
     const prepared = prepareNonEntryLine(source, line, epochRoots, null)
-    if (prepared === null) {
-      report.skip += 1
-      continue
-    }
-    if (seen.has(prepared.key)) {
-      report.duplicates += 1
-      continue
-    }
-    seen.add(prepared.key)
-    if (
-      store !== null &&
-      prepared.record.kind === "approvals" &&
-      approvalRecordStored(store, prepared.record.row)
-    ) {
-      report.duplicates += 1
-      continue
-    }
-    report.rows += 1
+    countClaimVerdict(report, claimPreparedRecord(store, null, prepared, seen))
   }
   return report
 }
@@ -2201,6 +2236,20 @@ export async function migrateHome(options: MigrateOptions = {}): Promise<Migrate
 }
 
 /**
+ * Renders one source's summary line.
+ * @param s The source summary to render.
+ * @returns The line.
+ */
+function formatSourceReportLine(s: SourceReport): string {
+  return (
+    `${s.already ? "already migrated" : "migrated"} ${s.path} ` +
+    `(harness=${s.harness}, family=${s.family}): ` +
+    `${s.rows} rows, ${s.duplicates} duplicates, ${s.skip} skipped` +
+    (s.unreadable > 0 ? `, ${s.unreadable} generations unreadable` : "")
+  )
+}
+
+/**
  * Renders the migration report as plain-language lines.
  * @param report The report to render.
  * @returns The human-readable report text (no trailing newline).
@@ -2208,14 +2257,7 @@ export async function migrateHome(options: MigrateOptions = {}): Promise<Migrate
 export function formatMigrateReport(report: MigrateReport): string {
   const lines: string[] = []
   if (report.dryRun) lines.push("dry run: nothing written; the listing below is what converts")
-  for (const s of report.sources) {
-    lines.push(
-      `${s.already ? "already migrated" : "migrated"} ${s.path} ` +
-        `(harness=${s.harness}, family=${s.family}): ` +
-        `${s.rows} rows, ${s.duplicates} duplicates, ${s.skip} skipped` +
-        (s.unreadable > 0 ? `, ${s.unreadable} generations unreadable` : ""),
-    )
-  }
+  for (const s of report.sources) lines.push(formatSourceReportLine(s))
   if (report.config !== null) {
     lines.push(
       `${report.config.already ? "already migrated" : "migrated"} config ${report.config.path}: ` +
