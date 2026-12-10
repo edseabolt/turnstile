@@ -9,7 +9,7 @@
  */
 
 import { foldChain } from "./chain.ts"
-import type { ChainVerdict, EpochSummary, ParsedRow } from "./chain.ts"
+import type { ChainVerdict, EpochSummary, FoldOptions, ParsedRow } from "./chain.ts"
 import { verifyAnchors } from "./anchor.ts"
 import type { AnchorRef, AnchorSink } from "../util/types.ts"
 import type { EntryRow, JournalStore } from "./store.ts"
@@ -43,7 +43,9 @@ export interface VerifyReport {
  * Renders the composite family label a report, a published ref, and an
  * anchor row carry as their `source`: `<harness>/<family>` (for example
  * `opencode/shared`). Two harnesses sharing a family name then cannot
- * collide in the report or in the absent-anchored-ref maps.
+ * collide in the report or in the absent-anchored-ref maps. The label is
+ * only injective while harness values contain no `/`; both producers pin
+ * slash-free harness names.
  * @param harness The harness data key.
  * @param family The family key.
  * @returns The composite source label.
@@ -53,15 +55,22 @@ function sourceLabel(harness: string, family: string): string {
 }
 
 /**
- * Converts one stored entry row into the fold's row shape: the payload's
- * parsed data fields plus the chain fields as stored.
+ * Converts one stored entry row into the fold's row shape, or undefined
+ * when the stored payload is not JSON (a raw-database write only): the
+ * caller folds that family broken instead of aborting the whole verify.
  * @param row The stored entry row.
- * @returns The parsed row for the chain fold.
+ * @returns The parsed row for the chain fold, or null on a corrupt payload.
  */
-function toParsedRow(row: EntryRow): ParsedRow {
+function toParsedRow(row: EntryRow): ParsedRow | null {
+  let payload: Record<string, unknown>
+  try {
+    payload = JSON.parse(row.payload) as Record<string, unknown>
+  } catch {
+    return null
+  }
   return {
     ts: row.ts,
-    payload: JSON.parse(row.payload) as Record<string, unknown>,
+    payload,
     seq: row.seq,
     prevHash: row.prevHash,
     hash: row.hash,
@@ -69,19 +78,25 @@ function toParsedRow(row: EntryRow): ParsedRow {
 }
 
 /**
- * Decides whether a family's first row folds as a trust root: when it is
- * stamped `trust_root = 1` (its `prev_hash` carries out-of-database
- * provenance: a migrated family's first converted row or a retention cut's
- * oldest survivor) or when its `prev_hash` is `""` (a genuine chain start).
- * Any other first row folds broken, so deleting a prefix of rows without
- * leaving a stamped boundary is detected.
+ * Builds the fold options for one family from its first row. A stamped row
+ * is the family's trust root: its `prev_hash` carries out-of-database
+ * provenance (a migrated family's first converted row or a retention cut's
+ * oldest survivor), so the continuity and exact-seq checks are waived and
+ * the epoch window in progress there is incomplete until the next committed
+ * epoch. An unstamped first row is a genuine chain start when its
+ * `prev_hash` is empty: continuity holds naturally, the expected seq is the
+ * adapter's first allocation (the port allocates per-family `seq` from 1),
+ * and the first epoch window is root-verified like any complete window. Any
+ * other unstamped first row folds broken, so deleting a prefix of rows
+ * without leaving a stamped boundary is detected.
  * @param rows The family's rows, oldest-first (never empty: a family exists
  *     only when it has rows).
- * @returns True when the first row folds as a trust root.
+ * @returns The fold options for the family.
  */
-function trustRootAtStart(rows: readonly EntryRow[]): boolean {
+function foldOptionsFor(rows: readonly EntryRow[]): FoldOptions {
   const first = rows[0]!
-  return first.trustRoot || first.prevHash === ""
+  if (first.trustRoot) return { chainRootAtStart: true }
+  return { seqBase: 1 }
 }
 
 /**
@@ -116,8 +131,26 @@ function foldFamily(
 ): { source: string; verdict: ChainVerdict; refs: AnchorRef[] } {
   const source = sourceLabel(harness, family)
   const entries = store.readEntries({ harness, family })
-  const rows = entries.map(toParsedRow)
-  const verdict = foldChain(rows, source, { chainRootAtStart: trustRootAtStart(entries) })
+  const rows: ParsedRow[] = []
+  for (let i = 0; i < entries.length; i++) {
+    const parsed = toParsedRow(entries[i]!)
+    if (parsed === null) {
+      // Row-level fail-open, matching the file fold: one corrupt payload (a
+      // raw-database write) breaks that family at that row instead of
+      // aborting the whole verify.
+      return {
+        source,
+        verdict: {
+          status: "broken",
+          detail: `${source}: corrupt payload JSON at seq ${entries[i]!.seq}`,
+          index: i + 1,
+        },
+        refs: [],
+      }
+    }
+    rows.push(parsed)
+  }
+  const verdict = foldChain(rows, source, foldOptionsFor(entries))
   const refs: AnchorRef[] = []
   if (verdict.status === "ok") {
     for (const epoch of verdict.epochs) refs.push(epochRef(epoch))

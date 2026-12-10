@@ -273,11 +273,19 @@ export type ChainVerdict = ChainOk | ChainBroken
 /** Options for the chain fold. */
 export interface FoldOptions {
   /** When true, the first chained row folds as a trust root: the generation
-   *  it continued from was pruned by rotation, so its `prevHash` points
-   *  outside the surviving files. Its own hash is still verified and its
-   *  `seq` must be a non-negative integer, but the prevHash continuity
-   *  check and the expected-seq match are waived for that row only. */
+   *  it continued from was pruned by rotation (or the row is a stamped
+   *  provenance boundary whose `prevHash` carries out-of-store provenance).
+   *  The prevHash continuity check and the expected-seq match are waived for
+   *  that row only (its own hash is still verified and its `seq` must be a
+   *  non-negative integer), and the epoch window in progress at that row is
+   *  incomplete until the next committed epoch: its declared root is
+   *  recorded as declared instead of recomputed. */
   chainRootAtStart?: boolean
+  /** The expected sequence number of the family's first row when the fold
+   *  does not run at a trust root (default 0, the file journaler's first
+   *  allocation). The storage-port adapter allocates per-family `seq` from
+   *  1, so a database fold over an unstamped family start passes 1. */
+  seqBase?: number
   /** When true, an `ok` verdict additionally carries `rows`: every data row
    *  attributed to its epoch window and position within that window's leaf
    *  list, so callers can derive per-row inclusion proofs from the same
@@ -353,7 +361,7 @@ export function foldChain(
 ): ChainVerdict {
   const ctx = {
     prevHash: "",
-    expectedSeq: 0,
+    expectedSeq: options.seqBase ?? 0,
     epochHashes: [] as string[],
     epochs: [] as EpochSummary[],
     atRoot: options.chainRootAtStart ?? false,

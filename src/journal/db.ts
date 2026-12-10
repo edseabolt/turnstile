@@ -124,8 +124,8 @@ function assertSupportedVersion(version: string, filePath: string): void {
   if (Number.isNaN(stored) || stored < SCHEMA_VERSION) {
     throw new Error(
       `turnstile: database at ${filePath} has schema version '${version}', which this build ` +
-        `(version ${SCHEMA_VERSION}) cannot read. Move or delete the file and re-run ` +
-        `"opencode-turnstile migrate".`,
+        `(version ${SCHEMA_VERSION}) cannot read. Move or delete the file and re-run setup ` +
+        `(the "opencode-turnstile migrate" command arrives with the migration feature).`,
     )
   }
   throw new Error(

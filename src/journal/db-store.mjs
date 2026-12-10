@@ -373,18 +373,30 @@ function stampTrustRoot(prepare, harness, family) {
 /**
  * Deletes the family's expired prefix: every entry up to and including the
  * boundary cursor. The FTS delete trigger maintains the search index in the
- * same statement.
+ * same statement. The boundary token is validated against the family: a
+ * token that still resolves to a row of another `(harness, family)` is
+ * rejected instead of deleting that family's prefix (a token whose row is
+ * already deleted is accepted, so a re-run stays idempotent).
  * @param {Prepare} prepare The prepare-once cache.
  * @param {string} harness The harness value.
  * @param {string} family The family key.
  * @param {string} through The opaque boundary cursor token.
  * @returns {void}
+ * @throws {Error} When the token resolves to a row of another family.
  */
 function deleteEntriesThrough(prepare, harness, family, through) {
+  const id = parseCursor(through)
+  const owner = preparedGet(prepare, "SELECT harness, family FROM entries WHERE id = ?", [id])
+  if (owner !== undefined && (owner.harness !== harness || owner.family !== family)) {
+    throw new Error(
+      `db-store: cursor ${JSON.stringify(String(through))} does not belong to ` +
+        `${harness}/${family}`,
+    )
+  }
   prepare("DELETE FROM entries WHERE harness = ? AND family = ? AND id <= ?").run(
     harness,
     family,
-    parseCursor(through),
+    id,
   )
 }
 

@@ -186,6 +186,28 @@ test("verify over an empty database folds vacuously ok", async () => {
   }
 })
 
+test("a corrupt payload row folds its family broken without aborting the verify", async () => {
+  const { opened, dir } = openTmpDb()
+  try {
+    const seed = chainSeeder(opened.store, "opencode", "shared")
+    seed.append({ type: "a" })
+    seed.append({ type: "b" })
+    // A raw-database write left a payload that is not JSON: the family folds
+    // broken at that row (row-level fail-open, matching the file fold)
+    // instead of the parse error aborting the whole verify call.
+    tamperRaw(opened.path, (db) => {
+      db.prepare("UPDATE entries SET payload = 'not json' WHERE seq = 2").run()
+    })
+    const report = await verifyJournalChain({ store: opened.store, sinks: [] })
+    assert.equal(report.ok, false)
+    const shared = report.families.find((f) => f.source === "opencode/shared")!
+    assert.equal(shared.verdict.status, "broken")
+    assert.match((shared.verdict as { detail: string }).detail, /corrupt payload JSON at seq 2/)
+  } finally {
+    cleanupDb(opened, dir)
+  }
+})
+
 test("verify reports the first broken link of a tampered payload, hash, or seq", async () => {
   // Each mutation runs against a freshly seeded family: the first break is
   // the assertion, so a shared fixture would only ever report case one.
@@ -231,9 +253,10 @@ test("verify reports the first broken link of a tampered payload, hash, or seq",
 test("verify reports an epoch root mismatch on a re-signed epoch row", async () => {
   const { opened, dir } = openTmpDb()
   try {
-    // Epoch 0's window opens at the family's trust root (its declared root
-    // is recorded as declared); epoch 1's window is complete, so its root
-    // is recomputed and a re-signed wrong root is caught by the root check.
+    // Every complete epoch window is root-verified: a genuine chain start
+    // (unstamped, empty prev_hash) is not a trust root, so a re-signed epoch
+    // row carrying a stale declared root is caught by the root check. The
+    // mutation targets epoch 1's commit row.
     const seed = chainSeeder(opened.store, "opencode", "shared", 1)
     seed.append({ type: "a" })
     seed.append({ type: "b" })

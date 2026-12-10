@@ -1048,3 +1048,33 @@ test("deleteEntriesThrough deletes the prefix through the cursor token", () => {
     cleanup(opened, dir)
   }
 })
+
+test("deleteEntriesThrough rejects a foreign-family boundary token", () => {
+  const { opened, dir } = openedStore()
+  try {
+    appendChained(opened.store, "oc", "f", { n: 1 })
+    appendChained(opened.store, "oc", "f", { n: 2 })
+    appendChained(opened.store, "oc", "g", { n: 3 })
+    const g2 = appendChained(opened.store, "oc", "g", { n: 4 })
+    // Family g's boundary token must not delete family f's prefix, and the
+    // mismatched unit rolls back without deleting anything.
+    assert.throws(() =>
+      opened.store.withImmediateWrite((tx) => {
+        tx.deleteEntriesThrough("oc", "f", g2.cursor)
+      }),
+    )
+    assert.equal(opened.store.countEntries({ harness: "oc", family: "f" }), 2)
+    assert.equal(opened.store.countEntries({ harness: "oc", family: "g" }), 2)
+    // A token whose row is already deleted is accepted (idempotent re-run):
+    // delete family g's prefix, then re-run the same boundary.
+    opened.store.withImmediateWrite((tx) => {
+      tx.deleteEntriesThrough("oc", "g", g2.cursor)
+    })
+    opened.store.withImmediateWrite((tx) => {
+      tx.deleteEntriesThrough("oc", "g", g2.cursor)
+    })
+    assert.equal(opened.store.countEntries({ harness: "oc", family: "g" }), 0)
+  } finally {
+    cleanup(opened, dir)
+  }
+})

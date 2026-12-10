@@ -102,6 +102,26 @@ function buildHonestDb(): { opened: OpenedDatabase; dir: string; refs: AnchorRef
 }
 
 /**
+ * Re-chains the tail from a row: recomputes every later row's hash from the
+ * running previous hash, the consistent-rechain half of a forge whose
+ * mutated row's own hash had to change.
+ * @param db The raw database connection.
+ * @param fromSeq The seq to start re-chaining at.
+ * @param prevHash The mutated row's new hash.
+ */
+function rechainTailFrom(db: DatabaseSync, fromSeq: number, prevHash: string): void {
+  const rows = db
+    .prepare("SELECT seq, ts, payload FROM entries WHERE seq >= ? ORDER BY seq")
+    .all(fromSeq) as Array<{ seq: number; ts: string; payload: string }>
+  let prev = prevHash
+  for (const r of rows) {
+    const hash = recordHash(prev, r.ts, JSON.parse(r.payload))
+    db.prepare("UPDATE entries SET prev_hash = ?, hash = ? WHERE seq = ?").run(prev, hash, r.seq)
+    prev = hash
+  }
+}
+
+/**
  * Runs one raw mutation against the database file from a second connection
  * (tampering is exactly what the storage port cannot do).
  * @param dbPath The database file path.
@@ -347,9 +367,10 @@ test("payload, epoch-root, and prefix-truncation mutations are detected", async 
     {
       name: "epoch root re-signed",
       mutate: (db) => {
-        // Epoch 0's window opens at the family's trust root (declared root
-        // recorded as declared); epoch 1's window is complete, so its root
-        // is recomputed and a honestly re-signed wrong root is caught.
+        // Every complete epoch window is root-verified: a genuine chain start
+        // (unstamped, empty prev_hash) is not a trust root, so an honestly
+        // re-signed epoch row carrying a stale declared root is caught by
+        // the root check. The mutation targets epoch 1's commit row.
         const rows = db
           .prepare(
             "SELECT payload, prev_hash, ts FROM entries WHERE type = 'chain-epoch' ORDER BY seq",
@@ -374,6 +395,26 @@ test("payload, epoch-root, and prefix-truncation mutations are detected", async 
       },
       detail: /prevHash mismatch/,
     },
+    {
+      name: "epoch-0 root forge with the tail re-chained",
+      mutate: (db) => {
+        // The formerly-blind spot: re-sign the epoch-0 commit row honestly
+        // around a stale declared root and re-chain every later row, so the
+        // per-record fold stays clean and only the root check catches it.
+        const row = db
+          .prepare("SELECT payload, prev_hash, ts FROM entries WHERE seq = 5")
+          .get() as { payload: string; prev_hash: string; ts: string }
+        const payload = JSON.parse(row.payload) as Record<string, unknown>
+        payload.root = "forged-root"
+        const hash = recordHash(row.prev_hash, row.ts, payload)
+        db.prepare("UPDATE entries SET payload = ?, hash = ? WHERE seq = 5").run(
+          canonicalJson(payload),
+          hash,
+        )
+        rechainTailFrom(db, 6, hash)
+      },
+      detail: /epoch root\/head mismatch/,
+    },
   ]
   for (const m of mutations) {
     const { opened, dir } = buildHonestDb()
@@ -388,6 +429,39 @@ test("payload, epoch-root, and prefix-truncation mutations are detected", async 
       closeDatabase(opened)
       rmSync(dir, { recursive: true, force: true })
     }
+  }
+})
+
+test("an epoch-0-only family folds broken on a re-signed stale root", async () => {
+  // A family whose only committed epoch is epoch 0: a genuine chain start is
+  // root-verified, so an honestly re-signed commit row carrying a stale
+  // declared root cannot masquerade as a trust-root window.
+  const dir = mkdtempSync(join(tmpdir(), "turnstile-tamper-matrix-"))
+  const opened = openDatabase(join(dir, "turnstile.db"))
+  try {
+    const seed = chainSeeder(opened.store, "opencode", "shared")
+    seed.append({ type: "gate", sessionID: "p1", result: "PASS", n: 0 })
+    seed.append({ type: "gate", sessionID: "p1", result: "PASS", n: 1 })
+    seed.closeEpoch()
+    tamperRaw(opened.path, (db) => {
+      const row = db
+        .prepare("SELECT payload, prev_hash, ts FROM entries WHERE type = 'chain-epoch'")
+        .get() as { payload: string; prev_hash: string; ts: string }
+      const payload = JSON.parse(row.payload) as Record<string, unknown>
+      payload.root = "forged-root"
+      const hash = recordHash(row.prev_hash, row.ts, payload)
+      db.prepare("UPDATE entries SET payload = ?, hash = ? WHERE type = 'chain-epoch'").run(
+        canonicalJson(payload),
+        hash,
+      )
+    })
+    const report = await verifyJournalChain({ store: opened.store, sinks: [] })
+    assert.equal(report.ok, false)
+    const shared = report.families.find((f) => f.source === "opencode/shared")!
+    assert.match((shared.verdict as { detail: string }).detail, /epoch root\/head mismatch/)
+  } finally {
+    closeDatabase(opened)
+    rmSync(dir, { recursive: true, force: true })
   }
 })
 
