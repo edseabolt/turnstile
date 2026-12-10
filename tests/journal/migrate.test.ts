@@ -373,6 +373,137 @@ test("an anchor whose epoch the conversion never saw is reported absent; a prune
   }
 })
 
+test("a re-run after a crash between the family's stamp and the anchors conversion re-points at the committed roots", async () => {
+  const { home, env } = fixtureEnv()
+  writeLegacy(home, "opencode/turnstile.jsonl", [
+    row("2026-01-01T10:00:00.000Z", { type: "gate", sessionID: "p1" }),
+    row("2026-01-01T10:01:00.000Z", {
+      type: "chain-epoch",
+      source: "shared",
+      epoch: 0,
+      count: 1,
+      root: "legacyroot0",
+      head: "legacyhead0",
+    }),
+    row("2026-01-01T10:02:00.000Z", { type: "gate", sessionID: "p1" }),
+    row("2026-01-01T10:03:00.000Z", {
+      type: "chain-epoch",
+      source: "shared",
+      epoch: 1,
+      count: 1,
+      root: "legacyroot1",
+      head: "legacyhead1",
+    }),
+  ])
+  // Run 1 converts and stamps the family but dies before the anchors source
+  // exists (the crash window the entries-first ordering cannot cover: the
+  // re-run records the family as already migrated, so its recomputed roots
+  // are not in the re-run's map).
+  const first = await migrateHome({ env })
+  assert.equal(first.verify?.ok, true)
+  writeLegacy(home, "opencode/anchors.jsonl", [
+    row("2026-01-01T10:04:00.000Z", {
+      source: "shared",
+      epoch: 0,
+      root: "legacyroot0",
+      head: "legacyhead0",
+    }),
+    row("2026-01-01T10:05:00.000Z", {
+      source: "shared",
+      epoch: 1,
+      root: "legacyroot1",
+      head: "legacyhead1",
+    }),
+  ])
+  const rerun = await migrateHome({ env })
+  const anchorReport = rerun.sources.find((s) => s.kind === "anchors")!
+  assert.equal(anchorReport.rows, 2)
+  assert.equal(rerun.verify?.ok, true)
+  const db = openMigrated(home)
+  try {
+    // Both anchors re-point at the family's committed recomputed roots (read
+    // from the database), not at their declared legacy values.
+    const folds = foldAllFamilies(db.store)
+    const sharedFold = folds.find((f) => f.source === "opencode/shared")!
+    assert.ok(sharedFold.verdict.status === "ok", JSON.stringify(folds))
+    const anchors = db.store.anchorsForVerify()
+    assert.equal(anchors.length, 2)
+    for (const ref of sharedFold.refs) {
+      const anchor = anchors.find((a) => a.epoch === ref.epoch)!
+      assert.equal(anchor.root, ref.root)
+      assert.equal(anchor.head, ref.head)
+    }
+  } finally {
+    closeDatabase(db)
+  }
+})
+
+test("committed epoch rows too damaged to read leave the anchor's declared values in place", async () => {
+  const { home, env } = fixtureEnv()
+  writeLegacy(home, "opencode/turnstile.jsonl", [
+    row("2026-01-01T10:00:00.000Z", { type: "gate", sessionID: "p1" }),
+    row("2026-01-01T10:01:00.000Z", {
+      type: "chain-epoch",
+      source: "shared",
+      epoch: 0,
+      count: 1,
+      root: "r0",
+      head: "h0",
+    }),
+  ])
+  await migrateHome({ env })
+  // Raw-database writes leave chain-epoch rows whose payloads cannot yield a
+  // usable re-point (not JSON, no epoch, a non-string root, a missing head).
+  const db = openMigrated(home)
+  db.store.withImmediateWrite((tx) => {
+    const damaged: ReadonlyArray<[string]> = [
+      ["not json at all"],
+      ['{"type":"chain-epoch","root":"r","head":"h"}'],
+      ['{"type":"chain-epoch","epoch":2,"root":5,"head":"h"}'],
+      ['{"type":"chain-epoch","epoch":3,"root":"r"}'],
+    ]
+    for (const [payload] of damaged) {
+      tx.insertEntry({
+        harness: "opencode",
+        family: "shared",
+        ts: "2026-01-01T11:00:00.000Z",
+        type: "chain-epoch",
+        sessionID: null,
+        payload,
+        prevHash: "",
+        hash: "damaged",
+      })
+    }
+  })
+  closeDatabase(db)
+  writeLegacy(home, "opencode/anchors.jsonl", [
+    row("2026-01-01T10:02:00.000Z", { source: "shared", epoch: 0, root: "a0", head: "a0" }),
+    row("2026-01-01T10:03:00.000Z", { source: "shared", epoch: 1, root: "a1", head: "a1" }),
+    row("2026-01-01T10:04:00.000Z", { source: "shared", epoch: 2, root: "a2", head: "a2" }),
+    row("2026-01-01T10:05:00.000Z", { source: "shared", epoch: 3, root: "a3", head: "a3" }),
+  ])
+  await migrateHome({ env })
+  const reopened = openMigrated(home)
+  try {
+    const anchors = reopened.store.anchorsForVerify()
+    assert.equal(anchors.length, 4)
+    // The usable committed row still re-points its anchor; the epochs whose
+    // committed rows are damaged or missing keep their declared roots
+    // (recording a corrupt re-point would be worse than keeping the claim).
+    const committed = reopened.store
+      .readEntries({ harness: "opencode", family: "shared" })
+      .find((e) => e.ts === "2026-01-01T10:01:00.000Z")!
+    const recomputed = JSON.parse(committed.payload).root as string
+    assert.notEqual(recomputed, "a0")
+    assert.equal(anchors.find((a) => a.epoch === 0)!.root, recomputed)
+    assert.equal(anchors.find((a) => a.epoch === 1)!.root, "a1")
+    assert.equal(anchors.find((a) => a.epoch === 2)!.root, "a2")
+    assert.equal(anchors.find((a) => a.epoch === 3)!.root, "a3")
+  } finally {
+    closeDatabase(reopened)
+  }
+})
+
 test("a claude-code session sink's snapshot header converts as the family's synthetic first row", async () => {
   const { home, env } = fixtureEnv()
   const header = {

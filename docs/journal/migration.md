@@ -44,7 +44,14 @@ the recomputed epoch roots, so the verify fold stays ok across the cut.
 Every entries family converts before the anchor and approval sidecars do
 (a global entries-first ordering over the discovered sources), so an
 anchor re-points within the same run even when its family converts under a
-different legacy root. Unparseable lines ride as inert chained
+different legacy root. When a run died between a family's conversion and
+the anchors source's conversion, the re-run records the family as already
+migrated and its recomputed roots are not in the re-run's map, so the
+re-point falls back to the family's committed `chain-epoch` rows read from
+the database; an anchor keeps its declared values only when the database
+holds no usable epoch row for it (a damaged payload, or an epoch the
+family never committed), so a stale legacy root never persists on a
+re-run. Unparseable lines ride as inert chained
 `migrate-skip` rows so counts reconcile, and a torn tail (a final line
 without a terminating newline, left by a crash mid-append) is carried like
 the legacy readers carry it: a parseable torn row converts, an

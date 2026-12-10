@@ -143,10 +143,20 @@ export interface MigrateOptions {
   env?: Record<string, string | undefined>
 }
 
+/** One converted epoch's recomputed chain values (the anchor re-point
+ * target). */
+type EpochRoot = { root: string; head: string }
+
 /** The recomputed epoch roots per converted family, keyed
  * `<harness>/<family>` then epoch index: migrated anchor rows re-point at
  * these so verify stays ok across the cut. */
-type EpochRootMap = Map<string, Map<number, { root: string; head: string }>>
+type EpochRootMap = Map<string, Map<number, EpochRoot>>
+
+/** The database fallback an anchor re-point consults when the run's
+ * epoch-root map holds no entry for the anchor's family: the family's
+ * committed `chain-epoch` rows, read through the storage port. Null when
+ * there is no store to read (the dry-run count). */
+type DbEpochRootLookup = (harness: string, family: string, epoch: number) => EpochRoot | null
 
 /** The exact file names (beside `sessions/` and the CC evidence sink) that
  * hold migratable data. The manifest is the single discovery source. */
@@ -1157,6 +1167,8 @@ function traceKey(harness: string, row: Omit<TraceRow, "harness">): string {
  * @param source The anchors source the line belongs to.
  * @param line The raw line.
  * @param epochRoots The run's epoch-root map.
+ * @param fromDb The database fallback lookup, or null when there is no
+ *     store to read (the dry-run count).
  * @returns The prepared record, or null when the line is not a usable
  *     anchor row.
  */
@@ -1164,6 +1176,7 @@ function prepareAnchorLine(
   source: LegacySource,
   line: string,
   epochRoots: EpochRootMap,
+  fromDb: DbEpochRootLookup | null,
 ): PreparedLine<PreparedRecord> | null {
   const row = parseJsonObject(line)
   if (
@@ -1174,7 +1187,7 @@ function prepareAnchorLine(
   ) {
     return null
   }
-  const ref = anchorRefOf(source.harness, row, epochRoots)
+  const ref = anchorRefOf(source.harness, row, epochRoots, fromDb)
   return {
     key: `${ref.harness}\u0000${ref.source}\u0000${ref.epoch}\u0000${ref.sink}`,
     record: { kind: "anchors", row: ref },
@@ -1272,16 +1285,19 @@ function prepareApprovalLine(
  * @param source The source the line belongs to.
  * @param line The raw line.
  * @param epochRoots The run's epoch-root map (anchor re-pointing).
+ * @param fromDb The database fallback lookup for anchor re-pointing, or
+ *     null when there is no store to read (the dry-run count).
  * @returns The prepared record, or null when the line is not usable.
  */
 function prepareNonEntryLine(
   source: NonEntrySource,
   line: string,
   epochRoots: EpochRootMap,
+  fromDb: DbEpochRootLookup | null,
 ): PreparedLine<PreparedRecord> | null {
   switch (source.kind) {
     case "anchors":
-      return prepareAnchorLine(source, line, epochRoots)
+      return prepareAnchorLine(source, line, epochRoots, fromDb)
     case "trace":
       return prepareTraceLine(source, line)
     case "evidence":
@@ -1308,8 +1324,9 @@ function convertNonEntrySource(
   epochRoots: EpochRootMap,
 ): SourceReport {
   const report = emptyReport(source)
+  const fromDb = dbEpochRootLookup(store)
   for (const line of readGenerationLines(source.generations, report)) {
-    const prepared = prepareNonEntryLine(source, line, epochRoots)
+    const prepared = prepareNonEntryLine(source, line, epochRoots, fromDb)
     if (prepared === null) {
       report.skip += 1
       continue
@@ -1350,26 +1367,95 @@ function writePreparedRecord(store: JournalStore, prepared: PreparedRecord): voi
 /**
  * Builds one migrated anchor row: the composite source label, the
  * session-state sink the file-world store published to, and the converted
- * family's recomputed epoch root and head when available.
+ * family's recomputed epoch root and head when available. The re-point
+ * consults the run's epoch-root map first; when the map holds no entry for
+ * the anchor's family (a re-run after a crash between the family's
+ * conversion and the anchors source's conversion: the family is already
+ * recorded, so this run did not recompute its roots), the fallback reads
+ * the family's committed `chain-epoch` rows from the database instead. The
+ * anchor keeps its declared values only when neither source knows the
+ * epoch, so a stale legacy root never persists on a re-run.
  * @param harness The harness data key.
  * @param row The parsed legacy anchor row.
  * @param epochRoots The run's epoch-root map.
+ * @param fromDb The database fallback lookup, or null when there is no
+ *     store to read (the dry-run count).
  * @returns The anchor row to record.
  */
 function anchorRefOf(
   harness: string,
   row: Record<string, unknown>,
   epochRoots: EpochRootMap,
+  fromDb: DbEpochRootLookup | null,
 ): AnchorRow {
-  const converted = epochRoots.get(`${harness}/${row.source}`)?.get(row.epoch as number)
+  const family = String(row.source)
+  const epoch = row.epoch as number
+  const converted =
+    epochRoots.get(`${harness}/${family}`)?.get(epoch) ??
+    (fromDb === null ? null : fromDb(harness, family, epoch))
   return {
     harness,
-    source: `${harness}/${String(row.source)}`,
-    epoch: row.epoch as number,
+    source: `${harness}/${family}`,
+    epoch,
     sink: "session-state",
     root: converted?.root ?? (typeof row.root === "string" ? row.root : ""),
     head: converted?.head ?? (typeof row.head === "string" ? row.head : ""),
     ts: typeof row.ts === "string" ? row.ts : now(),
+  }
+}
+
+/**
+ * Reads a family's committed `chain-epoch` rows from the database and
+ * indexes their recomputed roots and heads by the epoch each payload
+ * declares. A row whose payload is too damaged to recover the three fields
+ * from contributes nothing, so the anchors for such an epoch keep their
+ * declared values instead of recording a corrupt re-point.
+ * @param store The storage port to read through.
+ * @param harness The harness data key.
+ * @param family The family key.
+ * @returns The epoch-root index (empty when the family holds no usable
+ *     `chain-epoch` rows).
+ */
+function epochRootsFromDb(
+  store: JournalStore,
+  harness: string,
+  family: string,
+): Map<number, EpochRoot> {
+  const roots = new Map<number, EpochRoot>()
+  for (const existing of store.readEntries({ harness, family })) {
+    const payload = parseJsonObject(existing.payload)
+    if (
+      existing.type !== "chain-epoch" ||
+      payload === null ||
+      typeof payload.epoch !== "number" ||
+      typeof payload.root !== "string" ||
+      typeof payload.head !== "string"
+    ) {
+      continue
+    }
+    roots.set(payload.epoch, { root: payload.root, head: payload.head })
+  }
+  return roots
+}
+
+/**
+ * Builds the database fallback lookup for one anchors source's conversion:
+ * each family's committed epoch rows are read once and memoized, so every
+ * anchor line for the family reuses the index instead of re-reading it.
+ * @param store The storage port to read through.
+ * @returns The lookup: the family's committed epoch root, or null when the
+ *     database holds no usable `chain-epoch` row for the epoch.
+ */
+function dbEpochRootLookup(store: JournalStore): DbEpochRootLookup {
+  const cache = new Map<string, Map<number, EpochRoot>>()
+  return (harness, family, epoch) => {
+    const key = `${harness}/${family}`
+    let roots = cache.get(key)
+    if (roots === undefined) {
+      roots = epochRootsFromDb(store, harness, family)
+      cache.set(key, roots)
+    }
+    return roots.get(epoch) ?? null
   }
 }
 
@@ -1886,7 +1972,10 @@ function dryRunNonEntrySource(source: NonEntrySource, seen: Set<string>): Source
   const report = emptyReport(source)
   const epochRoots: EpochRootMap = new Map()
   for (const line of readGenerationLines(source.generations, report)) {
-    const prepared = prepareNonEntryLine(source, line, epochRoots)
+    // The dry run writes nothing, so the anchor re-point has no database
+    // fallback to consult (the dedup key excludes the root and head, so the
+    // counts match the live run's either way).
+    const prepared = prepareNonEntryLine(source, line, epochRoots, null)
     if (prepared === null) {
       report.skip += 1
       continue
