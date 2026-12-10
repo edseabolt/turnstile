@@ -39,6 +39,18 @@ carries a top-level `suspension` block (the resolved `allowSuspend`,
 `suspendMarker`/`resumeMarker`, config path, and file presence), the
 surface the `turnstile-off`/`turnstile-on` skills read ([install](install.md)).
 
+### Config block
+
+The `--json` document carries a top-level `config` block: the resolved
+config's layer breakdown (the keys the database layer, the config file, the
+project file, and the environment contributed, with each layer's source),
+the stale-file notice when a pre-migration config file sits ignored beside
+a populated config table, the load's warnings, and the fully resolved
+config. It is the same document `opencode-turnstile config show --json`
+prints; the block is `null` when the config engine cannot be spawned. The
+`turnstile-config` skill reads it (and `config show`) instead of the raw
+config file ([configuration](configuration.md)).
+
 ### Marker near misses
 
 When the journal contains mistyped marker events, the status table shows

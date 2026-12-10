@@ -28,6 +28,7 @@
 import * as fs from "node:fs"
 import * as os from "node:os"
 import * as path from "node:path"
+import { spawnSync } from "node:child_process"
 import { fileURLToPath } from "node:url"
 // Shared journal-read helpers (plain ESM sibling): the generation walker (with
 // the gzip-archive walk CLI surfaces do), the cross-sink dedupe/parse, and the
@@ -55,6 +56,9 @@ loaded plugin version (the newest setup row) against the installed one.
 
 Options:
   --json            Print machine-readable JSON instead of the table
+                    (the document carries a config block: the resolved
+                    config's layer breakdown and the stale-file notice,
+                    rendered by spawning the shared config engine)
   --check-updates   Check npm for a newer turnstile (network, cached 24h)
   --help            Show this help`
 
@@ -328,6 +332,34 @@ function resolveSuspension(env) {
  * root (`<home>/opencode`), the same rule as journal-read.mjs's
  * `resolveConfig`; the display surface walks the resolved OpenCode family
  * only (no legacy-tree or Claude Code walk).
+ */
+
+/**
+ * Resolves the `--json` document's `config` block: the resolved config's
+ * layer breakdown and stale-file notice, rendered by spawning the same TS
+ * engine entry `config show` uses (`scripts/config-main.ts` via
+ * `node --experimental-strip-types`; this script never imports
+ * `node:sqlite` itself). A spawn failure or unparseable output resolves the
+ * block to `null` (fail-open; the rest of the report is unaffected).
+ * @param {NodeJS.ProcessEnv} env The process environment (forwarded so the
+ *     engine resolves the same home and config file).
+ * @returns {Record<string, unknown> | null} The config block, or null.
+ */
+function resolveConfigBlock(env) {
+  const engineEntry = path.join(path.dirname(fileURLToPath(import.meta.url)), "config-main.ts")
+  const res = spawnSync(
+    process.execPath,
+    ["--experimental-strip-types", engineEntry, "show", "--json"],
+    { encoding: "utf8", env },
+  )
+  if (res.error !== undefined || (res.status ?? 1) !== 0) return null
+  try {
+    return JSON.parse(res.stdout)
+  } catch {
+    return null
+  }
+}
+
 /**
  * Resolves the turnstile home the read surface reads: an absolute
  * `TURNSTILE_HOME` wins, then an absolute config `home`, then the deprecated
@@ -1002,7 +1034,7 @@ function pluginLoadDoc(row) {
  * @param {{ tokenUsage: object | null, markerNearMisses: { total: number },
  *     blockedReasons: Array<[string, number]>, pluginLoad: object | null,
  *     waiverCounts: object | null, update: object | null, advisory: string,
- *     replayTruncated: number | false }}
+ *     config: object | null, replayTruncated: number | false }}
  *     parts The conditional aggregates.
  * @returns {Record<string, unknown>} The stable-key JSON document.
  */
@@ -1015,6 +1047,7 @@ function statusJsonDoc(base, parts) {
     pluginLoad: parts.pluginLoad,
     waiverCounts: parts.waiverCounts,
     update: parts.update,
+    config: parts.config,
     advisories: parts.advisory === "" ? [] : [parts.advisory],
     // Polymorphic truncation key: `false` when the walk evicted nothing,
     // `{tailLines: N}` (the walked bound) otherwise.
@@ -1060,6 +1093,7 @@ async function main(argv) {
   }
 
   const advisory = autoacceptAdvisory(process.env)
+  const configBlock = flags.json ? resolveConfigBlock(process.env) : null
 
   if (files.length === 0) {
     // Read-only no-op: nothing recorded yet.
@@ -1075,6 +1109,7 @@ async function main(argv) {
           waiverCounts: null,
           update,
           advisory,
+          config: configBlock,
           replayTruncated: false,
         }),
       )
@@ -1120,6 +1155,7 @@ async function main(argv) {
         waiverCounts,
         update,
         advisory,
+        config: configBlock,
         replayTruncated: truncated,
       }),
     )

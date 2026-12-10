@@ -1569,6 +1569,29 @@ interface SuspensionJSON {
   configFilePresent: boolean
 }
 
+/** The `--json` config block shape the config-block test keys off. */
+interface ConfigBlockJSON {
+  db: { path: string; populated: boolean; keys: Record<string, unknown> }
+  project: { path: string | null; keys: Record<string, unknown> }
+  env: Record<string, string>
+  staleFile: string | null
+  warnings: string[]
+  resolved: Record<string, unknown>
+}
+
+/**
+ * Reads the `config` block from a status `--json` document, failing the test
+ * loudly when the block is absent.
+ * @param stdout The raw status `--json` stdout.
+ * @returns The parsed config block.
+ */
+function configBlockOf(stdout: string): ConfigBlockJSON {
+  const obj = (JSON.parse(stdout) as { data: StatusJSON & { config?: ConfigBlockJSON } }).data
+  const c = obj.config
+  if (c === undefined) throw new Error("config block absent from status output")
+  return c
+}
+
 /**
  * Reads the `suspension` block from a status `--json` document, failing the
  * test loudly when the block is absent.
@@ -1595,6 +1618,34 @@ test("status --json exposes the suspension block with defaults when no config fi
     assert.equal(s.resumeMarker, "TURNSTILE ON:")
     assert.equal(s.configFilePresent, false)
     assert.equal(s.configPath, join(cfgDir, "absent.json"))
+  } finally {
+    rmSync(dir, { recursive: true, force: true })
+    rmSync(cfgDir, { recursive: true, force: true })
+  }
+})
+
+/** The config block carries the layer breakdown and stale-file notice the
+ *  `config show` surface renders: the db layer (empty on a fresh home), the
+ *  project path, the honored env vars, and the resolved config. */
+test("status --json carries the config block with the layer breakdown", () => {
+  const dir = metricsDir()
+  const cfgDir = metricsDir()
+  try {
+    const cfgPath = join(cfgDir, "turnstile.json")
+    writeFileSync(cfgPath, JSON.stringify({ trace: false }))
+    const res = runStatus(dir, ["--json"], {
+      TURNSTILE_CONFIG: cfgPath,
+      TURNSTILE_PROJECT_CONFIG: join(cfgDir, "absent-project.json"),
+    })
+    assert.equal(code(res), 0)
+    const c = configBlockOf(res.stdout)
+    assert.equal(c.db.populated, false, "a fresh home's table is empty")
+    assert.equal(c.db.path, join(dir, "turnstile.db"))
+    assert.deepEqual(c.db.keys, {})
+    assert.equal(c.project.path, join(cfgDir, "absent-project.json"))
+    assert.equal(c.env.TURNSTILE_CONFIG, cfgPath)
+    assert.equal(c.staleFile, null, "no notice while the table is empty")
+    assert.equal(c.resolved.trace, false, "the resolved config reflects the file layer")
   } finally {
     rmSync(dir, { recursive: true, force: true })
     rmSync(cfgDir, { recursive: true, force: true })

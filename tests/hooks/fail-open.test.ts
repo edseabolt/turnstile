@@ -17,6 +17,7 @@ import { readPluginVersion } from "../../src/hooks/setup.ts"
 import { validateResolved, defaultConfig } from "../../src/config/config.ts"
 import { createGates, BlockError } from "../../src/gates/gates.ts"
 import { appendLine } from "../../src/journal/journal-fs.ts"
+import { migrateHome } from "../../src/journal/migrate.ts"
 import { parseGateMarkers, agentFromTaskInput } from "../../src/markers/markers.ts"
 import { newState } from "../../src/state/state.ts"
 import { createLedger } from "../../src/state/ledger.ts"
@@ -796,6 +797,10 @@ test("turnstile falls back to process.env when no options are injected", async (
     process.env[k] = v
   }
   try {
+    // A configured-but-never-ran install migrates first: the config file is
+    // a discovered legacy source, so setup would block until `migrate`
+    // converts it and stamps its meta row.
+    await migrateHome({})
     const h = makeFakeHost()
     const setup = turnstile(h.host)
     const dispose = (await setup(h.host)) as () => void

@@ -75,6 +75,27 @@ export interface LegacySource {
  * exhaustive without an unreachable arm). */
 type NonEntrySource = Omit<LegacySource, "kind"> & { kind: Exclude<LegacyKind, "entries"> }
 
+/** A discovered user-config source: the config file as a guard-discovery
+ * item, so a config-only install (config file, no journal files) trips the
+ * migration guard. It never flows through the journal kind dispatch: the
+ * conversion stays with the separate `configPath` dispatch
+ * (`convertConfigMeta`), which stamps the same `migration:<path>` meta row
+ * this source's `root` makes the guard check. */
+export interface ConfigSource {
+  /** The kind discriminator (distinct from every `LegacyKind`). */
+  kind: "config"
+  /** The idempotency root the guard checks: the config file path itself, so
+   *  the guard's `migration:<root>` lookup reads the meta row the config
+   *  conversion stamps (`migration:<configPath>`). */
+  root: string
+  /** Absolute path of the config file. */
+  path: string
+}
+
+/** Anything `discoverLegacySources` can return: a journal-kind source or the
+ * config-file source. */
+export type DiscoveredSource = LegacySource | ConfigSource
+
 /** The per-source conversion summary (`rows / duplicates / skip`). */
 export interface SourceReport {
   /** Absolute path of the source's current file. */
@@ -353,32 +374,37 @@ function treeSources(root: string, flatHarness: string | null): LegacySource[] {
  * Discovers the migratable legacy sources: the manifest applied to each
  * legacy root in the fixed resolution order (resolved home, with the old
  * explicit flat layout only when the home is explicit; then the
- * pre-upgrade default tree; then the pre-rename default tree). A path
- * appearing as two roots is visited once.
+ * pre-upgrade default tree; then the pre-rename default tree), plus the
+ * user config file as a {@link ConfigSource} when it exists, so a
+ * config-only install trips the migration guard. A path appearing as two
+ * roots is visited once.
  * @param home The resolved turnstile home.
- * @param env Environment for the legacy default trees and explicit-source
- *     detection.
+ * @param env Environment for the legacy default trees, explicit-source
+ *     detection, and the config file path.
  * @param explicit Whether the home came from an explicit source; defaults
  *     to the shared detection (an explicit `--home` override passes true).
- * @returns The discovered sources, in resolution order.
+ * @returns The discovered sources, in resolution order (the config source
+ *     last).
  */
 export function discoverLegacySources(
   home: string,
   env: Record<string, string | undefined>,
   explicit: boolean = isExplicitHome(env),
-): LegacySource[] {
+): DiscoveredSource[] {
   const roots: Array<{ root: string; flat: string | null }> = [
     { root: home, flat: explicit ? "opencode" : null },
     { root: oldDefaultMetricsDir(env), flat: "opencode" },
     { root: legacyDefaultMetricsDir(env), flat: "opencode" },
   ]
   const seen = new Set<string>()
-  const sources: LegacySource[] = []
+  const sources: DiscoveredSource[] = []
   for (const r of roots) {
     if (seen.has(r.root)) continue
     seen.add(r.root)
     sources.push(...treeSources(r.root, r.flat))
   }
+  const configPath = configFilePath(env)
+  if (configPath !== null) sources.push({ kind: "config", root: configPath, path: configPath })
   return sources
 }
 
@@ -387,13 +413,15 @@ export function discoverLegacySources(
  * mutex over a manifest file whose mtime is inside the lock protocol's
  * staleness bound, or a `.pidlock` pidfile whose holder pid is still alive.
  * A stale mutex (a crashed holder's, stealable by the legacy protocol), a
- * dead pidfile holder, or an unparseable pidfile never blocks.
+ * dead pidfile holder, or an unparseable pidfile never blocks. Config
+ * sources carry no legacy locks and are skipped.
  * @param sources The discovered sources to inspect.
  * @returns One human-readable blocker per live hold, empty when none.
  */
-function findLiveBlockers(sources: readonly LegacySource[]): string[] {
+function findLiveBlockers(sources: readonly DiscoveredSource[]): string[] {
   const blockers: string[] = []
   for (const s of sources) {
+    if (s.kind === "config") continue
     const label = s.family ?? s.kind
     if (isFreshLock(`${s.path}.lock`)) blockers.push(`${label} (${s.path}.lock)`)
     const pid = readHolderPid(readTextFile(`${s.path}.pidlock`))
@@ -2229,7 +2257,11 @@ export async function migrateHome(options: MigrateOptions = {}): Promise<Migrate
     )
   }
   const configPath = configFilePath(env)
-  const ordered = orderForConversion(sources)
+  // The config source converts through the separate configPath dispatch
+  // (convertConfigMeta), never the journal kind dispatch: it is filtered out
+  // here so orderForConversion and the converters see journal sources only.
+  const journalSources = sources.filter((s): s is LegacySource => s.kind !== "config")
+  const ordered = orderForConversion(journalSources)
   return options.dryRun === true
     ? dryRunReport(home, ordered, configPath, env)
     : liveMigrate(home, ordered, configPath, env)

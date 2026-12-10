@@ -140,11 +140,14 @@ for CI containers that intentionally start empty or read-only):
 
 - **Migration guard**: when the database is absent or holds zero `entries`
   rows and any manifest legacy file exists at the resolved home or the
-  legacy roots, the session start fails with one actionable message:
+  legacy roots, or the user config file exists (a config-only install), the
+  session start fails with one actionable message:
   `turnstile: existing file journal detected at <path>; run
 "opencode-turnstile migrate" before starting.` A root recorded as
   migrated in `meta` does not re-fire the guard (a completed migration with
-  zero converted rows stays quiet), and a database that already holds
+  zero converted rows stays quiet; the config conversion stamps the
+  config file's own meta row, so a migrated config-only install passes on
+  every later start), and a database that already holds
   entries is left alone.
 - **Writability probe**: the database is opened and must take writes. On
   failure (bad path, permissions, read-only home, corrupted file) the

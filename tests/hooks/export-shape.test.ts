@@ -242,11 +242,13 @@ test("config-merge.ts exposes the default sub-object builders and merge dispatch
   ])
 })
 
-/** The config-validate module must expose exactly the scalar validator and the resolved-config invariants. */
+/** The config-validate module must expose exactly the scalar validator, the
+ *  resolved-config invariants, and the home-pin warning. */
 test("config-validate.ts exposes the scalar validator and validateResolved", async () => {
   const mod = await import("../../src/config/config-validate.ts")
   assert.deepEqual(Object.keys(mod).sort(), [
     "BARE_OUTPUT_UNSET",
+    "homeLayerWarning",
     "isValidScalar",
     "validateResolved",
   ])

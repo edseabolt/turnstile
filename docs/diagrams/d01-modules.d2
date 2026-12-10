@@ -35,7 +35,7 @@ core: "src/ — one concern per boundary" {
   hookstool: "hooks-tool.ts\ntool-surface registration (bodies in\ntool-hooks-before/after.ts)"
   hooksevents: "hooks-events.ts\nevent stream loop + supervision\n(handlers in event-stream-handlers.ts)"
   delivery: "delivery.ts\nhost payload delivery: shape ladder,\ntext mutation, key tables, ask prefixes"
-  config: "config.ts\n4-layer config composition\n(merge in config-merge.ts, validation in\nconfig-validate.ts), configDigest"
+  config: "config.ts\n5-layer config composition\n(defaults, DB table, file, project, env;\nmerge in config-merge.ts, validation in\nconfig-validate.ts), configDigest"
   state: "state.ts — GateState shape\ncounters, snapshot + pipeline rendering\n(bucket/carry in state-carry.ts)"
   ledger: "ledger.ts — GateLedger\nbuckets (LRU), verdict store, journal replay\n(edges/registry in ledger-registry.ts)"
   markers: "markers.ts\nmarker regexes (canonical), dedup,\nsuppression (parse arms in\ngate-markers-parse.ts)"
@@ -76,6 +76,7 @@ core: "src/ — one concern per boundary" {
   eventstreamhandlers: "event-stream-handlers.ts\nper-event dispatch table: edges, marker\nparsing, ask/reply bookkeeping, inbox"
   configmerge: "config-merge.ts\nper-section patch merging for mergeConfig"
   configvalidate: "config-validate.ts\nscalar patch validation + resolved\nconfig invariants"
+  configcli: "config/config-cli.ts\nconfig show/set engine: layer breakdown\n+ stale-file notice, db-layer upsert\n(spawned by scripts/config.mjs)"
   reviewers: "reviewers.ts\nreviewer-set sentinel + derivation,\none membership helper (isReviewerAgent)"
   statecarry: "state-carry.ts\nnewState bucket factory + replay/\ncontinuation carry merge"
   ledgerregistry: "ledger-registry.ts\nchild→parent edge maps, live-parent\nregistry, credit-bearing APPROVE trace"
@@ -103,6 +104,7 @@ core: "src/ — one concern per boundary" {
   dbschema: "journal/schema.mjs\nsingle DDL source: pragmas, core tables,\nFTS5 virtual tables + triggers (plain JS,\nshared by db.ts and the scripts)"
   dbopen: "journal/db.ts\ndatabase open boundary: pragmas, DDL,\nschema-version guard, FTS capability\n(nothing above sees the raw handle)"
   storeport: "journal/store.ts\nstorage port: JournalStore types only\n(one implementation, no engine knowledge)"
+  configstore: "journal/config-store.ts\nconfig table read/write over the port:\n(scope, key) rows, no-secret invariant\non write, store constructor for a home"
   dbstore: "journal/db-store.mjs\nSQLite adapter: prepare-once statements,\nwithImmediateWrite (BEGIN IMMEDIATE),\nFTS probe, opaque cursor token"
   dbjournaler: "journal/db-journaler.ts\nthe one Journaler implementation:\nchained append in one withImmediateWrite\nunit, anchor fan-out, fail-open\ndegradation latch (persisted in meta)"
   overrideadjacency: "override-adjacency.ts\nchild-write adjacency for prov:override\ncapture (bounded, in-memory)"
@@ -185,6 +187,9 @@ core.eventstreamhandlers -> core.verdictcapture
 core.config -> core.configmerge
 core.config -> core.configvalidate
 core.config -> core.reviewers
+core.config -> core.configstore: "DB layer via the injected reader"
+core.configcli -> core.config
+core.configcli -> core.configstore
 core.markers -> core.reviewers
 core.dispatchguard -> core.reviewers
 core.dispatchreviewgate -> core.reviewers

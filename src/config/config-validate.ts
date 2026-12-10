@@ -160,6 +160,23 @@ function isValidNumberKey(key: keyof TurnstileConfig, value: unknown): boolean {
 }
 
 /**
+ * The home-never-from-layers pin's warning: a `home` key in the user config
+ * file layer or the DB config layer is a validation error, never honored.
+ * Opening the database to read the config table requires knowing the home,
+ * so the home resolves from the code defaults and `TURNSTILE_HOME` only;
+ * the file layer follows the same rule so a pre-migration load and a
+ * post-migration load resolve the home identically.
+ * @param source The layer the key was found in ("config file" or "db").
+ * @returns The validation-error warning string.
+ */
+export function homeLayerWarning(source: string): string {
+  return (
+    `config: "home" in the ${source} layer is a validation error; it is never honored ` +
+    "(home resolves from the defaults and TURNSTILE_HOME only)"
+  )
+}
+
+/**
  * Validates a patch value for a scalar key.
  * @param key Config key being set.
  * @param value Candidate value.

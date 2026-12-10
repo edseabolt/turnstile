@@ -335,15 +335,32 @@ touched).
 
 Converts the legacy file journals (the pre-database `turnstile.jsonl`
 files, per-session sinks, anchor and approval sidecars, the gate-events
-log, and the Claude Code telemetry and evidence sinks) into the journal
-database. Convert-not-move: legacy files are never deleted and existing
-database rows are never touched. The command refuses to run while a legacy
-session is live, and the plugin's startup guard blocks a session start
-until an existing install has migrated.
+log, the Claude Code telemetry and evidence sinks, and the user config
+file, whose keys become `migrated`-layer rows in the database's config
+table) into the journal database. Convert-not-move: legacy files are never
+deleted and existing database rows are never touched. The command refuses
+to run while a legacy session is live, and the plugin's startup guard
+blocks a session start until an existing install has migrated (a config
+file alone, with no journal files, is enough to trip it).
 
     opencode-turnstile migrate --dry-run      # list what would convert, write nothing
     opencode-turnstile migrate                # convert (resolved home)
     opencode-turnstile migrate --home <dir>   # convert an explicit home (absolute path)
+
+### `opencode-turnstile config`
+
+Reads and writes the user-level config stored in the journal database's
+config table (see [configuration](#configuration) for the layer order and
+the `home` pin).
+
+    opencode-turnstile config show            # resolved config + layer breakdown
+    opencode-turnstile config show --json     # machine-readable (the status config block)
+    opencode-turnstile config set <key> <value>   # upsert a db-layer row
+
+`config set` parses `<value>` as JSON (a value that does not parse stores
+as a JSON string), rejects an unknown key against the config schema, and
+rejects the `home` key outright. Once the table holds user rows, a
+pre-migration config file is stale: ignored, with a one-line notice.
 
 ### JSON output contract
 
@@ -456,12 +473,15 @@ is described in [`docs/usage/field-tested.md`](docs/usage/field-tested.md).
 
 ## Configuration
 
-Defaults live in code (`src/config/config.ts`); override via
+Defaults live in code (`src/config/config.ts`); override via the database
+config layer (`opencode-turnstile config set`), the config file
 `~/.config/opencode/turnstile.json`, a project-local
 `.opencode/turnstile.json`, environment variables, or any combination
-(precedence: defaults < global file < project file (`.opencode/turnstile.json`,
-repo root) < env; config is read once at setup; restart
-sessions to apply). Copy
+(precedence: defaults < database config layer < global file < project file
+(`.opencode/turnstile.json`, repo root) < env; once the database's config
+table holds user rows the global file is skipped as stale, and `home`
+resolves from the defaults and `TURNSTILE_HOME` only; config is read once
+at setup; restart sessions to apply). Copy
 [`examples/turnstile.example.json`](examples/turnstile.example.json) as a
 starting point: every key is optional and matches the code defaults. (One
 exception: the example writes `agents.bareOutput: []` and

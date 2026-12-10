@@ -11,8 +11,10 @@ default. One key is deliberately omitted from the example:
 
 - `home`: computed at load time (`~/.turnstile`, overridable with the
   `TURNSTILE_HOME` environment variable; the OpenCode family nests under
-  `opencode/` inside it); if you set it yourself it must be an absolute
-  path (`~` is not expanded)
+  `opencode/` inside it). The home never comes from a config layer
+  (opening the database to read the config table requires knowing the
+  home), so a `home` key in the config file or the database is a
+  validation error the loader reports and ignores
 
 Copying the example is safe as-is: its `agents.bareOutput: []` IS the code
 default in effect, because the loader re-derives the list when it resolves to
@@ -39,10 +41,13 @@ warns; it is not a turnstile key), and validation itself runs inside
 and resolved invariants in `src/config/config-validate.ts`); the schema is an
 editor and documentation artifact, not a runtime validator.
 
-Precedence: defaults < config file < project file (`.opencode/turnstile.json`,
-found by walking up from the working directory to the repository root) < env.
-The plugin reads config once, at
-setup; restart sessions to apply.
+Precedence: defaults < database config layer < config file < project file
+(`.opencode/turnstile.json`, found by walking up from the working directory
+to the repository root) < env. Once the database's config table holds user
+rows (written by `migrate` or `config set`), the config file is skipped
+entirely: a pre-migration file left in place is stale, and every load
+surfaces a one-line notice saying so until the file is deleted. The plugin
+reads config once, at setup; restart sessions to apply.
 
 > **Unknown keys fail the load:** starting with this version, a typo in
 > either config file stops the plugin from loading and the error names each
@@ -177,7 +182,24 @@ Environment variables (override the file):
   `TURNSTILE_HOME`; honored only when `TURNSTILE_HOME` is unset, with a
   deprecation warning (absolute paths only; a relative or empty value is
   warned about and ignored)
-- `TURNSTILE_CONFIG=<path>`: use a different config file
+- `TURNSTILE_CONFIG=<path>`: use a different config file (a `home` key in
+  that file follows the same never-honored rule as the default file)
 - `TURNSTILE_PROJECT_CONFIG=<path>`: name the project config file directly
   (absolute paths only; a relative or empty value is warned about and
   ignored, falling back to the `.opencode/turnstile.json` walk-up)
+
+## Reading and writing the config: the `config` subcommand
+
+`opencode-turnstile config show` renders the resolved config through the
+same loader the plugin uses, with the layer breakdown: the keys each layer
+contributed (database, config file, project file, environment), the
+stale-file notice when one applies, and the fully resolved config.
+`config show --json` prints the same facts machine-readable; the
+`status --json` `config` block embeds the identical document.
+
+`opencode-turnstile config set <key> <value>` upserts a database-layer row
+(an ordinary database transaction; no lock file). The value parses as JSON
+(`config set trace false`, `config set maxReviewerRounds 3`); a value that
+does not parse stores as a JSON string (`config set plansDir my/plans`).
+An unknown key is rejected against the config schema, and `home` is
+rejected outright (see the pin above). Restart sessions to apply.

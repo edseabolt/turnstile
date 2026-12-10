@@ -1,8 +1,12 @@
 /**
  * @fileoverview Config boundary: layered configuration for the plugin.
- * Precedence: code defaults ⊕ JSON config file ⊕ project-local config file
- * (`.opencode/turnstile.json`) ⊕ environment variables ⊕ injected overrides
- * (tests). Config is read once at setup; restart
+ * Precedence: code defaults ⊕ DB config table ⊕ JSON config file (skipped
+ * while the table holds user rows; a stale file is noticed, never read) ⊕
+ * project-local config file (`.opencode/turnstile.json`) ⊕ environment
+ * variables ⊕ injected overrides (tests). `home` resolves from the defaults
+ * and `TURNSTILE_HOME` only (the bootstrap-circularity pin); a `home` key in
+ * the file or DB layer is a validation error, never honored. Config is read
+ * once at setup; restart
  * sessions to apply. Unknown keys fail the load loudly (the error names
  * every offending key); other config errors (invalid values, unreadable
  * files) are journaled to the env-resolved metrics directory (the journaler
@@ -18,7 +22,8 @@ import * as os from "node:os"
 import * as path from "node:path"
 
 import { appendLine } from "../journal/journal-fs.ts"
-import { TURNSTILE_HOME_ENV, defaultTurnstileHome } from "../journal/journal.ts"
+import { DATABASE_FILE_NAME, TURNSTILE_HOME_ENV, defaultTurnstileHome } from "../journal/journal.ts"
+import { readUserConfigLayer, type ConfigStoreReader } from "../journal/config-store.ts"
 import { GATE_RE, VERDICT_RE, formatDiagnosticBlock } from "../markers/markers.ts"
 import {
   defaultAgents,
@@ -28,7 +33,7 @@ import {
   isUnknownKeyWarning,
   mergeConfigKey,
 } from "./config-merge.ts"
-import { BARE_OUTPUT_UNSET, validateResolved } from "./config-validate.ts"
+import { BARE_OUTPUT_UNSET, homeLayerWarning, validateResolved } from "./config-validate.ts"
 import { resolveReviewers } from "./reviewers.ts"
 import { DEFAULT_EPOCH_ENTRIES, type TurnstileConfig } from "../util/types.ts"
 import { DEFAULT_TEST_FILE_PATTERNS } from "../policy/overlap.ts"
@@ -642,25 +647,30 @@ function resolveProjectConfigOverride(
  * errors warn and journal, never throw.
  * @param env Environment providing TURNSTILE_PROJECT_CONFIG.
  * @param projectDir Directory the walk-up resolution starts from.
- * @returns The parsed patch (or undefined) plus any warning.
+ * @returns The parsed patch (or undefined), the file path when one was
+ *     resolved, plus any warning.
  */
 function readProjectLayer(
   env: Record<string, string | undefined>,
   projectDir: string,
-): { patch: unknown; warnings: string[] } {
+): { patch: unknown; path: string | undefined; warnings: string[] } {
   const { configPath, warnings } = resolveProjectConfigOverride(env, projectDir)
-  if (configPath === undefined) return { patch: undefined, warnings }
+  if (configPath === undefined) return { patch: undefined, path: undefined, warnings }
   try {
-    return { patch: JSON.parse(fs.readFileSync(configPath, "utf8")), warnings }
+    return {
+      patch: JSON.parse(fs.readFileSync(configPath, "utf8")),
+      path: configPath,
+      warnings,
+    }
   } catch (e) {
     const code = (e as NodeJS.ErrnoException).code
-    if (code === "ENOENT") return { patch: undefined, warnings: [] }
+    if (code === "ENOENT") return { patch: undefined, path: configPath, warnings: [] }
     const warning =
       code === "EISDIR"
         ? `project config file ${configPath} is a directory; ignored`
         : `project config file ${configPath} unreadable/malformed: ${e}`
     journalConfigError(warning, env)
-    return { patch: undefined, warnings: [warning] }
+    return { patch: undefined, path: configPath, warnings: [warning] }
   }
 }
 
@@ -780,45 +790,116 @@ function failOnUnknownKeys(warnings: string[]): void {
   )
 }
 
+/** The DB config layer's read result inside the loader. */
+interface DbLayerRead {
+  /** The parsed row patch (home dropped per the pin), or undefined. */
+  patch: Record<string, unknown> | undefined
+  /** True when the table holds user rows: the file layer is replaced. */
+  populated: boolean
+  /** The stale-file notice, or null when there is nothing to notice. */
+  staleFile: string | null
+}
+
 /**
- * Resolves the full layered configuration: defaults ⊕ config file ⊕ project
- * file ⊕ env ⊕ injected overrides. The project file is `.opencode/turnstile.json`,
- * found by walking up from `projectDir` to the repository root. Config-file
- * and validation problems are journaled to the resolved config's metrics
- * directory when absolute, else the env-resolved default, and returned as
- * warnings, never thrown — except unknown keys, which fail the load with
- * an error naming every offending key.
- * @param env Environment providing XDG_DATA_HOME, TURNSTILE_* variables.
- * @param overrides Final-layer overrides (injected options; tests).
- * @param projectDir Directory the project-layer walk-up starts from
- *     (default `process.cwd()`; injected by tests).
- * @returns The resolved config plus one warning string per skipped/invalid
- *     key or file problem.
+ * The layer breakdown the read surfaces (`config show`, the `status --json`
+ * `config` block) render alongside the resolved config: which keys each
+ * layer contributed and where each layer was read from.
  */
-export function loadConfig(
-  env: Record<string, string | undefined> = process.env,
-  overrides?: Partial<TurnstileConfig>,
-  projectDir: string = process.cwd(),
-): { config: TurnstileConfig; warnings: string[] } {
-  const warnings: string[] = []
-  const defaults = defaultConfig(env)
-  const fileLayer = readFileLayer(env)
-  const fileMerge = mergeConfig(defaults, fileLayer.patch)
-  const projectLayer = readProjectLayer(env, projectDir)
-  const projectMerge = mergeConfig(fileMerge.config, projectLayer.patch)
-  const config = projectMerge.config
-  warnings.push(...fileLayer.warnings, ...fileMerge.warnings)
-  warnings.push(...projectLayer.warnings, ...projectMerge.warnings)
-  warnings.push(...applyEnvLayer(config, env))
-  let resolved = config
-  if (overrides !== undefined) {
-    const merged = mergeConfig(config, overrides)
-    resolved = merged.config
-    warnings.push(...merged.warnings)
+export interface ConfigLayerBreakdown {
+  /** The DB layer: the database file path, whether it held user rows, and
+   *  the keys its rows contributed. */
+  db: { path: string; populated: boolean; keys: Record<string, unknown> }
+  /** The project layer: the file path (null when none was found) and the
+   *  keys its patch contributed. */
+  project: { path: string | null; keys: Record<string, unknown> }
+  /** The honored turnstile env vars that are set in the environment. */
+  env: Record<string, string>
+  /** The stale-file notice, or null. */
+  staleFile: string | null
+}
+
+/** The shared empty DB-layer read (no store injected, or a failed read). */
+const EMPTY_DB_LAYER: DbLayerRead = { patch: undefined, populated: false, staleFile: null }
+
+/**
+ * Enforces the home-never-from-layers pin on one parsed layer patch: a
+ * `home` key is removed and flagged as a validation error, never honored.
+ * The patch is freshly parsed per load, so mutating it is safe.
+ * @param patch The layer patch.
+ * @param source The layer name for the warning ("config file" or "db").
+ * @param warnings The warning list to append to.
+ * @returns The patch with `home` dropped.
+ */
+function dropPinnedHome(patch: unknown, source: string, warnings: string[]): unknown {
+  if (patch === null || typeof patch !== "object" || Array.isArray(patch)) return patch
+  if (!("home" in patch)) return patch
+  delete (patch as { home?: unknown }).home
+  warnings.push(homeLayerWarning(source))
+  return patch
+}
+
+/**
+ * Builds the stale-file notice for a populated config table: the
+ * pre-migration config file sits ignored beside it. The notice starts with
+ * "config file" so the load's journaling tail skips it (it would otherwise
+ * journal on every start until the file is deleted).
+ * @param env Environment providing the config path override.
+ * @returns The notice, or null when no config file exists.
+ */
+function staleFileNotice(env: Record<string, string | undefined>): string | null {
+  const configPath = env[ENV_KEYS.config] ?? CONFIG_PATH
+  if (!fs.existsSync(configPath)) return null
+  return (
+    `config file ${configPath} is stale and ignored: the config table holds the user ` +
+    'config; delete the file or re-run "opencode-turnstile migrate"'
+  )
+}
+
+/**
+ * Reads the DB config layer through the injected store. No store, or a
+ * store whose read throws, resolves the layer empty (fail-open); the
+ * failure surfaces as a warning the load's journaling tail journals.
+ * @param configStore The injected reader, when the caller has a store.
+ * @param env Environment for the stale-file notice.
+ * @param warnings The warning list to append to.
+ * @returns The DB layer read.
+ */
+function readDbLayer(
+  configStore: ConfigStoreReader | null | undefined,
+  env: Record<string, string | undefined>,
+  warnings: string[],
+): DbLayerRead {
+  if (configStore === undefined || configStore === null) return EMPTY_DB_LAYER
+  try {
+    const read = readUserConfigLayer(configStore)
+    const patch = dropPinnedHome(read.patch, "db", warnings) as Record<string, unknown>
+    // The stale-file notice is surfaced by the replaced file layer's
+    // warning (the populated arm), not here, so it is never pushed twice.
+    const staleFile = read.rowCount > 0 ? staleFileNotice(env) : null
+    return { patch, populated: read.rowCount > 0, staleFile }
+  } catch (e) {
+    const detail = e instanceof Error ? e.message : String(e)
+    warnings.push(`config table read failed: ${detail}; the DB config layer resolves empty`)
+    return EMPTY_DB_LAYER
   }
-  warnings.push(...validateResolved(resolved))
-  deriveBareOutput(resolved.agents)
-  resolveReviewers(resolved.agents)
+}
+
+/**
+ * Journals the load's warnings to the config-error sink: every warning
+ * except the file-layer ones (their wording already names the file, and
+ * they would re-journal on every start otherwise). Used only for problems
+ * detected before the real journaler exists; see `journalConfigError`.
+ * @param warnings The collected load warnings.
+ * @param env Environment providing the home fallbacks.
+ * @param resolved The resolved config.
+ * @param defaults The code defaults (the resolved-home forwarding guard).
+ */
+function journalLoadWarnings(
+  warnings: string[],
+  env: Record<string, string | undefined>,
+  resolved: TurnstileConfig,
+  defaults: TurnstileConfig,
+): void {
   for (const warning of warnings) {
     if (!warning.startsWith("config file") && !warning.startsWith("project config file"))
       journalConfigError(
@@ -832,8 +913,173 @@ export function loadConfig(
         resolved.home === defaults.home ? undefined : resolved.home,
       )
   }
+}
+
+/**
+ * Finalizes a merged config: applies the injected overrides, runs the
+ * resolved invariants, derives the bare-output and reviewer sentinels,
+ * journals the warnings, and fails the load on unknown keys.
+ * @param config The merged config before finalization.
+ * @param env Environment for the journaling sink.
+ * @param overrides Final-layer overrides (injected options; tests).
+ * @param warnings The warning list to append to.
+ * @param defaults The code defaults (the journaling sink guard).
+ * @returns The finalized config.
+ */
+function finalizeConfig(
+  config: TurnstileConfig,
+  env: Record<string, string | undefined>,
+  overrides: Partial<TurnstileConfig> | undefined,
+  warnings: string[],
+  defaults: TurnstileConfig,
+): TurnstileConfig {
+  let resolved = config
+  if (overrides !== undefined) {
+    const merged = mergeConfig(config, overrides)
+    resolved = merged.config
+    warnings.push(...merged.warnings)
+  }
+  warnings.push(...validateResolved(resolved))
+  deriveBareOutput(resolved.agents)
+  resolveReviewers(resolved.agents)
+  journalLoadWarnings(warnings, env, resolved, defaults)
   failOnUnknownKeys(warnings)
-  return { config: resolved, warnings }
+  return resolved
+}
+
+/**
+ * Collects the honored turnstile env vars that are set, for the layer
+ * breakdown's env display.
+ * @param env The environment to inspect.
+ * @returns One entry per set honored var.
+ */
+function honoredEnvVars(env: Record<string, string | undefined>): Record<string, string> {
+  const out: Record<string, string> = {}
+  for (const name of Object.values(ENV_KEYS)) {
+    const value = env[name]
+    if (value !== undefined) out[name] = value
+  }
+  return out
+}
+
+/**
+ * Builds the layer breakdown for the read surfaces from the loader's
+ * intermediate results.
+ * @param defaults The code defaults (their home names the database path).
+ * @param dbLayer The DB layer read.
+ * @param projectLayer The project layer read (its patch and file path).
+ * @param env The environment (the env display).
+ * @returns The breakdown.
+ */
+function layerBreakdown(
+  defaults: TurnstileConfig,
+  dbLayer: DbLayerRead,
+  projectLayer: { patch: unknown; path: string | undefined },
+  env: Record<string, string | undefined>,
+): ConfigLayerBreakdown {
+  return {
+    db: {
+      path: path.join(defaults.home, DATABASE_FILE_NAME),
+      populated: dbLayer.populated,
+      keys: dbLayer.patch ?? {},
+    },
+    project: {
+      path: projectLayer.path ?? null,
+      keys:
+        projectLayer.patch !== null &&
+        typeof projectLayer.patch === "object" &&
+        !Array.isArray(projectLayer.patch)
+          ? (projectLayer.patch as Record<string, unknown>)
+          : {},
+    },
+    env: honoredEnvVars(env),
+    staleFile: dbLayer.staleFile,
+  }
+}
+
+/**
+ * Resolves the full layered configuration: defaults ⊕ DB config table ⊕
+ * config file (skipped while the table holds user rows) ⊕ project file ⊕
+ * env ⊕ injected overrides. The project file is `.opencode/turnstile.json`,
+ * found by walking up from `projectDir` to the repository root. The DB
+ * layer comes through the injected reader; no store, or a failed DB read,
+ * resolves it empty (fail-open) and the load proceeds exactly as without
+ * one. Config-file and validation problems are journaled to the resolved
+ * config's metrics directory when absolute, else the env-resolved default,
+ * and returned as warnings, never thrown — except unknown keys, which fail
+ * the load with an error naming every offending key.
+ * @param env Environment providing XDG_DATA_HOME, TURNSTILE_* variables.
+ * @param overrides Final-layer overrides (injected options; tests).
+ * @param projectDir Directory the project-layer walk-up starts from
+ *     (default `process.cwd()`; injected by tests).
+ * @param configStore The injected config-table reader, when the caller has
+ *     a store (see `openConfigStore` in `src/journal/config-store.ts`).
+ * @returns The resolved config, the warnings, and the layer breakdown.
+ */
+function resolveConfigLayers(
+  env: Record<string, string | undefined>,
+  overrides: Partial<TurnstileConfig> | undefined,
+  projectDir: string,
+  configStore: ConfigStoreReader | null | undefined,
+): { config: TurnstileConfig; warnings: string[]; breakdown: ConfigLayerBreakdown } {
+  const warnings: string[] = []
+  const defaults = defaultConfig(env)
+  const dbLayer = readDbLayer(configStore, env, warnings)
+  const dbMerge = mergeConfig(defaults, dbLayer.patch)
+  const fileLayer = dbLayer.populated
+    ? { patch: undefined, warnings: dbLayer.staleFile === null ? [] : [dbLayer.staleFile] }
+    : readFileLayer(env)
+  const filePatch = dropPinnedHome(fileLayer.patch, "config file", warnings)
+  const fileMerge = mergeConfig(dbMerge.config, filePatch)
+  const projectLayer = readProjectLayer(env, projectDir)
+  const projectMerge = mergeConfig(fileMerge.config, projectLayer.patch)
+  warnings.push(...fileLayer.warnings, ...fileMerge.warnings)
+  warnings.push(...projectLayer.warnings, ...projectMerge.warnings)
+  warnings.push(...applyEnvLayer(projectMerge.config, env))
+  const config = finalizeConfig(projectMerge.config, env, overrides, warnings, defaults)
+  return { config, warnings, breakdown: layerBreakdown(defaults, dbLayer, projectLayer, env) }
+}
+
+/**
+ * Resolves the layered configuration (see {@link resolveConfigLayers} for
+ * the layer order and the failure contract). The existing call sites and
+ * tests stay on the no-store path unchanged: without an injected
+ * `configStore` the DB layer resolves empty and the resolution is the
+ * historical defaults ⊕ file ⊕ env chain.
+ * @param env Environment providing XDG_DATA_HOME, TURNSTILE_* variables.
+ * @param overrides Final-layer overrides (injected options; tests).
+ * @param projectDir Directory the project-layer walk-up starts from
+ *     (default `process.cwd()`; injected by tests).
+ * @param configStore The injected config-table reader, when the caller has
+ *     a store.
+ * @returns The resolved config plus one warning string per skipped/invalid
+ *     key or file problem.
+ */
+export function loadConfig(
+  env: Record<string, string | undefined> = process.env,
+  overrides?: Partial<TurnstileConfig>,
+  projectDir: string = process.cwd(),
+  configStore?: ConfigStoreReader | null,
+): { config: TurnstileConfig; warnings: string[] } {
+  const { config, warnings } = resolveConfigLayers(env, overrides, projectDir, configStore)
+  return { config, warnings }
+}
+
+/**
+ * Resolves the layered configuration and returns the layer breakdown the
+ * read surfaces render (`config show`, the `status --json` `config` block):
+ * the same load {@link loadConfig} performs, plus which keys each layer
+ * contributed and the stale-file notice.
+ * @param env Environment providing XDG_DATA_HOME, TURNSTILE_* variables.
+ * @param configStore The injected config-table reader, when the caller has
+ *     a store.
+ * @returns The resolved config, the warnings, and the layer breakdown.
+ */
+export function loadConfigLayers(
+  env: Record<string, string | undefined> = process.env,
+  configStore?: ConfigStoreReader | null,
+): { config: TurnstileConfig; warnings: string[]; breakdown: ConfigLayerBreakdown } {
+  return resolveConfigLayers(env, undefined, process.cwd(), configStore)
 }
 
 /**

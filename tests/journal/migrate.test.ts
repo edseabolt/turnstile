@@ -6,7 +6,9 @@
  * and the post-conversion verify, dedup of rebrand-era copies, refusal
  * while a legacy session is live, meta-row idempotency, the config-file
  * conversion, the CLI bridge, and each guard's fail-closed message, bypass,
- * and dropped-writes re-announcement.
+ * dropped-writes re-announcement, and config-only trip (a config file with
+ * no journal files blocks the start, and a migrated config-only install
+ * never re-fires).
  */
 
 import assert from "node:assert/strict"
@@ -22,6 +24,7 @@ import { promisify } from "node:util"
 
 import { openDatabase, closeDatabase } from "../../src/journal/db.ts"
 import {
+  discoverLegacySources,
   migrateHome,
   formatMigrateReport,
   runMigrateCli,
@@ -103,6 +106,18 @@ function openMigrated(home: string): ReturnType<typeof openDatabase> {
 function wipeMigrationMeta(home: string): void {
   const db = openMigrated(home)
   db.store.setMeta(`migration:${home}`, "[]")
+  closeDatabase(db)
+}
+
+/**
+ * Stamps the fixture config file's migration meta row: the record a real
+ * `migrate` run leaves for the config source the guard discovers, so a
+ * guard-exercising fixture simulates a migrated config.
+ * @param env The fixture env (its `TURNSTILE_CONFIG` names the file).
+ */
+function stampConfigMeta(env: Record<string, string | undefined>): void {
+  const db = openMigrated(env.TURNSTILE_HOME!)
+  db.store.setMeta(`migration:${env.TURNSTILE_CONFIG}`, "1")
   closeDatabase(db)
 }
 
@@ -1082,8 +1097,10 @@ test("startup guard: legacy files plus an empty database fail closed with the mi
   // Database present but empty: the same guard fires.
   closeDatabase(openMigrated(home))
   assert.throws(() => runStartupGuards(config, env), /existing file journal detected/)
-  // A completed migration (the meta row) with zero converted rows stays quiet.
+  // A completed migration (the meta rows: the legacy root's and the config
+  // file's) with zero converted rows stays quiet.
   wipeMigrationMeta(home)
+  stampConfigMeta(env)
   assert.equal(runStartupGuards(config, env), null)
   // A database that already holds entries stays quiet (the guard fires only
   // on its empty-database condition).
@@ -1106,10 +1123,56 @@ test("startup guard: legacy files plus an empty database fail closed with the mi
 
 test("startup guard: a fresh install with no legacy files starts normally", () => {
   const { home, env } = fixtureEnv()
+  // No legacy files means no config file either: the fixture's empty config
+  // file is a discovered source, so it is removed to simulate an install
+  // that never configured turnstile.
+  fs.rmSync(env.TURNSTILE_CONFIG!)
   const notice = runStartupGuards(defaultConfig(env), env)
   assert.equal(notice, null)
   // The probe created the database a fresh install runs on.
   assert.equal(fs.existsSync(path.join(home, "turnstile.db")), true)
+})
+
+test("startup guard: a config-only install trips, and a migrated one never re-fires", async () => {
+  const { home, env } = fixtureEnv()
+  const configPath = env.TURNSTILE_CONFIG!
+  // Discovery carries the config file as a distinct config source whose root
+  // is the file path itself (the meta row the conversion stamps).
+  const discovered = discoverLegacySources(home, env)
+  const configSource = discovered.find((s) => s.kind === "config")
+  assert.notEqual(configSource, undefined)
+  assert.equal(configSource!.path, configPath)
+  assert.equal(configSource!.root, configPath)
+  const config = defaultConfig(env)
+  // Database absent: the config file alone trips the guard, naming it.
+  assert.throws(
+    () => runStartupGuards(config, env),
+    (e: Error) =>
+      e.message.includes("existing file journal detected at") &&
+      e.message.includes(configPath) &&
+      e.message.includes('run "opencode-turnstile migrate" before starting.'),
+  )
+  // A real migration converts the config file and stamps its meta row.
+  fs.writeFileSync(configPath, JSON.stringify({ trace: false, plansDir: "kept" }))
+  const report = await migrateHome({ env })
+  assert.equal(report.config!.rows, 2)
+  // No re-fire on any later start: the migrated config-only install (a
+  // database with zero entries rows) passes the guard.
+  assert.equal(runStartupGuards(config, env), null)
+  // The converted rows are the migration's, keyed (scope, key).
+  const db = openMigrated(home)
+  try {
+    assert.equal(db.store.countEntries(), 0)
+    assert.deepEqual(
+      db.store.configRows("user").map((r) => [r.key, r.layer]),
+      [
+        ["plansDir", "migrated"],
+        ["trace", "migrated"],
+      ],
+    )
+  } finally {
+    closeDatabase(db)
+  }
 })
 
 test("startup guard: an unwritable database fails startup naming the path and errno", () => {
@@ -1153,6 +1216,9 @@ test("degraded session re-announcement leaves the counter reset to the surfacing
   const db = openMigrated(home)
   db.store.setMeta("droppedWrites", "5")
   closeDatabase(db)
+  // The fixture simulates a migrated install: the config source's meta row
+  // is stamped, so the migration guard stays quiet.
+  stampConfigMeta(env)
   const config = defaultConfig(env)
   const notice = runStartupGuards(config, env)
   assert.match(notice ?? "", /previous session dropped 5 journal writes \(degraded\)/)
@@ -1498,6 +1564,9 @@ test("plugin setup surfaces the dropped-writes re-announcement through journal a
   const dir = tmpDir()
   const db = openDatabase(path.join(dir, "turnstile.db"))
   db.store.setMeta("droppedWrites", "3")
+  // The fixture simulates a migrated install: the config source's meta row
+  // is stamped, so the migration guard stays quiet.
+  db.store.setMeta(`migration:${path.join(dir, "empty-config.json")}`, "1")
   closeDatabase(db)
   // The guards run (no bypass): the setup body journals the notice and
   // delivers it as a warning toast.
@@ -1529,6 +1598,9 @@ test("plugin setup journals a rejected notice toast and never blocks setup", asy
   const dir = tmpDir()
   const db = openDatabase(path.join(dir, "turnstile.db"))
   db.store.setMeta("droppedWrites", "2")
+  // The fixture simulates a migrated install: the config source's meta row
+  // is stamped, so the migration guard stays quiet.
+  db.store.setMeta(`migration:${path.join(dir, "empty-config.json")}`, "1")
   closeDatabase(db)
   // The guards run (no bypass), and the legacy default trees are pointed at
   // empty temp dirs so only this fixture's database is in scope.

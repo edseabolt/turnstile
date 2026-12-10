@@ -45,6 +45,7 @@ const {
   DEFAULT_COMMIT_FORMAT,
 } = await import("../../src/config/config.ts")
 const { defaultTurnstileHome } = await import("../../src/journal/journal.ts")
+const { homeLayerWarning } = await import("../../src/config/config-validate.ts")
 const { GATE_RE, VERDICT_RE, CANONICAL_GATE_MARKER, CANONICAL_VERDICT_MARKER } =
   await import("../../src/markers/markers.ts")
 
@@ -801,13 +802,28 @@ test("loadConfig leaves the default bareOutput and digest unchanged", () => {
   assert.equal(configDigest(config), configDigest(fullyDerivedDefault))
 })
 
-/** (g) a relative home from the file layer is rejected, default kept, warned. */
+/** (g) a home key in the file layer is dropped by the home pin (a relative
+ *  value never reaches the scalar validation), default kept, warned. */
 test("loadConfig rejects a relative home from the file layer", () => {
   const file = path.join(xdgTmp, "rel-file.json")
   fs.writeFileSync(file, JSON.stringify({ home: "./metrics" }))
   const { config, warnings } = loadConfig({ [ENV_KEYS.config]: file })
   assert.ok(path.isAbsolute(config.home))
-  assert.ok(warnings.some((w) => w === 'config: invalid value for "home"; keeping default'))
+  assert.ok(
+    warnings.some((w) => w === homeLayerWarning("config file")),
+    "the home pin warning fires",
+  )
+})
+
+/** (g) an absolute home in the file layer is dropped too: the pin keeps the
+ *  home resolvable from the defaults and TURNSTILE_HOME only. */
+test("loadConfig never honors a home key from the file layer", () => {
+  const file = path.join(xdgTmp, "abs-file-home.json")
+  fs.writeFileSync(file, JSON.stringify({ home: "/tmp/file-layer-home" }))
+  const env = { [ENV_KEYS.config]: file, [ENV_KEYS.home]: xdgTmp }
+  const { config, warnings } = loadConfig(env)
+  assert.equal(config.home, xdgTmp)
+  assert.ok(warnings.some((w) => w === homeLayerWarning("config file")))
 })
 
 /** (g) a relative home from the env layer is rejected, default kept, warned.

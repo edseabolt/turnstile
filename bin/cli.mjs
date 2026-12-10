@@ -16,6 +16,7 @@
 //   opencode-turnstile prov-views Derive views over the decision ledger (origin labels, noise rate, taste-drift)
 //   opencode-turnstile review     Render a per-task review bundle (plan-delta evidence chain)
 //   opencode-turnstile migrate    Convert the legacy file journals into the journal database
+//   opencode-turnstile config     Show or set the user-level config in the journal database
 //   opencode-turnstile evidence   Emit a shareable evidence summary for one task
 //   opencode-turnstile version    Print the installed package version
 //
@@ -42,6 +43,7 @@ const provScript = join(repoRoot, "scripts/prov.mjs")
 const provViewsScript = join(repoRoot, "scripts/prov-views.mjs")
 const reviewScript = join(repoRoot, "scripts/review.mjs")
 const migrateScript = join(repoRoot, "scripts/migrate.mjs")
+const configScript = join(repoRoot, "scripts/config.mjs")
 
 const USAGE = `Usage: opencode-turnstile <command>
 
@@ -92,6 +94,9 @@ Commands:
              (migrate [--dry-run] [--home <dir>]; --dry-run lists what would
              convert and writes nothing; --home overrides the turnstile home,
              absolute paths only; refuses while a legacy session is live)
+  config     Show or set the user-level config stored in the journal database
+             (config show [--json] prints the resolved config with the layer
+             breakdown; config set <key> <value> upserts a db-layer row)
   version   Print the installed package version
 
 init also accepts convenience flags (passthrough to scripts/install.mjs), with or without a leading "--" separator:
@@ -220,6 +225,13 @@ async function main() {
       // passthrough args (same leading-"--" strip as the status case).
       const migratePassthrough = passthrough[0] === "--" ? passthrough.slice(1) : passthrough
       return process.exit(await spawnInstaller(migrateScript, migratePassthrough))
+    }
+    case "config": {
+      // The config read/write surface over the journal database's config
+      // table: spawn scripts/config.mjs (the thin bridge to the TS engine)
+      // with passthrough args (same leading-"--" strip as the status case).
+      const configPassthrough = passthrough[0] === "--" ? passthrough.slice(1) : passthrough
+      return process.exit(await spawnInstaller(configScript, configPassthrough))
     }
     default:
       console.log(USAGE)

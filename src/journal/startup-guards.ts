@@ -17,7 +17,7 @@ import * as path from "node:path"
 import { openDatabase } from "./db.ts"
 import { droppedWrites } from "./db-journaler.ts"
 import { discoverLegacySources, thrownReason } from "./migrate.ts"
-import type { LegacySource } from "./migrate.ts"
+import type { DiscoveredSource } from "./migrate.ts"
 import { DATABASE_FILE_NAME, resolveDbHome } from "./journal.ts"
 import type { JournalStore } from "./store.ts"
 import type { TurnstileConfig } from "../util/types.ts"
@@ -56,7 +56,7 @@ export function runStartupGuards(
  * @returns Null (a fresh install proceeds).
  * @throws {Error} The migration-guard or writability-probe message.
  */
-function guardFreshHome(dbPath: string, sources: LegacySource[]): string | null {
+function guardFreshHome(dbPath: string, sources: DiscoveredSource[]): string | null {
   if (sources.length > 0) throw new Error(migrationMessage(sources))
   probeWritable(dbPath)
   return null
@@ -71,7 +71,7 @@ function guardFreshHome(dbPath: string, sources: LegacySource[]): string | null 
  * @returns The dropped-writes notice, or null.
  * @throws {Error} The migration-guard or writability-probe message.
  */
-function guardExistingDb(dbPath: string, sources: LegacySource[]): string | null {
+function guardExistingDb(dbPath: string, sources: DiscoveredSource[]): string | null {
   const opened = probeWritable(dbPath)
   try {
     const empty = opened.store.countEntries() === 0
@@ -145,7 +145,7 @@ function writabilityAdvice(e: unknown): string {
  * @param sources The discovered legacy sources.
  * @returns The message (naming the first detected file).
  */
-function migrationMessage(sources: readonly LegacySource[]): string {
+function migrationMessage(sources: readonly DiscoveredSource[]): string {
   return (
     `turnstile: existing file journal detected at ${sources[0]!.path}; ` +
     'run "opencode-turnstile migrate" before starting.'
@@ -155,12 +155,16 @@ function migrationMessage(sources: readonly LegacySource[]): string {
 /**
  * Whether every legacy root holding discovered sources is recorded as
  * migrated in `meta`: a completed migration with zero converted rows (all
- * legacy files empty) must not re-fire the guard forever.
+ * legacy files empty) must not re-fire the guard forever. The config
+ * source's root is the config file path, so the lookup reads the same
+ * `migration:<configPath>` meta row the config conversion stamps: a
+ * migrated config-only install (a database with zero `entries` rows) passes
+ * on every later start.
  * @param store The storage port to read through.
  * @param sources The discovered legacy sources.
  * @returns True when every root carries its `migration:<root>` row.
  */
-function allRootsMigrated(store: JournalStore, sources: readonly LegacySource[]): boolean {
+function allRootsMigrated(store: JournalStore, sources: readonly DiscoveredSource[]): boolean {
   const roots = new Set(sources.map((s) => s.root))
   for (const root of roots) {
     if (store.getMeta(`migration:${root}`) === null) return false
