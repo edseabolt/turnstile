@@ -74,7 +74,9 @@ names) intentionally collapse to one record, last file order wins,
 because the approval read path verifies a plan by its content key; the
 user-level config
 file becomes `config` rows stamped `layer = 'migrated'` (the
-home-resolving keys are ignored: the home never comes from the database).
+home-resolving keys are ignored: the home never comes from the database,
+and keys no config-schema key bears are skipped and counted in the
+report, so a typo key never becomes a row the loader silently drops).
 
 Rebrand-era copies (the same family present at a legacy tree root and in
 its `opencode/` subtree) dedup: a data row whose `(ts, type, payload)` a
@@ -143,7 +145,9 @@ for CI containers that intentionally start empty or read-only):
   legacy roots, or the user config file exists (a config-only install), the
   session start fails with one actionable message:
   `turnstile: existing file journal detected at <path>; run
-"opencode-turnstile migrate" before starting.` A root recorded as
+"opencode-turnstile migrate" before starting.` A config-only install names
+  the file as the user config instead:
+  `turnstile: existing user config detected at <path>; …`. A root recorded as
   migrated in `meta` does not re-fire the guard (a completed migration with
   zero converted rows stays quiet; the config conversion stamps the
   config file's own meta row, so a migrated config-only install passes on

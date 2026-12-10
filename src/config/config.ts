@@ -23,7 +23,11 @@ import * as path from "node:path"
 
 import { appendLine } from "../journal/journal-fs.ts"
 import { DATABASE_FILE_NAME, TURNSTILE_HOME_ENV, defaultTurnstileHome } from "../journal/journal.ts"
-import { readUserConfigLayer, type ConfigStoreReader } from "../journal/config-store.ts"
+import {
+  isRegularFile,
+  readUserConfigLayer,
+  type ConfigStoreReader,
+} from "../journal/config-store.ts"
 import { GATE_RE, VERDICT_RE, formatDiagnosticBlock } from "../markers/markers.ts"
 import {
   defaultAgents,
@@ -848,7 +852,10 @@ function dropPinnedHome(patch: unknown, source: string, warnings: string[]): unk
  */
 function staleFileNotice(env: Record<string, string | undefined>): string | null {
   const configPath = env[ENV_KEYS.config] ?? CONFIG_PATH
-  if (!fs.existsSync(configPath)) return null
+  // Regular-file semantics (shared with the config store's database probe):
+  // a directory at the config path is the file layer's EISDIR case, not a
+  // stale file, so it must not trip the notice.
+  if (!isRegularFile(configPath)) return null
   return (
     `config file ${configPath} is stale and ignored: the config table holds the user ` +
     'config; delete the file or re-run "opencode-turnstile migrate"'
@@ -1026,6 +1033,10 @@ function resolveConfigLayers(
   const defaults = defaultConfig(env)
   const dbLayer = readDbLayer(configStore, env, warnings)
   const dbMerge = mergeConfig(defaults, dbLayer.patch)
+  // The DB layer's merge warnings surface like the file layer's: a
+  // wrong-typed row value is journaled (and an unknown key fails the load,
+  // matching the file-layer contract), never silently ignored.
+  warnings.push(...dbMerge.warnings)
   const fileLayer = dbLayer.populated
     ? { patch: undefined, warnings: dbLayer.staleFile === null ? [] : [dbLayer.staleFile] }
     : readFileLayer(env)

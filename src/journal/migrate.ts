@@ -28,6 +28,7 @@ import { now, REPLAY_SESSION_RE, DEFAULT_STALE_MS } from "./journal-fs.ts"
 import { DATABASE_FILE_NAME } from "./journal.ts"
 import { absentAnchoredRefs, familyLabel, foldAllFamilies } from "./verify.ts"
 import { CONFIG_PATH } from "../config/config.ts"
+import { isKnownConfigKey } from "./config-store.ts"
 import {
   isExplicitHome,
   legacyDefaultMetricsDir,
@@ -133,6 +134,10 @@ export interface ConfigReport {
   rows: number
   /** Keys ignored (the home-resolving keys, which never come from the DB). */
   skip: number
+  /** Keys ignored because no config-schema key bears the name: a row the
+   *  loader would silently drop, so the report counts it instead of
+   *  overstating what survived. */
+  unknown: number
   /** True when the file was already migrated and was not re-read. */
   already: boolean
 }
@@ -1752,8 +1757,10 @@ function parseApprovalRow(line: string): Record<string, unknown> | null {
 /**
  * Converts the user-level config file into `config` rows stamped
  * `layer = 'migrated'`, one row per top-level key. The home-resolving keys
- * are ignored: the database layer never carries the home (the bootstrap
- * circularity pin).
+ * are ignored: the database layer never carries the home. Keys no config
+ * schema key bears are skipped too (counted as unknown): a converted typo
+ * key would be a row the loader silently drops, so the migration refuses it
+ * and the report says what did not survive.
  * @param store The storage port to write through.
  * @param env Environment providing `TURNSTILE_CONFIG`.
  * @returns The conversion summary, or null when the file is absent,
@@ -1762,14 +1769,19 @@ function parseApprovalRow(line: string): Record<string, unknown> | null {
 function convertConfigFile(
   store: JournalStore,
   env: Record<string, string | undefined>,
-): { rows: number; skip: number } | null {
+): { rows: number; skip: number; unknown: number } | null {
   const cfg = loadConfigFile(env)
   if (cfg === null) return null
   let rows = 0
   let skip = 0
+  let unknown = 0
   for (const [key, value] of Object.entries(cfg)) {
     if (key === "home" || key === "metricsDir") {
       skip += 1
+      continue
+    }
+    if (!isKnownConfigKey(key)) {
+      unknown += 1
       continue
     }
     store.putConfigRow({
@@ -1781,7 +1793,7 @@ function convertConfigFile(
     })
     rows += 1
   }
-  return { rows, skip }
+  return { rows, skip, unknown }
 }
 
 /**
@@ -2036,13 +2048,19 @@ function convertConfigMeta(
 ): ConfigReport | null {
   if (configPath === null) return null
   if (store.getMeta(`migration:${configPath}`) !== null) {
-    return { path: configPath, rows: 0, skip: 0, already: true }
+    return { path: configPath, rows: 0, skip: 0, unknown: 0, already: true }
   }
   const converted = convertConfigFile(store, env)
   store.setMeta(`migration:${configPath}`, "1")
   return converted === null
-    ? { path: configPath, rows: 0, skip: 0, already: false }
-    : { path: configPath, rows: converted.rows, skip: converted.skip, already: false }
+    ? { path: configPath, rows: 0, skip: 0, unknown: 0, already: false }
+    : {
+        path: configPath,
+        rows: converted.rows,
+        skip: converted.skip,
+        unknown: converted.unknown,
+        already: false,
+      }
 }
 
 /**
@@ -2129,15 +2147,16 @@ function dryRunConfig(
   store: JournalStore | null,
 ): ConfigReport | null {
   if (store !== null && store.getMeta(`migration:${configPath}`) !== null) {
-    return { path: configPath, rows: 0, skip: 0, already: true }
+    return { path: configPath, rows: 0, skip: 0, unknown: 0, already: true }
   }
   const cfg = loadConfigFile(env)
   if (cfg === null) return null
   const keys = Object.keys(cfg)
   return {
     path: configPath,
-    rows: keys.filter((k) => k !== "home" && k !== "metricsDir").length,
+    rows: keys.filter((k) => isKnownConfigKey(k) && k !== "home" && k !== "metricsDir").length,
     skip: keys.filter((k) => k === "home" || k === "metricsDir").length,
+    unknown: keys.filter((k) => !isKnownConfigKey(k)).length,
     already: false,
   }
 }
@@ -2293,7 +2312,8 @@ export function formatMigrateReport(report: MigrateReport): string {
   if (report.config !== null) {
     lines.push(
       `${report.config.already ? "already migrated" : "migrated"} config ${report.config.path}: ` +
-        `${report.config.rows} keys, ${report.config.skip} skipped`,
+        `${report.config.rows} keys, ${report.config.skip} skipped` +
+        (report.config.unknown > 0 ? `, ${report.config.unknown} unknown keys ignored` : ""),
     )
   }
   lines.push(

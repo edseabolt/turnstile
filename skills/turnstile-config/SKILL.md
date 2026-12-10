@@ -45,8 +45,9 @@ use `config set <key> <value>` for changes.
 
 6. If the user asks for a change, use `config set <key> <value>` (the value
    parses as JSON; a plain word stores as a string). An unknown key is
-   rejected against the config schema; surface the rejection verbatim
-   instead of writing the key some other way.
+   rejected against the config schema, and a value whose type does not fit
+   the key is rejected too (the loader's per-key rules); surface the
+   rejection verbatim instead of writing the key some other way.
 
 7. If the user names any config or status options, forward them to the CLI
    invocation. If the CLI rejects an option, surface the usage error

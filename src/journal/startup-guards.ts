@@ -141,13 +141,17 @@ function writabilityAdvice(e: unknown): string {
 }
 
 /**
- * Builds the migration guard's single actionable message.
+ * Builds the migration guard's single actionable message, naming the first
+ * detected source by its kind: a config-only install's blocker is the user
+ * config file, not a file journal, so the message says so.
  * @param sources The discovered legacy sources.
  * @returns The message (naming the first detected file).
  */
 function migrationMessage(sources: readonly DiscoveredSource[]): string {
+  const first = sources[0]!
+  const what = first.kind === "config" ? "existing user config" : "existing file journal"
   return (
-    `turnstile: existing file journal detected at ${sources[0]!.path}; ` +
+    `turnstile: ${what} detected at ${first.path}; ` +
     'run "opencode-turnstile migrate" before starting.'
   )
 }

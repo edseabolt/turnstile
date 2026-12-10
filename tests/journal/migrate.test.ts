@@ -1144,11 +1144,12 @@ test("startup guard: a config-only install trips, and a migrated one never re-fi
   assert.equal(configSource!.path, configPath)
   assert.equal(configSource!.root, configPath)
   const config = defaultConfig(env)
-  // Database absent: the config file alone trips the guard, naming it.
+  // Database absent: the config file alone trips the guard, naming it as
+  // the user config (not a file journal).
   assert.throws(
     () => runStartupGuards(config, env),
     (e: Error) =>
-      e.message.includes("existing file journal detected at") &&
+      e.message.includes("existing user config detected at") &&
       e.message.includes(configPath) &&
       e.message.includes('run "opencode-turnstile migrate" before starting.'),
   )
@@ -1232,29 +1233,36 @@ test("degraded session re-announcement leaves the counter reset to the surfacing
   assert.match(runStartupGuards(config, env) ?? "", /dropped 5 journal writes/)
 })
 
-test("migration writes layer='migrated' config rows for every user-file key except the home keys", async () => {
+test("migration writes layer='migrated' config rows for schema keys only, skipping the home and unknown keys", async () => {
   const { home, env } = fixtureEnv()
   const configPath = path.join(path.dirname(home), "user-config.json")
   fs.writeFileSync(
     configPath,
-    JSON.stringify({ trace: true, home: "/elsewhere", metricsDir: "/legacy", nested: { a: 1 } }),
+    JSON.stringify({
+      trace: true,
+      home: "/elsewhere",
+      metricsDir: "/legacy",
+      notAConfigKey: { a: 1 },
+    }),
   )
   const report = await migrateHome({ env: { ...env, TURNSTILE_CONFIG: configPath } })
   assert.equal(report.config!.path, configPath)
-  assert.equal(report.config!.rows, 2)
+  assert.equal(report.config!.rows, 1)
   assert.equal(report.config!.skip, 2)
+  assert.equal(report.config!.unknown, 1, "the schema-unknown key is counted, not converted")
+  assert.match(
+    formatMigrateReport(report),
+    /1 unknown keys ignored/,
+    "the report names the unknown keys",
+  )
 
   const db = openMigrated(home)
   try {
     const rows = db.store.configRows("user")
     assert.deepEqual(
       rows.map((r) => [r.key, r.layer]),
-      [
-        ["nested", "migrated"],
-        ["trace", "migrated"],
-      ],
+      [["trace", "migrated"]],
     )
-    assert.equal(rows.find((r) => r.key === "nested")!.value, JSON.stringify({ a: 1 }))
   } finally {
     closeDatabase(db)
   }

@@ -30,6 +30,7 @@ import { dirname, join } from "node:path"
 import { fileURLToPath } from "node:url"
 
 import { createLedger } from "../../src/state/ledger.ts"
+import { openWritableConfigStore, writeUserConfigRow } from "../../src/journal/config-store.ts"
 
 const repoRoot = join(dirname(fileURLToPath(import.meta.url)), "..", "..")
 const statusScript = join(repoRoot, "scripts", "status.mjs")
@@ -1646,6 +1647,61 @@ test("status --json carries the config block with the layer breakdown", () => {
     assert.equal(c.env.TURNSTILE_CONFIG, cfgPath)
     assert.equal(c.staleFile, null, "no notice while the table is empty")
     assert.equal(c.resolved.trace, false, "the resolved config reflects the file layer")
+  } finally {
+    rmSync(dir, { recursive: true, force: true })
+    rmSync(cfgDir, { recursive: true, force: true })
+  }
+})
+
+/** The config block degrades gracefully on a populated table: `db.populated`
+ *  and `db.keys` report the rows, the stale pre-migration file is noticed,
+ *  and the resolved config reflects the DB layer over the file layer. */
+test("status --json carries a populated config block with the stale-file notice", () => {
+  const dir = metricsDir()
+  const cfgDir = metricsDir()
+  try {
+    const cfgPath = join(cfgDir, "turnstile.json")
+    writeFileSync(cfgPath, JSON.stringify({ trace: false }))
+    const opened = openWritableConfigStore(dir)
+    try {
+      writeUserConfigRow(opened.store, "trace", true)
+    } finally {
+      opened.close()
+    }
+    const res = runStatus(dir, ["--json"], {
+      TURNSTILE_CONFIG: cfgPath,
+      TURNSTILE_PROJECT_CONFIG: join(cfgDir, "absent-project.json"),
+    })
+    assert.equal(code(res), 0)
+    const c = configBlockOf(res.stdout)
+    assert.equal(c.db.populated, true, "the seeded table reports populated")
+    assert.deepEqual(c.db.keys, { trace: true })
+    assert.equal(c.db.path, join(dir, "turnstile.db"))
+    assert.match(c.staleFile ?? "", /is stale and ignored/)
+    assert.equal(c.resolved.trace, true, "the DB row resolves over the stale file layer")
+  } finally {
+    rmSync(dir, { recursive: true, force: true })
+    rmSync(cfgDir, { recursive: true, force: true })
+  }
+})
+
+/** The config block degrades to null when the config load fails (an unknown
+ *  key fails the load, so the spawned `config show` exits non-zero) while
+ *  the rest of the status report stays intact. */
+test("status --json degrades the config block to null when the config load fails", () => {
+  const dir = metricsDir()
+  const cfgDir = metricsDir()
+  try {
+    const cfgPath = join(cfgDir, "turnstile.json")
+    writeFileSync(cfgPath, JSON.stringify({ bogusKey: 1 }))
+    const res = runStatus(dir, ["--json"], { TURNSTILE_CONFIG: cfgPath })
+    assert.equal(code(res), 0, "status itself still succeeds")
+    const obj = JSON.parse(res.stdout) as {
+      data: StatusJSON & { config: ConfigBlockJSON | null; suspension?: SuspensionJSON }
+    }
+    assert.equal(obj.data.config, null, "the failed config block degrades to null")
+    assert.notEqual(obj.data.suspension, undefined, "the suspension block stays intact")
+    assert.equal(obj.data.suspension?.allowSuspend, true)
   } finally {
     rmSync(dir, { recursive: true, force: true })
     rmSync(cfgDir, { recursive: true, force: true })

@@ -358,8 +358,10 @@ the `home` pin).
     opencode-turnstile config set <key> <value>   # upsert a db-layer row
 
 `config set` parses `<value>` as JSON (a value that does not parse stores
-as a JSON string), rejects an unknown key against the config schema, and
-rejects the `home` key outright. Once the table holds user rows, a
+as a JSON string), rejects an unknown key against the config schema,
+rejects the `home` key outright, and rejects a value whose type does not
+fit the key (the same per-key rules the loader applies at merge time).
+Once the table holds user rows, a
 pre-migration config file is stale: ignored, with a one-line notice.
 
 ### JSON output contract

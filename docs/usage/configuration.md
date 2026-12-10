@@ -201,5 +201,8 @@ stale-file notice when one applies, and the fully resolved config.
 (an ordinary database transaction; no lock file). The value parses as JSON
 (`config set trace false`, `config set maxReviewerRounds 3`); a value that
 does not parse stores as a JSON string (`config set plansDir my/plans`).
+A value whose type does not fit the key is rejected at write time (the
+same per-key rules the loader applies at merge time), so a wrong-typed
+value can never sit in the table silently ignored.
 An unknown key is rejected against the config schema, and `home` is
 rejected outright (see the pin above). Restart sessions to apply.

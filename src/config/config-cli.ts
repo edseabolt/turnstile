@@ -10,6 +10,8 @@
  */
 
 import { defaultConfig, loadConfigLayers, type ConfigLayerBreakdown } from "./config.ts"
+import { isValidScalar } from "./config-validate.ts"
+import { thrownReason } from "../journal/migrate.ts"
 import {
   configStoreKeyError,
   openConfigStore,
@@ -51,6 +53,33 @@ function parseConfigValue(raw: string): unknown {
   } catch {
     return raw
   }
+}
+/**
+ * Validates a `config set` value against the same per-key rules the loader
+ * applies at merge time, so a wrong-typed value is rejected at write time
+ * instead of stored and then silently ignored (with a warning) on every
+ * later load. Sub-object keys must be plain objects and string-list keys
+ * arrays of strings (the loader's section and list arms); every other key
+ * goes through the loader's scalar validator.
+ * @param key The config key (already validated against the schema).
+ * @param value The parsed value.
+ * @returns The rejection message, or null when the value is writable.
+ */
+function configSetValueError(key: string, value: unknown): string | null {
+  const d = (defaultConfig({}) as unknown as Record<string, unknown>)[key]
+  if (typeof d === "object" && !Array.isArray(d)) {
+    return value !== null && typeof value === "object" && !Array.isArray(value)
+      ? null
+      : `config set: "${key}" must be an object; got ${JSON.stringify(value)}`
+  }
+  if (Array.isArray(d)) {
+    return Array.isArray(value) && value.every((v) => typeof v === "string")
+      ? null
+      : `config set: "${key}" must be an array of strings; got ${JSON.stringify(value)}`
+  }
+  return isValidScalar(key as keyof TurnstileConfig, value)
+    ? null
+    : `config set: invalid value for "${key}": ${JSON.stringify(value)} (the loader would keep the default)`
 }
 
 /**
@@ -99,16 +128,14 @@ function configUsageError(reason: string): number {
 }
 
 /**
- * Runs `config show`: loads the resolved config through the shared loader
- * with the store for the resolved home, and prints the breakdown.
+ * Loads and renders the `config show` document. The open/read work that can
+ * throw (an unreadable or corrupt database file) lives here so the caller's
+ * single catch maps it to the CLI failure arm.
  * @param args The arguments after `show`.
  * @param env The environment to consult.
  * @returns The process exit code.
  */
-function runConfigShow(args: readonly string[], env: Record<string, string | undefined>): number {
-  for (const arg of args) {
-    if (arg !== "--json") return configUsageError(`unknown argument "${arg}"`)
-  }
+function showConfigDoc(args: readonly string[], env: Record<string, string | undefined>): number {
   const opened = openConfigStore(defaultConfig(env).home)
   try {
     const { config, warnings, breakdown } = loadConfigLayers(env, opened?.store ?? null)
@@ -120,12 +147,62 @@ function runConfigShow(args: readonly string[], env: Record<string, string | und
     opened?.close()
   }
 }
+/**
+ * Runs `config show`: loads the resolved config through the shared loader
+ * with the store for the resolved home, and prints the breakdown. An open
+ * or read failure (a read-only or corrupt home) prints `config: <reason>`
+ * to stderr and exits 1 instead of dying with an uncaught error.
+ * @param args The arguments after `show`.
+ * @param env The environment to consult.
+ * @returns The process exit code.
+ */
+function runConfigShow(args: readonly string[], env: Record<string, string | undefined>): number {
+  for (const arg of args) {
+    if (arg !== "--json") return configUsageError(`unknown argument "${arg}"`)
+  }
+  try {
+    return showConfigDoc(args, env)
+  } catch (e) {
+    process.stderr.write(`config: ${thrownReason(e)}\n`)
+    return 1
+  }
+}
 
+/**
+ * Validates and writes one `config set` row. The open/write work that can
+ * throw (an unwritable or corrupt home) lives here so the caller's single
+ * catch maps it to the CLI failure arm.
+ * @param key The validated config key.
+ * @param value The parsed value.
+ * @param env The environment to consult.
+ * @returns The process exit code.
+ */
+function writeConfigRow(
+  key: string,
+  value: unknown,
+  env: Record<string, string | undefined>,
+): number {
+  const valueError = configSetValueError(key, value)
+  if (valueError !== null) {
+    process.stderr.write(`${valueError}\n`)
+    return 2
+  }
+  const opened = openWritableConfigStore(defaultConfig(env).home)
+  try {
+    writeUserConfigRow(opened.store, key, value)
+  } finally {
+    opened.close()
+  }
+  process.stdout.write(`config set: ${key} = ${JSON.stringify(value)} (db layer)\n`)
+  return 0
+}
 /**
  * Runs `config set <key> <value>`: validates the key against the config
  * schema, parses the value as JSON (a parse failure stores the raw string),
- * and upserts a `'db'`-layer row through a writable store for the resolved
- * home.
+ * validates the value against the loader's per-key rules, and upserts a
+ * `'db'`-layer row through a writable store for the resolved home. An open
+ * or write failure (a read-only or corrupt home) prints `config: <reason>`
+ * to stderr and exits 1 instead of dying with an uncaught error.
  * @param args The arguments after `set`.
  * @param env The environment to consult.
  * @returns The process exit code.
@@ -140,15 +217,12 @@ function runConfigSet(args: readonly string[], env: Record<string, string | unde
     process.stderr.write(`config set: ${keyError}\n`)
     return 2
   }
-  const value = parseConfigValue(rawValue)
-  const opened = openWritableConfigStore(defaultConfig(env).home)
   try {
-    writeUserConfigRow(opened.store, key, value)
-  } finally {
-    opened.close()
+    return writeConfigRow(key, parseConfigValue(rawValue), env)
+  } catch (e) {
+    process.stderr.write(`config: ${thrownReason(e)}\n`)
+    return 1
   }
-  process.stdout.write(`config set: ${key} = ${JSON.stringify(value)} (db layer)\n`)
-  return 0
 }
 
 /**

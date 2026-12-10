@@ -32,11 +32,13 @@ export interface ConfigStoreReader {
 }
 
 /**
- * Whether `p` exists as a regular file.
+ * Whether `p` exists as a regular file (not a directory or other
+ * non-file entry). Shared with the loader's stale-file notice so both
+ * classify the same path identically.
  * @param p The path to test.
  * @returns True when `p` is a regular file.
  */
-function isRegularFile(p: string): boolean {
+export function isRegularFile(p: string): boolean {
   try {
     return fs.statSync(p).isFile()
   } catch {

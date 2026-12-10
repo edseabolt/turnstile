@@ -15,6 +15,7 @@ import * as path from "node:path"
 
 import { loadConfig, loadConfigLayers, ENV_KEYS } from "../../src/config/config.ts"
 import { runConfigCli, type ConfigShowDoc } from "../../src/config/config-cli.ts"
+import { createHooksCore } from "../../src/hooks/hooks-core.ts"
 import {
   configStoreKeyError,
   openConfigStore,
@@ -384,4 +385,168 @@ test("config CLI usage errors exit 2", () => {
   assert.equal(runConfigCli(["set"], env), 2)
   assert.equal(runConfigCli(["set", "trace"], env), 2)
   assert.equal(runConfigCli(["set", "trace", "true", "extra"], env), 2)
+})
+
+/**
+ * Runs `fn` capturing stderr (the config CLI writes its failure reason
+ * there).
+ * @param fn The body to run.
+ * @returns The captured stderr.
+ */
+function captureStderr(fn: () => void): string {
+  const chunks: string[] = []
+  const original = process.stderr.write.bind(process.stderr)
+  const swapped = process.stderr as unknown as { write: (c: string) => boolean }
+  swapped.write = (c: string) => {
+    chunks.push(c)
+    return true
+  }
+  try {
+    fn()
+  } finally {
+    swapped.write = original as unknown as (c: string) => boolean
+  }
+  return chunks.join("")
+}
+/** (2b) `config set` validates the parsed value against the loader's per-key
+ *  rules: a wrong-typed value is rejected at write time (exit 2), never
+ *  stored to be silently ignored on every later load. */
+test("config set rejects a wrong-typed value against the loader's validators", () => {
+  const root = makeRoot()
+  const env = isolatedEnv(root)
+  fs.mkdirSync(env[ENV_KEYS.home]!, { recursive: true })
+  // A boolean key rejects a string; a non-negative-integer key rejects a
+  // negative value; a section key rejects a scalar; a string-list key
+  // rejects a non-list and accepts a list of strings.
+  assert.equal(runConfigCli(["set", "trace", '"notabool"'], env), 2)
+  assert.equal(runConfigCli(["set", "observeSessions", "-5"], env), 2)
+  assert.equal(runConfigCli(["set", "agents", "3"], env), 2)
+  assert.equal(runConfigCli(["set", "testOverlapExempt", '"notalist"'], env), 2)
+  // The correctly-typed values the rejections mirror are accepted.
+  assert.equal(runConfigCli(["set", "trace", "false"], env), 0)
+  assert.equal(runConfigCli(["set", "observeSessions", "5"], env), 0)
+  assert.equal(runConfigCli(["set", "testOverlapExempt", '["a.ts"]'], env), 0)
+  assert.equal(runConfigCli(["set", "agents", '{"bareOutput":["executor"]}'], env), 0)
+  const opened = openConfigStore(env[ENV_KEYS.home]!)
+  assert.notEqual(opened, null)
+  try {
+    assert.deepEqual(
+      opened!.store
+        .configRows(CONFIG_SCOPE)
+        .map((r) => [r.key, r.value])
+        .sort(),
+      [
+        ["agents", '{"bareOutput":["executor"]}'],
+        ["observeSessions", "5"],
+        ["testOverlapExempt", '["a.ts"]'],
+        ["trace", "false"],
+      ],
+      "only the valid values landed",
+    )
+  } finally {
+    closeDatabase(opened!)
+  }
+})
+/** (3) The CLI's open/read/write failures map to `config: <reason>` on
+ *  stderr plus exit 1 (the runMigrateCli precedent), never an uncaught
+ *  error with a stack trace. */
+test("config CLI open failures print config: <reason> and exit 1", () => {
+  const root = makeRoot()
+  const env = isolatedEnv(root)
+  fs.mkdirSync(env[ENV_KEYS.home]!, { recursive: true })
+  // A corrupt database file: every store open over the home throws.
+  fs.writeFileSync(path.join(env[ENV_KEYS.home]!, "turnstile.db"), "not a database")
+  const shown = captureStderr(() => assert.equal(runConfigCli(["show"], env), 1))
+  assert.match(shown, /^config: .+/)
+  const set = captureStderr(() => assert.equal(runConfigCli(["set", "trace", "false"], env), 1))
+  assert.match(set, /^config: .+/)
+})
+/** (1) The runtime-shaped call (the store for the resolved home injected
+ *  into the loader, as `buildCoreConfig` does) resolves a DB row over the
+ *  file layer: the DB layer is enforcement, not a CLI-only read surface. */
+test("the runtime config build resolves a DB row over the file layer", () => {
+  const root = makeRoot()
+  const env = isolatedEnv(root)
+  fs.mkdirSync(env[ENV_KEYS.home]!, { recursive: true })
+  // The file layer says trace stays on; the table (what the runtime now
+  // reads) turns it off.
+  fs.writeFileSync(env[ENV_KEYS.config]!, JSON.stringify({ trace: true }))
+  const opened = openWritableConfigStore(env[ENV_KEYS.home]!)
+  try {
+    writeUserConfigRow(opened.store, "trace", false)
+    // Stamp the migration meta row the guard checks: a migrated config-only
+    // install (rows in the table, zero entries) starts clean.
+    opened.store.setMeta(`migration:${env[ENV_KEYS.config]}`, "1")
+  } finally {
+    opened.close()
+  }
+  const ctx = createHooksCore({ env })
+  assert.equal(ctx.config.trace, false, "the runtime resolves the DB row over the file layer")
+})
+/** (1) The runtime store open fails open: a corrupt database file at the
+ *  env-resolved home journals `config table open failed` to the config-error
+ *  sink and the load proceeds with the empty DB layer (the injected override
+ *  points the resolved home, and so the journaler, at a clean directory). */
+test("a runtime config-table open failure journals and resolves the empty DB layer", () => {
+  const root = makeRoot()
+  const env: Record<string, string> = {
+    ...isolatedEnv(root),
+    TURNSTILE_SKIP_STARTUP_GUARDS: "1",
+  }
+  fs.mkdirSync(env[ENV_KEYS.home]!, { recursive: true })
+  // A corrupt database at the env-resolved home: the runtime store open throws.
+  fs.writeFileSync(path.join(env[ENV_KEYS.home]!, "turnstile.db"), "not a database")
+  const cleanHome = path.join(root, "clean-home")
+  fs.mkdirSync(cleanHome, { recursive: true })
+  const ctx = createHooksCore({ env, config: { home: cleanHome } })
+  assert.equal(ctx.config.trace, true, "the load proceeded with the empty DB layer")
+  const sink = fs.readFileSync(
+    path.join(env[ENV_KEYS.home]!, "opencode", "turnstile.jsonl"),
+    "utf8",
+  )
+  assert.match(sink, /config table open failed/)
+})
+/** (2) A wrong-typed DB row value surfaces the loader's invalid-value
+ *  warning (the dbMerge warnings are no longer dropped), and the default
+ *  stays. */
+test("a wrong-typed db row value surfaces the invalid-value warning", () => {
+  const root = makeRoot()
+  const env = isolatedEnv(root)
+  const store = fakeStore([
+    configRow("trace", '"notabool"', "migrated"),
+    configRow("observeSessions", "-5", "migrated"),
+  ])
+  const { config, warnings } = loadConfig(env, undefined, process.cwd(), store)
+  assert.equal(config.trace, true, "the default kept")
+  assert.equal(config.observeSessions, 0, "the observe default kept")
+  assert.ok(
+    warnings.some((w) => w.includes('invalid value for "trace"')),
+    `trace warning surfaced: ${warnings.join(" | ")}`,
+  )
+  assert.ok(
+    warnings.some((w) => w.includes('invalid value for "observeSessions"')),
+    `observeSessions warning surfaced: ${warnings.join(" | ")}`,
+  )
+})
+/** (5) A directory at the config path is the file layer's EISDIR case, not
+ *  a stale file: the populated table's stale-file notice stays null. */
+test("a directory at the config path does not trip the stale-file notice", () => {
+  const root = makeRoot()
+  const env = isolatedEnv(root)
+  fs.mkdirSync(env[ENV_KEYS.config]!, { recursive: true })
+  fs.mkdirSync(env[ENV_KEYS.home]!, { recursive: true })
+  const opened = openWritableConfigStore(env[ENV_KEYS.home]!)
+  try {
+    writeUserConfigRow(opened.store, "trace", false)
+  } finally {
+    opened.close()
+  }
+  const reader = openConfigStore(env[ENV_KEYS.home]!)
+  assert.notEqual(reader, null)
+  try {
+    const { breakdown } = loadConfigLayers(env, reader?.store ?? null)
+    assert.equal(breakdown.staleFile, null, "a directory is not a stale file")
+  } finally {
+    closeDatabase(reader!)
+  }
 })

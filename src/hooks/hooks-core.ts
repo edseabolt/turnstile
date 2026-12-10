@@ -12,10 +12,18 @@
 import { evictTo } from "../util/bounded.ts"
 import * as os from "node:os"
 import * as path from "node:path"
-import { loadConfig, opencodeMetricsDir } from "../config/config.ts"
+import {
+  loadConfig,
+  defaultConfig,
+  journalConfigError,
+  opencodeMetricsDir,
+} from "../config/config.ts"
+import { openConfigStore } from "../journal/config-store.ts"
+import type { OpenedDatabase } from "../journal/db.ts"
 import { sha256Hex16 } from "../journal/chain.ts"
 import { createJournalerForConfig, type Journaler } from "../journal/journal.ts"
 import { runStartupGuards } from "../journal/startup-guards.ts"
+import { thrownReason } from "../journal/migrate.ts"
 import {
   compileMarkerRegex,
   deltaWindowFloorChars,
@@ -1868,11 +1876,45 @@ function nextTaskDeliverySeq(st: CoreState): number {
   return ++st.taskDeliverySeq.current
 }
 
+/**
+ * Opens the config-table store for the runtime config build: the store for
+ * the resolved home (defaults ⊕ env, per the bootstrap-circularity pin, so
+ * this is safe before the journaler exists), or null when the home has no
+ * database yet. Fail-open: an open failure (a corrupt or unreadable
+ * database file) journals to the config-error sink and resolves null, so
+ * the DB config layer resolves empty and the load proceeds.
+ * @param env Environment the config resolves against.
+ * @returns The opened read-only store, or null.
+ */
+function runtimeConfigStore(env: Record<string, string | undefined>): OpenedDatabase | null {
+  try {
+    return openConfigStore(defaultConfig(env).home)
+  } catch (e) {
+    journalConfigError(
+      `config table open failed: ${thrownReason(e)}; the DB config layer resolves empty`,
+      env,
+    )
+    return null
+  }
+}
+
 function buildCoreConfig(opts: TurnstileOptions, st: CoreState): void {
   const env = opts.env ?? process.env
-  const { config, warnings: configWarnings } = loadConfig(env, opts.config)
-  st.config = config
-  st.configWarnings = configWarnings
+  // One store per config build (never per key): opened read-only, handed to
+  // the loader, and closed once the synchronous load finishes.
+  const store = runtimeConfigStore(env)
+  try {
+    const { config, warnings: configWarnings } = loadConfig(
+      env,
+      opts.config,
+      process.cwd(),
+      store?.store ?? null,
+    )
+    st.config = config
+    st.configWarnings = configWarnings
+  } finally {
+    store?.close()
+  }
   // The policy head is built once per plugin load from the resolved config so
   // the injected prose (caps, markers, journal paths) matches the mechanical
   // enforcement; it is constant for the load's lifetime.
