@@ -376,13 +376,18 @@ function stampTrustRoot(prepare, harness, family) {
  * same statement. The boundary token is validated against the family: a
  * token that still resolves to a row of another `(harness, family)` is
  * rejected instead of deleting that family's prefix (a token whose row is
- * already deleted is accepted, so a re-run stays idempotent).
+ * already deleted is accepted, so a re-run stays idempotent). The boundary
+ * must leave a survivor: a delete that would empty the family is rejected,
+ * because the cut could not re-stamp an oldest survivor afterwards and the
+ * family's next append would chain from the surviving head as an unstamped
+ * row that verify permanently rejects.
  * @param {Prepare} prepare The prepare-once cache.
  * @param {string} harness The harness value.
  * @param {string} family The family key.
  * @param {string} through The opaque boundary cursor token.
  * @returns {void}
- * @throws {Error} When the token resolves to a row of another family.
+ * @throws {Error} When the token resolves to a row of another family, or
+ *     when the delete would leave the family empty.
  */
 function deleteEntriesThrough(prepare, harness, family, through) {
   const id = parseCursor(through)
@@ -391,6 +396,18 @@ function deleteEntriesThrough(prepare, harness, family, through) {
     throw new Error(
       `db-store: cursor ${JSON.stringify(String(through))} does not belong to ` +
         `${harness}/${family}`,
+    )
+  }
+  const survivor = preparedGet(
+    prepare,
+    "SELECT id FROM entries WHERE harness = ? AND family = ? AND id > ? LIMIT 1",
+    [harness, family, id],
+  )
+  if (survivor === undefined) {
+    throw new Error(
+      `db-store: deleting ${harness}/${family} through ` +
+        `${JSON.stringify(String(through))} would leave no survivor to stamp` +
+        " as the trust root",
     )
   }
   prepare("DELETE FROM entries WHERE harness = ? AND family = ? AND id <= ?").run(

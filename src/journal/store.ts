@@ -217,10 +217,13 @@ export interface WriteTx {
   /** Deletes the family's expired prefix: every entry up to and including
    * the boundary cursor `through` (the opaque token `insertEntry` returned).
    * The cut computes the boundary outside the port; the port owns only the
-   * prefix delete. The delete can remove a stamped trust-root row, so the
-   * cut must re-stamp the oldest survivor afterwards
-   * (`stampTrustRoot`) in the same write unit: an unstamped survivor with a
-   * non-empty `prev_hash` folds broken. */
+   * prefix delete. Two constraints the cut must honor: the boundary must
+   * leave a survivor (a delete that would empty the family is rejected —
+   * the cut could not re-stamp an oldest survivor, and the family's next
+   * append would chain from the surviving head as an unstamped row that
+   * verify permanently rejects), and the delete can remove a stamped
+   * trust-root row, so the cut must re-stamp the oldest survivor
+   * afterwards (`stampTrustRoot`) in the same write unit. */
   deleteEntriesThrough(harness: string, family: string, through: string): void
 }
 

@@ -1056,6 +1056,7 @@ test("deleteEntriesThrough rejects a foreign-family boundary token", () => {
     appendChained(opened.store, "oc", "f", { n: 2 })
     appendChained(opened.store, "oc", "g", { n: 3 })
     const g2 = appendChained(opened.store, "oc", "g", { n: 4 })
+    const g3 = appendChained(opened.store, "oc", "g", { n: 5 })
     // Family g's boundary token must not delete family f's prefix, and the
     // mismatched unit rolls back without deleting anything.
     assert.throws(() =>
@@ -1064,16 +1065,27 @@ test("deleteEntriesThrough rejects a foreign-family boundary token", () => {
       }),
     )
     assert.equal(opened.store.countEntries({ harness: "oc", family: "f" }), 2)
-    assert.equal(opened.store.countEntries({ harness: "oc", family: "g" }), 2)
-    // A token whose row is already deleted is accepted (idempotent re-run):
-    // delete family g's prefix, then re-run the same boundary.
+    assert.equal(opened.store.countEntries({ harness: "oc", family: "g" }), 3)
+    // A boundary that would empty the family is rejected: the cut could not
+    // re-stamp an oldest survivor, and the next append would chain from the
+    // surviving head as an unstamped row verify permanently rejects.
+    assert.throws(
+      () =>
+        opened.store.withImmediateWrite((tx) => {
+          tx.deleteEntriesThrough("oc", "g", g3.cursor)
+        }),
+      /would leave no survivor/,
+    )
+    assert.equal(opened.store.countEntries({ harness: "oc", family: "g" }), 3)
+    // A mid-family boundary leaves a survivor and is idempotent on re-run
+    // (the boundary row is already deleted, so the owner check passes).
     opened.store.withImmediateWrite((tx) => {
       tx.deleteEntriesThrough("oc", "g", g2.cursor)
     })
     opened.store.withImmediateWrite((tx) => {
       tx.deleteEntriesThrough("oc", "g", g2.cursor)
     })
-    assert.equal(opened.store.countEntries({ harness: "oc", family: "g" }), 0)
+    assert.equal(opened.store.countEntries({ harness: "oc", family: "g" }), 1)
   } finally {
     cleanup(opened, dir)
   }
