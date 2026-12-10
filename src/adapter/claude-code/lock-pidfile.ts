@@ -115,11 +115,13 @@ export function realPidfileLockDeps(): PidfileLockDeps {
 
 /**
  * Parses a pidfile's text into its holder pid. Anything that is not a JSON
- * object carrying a positive integer pid is unparseable.
+ * object carrying a positive integer pid is unparseable. Exported for the
+ * migration engine's legacy-process probe (the one consumer outside the
+ * lock protocol).
  * @param text The pidfile text (may be `null` when unreadable).
  * @returns The holder pid, or `null` when unparseable.
  */
-function parseHolderPid(text: string | null): number | null {
+export function readHolderPid(text: string | null): number | null {
   if (text === null) return null
   try {
     const v: unknown = JSON.parse(text)
@@ -167,7 +169,7 @@ function createOrClassify(
 function attemptAcquire(file: string, deps: PidfileLockDeps): PidfileLockResult {
   const first = createOrClassify(file, deps, false)
   if (first !== "exists") return first
-  const holder = parseHolderPid(deps.fs.readText(file))
+  const holder = readHolderPid(deps.fs.readText(file))
   if (holder !== null && deps.pidAlive(holder)) return { held: false, stoleStale: false }
   deps.fs.unlink(file)
   const second = createOrClassify(file, deps, true)
@@ -203,7 +205,7 @@ export function acquirePidfileLock(file: string, deps: PidfileLockDeps): Pidfile
  */
 export function releasePidfileLock(file: string, deps: PidfileLockDeps): void {
   try {
-    if (parseHolderPid(deps.fs.readText(file)) !== deps.pid) return
+    if (readHolderPid(deps.fs.readText(file)) !== deps.pid) return
     deps.fs.unlink(file)
   } catch {
     // a failed release cannot break the caller

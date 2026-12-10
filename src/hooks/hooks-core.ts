@@ -15,6 +15,7 @@ import * as path from "node:path"
 import { loadConfig, opencodeMetricsDir } from "../config/config.ts"
 import { sha256Hex16 } from "../journal/chain.ts"
 import { createJournalerForConfig, type Journaler } from "../journal/journal.ts"
+import { runStartupGuards } from "../journal/startup-guards.ts"
 import {
   compileMarkerRegex,
   deltaWindowFloorChars,
@@ -103,6 +104,12 @@ export interface TurnstileContext {
   config: TurnstileConfig
   /** Telemetry journal writer. */
   journaler: Journaler
+  /**
+   * The startup guards' dropped-writes re-announcement (the previous
+   * session's degradation window), or null when the window is clean. The
+   * setup body surfaces it once, after the shared context exists.
+   */
+  startupNotice: string | null
   /**
    * The anchor sinks bound at setup (empty until the setup bind runs; the
    * session-end verify fans epoch refs out across them).
@@ -469,6 +476,8 @@ interface CoreState {
   // deps
   policyText: string
   journaler: Journaler
+  /** The dropped-writes re-announcement from the startup guards, or null. */
+  startupNotice: string | null
   anchorSinks: AnchorSink[]
   surfaceFlags: ContextSurfaceFlags
   gateRe: RegExp
@@ -1874,11 +1883,17 @@ function buildCoreConfig(opts: TurnstileOptions, st: CoreState): void {
 }
 
 function buildCoreJournaler(opts: TurnstileOptions, st: CoreState): void {
+  const env = opts.env ?? process.env
+  // The two deliberate fail-closed startup guards run before the journaler
+  // exists: an unmigrated legacy journal or an unwritable database blocks
+  // the session start with an actionable message instead of failing later
+  // without a visible cause. A clean window returns null and starts normally.
+  st.startupNotice = runStartupGuards(st.config, env)
   // The DB journaler over the resolved config: one database per turnstile
   // home, the OpenCode harness as the family-root data key. Family routing
   // is the journaler's pinned rule (shared, or the entry's session key), so
   // no per-session sink resolver is threaded anymore.
-  st.journaler = createJournalerForConfig(st.config, opts.env ?? process.env, "opencode")
+  st.journaler = createJournalerForConfig(st.config, env, "opencode")
 }
 
 function buildCorePosture(st: CoreState): void {
@@ -2528,6 +2543,7 @@ type CoreDeps = Pick<
   TurnstileContext,
   | "config"
   | "journaler"
+  | "startupNotice"
   | "anchorSinks"
   | "gateRe"
   | "verdictRe"
@@ -2547,6 +2563,7 @@ function coreDeps(st: CoreState): CoreDeps {
   return {
     config: st.config,
     journaler: st.journaler,
+    startupNotice: st.startupNotice,
     anchorSinks: st.anchorSinks,
     gateRe: st.gateRe,
     verdictRe: st.verdictRe,

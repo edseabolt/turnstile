@@ -162,7 +162,9 @@ outside the gate.)
 Handle errors explicitly and provide meaningful error messages. Log errors
 appropriately without exposing sensitive information to users. (This repo's
 contract: fail open; journal internal errors, never throw from hooks except
-the deliberate `BLOCKED by turnstile:` enforcement messages.)
+the deliberate `BLOCKED by turnstile:` enforcement messages. The two
+fail-closed startup guards are a bounded exception outside the hook bodies;
+see the enforcement behavior section.)
 
 ### Intentional commenting
 
@@ -220,6 +222,17 @@ stated feature; devDependencies are tooling only.)
 - Fail-open by design: every hook body is guarded; internal errors are
   journaled, never block tool calls. Only deliberate `BLOCKED by turnstile:`
   errors throw. Keep that distinction when editing hooks.
+- Startup-guard exception (deliberate, bounded): plugin setup runs two
+  fail-closed guards once per process, before the journaler is constructed
+  (`src/journal/startup-guards.ts`). The migration guard blocks a session
+  start while legacy manifest journal files sit beside an absent or empty
+  database; the writability probe blocks a start whose database cannot take
+  writes. Both share the `TURNSTILE_SKIP_STARTUP_GUARDS=1` bypass and both
+  name the fix in their message. The fail-open contract above is about hook
+  bodies and still holds: these two conditions at session startup are the
+  only fail-closed paths in the plugin, and a persisted dropped-writes
+  counter is read then reset at startup so a degraded window is re-announced
+  once (`N` = the window since the last announcement).
 - Journal replay: `GATE: PASS` entries from `~/.turnstile/opencode/turnstile.jsonl`
   and the per-session `sessions/<parentID>.jsonl` sinks restore gate state on
   restart (the newest `replayTailLines` lines, default

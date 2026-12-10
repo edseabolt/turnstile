@@ -585,3 +585,11 @@ export function createDbJournaler(options: DbJournalerOptions): Journaler {
 export function droppedWrites(store: JournalStore): number {
   return readDroppedWrites(store)
 }
+
+/** Exposed for the startup dropped-writes re-announcement: resets the
+ * persisted dropped-write counter to zero, so the next announcement counts
+ * the window since this reset, not the all-time total.
+ * @param store The storage port to write through. */
+export function resetDroppedWrites(store: JournalStore): void {
+  store.setMeta(DROPPED_WRITES_KEY, "0")
+}

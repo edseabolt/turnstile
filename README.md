@@ -331,6 +331,20 @@ touched).
     opencode-turnstile review --plans-dir <path>   # plan-file directory
                                                    # (default .opencode/plans)
 
+### `opencode-turnstile migrate`
+
+Converts the legacy file journals (the pre-database `turnstile.jsonl`
+files, per-session sinks, anchor and approval sidecars, the gate-events
+log, and the Claude Code telemetry and evidence sinks) into the journal
+database. Convert-not-move: legacy files are never deleted and existing
+database rows are never touched. The command refuses to run while a legacy
+session is live, and the plugin's startup guard blocks a session start
+until an existing install has migrated.
+
+    opencode-turnstile migrate --dry-run      # list what would convert, write nothing
+    opencode-turnstile migrate                # convert (resolved home)
+    opencode-turnstile migrate --home <dir>   # convert an explicit home (absolute path)
+
 ### JSON output contract
 
 Every read-only subcommand (`status`, `stats`, `log`, `ps`, `prov`,

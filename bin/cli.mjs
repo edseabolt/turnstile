@@ -15,6 +15,7 @@
 //   opencode-turnstile prov       Render the decision-provenance ledger (prov:* rows) from the JSONL journal
 //   opencode-turnstile prov-views Derive views over the decision ledger (origin labels, noise rate, taste-drift)
 //   opencode-turnstile review     Render a per-task review bundle (plan-delta evidence chain)
+//   opencode-turnstile migrate    Convert the legacy file journals into the journal database
 //   opencode-turnstile evidence   Emit a shareable evidence summary for one task
 //   opencode-turnstile version    Print the installed package version
 //
@@ -40,6 +41,7 @@ const psScript = join(repoRoot, "scripts/ps.mjs")
 const provScript = join(repoRoot, "scripts/prov.mjs")
 const provViewsScript = join(repoRoot, "scripts/prov-views.mjs")
 const reviewScript = join(repoRoot, "scripts/review.mjs")
+const migrateScript = join(repoRoot, "scripts/migrate.mjs")
 
 const USAGE = `Usage: opencode-turnstile <command>
 
@@ -86,6 +88,10 @@ Commands:
              (read-only; review [sessionID|latest] defaults to the most recent
              session; --json prints machine-readable output; --plans-dir
              overrides the plan-file directory, default .opencode/plans)
+  migrate    Convert the legacy file journals into the journal database
+             (migrate [--dry-run] [--home <dir>]; --dry-run lists what would
+             convert and writes nothing; --home overrides the turnstile home,
+             absolute paths only; refuses while a legacy session is live)
   version   Print the installed package version
 
 init also accepts convenience flags (passthrough to scripts/install.mjs), with or without a leading "--" separator:
@@ -206,6 +212,14 @@ async function main() {
       // leading-"--" strip as the status case).
       const reviewPassthrough = passthrough[0] === "--" ? passthrough.slice(1) : passthrough
       return process.exit(await spawnInstaller(reviewScript, reviewPassthrough))
+    }
+    case "migrate": {
+      // The migration cutover surface: converts the legacy file journals
+      // into the journal database through the storage port. Spawn
+      // scripts/migrate.mjs (the thin bridge to the TS engine) with
+      // passthrough args (same leading-"--" strip as the status case).
+      const migratePassthrough = passthrough[0] === "--" ? passthrough.slice(1) : passthrough
+      return process.exit(await spawnInstaller(migrateScript, migratePassthrough))
     }
     default:
       console.log(USAGE)

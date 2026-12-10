@@ -6,7 +6,9 @@ absolute-only `TURNSTILE_HOME`; the OpenCode family under
 `opencode/`, the Claude Code adapter's under `claude-code/`; see
 [journal/file-layout.md](journal/file-layout.md)). This document is the
 developer reference for the file layout, the entry-type catalog, rotation,
-replay, and tamper evidence. The state-machine view lives in
+replay, tamper evidence, and the migration that converts the legacy file
+journals into the database (with the two fail-closed startup guards). The
+state-machine view lives in
 [architecture/persistence.md](architecture/persistence.md).
 
 ## Runtime requirements
@@ -33,3 +35,4 @@ script run (for example CJK text), which the tokenizer keeps as one token.
 | Replay on restart                                                                                              | [journal/replay.md](journal/replay.md)           |
 | Tamper evidence: the hash chain                                                                                | [journal/chain.md](journal/chain.md)             |
 | Tamper evidence: anchors and verification sinks                                                                | [journal/anchors.md](journal/anchors.md)         |
+| Migration cutover and the fail-closed startup guards                                                           | [journal/migration.md](journal/migration.md)     |

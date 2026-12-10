@@ -194,6 +194,21 @@ function absentAnchoredRefs(store: JournalStore, refs: readonly AnchorRef[]): st
 }
 
 /**
+ * Folds every family in the database oldest-first and collects the epoch
+ * refs its committed `chain-epoch` rows carry. Shared by the full verify
+ * and the migration's post-conversion check.
+ * @param store The storage port to read through.
+ * @returns One fold per `(harness, family)`.
+ */
+export function foldAllFamilies(
+  store: JournalStore,
+): Array<{ source: string; verdict: ChainVerdict; refs: AnchorRef[] }> {
+  return Array.from(store.listFamilies(), ({ harness, family }) =>
+    foldFamily(store, harness, family),
+  )
+}
+
+/**
  * Runs the full verify over the journal database: every `(harness, family)`
  * folds oldest-first, the committed epoch refs verify against the bound
  * sinks, and the report carries the weakest vouching trust domain plus any
@@ -202,13 +217,9 @@ function absentAnchoredRefs(store: JournalStore, refs: readonly AnchorRef[]): st
  * @returns The verify report.
  */
 export async function verifyJournalChain(options: VerifyOptions): Promise<VerifyReport> {
-  const families: Array<{ source: string; verdict: ChainVerdict }> = []
-  const refs: AnchorRef[] = []
-  for (const { harness, family } of options.store.listFamilies()) {
-    const folded = foldFamily(options.store, harness, family)
-    families.push({ source: folded.source, verdict: folded.verdict })
-    refs.push(...folded.refs)
-  }
+  const folded = foldAllFamilies(options.store)
+  const families = folded.map(({ source, verdict }) => ({ source, verdict }))
+  const refs = folded.flatMap((f) => f.refs)
   const chainOk = families.every((f) => f.verdict.status === "ok")
   const { weakest } = await verifyAnchors(options.sinks, refs)
   const anchorsOk = weakest.every((w) => w.domain !== null)

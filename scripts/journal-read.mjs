@@ -214,12 +214,15 @@ function fileReviewerOf(config) {
  * `TURNSTILE_HOME` wins, then an absolute config `home`, then the deprecated
  * absolute `TURNSTILE_METRICS_DIR`, then an absolute legacy config
  * `metricsDir`, then the legacy XDG default. Mirrors the runtime env/file
- * layering in src/config/config.ts.
+ * layering in src/config/config.ts. Exported for the migration engine, which
+ * resolves the same home the read surfaces resolve (the one caller outside
+ * this module).
  * @param {Record<string, string | undefined>} env The process environment.
- * @param {Record<string, unknown> | undefined} config The parsed config file.
+ * @param {Record<string, unknown> | undefined} [config] The parsed config
+ *     file; the caller's config file is read when omitted.
  * @returns {string} The absolute turnstile home.
  */
-function resolveHome(env, config) {
+export function resolveHome(env, config = loadConfigFile(env)) {
   const abs = (v) => (typeof v === "string" && path.isAbsolute(v) ? v : undefined)
   const file = (key) =>
     config && typeof config[key] === "string" && config[key] ? config[key] : undefined

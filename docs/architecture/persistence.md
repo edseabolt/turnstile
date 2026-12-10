@@ -53,6 +53,16 @@ the retry bound degrades to an unlocked write with a journaled
 `journal-lock:` row, never a blocked or dropped row. See
 [journal/chain.md](../journal/chain.md) for the locking contract.
 
+Session start is guarded once per process by two deliberate fail-closed
+checks (`src/journal/startup-guards.ts`): the migration guard blocks the
+start while legacy manifest journal files sit beside an absent or empty
+database (`opencode-turnstile migrate` converts them, see
+[journal/migration.md](../journal/migration.md)), and the writability probe
+blocks a start whose database cannot take writes. A persisted dropped-writes
+counter is read then reset at each start, so a degraded session is
+re-announced once with the window since the last announcement. These are
+the plugin's only fail-closed paths; every hook body stays fail-open.
+
 The full catalog lives in [journal/entry-types.md](../journal/entry-types.md). It lists every entry
 type with its replay fold, the file layout, rotation
 mechanics, and the tamper-evidence hash chain.

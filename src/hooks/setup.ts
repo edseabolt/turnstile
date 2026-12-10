@@ -8,7 +8,10 @@
  * persistence to src/journal/journal.ts; bookkeeping to src/state/state.ts.
  *
  * Fail-open by contract: every hook body is guarded; only the deliberate
- * BLOCKED errors thrown by the gate layer propagate to the host.
+ * BLOCKED errors thrown by the gate layer propagate to the host, plus the
+ * two bounded fail-closed startup guards (migration needed, database not
+ * writable) that run once per process before the journaler is constructed
+ * (src/journal/startup-guards.ts).
  */
 
 import * as fs from "node:fs"
@@ -250,6 +253,23 @@ function writeSetupHeartbeat(
 }
 
 /**
+ * Surfaces the startup guards' dropped-writes re-announcement: one journaled
+ * error row (the audit trail) and one warning toast (the visible channel).
+ * Fail-open: a broken toast is journaled and never blocks setup.
+ * @param ctx The per-setup shared context (journaler, toast).
+ * @param notice The announcement (the caller passes a non-null
+ *     `ctx.startupNotice`).
+ */
+async function surfaceStartupNotice(ctx: TurnstileContext, notice: string): Promise<void> {
+  ctx.journaler.journal({ type: "error", error: notice })
+  try {
+    await ctx.toast?.(notice, "warning")
+  } catch (e) {
+    ctx.journaler.journal({ type: "error", error: `startup notice toast: ${e}` })
+  }
+}
+
+/**
  * Evaluates the host-compat guard for one setup call: an incompatible host is
  * journaled, toasted, and heartbeat-stamped (fail-open to a full no-op); an
  * unreadable version journals a one-time `compat` warning and enforces as
@@ -406,6 +426,7 @@ async function runSetup(
 ): Promise<(() => void) | void> {
   const ctx = createHooksCore(opts)
   bindHostSurfaces(ctx, h)
+  if (ctx.startupNotice !== null) await surfaceStartupNotice(ctx, ctx.startupNotice)
 
   // Host-compat guard: an incompatible host is journaled, toasted, and
   // left hookless (fail-open to a full no-op); an unreadable version

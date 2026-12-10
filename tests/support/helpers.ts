@@ -484,7 +484,15 @@ export function isolatedEnv(dir: string): Record<string, string> {
   // shared fixtures; the segmented layout is covered by
   // tests/journal-segmentation.test.ts.
   fs.writeFileSync(configPath, JSON.stringify({ journalPerSession: false }))
-  return { TURNSTILE_CONFIG: configPath, TURNSTILE_HOME: dir }
+  return {
+    TURNSTILE_CONFIG: configPath,
+    TURNSTILE_HOME: dir,
+    // The fixture homes simulate existing installs (legacy JSONL seeds
+    // beside the database); the startup guards' escape hatch keeps those
+    // boots running. The guards themselves are covered in
+    // tests/journal/migrate.test.ts.
+    TURNSTILE_SKIP_STARTUP_GUARDS: "1",
+  }
 }
 
 /**

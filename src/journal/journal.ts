@@ -91,6 +91,22 @@ export function defaultTurnstileHome(
  * per home, with the harness carried as a data key on every row. */
 export const DATABASE_FILE_NAME = "turnstile.db"
 
+/**
+ * Resolves the turnstile home the journal database lives at: an absolute
+ * resolved-config `home` wins; anything else falls back to the
+ * env-resolved default. Shared by the journaler factory and the startup
+ * guards, so both inspect the same database.
+ * @param config The resolved plugin configuration.
+ * @param env Environment consulted when `config.home` is not absolute.
+ * @returns The absolute turnstile home directory.
+ */
+export function resolveDbHome(
+  config: TurnstileConfig,
+  env: Record<string, string | undefined> = process.env,
+): string {
+  return path.isAbsolute(config.home) ? config.home : defaultTurnstileHome(env)
+}
+
 /** One parsed journal entry (a JSON object line). */
 export type JournalEntry = Record<string, unknown>
 
@@ -207,8 +223,7 @@ export function createJournalerForConfig(
   env: Record<string, string | undefined> = process.env,
   harness = "opencode",
 ): Journaler {
-  const home = path.isAbsolute(config.home) ? config.home : defaultTurnstileHome(env)
-  const dbPath = path.join(home, DATABASE_FILE_NAME)
+  const dbPath = path.join(resolveDbHome(config, env), DATABASE_FILE_NAME)
   const opened = openDatabase(dbPath)
   return createDbJournaler({
     store: opened.store,

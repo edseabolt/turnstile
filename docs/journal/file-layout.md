@@ -38,7 +38,10 @@ Code, old explicit flat.
   Nothing journals to it since the DB journaler, but it is not read-only:
   replay-drop telemetry (`journalReplayDrops`) and pre-journaler config
   errors (`journalConfigError`) still append, and the boot replay walk and
-  the CLI surfaces still read it until the ledger and script rewrites.
+  the CLI surfaces still read it until the ledger and script rewrites. The
+  migration converts it into the database (see
+  [migration](migration.md)); the startup guard blocks a session start
+  while it sits unmigrated beside an empty database.
 - **`sessions/<parentID>.jsonl`** (legacy channel): the pre-database
   per-session sinks, same append and read status as the shared file.
 - **`sessions/<parentID>/evidence.json`**: the local evidence mirror written
@@ -68,9 +71,9 @@ Code, old explicit flat.
   [anchors](anchors.md)): one row per published epoch ref, recorded by the
   `session-state` sink at the task-completion and session-end triggers.
 - **`anchors.jsonl`** (legacy, read-only): the pre-database session-state
-  anchor store. Nothing writes it anymore; the migration feature will
-  convert it, and the CLI mirror still reads it until the scripts port to
-  the database.
+  anchor store. Nothing writes it anymore; the migration converts it into
+  the database's `anchors` table (see [migration](migration.md)), and the
+  CLI mirror still reads it until the scripts port to the database.
 - **`approved-plans.jsonl`**: the durable approved-plan store (beside the
   journal by default; the factory's injected option redirects it). Each line
   is one record: a plan file name, its content key, and the project scope

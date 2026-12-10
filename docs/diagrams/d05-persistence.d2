@@ -34,6 +34,11 @@ replay -> ledger
 ledger -> enforce
 jsonl -> cli
 jsonl -> summary: "readJournalEntries\n(current file only — rotation\nstraddles undercount visibly)"
+migrate: "opencode-turnstile migrate\nconvert-not-move through the\nstorage port: manifest discovery\n(fixed legacy-root order),\nre-chained rows with the original\nts/payload, trust_root stamp on\neach family's first converted row,\nepoch rows re-rooted, anchors\nre-pointed, migrate-skip carriers,\nmeta migration:<root> idempotency\nrefuses while a legacy pidfile/\nlock is live"
+guards: "startup guards (once per process,\nsrc/journal/startup-guards.ts):\nmigration guard (legacy files +\nempty DB → block with the\nmigrate message) + writability\nprobe (unopenable DB → block\nnaming path + errno); dropped-\nwrites counter read then reset\nat each start (window notice)\nTURNSTILE_SKIP_STARTUP_GUARDS=1\nbypasses both"
+jsonl -> migrate: "legacy manifest files\n(archives and generations\noldest-first)"
+migrate -> db
+guards -> migrate: "blocks the session start\nuntil migration ran"
 summary: "countSessionActivity\n→ session-summary entry\n(+ toast when the host\noffers tui.toast)"
 writers.hooks -> chain: "task-complete + session-end triggers:\nappend chained rows,\ncommit epoch on cadence"
 chain -> epoch: "every epochEntries rows"
