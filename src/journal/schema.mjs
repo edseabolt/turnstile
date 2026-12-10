@@ -58,6 +58,13 @@ export const PRAGMA_STATEMENTS = [
  *   (epochs are bounded, so the array stays small).
  * - `trace_events` is deliberately separate from `entries`: trace rows are
  *   unchained, higher-volume, and on a different retention profile.
+ * - `approvals` is keyed per `(harness, project, key)`, the content key the
+ *   legacy sidecar stores per plan. The sidecar's own identity is
+ *   `(project, plan name)`, and two same-project records whose plan content
+ *   shares one content key (one plan content approved under two names)
+ *   intentionally collapse, last write wins: the approval read path
+ *   verifies a plan by its content key, so a name-keyed identity would
+ *   split records the read path cannot tell apart.
  * - `entries.trust_root` is the trust-root marker: `1` on the first
  *   converted row of a migrated family or the oldest survivor after a
  *   retention cut, whose stored `prev_hash` carries out-of-database

@@ -95,6 +95,18 @@ function openMigrated(home: string): ReturnType<typeof openDatabase> {
 }
 
 /**
+ * Clears a home's migration meta stamp: the state a crash between a
+ * source's committed conversion and its stamp leaves behind, which the next
+ * run must recover from through the dedup keys alone.
+ * @param home The fixture home.
+ */
+function wipeMigrationMeta(home: string): void {
+  const db = openMigrated(home)
+  db.store.setMeta(`migration:${home}`, "[]")
+  closeDatabase(db)
+}
+
+/**
  * Sums a report's per-source rows.
  * @param report The migration report.
  * @returns The total converted rows (config keys included).
@@ -631,9 +643,7 @@ test("a re-run whose meta stamp was lost does not duplicate the family's existin
   writeLegacy(home, "opencode/sessions/p1.jsonl.1", [
     row("2026-01-01T10:30:00.000Z", { type: "prompt", sessionID: "p1" }),
   ])
-  const db = openMigrated(home)
-  db.store.setMeta(`migration:${home}`, "[]")
-  closeDatabase(db)
+  wipeMigrationMeta(home)
   const rerun = await migrateHome({ env })
   const p1Report = rerun.sources.find((s) => s.family === "p1")!
   // The rows the database already holds are skipped as duplicates; only the
@@ -672,9 +682,7 @@ test("a re-run whose meta stamp was lost does not re-append a claude-code sink's
     "garbage line",
   ])
   await migrateHome({ env })
-  const db = openMigrated(home)
-  db.store.setMeta(`migration:${home}`, "[]")
-  closeDatabase(db)
+  wipeMigrationMeta(home)
   const rerun = await migrateHome({ env })
   const cc = rerun.sources.find((s) => s.family === "cc1")!
   // Every line the database already holds dedups: the snapshot row by its
@@ -692,6 +700,61 @@ test("a re-run whose meta stamp was lost does not re-append a claude-code sink's
     assert.ok(foldAllFamilies(reopened.store).every((f) => f.verdict.status === "ok"))
   } finally {
     closeDatabase(reopened)
+  }
+})
+
+test("a re-run whose meta stamp was lost counts the non-entry kinds' existing rows as duplicates", async () => {
+  const { home, env } = fixtureEnv()
+  const key = "k".repeat(64)
+  writeLegacy(home, "opencode/turnstile.jsonl", [
+    row("2026-01-01T10:00:00.000Z", { type: "gate", sessionID: "p1" }),
+    row("2026-01-01T10:01:00.000Z", {
+      type: "chain-epoch",
+      source: "shared",
+      epoch: 0,
+      count: 1,
+      root: "legacyroot",
+      head: "legacyhead",
+    }),
+  ])
+  writeLegacy(home, "opencode/anchors.jsonl", [
+    row("2026-01-01T10:02:00.000Z", { source: "shared", epoch: 0, root: "r", head: "h" }),
+  ])
+  writeLegacy(home, "opencode/approved-plans.jsonl", [
+    JSON.stringify({ name: "plan.md", key, project: "0".repeat(16) }),
+  ])
+  writeLegacy(home, "opencode/gate-events.log", [
+    "2026-01-01 10:05 | orchestrator | dispatch | did a thing | p1",
+  ])
+  writeLegacy(home, "claude-code/evidence/evidence.jsonl", [
+    row("2026-01-01T12:00:00.000Z", { type: "evidence", event: "emit", sessionID: "cc1" }),
+  ])
+  const first = await migrateHome({ env })
+  assert.equal(first.verify?.ok, true)
+  wipeMigrationMeta(home)
+  // The dry run consults the existing rows read-only and lists the same
+  // duplicates the live run then produces.
+  const dry = await migrateHome({ env, dryRun: true })
+  const rerun = await migrateHome({ env })
+  for (const report of [dry, rerun]) {
+    for (const kind of ["anchors", "approvals", "trace", "evidence"]) {
+      const s = report.sources.find((r) => r.kind === kind)!
+      assert.equal(s.rows, 0, `${report.dryRun ? "dry run" : "live run"}: ${kind} rows`)
+      assert.equal(s.duplicates, 1, `${report.dryRun ? "dry run" : "live run"}: ${kind} duplicates`)
+    }
+  }
+  const db = openMigrated(home)
+  try {
+    // The database holds each record exactly once: the trace row in
+    // particular (its table has no unique key, so a re-append would have
+    // been permanent), and the anchor keeps its recomputed root.
+    assert.equal(db.store.anchorsForVerify().length, 1)
+    assert.equal(db.store.readTrace().length, 1)
+    assert.equal(db.store.evidenceBundles({}).length, 1)
+    assert.notEqual(db.store.getApproval("opencode", "0".repeat(16), key), null)
+    assert.ok(foldAllFamilies(db.store).every((f) => f.verdict.status === "ok"))
+  } finally {
+    closeDatabase(db)
   }
 })
 
@@ -736,8 +799,7 @@ test("a damaged stored synthetic row falls back to its payload key instead of cr
       })
     }
   })
-  db.store.setMeta(`migration:${home}`, "[]")
-  closeDatabase(db)
+  wipeMigrationMeta(home)
   const rerun = await migrateHome({ env })
   // The damaged rows carry no recoverable identity, so they dedup nothing;
   // every real line the database already holds still dedups by its own
@@ -856,6 +918,56 @@ test("an anchor for a per-session family converts after the family and re-points
   }
 })
 
+test("an anchor converts after its family even when the family sits under a different legacy root", async () => {
+  const { home, env } = fixtureEnv()
+  // Discovery visits the resolved home before the pre-upgrade default tree,
+  // so the anchors sidecar at the home is discovered before the family it
+  // anchors, whose sink exists only under the older tree. The global
+  // entries-first ordering must survive that split: the family converts
+  // first, and the anchor re-points at its recomputed epoch root.
+  const oldTree = path.join(env.XDG_DATA_HOME!, "turnstile")
+  writeLegacy(oldTree, "opencode/turnstile.jsonl", [
+    row("2026-01-01T10:00:00.000Z", { type: "gate", sessionID: "p1" }),
+    row("2026-01-01T10:01:00.000Z", {
+      type: "chain-epoch",
+      source: "shared",
+      epoch: 0,
+      count: 1,
+      root: "legacyroot",
+      head: "legacyhead",
+    }),
+  ])
+  writeLegacy(home, "opencode/anchors.jsonl", [
+    row("2026-01-01T10:02:00.000Z", {
+      source: "shared",
+      epoch: 0,
+      root: "legacyroot",
+      head: "legacyhead",
+    }),
+  ])
+  const report = await migrateHome({ env })
+  assert.equal(report.verify?.ok, true)
+  const db = openMigrated(home)
+  try {
+    const anchors = db.store.anchorsForVerify()
+    assert.equal(anchors.length, 1)
+    // The anchor carries the recomputed root of the family that converted
+    // under the other root, not its declared legacy values.
+    const epochRow = db.store
+      .readEntries({ harness: "opencode", family: "shared" })
+      .find((e) => e.type === "chain-epoch")!
+    assert.equal(anchors[0]!.root, JSON.parse(epochRow.payload).root)
+    assert.notEqual(anchors[0]!.root, "legacyroot")
+    assert.ok(foldAllFamilies(db.store).every((f) => f.verdict.status === "ok"))
+  } finally {
+    closeDatabase(db)
+  }
+  // The second run finds every source meta-stamped and stays clean.
+  const rerun = await migrateHome({ env })
+  assert.ok(rerun.sources.every((s) => s.already && s.rows === 0))
+  assert.equal(rerun.verify?.ok, true)
+})
+
 test("legacy-default mixed tree: root flat files attribute to opencode, subtrees by directory", async () => {
   const base = fs.mkdtempSync(path.join(os.tmpdir(), "turnstile-mixed-"))
   const legacyTree = path.join(base, ".local/share/turnstile")
@@ -971,9 +1083,7 @@ test("startup guard: legacy files plus an empty database fail closed with the mi
   closeDatabase(openMigrated(home))
   assert.throws(() => runStartupGuards(config, env), /existing file journal detected/)
   // A completed migration (the meta row) with zero converted rows stays quiet.
-  const stamped = openMigrated(home)
-  stamped.store.setMeta(`migration:${home}`, "[]")
-  closeDatabase(stamped)
+  wipeMigrationMeta(home)
   assert.equal(runStartupGuards(config, env), null)
   // A database that already holds entries stays quiet (the guard fires only
   // on its empty-database condition).
@@ -1181,9 +1291,7 @@ test("the dry run consults the meta stamps and existing rows like the live run",
   // With the stamp lost, the dry run reports the dedup the live run
   // produces (the existing rows seed the dedup set), and the live run then
   // converts exactly what the dry run listed.
-  const db = openMigrated(home)
-  db.store.setMeta(`migration:${home}`, "[]")
-  closeDatabase(db)
+  wipeMigrationMeta(home)
   const dry2 = await migrateHome({ env, dryRun: true })
   const shared = dry2.sources.find((s) => s.family === "shared")!
   assert.equal(shared.already, false)

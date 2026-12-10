@@ -26,7 +26,7 @@ import { openDatabase } from "./db.ts"
 import { canonicalJson, merkleRoot, recordHash, sha256Hex16 } from "./chain.ts"
 import { now, REPLAY_SESSION_RE, DEFAULT_STALE_MS } from "./journal-fs.ts"
 import { DATABASE_FILE_NAME } from "./journal.ts"
-import { foldAllFamilies, absentAnchoredRefs } from "./verify.ts"
+import { absentAnchoredRefs, familyLabel, foldAllFamilies } from "./verify.ts"
 import { CONFIG_PATH } from "../config/config.ts"
 import {
   isExplicitHome,
@@ -121,7 +121,8 @@ export interface ConfigReport {
 export interface MigrateReport {
   /** True when nothing was written (the `--dry-run` listing). */
   dryRun: boolean
-  /** Per-source summaries, in discovery order. */
+  /** Per-source summaries, in conversion order (entries families first,
+   * then the other kinds; discovery order within each class). */
   sources: SourceReport[]
   /** The user config file's conversion, or null when there is none. */
   config: ConfigReport | null
@@ -690,6 +691,108 @@ function planCcHeaderRow(sim: ChainSim, header: Record<string, unknown>, ts: str
 }
 
 /**
+ * Claims a dedup key in the run's seen set: the first claim is a row to
+ * convert, a repeated claim (a rebrand-era copy, or a re-run after a lost
+ * meta stamp) is a duplicate.
+ * @param seen The run's dedup set (mutated on a first claim).
+ * @param key The dedup key.
+ * @returns True when the key was newly claimed.
+ */
+function claimDedupKey(seen: Set<string>, key: string): boolean {
+  if (seen.has(key)) return false
+  seen.add(key)
+  return true
+}
+
+/**
+ * Plans one skip carrier's conversion: claims the raw line's stable identity
+ * key, then builds the inert chained row (see {@link planSkipRow}).
+ * @param sim The family's chain state.
+ * @param harness The harness data key.
+ * @param family The family key.
+ * @param raw The raw unparseable line.
+ * @param seen The run's dedup set (mutated when the carrier is planned).
+ * @returns The planned row, or null when the carrier is a duplicate.
+ */
+function planSkipCarrier(
+  sim: ChainSim,
+  harness: string,
+  family: string,
+  raw: string,
+  seen: Set<string>,
+): PlannedRow | null {
+  if (!claimDedupKey(seen, skipCarrierKey(harness, family, raw))) return null
+  return planSkipRow(sim, raw)
+}
+
+/**
+ * Plans one snapshot header's conversion: claims the header's stable
+ * identity key, then builds the family's synthetic first row (see
+ * {@link planCcHeaderRow}).
+ * @param sim The family's chain state.
+ * @param harness The harness data key.
+ * @param family The family key.
+ * @param header The parsed snapshot header.
+ * @param seen The run's dedup set (mutated when the row is planned).
+ * @param headerTs The snapshot-header timestamp (the sink file's
+ *     modification time).
+ * @returns The planned row, or null when the header is a duplicate.
+ */
+function planSnapshotCarrier(
+  sim: ChainSim,
+  harness: string,
+  family: string,
+  header: Record<string, unknown>,
+  seen: Set<string>,
+  headerTs: string,
+): PlannedRow | null {
+  if (!claimDedupKey(seen, ccSnapshotKey(harness, family, header))) return null
+  return planCcHeaderRow(sim, header, headerTs)
+}
+
+/**
+ * Plans one data row's conversion: re-chains the payload (epoch rows
+ * re-rooted over the open window), claims the row's dedup key (epoch rows by
+ * their legacy identity, data rows by payload), and stamps the legacy
+ * provenance hash on the family's first row.
+ * @param sim The family's chain state.
+ * @param harness The harness data key.
+ * @param family The family key.
+ * @param parsed The parsed row with its original timestamp.
+ * @param seen The run's dedup set (mutated when the row is planned).
+ * @returns The planned row, or null when the row is a duplicate.
+ */
+function planDataRow(
+  sim: ChainSim,
+  harness: string,
+  family: string,
+  parsed: { row: Record<string, unknown>; ts: string },
+  seen: Set<string>,
+): PlannedRow | null {
+  const type = typeof parsed.row.type === "string" ? parsed.row.type : ""
+  const payloadObj = epochAdjusted(parsed.row, sim)
+  const payload = canonicalJson(payloadObj)
+  const key =
+    type === "chain-epoch"
+      ? epochRowKey(harness, family, parsed.ts, parsed.row.epoch)
+      : dedupKey(harness, family, parsed.ts, type, payload)
+  if (!claimDedupKey(seen, key)) return null
+  const prevHash = sim.prevHash ?? legacyProvenance(parsed.row)
+  return {
+    ts: parsed.ts,
+    type,
+    sessionID: typeof parsed.row.sessionID === "string" ? parsed.row.sessionID : null,
+    payload,
+    payloadObj,
+    prevHash,
+    hash: recordHash(prevHash, parsed.ts, payloadObj),
+    trustRoot: sim.prevHash === null,
+    skip: false,
+    epoch: type === "chain-epoch",
+  }
+}
+
+/**
  * Plans one line's conversion against the family's chain state: re-chains
  * the row (original timestamp, payload canonicalized, epoch rows re-rooted
  * over the re-chained window), seeds a Claude Code snapshot header as the
@@ -718,40 +821,11 @@ function planConvertedRow(
   seen: Set<string>,
   headerTs: string,
 ): PlannedRow | null {
-  if (parsed.kind === "skip") {
-    const key = skipCarrierKey(harness, family, parsed.raw)
-    if (seen.has(key)) return null
-    seen.add(key)
-    return planSkipRow(sim, parsed.raw)
-  }
+  if (parsed.kind === "skip") return planSkipCarrier(sim, harness, family, parsed.raw, seen)
   if (parsed.kind === "cc-header") {
-    const key = ccSnapshotKey(harness, family, parsed.row)
-    if (seen.has(key)) return null
-    seen.add(key)
-    return planCcHeaderRow(sim, parsed.row, headerTs)
+    return planSnapshotCarrier(sim, harness, family, parsed.row, seen, headerTs)
   }
-  const type = typeof parsed.row.type === "string" ? parsed.row.type : ""
-  const payloadObj = epochAdjusted(parsed.row, sim)
-  const payload = canonicalJson(payloadObj)
-  const key =
-    type === "chain-epoch"
-      ? epochRowKey(harness, family, parsed.ts, parsed.row.epoch)
-      : dedupKey(harness, family, parsed.ts, type, payload)
-  if (seen.has(key)) return null
-  seen.add(key)
-  const prevHash = sim.prevHash ?? legacyProvenance(parsed.row)
-  return {
-    ts: parsed.ts,
-    type,
-    sessionID: typeof parsed.row.sessionID === "string" ? parsed.row.sessionID : null,
-    payload,
-    payloadObj,
-    prevHash,
-    hash: recordHash(prevHash, parsed.ts, payloadObj),
-    trustRoot: sim.prevHash === null,
-    skip: false,
-    epoch: type === "chain-epoch",
-  }
+  return planDataRow(sim, harness, family, parsed, seen)
 }
 
 /**
@@ -800,7 +874,7 @@ function recordEpochRoot(
   payloadObj: Record<string, unknown>,
   epochRoots: EpochRootMap,
 ): void {
-  const key = `${harness}/${family}`
+  const key = familyLabel(harness, family)
   let roots = epochRoots.get(key)
   if (roots === undefined) {
     roots = new Map()
@@ -1161,6 +1235,31 @@ function traceKey(harness: string, row: Omit<TraceRow, "harness">): string {
 }
 
 /**
+ * Builds the dedup key of one anchor record: the database's natural
+ * `(harness, source, epoch, sink)` identity, the key `recordAnchor` no-ops
+ * on. Shared by the prepare step and the existing-row marking, so a re-run
+ * after a lost meta stamp dedups the anchor instead of re-recording it.
+ * @param ref The anchor row (the converted shape the port writes).
+ * @returns The dedup key.
+ */
+function anchorRefKey(ref: AnchorRow): string {
+  return [ref.harness, ref.source, ref.epoch, ref.sink].join("\u0000")
+}
+
+/**
+ * Builds the dedup key of one evidence bundle: the content-addressed
+ * `(harness, session, bundle_id)` identity the port's `recordEvidence`
+ * no-ops on. Shared by the prepare step and the existing-row marking.
+ * @param harness The harness data key.
+ * @param sessionID The bundle's session ID.
+ * @param bundleID The recomputed content-addressed bundle ID.
+ * @returns The dedup key.
+ */
+function evidenceBundleKey(harness: string, sessionID: string, bundleID: string): string {
+  return [harness, sessionID, bundleID].join("\u0000")
+}
+
+/**
  * Parses one anchors line into its dedup key and anchor row: the composite
  * source label, the session-state sink the file-world store published to,
  * and the converted family's recomputed epoch root and head when available.
@@ -1188,10 +1287,7 @@ function prepareAnchorLine(
     return null
   }
   const ref = anchorRefOf(source.harness, row, epochRoots, fromDb)
-  return {
-    key: `${ref.harness}\u0000${ref.source}\u0000${ref.epoch}\u0000${ref.sink}`,
-    record: { kind: "anchors", row: ref },
-  }
+  return { key: anchorRefKey(ref), record: { kind: "anchors", row: ref } }
 }
 
 /**
@@ -1229,14 +1325,15 @@ function prepareEvidenceLine(
   const row = parseJsonObject(line)
   if (row === null || typeof row.sessionID !== "string" || row.sessionID === "") return null
   const doc = canonicalJson(row)
+  const bundleID = sha256Hex16(doc)
   return {
-    key: `${source.harness}\u0000${row.sessionID}\u0000${sha256Hex16(doc)}`,
+    key: evidenceBundleKey(source.harness, row.sessionID, bundleID),
     record: {
       kind: "evidence",
       row: {
         harness: source.harness,
         sessionID: row.sessionID,
-        bundleID: sha256Hex16(doc),
+        bundleID,
         createdAt: typeof row.ts === "string" ? row.ts : now(),
         committedAt: null,
         pushedAt: null,
@@ -1308,9 +1405,56 @@ function prepareNonEntryLine(
 }
 
 /**
+ * Marks a non-entry kind's existing database rows in the run's dedup set: a
+ * row the database already holds (an earlier run whose meta stamp was lost)
+ * is counted as a duplicate instead of written a second time. For trace rows
+ * the re-append would be permanent (the table has no unique key); for the
+ * anchor and evidence kinds the store would silently no-op while the summary
+ * counted a converted row. The approvals kind has no port enumeration; its
+ * records are compared per record at write time (see
+ * {@link approvalRecordStored}).
+ * @param store The storage port to read through.
+ * @param kind The non-entry kind to mark.
+ * @param seen The run's dedup set (mutated).
+ */
+function markExistingNonEntryRows(
+  store: JournalStore,
+  kind: NonEntrySource["kind"],
+  seen: Set<string>,
+): void {
+  if (kind === "anchors") {
+    for (const ref of store.anchorsForVerify()) seen.add(anchorRefKey(ref))
+  } else if (kind === "evidence") {
+    for (const b of store.evidenceBundles()) {
+      seen.add(evidenceBundleKey(b.harness, b.sessionID, b.bundleID))
+    }
+  } else if (kind === "trace") {
+    for (const t of store.readTrace()) seen.add(traceKey(t.harness, t))
+  }
+}
+
+/**
+ * Whether the database already holds the approval record a prepared line
+ * converts to: the upsert is last-wins, so re-writing an identical record
+ * would be a silent no-op the summary would count as a converted row. The
+ * comparison is the canonical record string, so a re-run after a lost meta
+ * stamp counts the record a duplicate instead of re-upserting it.
+ * @param store The storage port to read through.
+ * @param row The approval row the line converts to.
+ * @returns True when an identical record is already stored under the row's
+ *     `(harness, project, key)` identity.
+ */
+function approvalRecordStored(store: JournalStore, row: ApprovalRow): boolean {
+  const stored = store.getApproval(row.harness, row.project, row.key)
+  return stored !== null && stored.record === row.record
+}
+
+/**
  * Converts one non-entry source: parses and keys every line through the
- * shared prepare functions, dedups against the run's seen set, and writes
- * each new record through its kind's port method.
+ * shared prepare functions, marks the kind's existing database rows so a
+ * re-run after a lost meta stamp counts them as duplicates, dedups against
+ * the run's seen set, and writes each new record through its kind's port
+ * method.
  * @param store The storage port to write through.
  * @param source The source to convert.
  * @param seen The run's dedup set.
@@ -1325,6 +1469,7 @@ function convertNonEntrySource(
 ): SourceReport {
   const report = emptyReport(source)
   const fromDb = dbEpochRootLookup(store)
+  markExistingNonEntryRows(store, source.kind, seen)
   for (const line of readGenerationLines(source.generations, report)) {
     const prepared = prepareNonEntryLine(source, line, epochRoots, fromDb)
     if (prepared === null) {
@@ -1336,6 +1481,10 @@ function convertNonEntrySource(
       continue
     }
     seen.add(prepared.key)
+    if (prepared.record.kind === "approvals" && approvalRecordStored(store, prepared.record.row)) {
+      report.duplicates += 1
+      continue
+    }
     writePreparedRecord(store, prepared.record)
     report.rows += 1
   }
@@ -1391,11 +1540,11 @@ function anchorRefOf(
   const family = String(row.source)
   const epoch = row.epoch as number
   const converted =
-    epochRoots.get(`${harness}/${family}`)?.get(epoch) ??
+    epochRoots.get(familyLabel(harness, family))?.get(epoch) ??
     (fromDb === null ? null : fromDb(harness, family, epoch))
   return {
     harness,
-    source: `${harness}/${family}`,
+    source: familyLabel(harness, family),
     epoch,
     sink: "session-state",
     root: converted?.root ?? (typeof row.root === "string" ? row.root : ""),
@@ -1449,7 +1598,7 @@ function epochRootsFromDb(
 function dbEpochRootLookup(store: JournalStore): DbEpochRootLookup {
   const cache = new Map<string, Map<number, EpochRoot>>()
   return (harness, family, epoch) => {
-    const key = `${harness}/${family}`
+    const key = familyLabel(harness, family)
     let roots = cache.get(key)
     if (roots === undefined) {
       roots = epochRootsFromDb(store, harness, family)
@@ -1720,29 +1869,55 @@ function liveMigrate(
 }
 
 /**
- * Converts every unrecorded source, grouped per legacy root: a source
+ * Reads a root's already-migrated source paths from its `meta` row, once per
+ * run: the returned set is cached and accumulates the paths this run
+ * converts, so the meta stamp is rewritten with the full set after each
+ * source (see {@link stampMigrationMeta}).
+ * @param store The storage port to read through.
+ * @param cache The run's per-root cache (mutated on a first read).
+ * @param root The legacy root.
+ * @returns The root's completed-source set.
+ */
+function completedSourcesCached(
+  store: JournalStore,
+  cache: Map<string, Set<string>>,
+  root: string,
+): Set<string> {
+  let completed = cache.get(root)
+  if (completed === undefined) {
+    completed = completedSources(store, root)
+    cache.set(root, completed)
+  }
+  return completed
+}
+
+/**
+ * Converts every unrecorded source in the given list, preserving its order:
+ * the list arrives entries-first ordered (see {@link orderForConversion}),
+ * and no per-root regrouping may re-interleave it, or an anchor would
+ * convert before a family that sits under a different legacy root and keep
+ * a stale legacy root the verify fold then reports as reforged. A source
  * recorded in its root's `meta` row is skipped, and the meta stamp lands
  * after each source so a run interrupted between sources re-runs only the
  * unrecorded ones.
  * @param store The storage port to write through.
- * @param sources The discovered sources.
- * @returns The per-source summaries, in discovery order.
+ * @param sources The discovered sources, entries-first ordered.
+ * @returns The per-source summaries, in conversion order.
  */
 function migrateAllRoots(store: JournalStore, sources: LegacySource[]): SourceReport[] {
   const seen = new Set<string>()
   const epochRoots: EpochRootMap = new Map()
+  const completedByRoot = new Map<string, Set<string>>()
   const reports: SourceReport[] = []
-  for (const [root, rootSources] of groupByRoot(sources)) {
-    const completed = completedSources(store, root)
-    for (const source of rootSources) {
-      if (completed.has(source.path)) {
-        reports.push({ ...emptyReport(source), already: true })
-        continue
-      }
-      reports.push(convertSource(store, source, seen, epochRoots))
-      completed.add(source.path)
-      stampMigrationMeta(store, root, completed)
+  for (const source of sources) {
+    const completed = completedSourcesCached(store, completedByRoot, source.root)
+    if (completed.has(source.path)) {
+      reports.push({ ...emptyReport(source), already: true })
+      continue
     }
+    reports.push(convertSource(store, source, seen, epochRoots))
+    completed.add(source.path)
+    stampMigrationMeta(store, source.root, completed)
   }
   return reports
 }
@@ -1765,21 +1940,6 @@ function orderForConversion(sources: readonly LegacySource[]): LegacySource[] {
     ...sources.filter((s) => s.kind === "entries"),
     ...sources.filter((s) => s.kind !== "entries"),
   ]
-}
-
-/**
- * Groups the discovered sources by root, preserving discovery order.
- * @param sources The discovered sources.
- * @returns The per-root source lists.
- */
-function groupByRoot(sources: readonly LegacySource[]): Map<string, LegacySource[]> {
-  const byRoot = new Map<string, LegacySource[]>()
-  for (const s of sources) {
-    const list = byRoot.get(s.root)
-    if (list === undefined) byRoot.set(s.root, [s])
-    else list.push(s)
-  }
-  return byRoot
 }
 
 /**
@@ -1836,10 +1996,12 @@ function dryRunReport(
 
 /**
  * Builds the dry-run report against an optional read-only store: sources
- * recorded as migrated report `already` with zero counts, and the entries
- * sources seed the dedup set from the rows the database already holds,
- * exactly as the live run's conversion does.
- * @param sources The discovered sources.
+ * recorded as migrated report `already` with zero counts, and the sources
+ * seed the dedup set from the rows the database already holds, exactly as
+ * the live run's conversions mark them. The listing follows the same
+ * entries-first order the live run converts in (no per-root regrouping), so
+ * an anchor's listing reflects its family's conversion either way.
+ * @param sources The discovered sources, entries-first ordered.
  * @param configPath The config file path, or null when absent.
  * @param env Environment for the config read.
  * @param store The read-only store to consult, or null when the home has
@@ -1854,15 +2016,17 @@ function dryRunAgainst(
 ): MigrateReport {
   const seen = new Set<string>()
   const reports: SourceReport[] = []
-  for (const [root, rootSources] of groupByRoot(sources)) {
-    const completed = store === null ? new Set<string>() : completedSources(store, root)
-    for (const source of rootSources) {
-      if (completed.has(source.path)) {
-        reports.push({ ...emptyReport(source), already: true })
-        continue
-      }
-      reports.push(dryRunSource(store, source, seen))
+  const completedByRoot = new Map<string, Set<string>>()
+  for (const source of sources) {
+    const completed =
+      store === null
+        ? new Set<string>()
+        : completedSourcesCached(store, completedByRoot, source.root)
+    if (completed.has(source.path)) {
+      reports.push({ ...emptyReport(source), already: true })
+      continue
     }
+    reports.push(dryRunSource(store, source, seen))
   }
   const config = configPath === null ? null : dryRunConfig(configPath, env, store)
   return { dryRun: true, sources: reports, config, totals: totalsOf(reports, config), verify: null }
@@ -1917,7 +2081,7 @@ function dryRunSource(
   // The early return above narrows the kind to the non-entry union; the
   // destructure carries the narrowed kind into the non-entry shape.
   const { kind, ...rest } = source
-  return dryRunNonEntrySource({ ...rest, kind }, seen)
+  return dryRunNonEntrySource(store, { ...rest, kind }, seen)
 }
 
 /**
@@ -1963,14 +2127,24 @@ function dryRunEntriesSource(
 /**
  * Counts one non-entry source's convertible rows without writing, keying
  * through the same prepare functions the live run writes through, so the
- * listing's keys are exactly the live run's.
+ * listing's keys are exactly the live run's. The kind's existing database
+ * rows seed the dedup set first, exactly as the live run's conversion marks
+ * them, and an approval whose identical record is already stored counts as
+ * a duplicate the same way.
+ * @param store The read-only store to consult for existing rows, or null
+ *     when the home has no database yet.
  * @param source The non-entry source to count.
  * @param seen The run's dedup set.
  * @returns The source's would-be summary.
  */
-function dryRunNonEntrySource(source: NonEntrySource, seen: Set<string>): SourceReport {
+function dryRunNonEntrySource(
+  store: JournalStore | null,
+  source: NonEntrySource,
+  seen: Set<string>,
+): SourceReport {
   const report = emptyReport(source)
   const epochRoots: EpochRootMap = new Map()
+  if (store !== null) markExistingNonEntryRows(store, source.kind, seen)
   for (const line of readGenerationLines(source.generations, report)) {
     // The dry run writes nothing, so the anchor re-point has no database
     // fallback to consult (the dedup key excludes the root and head, so the
@@ -1985,6 +2159,14 @@ function dryRunNonEntrySource(source: NonEntrySource, seen: Set<string>): Source
       continue
     }
     seen.add(prepared.key)
+    if (
+      store !== null &&
+      prepared.record.kind === "approvals" &&
+      approvalRecordStored(store, prepared.record.row)
+    ) {
+      report.duplicates += 1
+      continue
+    }
     report.rows += 1
   }
   return report

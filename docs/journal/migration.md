@@ -42,9 +42,11 @@ when the oldest generation is present). Legacy `chain-epoch` rows are
 re-rooted over the re-chained window, and migrated anchor rows re-point at
 the recomputed epoch roots, so the verify fold stays ok across the cut.
 Every entries family converts before the anchor and approval sidecars do
-(a global entries-first ordering over the discovered sources), so an
-anchor re-points within the same run even when its family converts under a
-different legacy root. When a run died between a family's conversion and
+(a global entries-first ordering over the discovered sources, which the
+conversion walks directly instead of regrouping per root), so an anchor
+re-points within the same run even when its family converts under a
+different legacy root, and the report's per-source summaries follow that
+same conversion order. When a run died between a family's conversion and
 the anchors source's conversion, the re-run records the family as already
 migrated and its recomputed roots are not in the re-run's map, so the
 re-point falls back to the family's committed `chain-epoch` rows read from
@@ -65,7 +67,12 @@ becomes `approvals` rows keyed per `(harness, project, content key)`, the
 sidecar's `(project, plan)` identity plus the content key, so the same
 plan content approved under two projects survives as two records, and a
 re-approval within one identity is last-wins (matching the sidecar's
-fold, identical re-copies counting as duplicates); the user-level config
+fold, identical re-copies counting as duplicates). The identity is the
+content key, not the plan name: two same-project records whose plan
+content shares one content key (one plan content approved under two
+names) intentionally collapse to one record, last file order wins,
+because the approval read path verifies a plan by its content key; the
+user-level config
 file becomes `config` rows stamped `layer = 'migrated'` (the
 home-resolving keys are ignored: the home never comes from the database).
 
@@ -78,7 +85,13 @@ because conversion recomputes them), and the skip carriers and snapshot
 rows dedup by their stable content (the raw line, the header fields). The
 same checks cover an earlier run whose meta stamp was lost: a row the
 database already holds is skipped, so a crash between a family's commit
-and its stamp never appends that family twice. A generation file that
+and its stamp never appends that family twice. The non-entry kinds mark
+their existing rows the same way: a trace row the database already holds
+is not re-appended (the trace table has no unique key, so a duplicate
+would be permanent), an anchor or evidence bundle the database already
+holds counts as a duplicate (the store would silently no-op), and an
+approval whose identical record is already stored counts as a duplicate
+(the upsert would be a silent no-op). A generation file that
 cannot be read (a corrupt gzip archive) contributes zero rows and is
 counted per source as `generations unreadable`, so the summary reconciles
 honestly.

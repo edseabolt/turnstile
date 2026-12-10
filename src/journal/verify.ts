@@ -40,17 +40,18 @@ export interface VerifyReport {
 }
 
 /**
- * Renders the composite family label a report, a published ref, and an
- * anchor row carry as their `source`: `<harness>/<family>` (for example
- * `opencode/shared`). Two harnesses sharing a family name then cannot
- * collide in the report or in the absent-anchored-ref maps. The label is
- * only injective while harness values contain no `/`; both producers pin
- * slash-free harness names.
+ * Renders the composite family label a report, a published ref, an anchor
+ * row, and the migration's epoch-root map carry as their `source`:
+ * `<harness>/<family>` (for example `opencode/shared`). Two harnesses
+ * sharing a family name then cannot collide in the report, in the
+ * absent-anchored-ref maps, or in the map keys. The label is only injective
+ * while harness values contain no `/`; all producers pin slash-free harness
+ * names.
  * @param harness The harness data key.
  * @param family The family key.
  * @returns The composite source label.
  */
-function sourceLabel(harness: string, family: string): string {
+export function familyLabel(harness: string, family: string): string {
   return `${harness}/${family}`
 }
 
@@ -129,7 +130,7 @@ function foldFamily(
   harness: string,
   family: string,
 ): { source: string; verdict: ChainVerdict; refs: AnchorRef[] } {
-  const source = sourceLabel(harness, family)
+  const source = familyLabel(harness, family)
   const entries = store.readEntries({ harness, family })
   const rows: ParsedRow[] = []
   for (let i = 0; i < entries.length; i++) {
