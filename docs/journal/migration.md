@@ -14,7 +14,10 @@ opencode-turnstile migrate [--dry-run] [--home <dir>]
 the turnstile home (absolute paths only, the same resolution the runtime
 uses when unset). The command refuses to run while a legacy process holds a
 `.pidlock` pidfile with a live holder or a `.lock` mkdir mutex over a
-manifest file, and exits non-zero listing the blocking session keys.
+manifest file whose mtime is inside the lock protocol's staleness bound (a
+stale mutex is a crashed holder's leftover, stealable by the protocol
+itself, and never blocks), and exits non-zero listing the blocking session
+keys.
 
 ## What converts
 
@@ -39,24 +42,38 @@ when the oldest generation is present). Legacy `chain-epoch` rows are
 re-rooted over the re-chained window, and migrated anchor rows re-point at
 the recomputed epoch roots, so the verify fold stays ok across the cut.
 Unparseable lines ride as inert chained `migrate-skip` rows so counts
-reconcile. Trace files become `trace_events` rows (never entries); the CC
-evidence sink becomes `evidence` rows with recomputed content-addressed
-`bundle_id` values; the approval sidecar becomes `approvals` rows; the
-user-level config file becomes `config` rows stamped `layer = 'migrated'`
-(the home-resolving keys are ignored: the home never comes from the
-database).
+reconcile, and a torn tail (a final line without a terminating newline,
+left by a crash mid-append) is carried like the legacy readers carry it: a
+parseable torn row converts, an unparseable one rides as its skip carrier.
+A Claude Code session sink's snapshot header (the seven-field first line)
+converts as the family's synthetic first row, carrying the header fields in
+its payload so the replayed state can seed from them. Trace files become
+`trace_events` rows (never entries); the CC evidence sink becomes `evidence`
+rows with recomputed content-addressed `bundle_id` values; the approval
+sidecar becomes `approvals` rows, last record per content key winning
+(matching the sidecar's fold, identical re-copies counting as duplicates);
+the user-level config file becomes `config` rows stamped
+`layer = 'migrated'` (the home-resolving keys are ignored: the home never
+comes from the database).
 
 Rebrand-era copies (the same family present at a legacy tree root and in
 its `opencode/` subtree) dedup: a row whose `(ts, type, payload)` a
 previously converted source in the same run already carried is skipped, and
 the summary reports `rows / duplicates / skip` per source so the overlap is
-visible.
+visible. The same check covers an earlier run whose meta stamp was lost: a
+row the database already holds is skipped, so a crash between a family's
+commit and its stamp never appends that family twice.
 
 The migration is idempotent through `meta` rows keyed `migration:<root>`
 (and one for the config file): a source recorded there is skipped on a
 re-run, and the stamp lands after each source so an interrupted run re-runs
 only the unrecorded ones. The report ends with a per-family verify fold of
-the converted database.
+the converted database, checked the way the verify surface checks it: a
+broken family fold or an anchored epoch the surviving journal cannot vouch
+for (an anchor whose epoch was never converted and sits at or above the
+family's oldest converted epoch) is reported, and the command exits `3`
+when that happens (exit `0` on a clean run, `1` on a failure, `2` on a
+usage error).
 
 ## The startup guards
 
@@ -76,16 +93,21 @@ for CI containers that intentionally start empty or read-only):
   entries is left alone.
 - **Writability probe**: the database is opened and must take writes. On
   failure (bad path, permissions, read-only home, corrupted file) the
-  session start fails naming the path and the errno:
-  `<db path> not writable: <errno>; fix permissions or set TURNSTILE_HOME`.
-  A fresh install with no legacy files creates its database here and runs
-  normally.
+  session start fails naming the path and the errno, with advice that
+  matches the failure class: `<db path> not writable: <errno>; fix
+permissions or set TURNSTILE_HOME` for an errno failure; for a failure
+  without one (a corrupted or foreign database file, whose own detail is
+  carried in place of the errno) `<db path> not writable: <detail>; resolve
+the error detail above or set TURNSTILE_HOME`. A fresh install with no
+  legacy files creates its database here and runs normally.
 
 Because the probe runs every session start, a session that went degraded
 mid-flight is announced at the next start: either the probe now fails (the
 cause persists), or the probe passes but the persisted dropped-writes
 counter is non-zero and surfaces a one-line notice
 (`turnstile: previous session dropped N journal writes (degraded); see
-"opencode-turnstile status"`). The counter is read and then reset at
-announcement time, so N is the window since the last announcement and a
-clean window announces nothing.
+"opencode-turnstile status"`). The counter is read by the guards and reset
+only after the announcement is delivered (journaled and toasted), so N is
+the window since the last announcement, a clean window announces nothing,
+and a crash between the announcement and its reset repeats the
+announcement at the next start rather than losing it.

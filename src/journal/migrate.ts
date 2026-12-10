@@ -6,7 +6,10 @@
  * resolution order; nothing else on disk is read. Conversion re-chains every
  * parsed row with its original timestamp and payload, stamps the trust-root
  * marker on each family's first converted row, and carries unparseable lines
- * as inert chained `migrate-skip` rows so counts reconcile. The migration is
+ * as inert chained `migrate-skip` rows so counts reconcile. A Claude Code
+ * session sink's snapshot header converts as the family's synthetic first
+ * row, so the replayed state can seed from it once the header is retired.
+ * The migration is
  * convert-not-move: legacy files are never deleted and existing database rows
  * are never touched. Idempotency lives in `meta` rows keyed
  * `migration:<root>`; a source recorded there is skipped on a re-run. The
@@ -21,9 +24,9 @@ import * as zlib from "node:zlib"
 import { readHolderPid, pidIsAlive } from "../adapter/claude-code/lock-pidfile.ts"
 import { openDatabase } from "./db.ts"
 import { canonicalJson, merkleRoot, recordHash, sha256Hex16 } from "./chain.ts"
-import { now, REPLAY_SESSION_RE } from "./journal-fs.ts"
+import { now, REPLAY_SESSION_RE, DEFAULT_STALE_MS } from "./journal-fs.ts"
 import { DATABASE_FILE_NAME } from "./journal.ts"
-import { foldAllFamilies } from "./verify.ts"
+import { foldAllFamilies, absentAnchoredRefs } from "./verify.ts"
 import { CONFIG_PATH } from "../config/config.ts"
 import {
   isExplicitHome,
@@ -32,7 +35,16 @@ import {
   oldDefaultMetricsDir,
   resolveHome,
 } from "../../scripts/journal-read.mjs"
-import type { AnchorRow, JournalStore, NewEntry, TraceRow, WriteTx } from "./store.ts"
+import type {
+  AnchorRow,
+  ApprovalRow,
+  ChainHead,
+  EvidenceRow,
+  JournalStore,
+  NewEntry,
+  TraceRow,
+  WriteTx,
+} from "./store.ts"
 
 /** The kinds of legacy data a manifest file can hold. */
 export type LegacyKind = "entries" | "trace" | "anchors" | "approvals" | "evidence"
@@ -57,6 +69,11 @@ export interface LegacySource {
   kind: LegacyKind
 }
 
+/** A discovered source whose kind is one of the non-entry kinds (the
+ * narrowed shape the non-entry converters take, so their kind dispatch is
+ * exhaustive without an unreachable arm). */
+type NonEntrySource = Omit<LegacySource, "kind"> & { kind: Exclude<LegacyKind, "entries"> }
+
 /** The per-source conversion summary (`rows / duplicates / skip`). */
 export interface SourceReport {
   /** Absolute path of the source's current file. */
@@ -70,8 +87,9 @@ export interface SourceReport {
   /** Rows converted (for entries sources: chained data rows, `migrate-skip`
    * rows excluded). */
   rows: number
-  /** Rows skipped as duplicates of a previously converted source in the
-   * same run. */
+  /** Rows skipped as duplicates of a row already converted: a rebrand-era
+   * copy from a previously converted source in the same run, or an existing
+   * database row from an earlier run whose meta stamp was lost. */
   duplicates: number
   /** Unparseable lines (entries sources carry them as inert `migrate-skip`
    * rows; the other kinds drop them). */
@@ -190,18 +208,20 @@ function generationFiles(current: string): string[] {
 }
 
 /**
- * Reads one generation's complete lines. A torn tail (a final line without
- * a terminating newline, left by a crash mid-append) is dropped, matching
- * the legacy read behavior. Gzip archives are decompressed.
+ * Reads one generation's lines. A torn tail (a final line without a
+ * terminating newline, left by a crash mid-append) is carried, not dropped:
+ * the legacy writer separates the partial line with one newline so it stays
+ * in the file, the legacy readers keep it, and conversion classifies it like
+ * any other line (a parseable torn row converts; an unparseable one rides as
+ * a `migrate-skip` carrier). Gzip archives are decompressed.
  * @param file The generation file to read.
- * @returns The complete non-empty lines, oldest-first.
+ * @returns The non-empty lines, oldest-first.
  */
 function readFileLines(file: string): string[] {
   try {
     const raw = fs.readFileSync(file)
     const text = file.endsWith(".gz") ? zlib.gunzipSync(raw).toString("utf8") : raw.toString("utf8")
-    const complete = text.endsWith("\n") ? text : text.slice(0, text.lastIndexOf("\n") + 1)
-    return complete.split("\n").filter((line) => line.length > 0)
+    return text.split("\n").filter((line) => line.length > 0)
   } catch {
     return []
   }
@@ -329,8 +349,10 @@ export function discoverLegacySources(
 
 /**
  * Names the legacy session keys a live process is holding: a `.lock` mkdir
- * mutex over a manifest file, or a `.pidlock` pidfile whose holder pid is
- * still alive. A dead or unparseable pidfile holder never blocks.
+ * mutex over a manifest file whose mtime is inside the lock protocol's
+ * staleness bound, or a `.pidlock` pidfile whose holder pid is still alive.
+ * A stale mutex (a crashed holder's, stealable by the legacy protocol), a
+ * dead pidfile holder, or an unparseable pidfile never blocks.
  * @param sources The discovered sources to inspect.
  * @returns One human-readable blocker per live hold, empty when none.
  */
@@ -338,11 +360,26 @@ function findLiveBlockers(sources: readonly LegacySource[]): string[] {
   const blockers: string[] = []
   for (const s of sources) {
     const label = s.family ?? s.kind
-    if (fs.existsSync(`${s.path}.lock`)) blockers.push(`${label} (${s.path}.lock)`)
+    if (isFreshLock(`${s.path}.lock`)) blockers.push(`${label} (${s.path}.lock)`)
     const pid = readHolderPid(readTextFile(`${s.path}.pidlock`))
     if (pid !== null && pidIsAlive(pid)) blockers.push(`${label} (${s.path}.pidlock)`)
   }
   return blockers
+}
+
+/**
+ * Whether a `.lock` mutex is inside the staleness bound the legacy lock
+ * protocol steals by: a fresher mutex may be a live holder, an older one is
+ * a crashed holder's leftover (the removal remedy the protocol itself uses).
+ * @param lock The mutex directory path.
+ * @returns True when the mutex exists and is not yet stale.
+ */
+function isFreshLock(lock: string): boolean {
+  try {
+    return Date.now() - fs.statSync(lock).mtimeMs < DEFAULT_STALE_MS
+  } catch {
+    return false
+  }
 }
 
 /**
@@ -359,24 +396,53 @@ function readTextFile(file: string): string | null {
 }
 
 /** One journal line as it enters conversion: a parsed object row with its
- * original timestamp, or an unparseable raw line. */
+ * original timestamp, a Claude Code snapshot header (no timestamp of its
+ * own; it converts as the family's synthetic first row), or an unparseable
+ * raw line. */
 type ParsedLine =
-  { kind: "row"; row: Record<string, unknown>; ts: string } | { kind: "skip"; raw: string }
+  | { kind: "row"; row: Record<string, unknown>; ts: string }
+  | { kind: "cc-header"; row: Record<string, unknown> }
+  | { kind: "skip"; raw: string }
+
+/**
+ * Whether a parsed object is a Claude Code session sink's snapshot header:
+ * exactly the seven header fields the state cycle persists as a sink file's
+ * first line (it carries no `ts`, so the shape is unambiguous).
+ * @param row The parsed object.
+ * @returns True when the object carries the snapshot header's seven fields.
+ */
+function isCcSnapshotHeader(row: Record<string, unknown>): boolean {
+  return (
+    typeof row.sessionKey === "string" &&
+    typeof row.epoch === "number" &&
+    typeof row.transcriptFingerprint === "string" &&
+    typeof row.lastAppliedEventId === "string" &&
+    typeof row.lastSequence === "number" &&
+    typeof row.journalByteOffset === "number" &&
+    typeof row.capabilitiesDigest === "string"
+  )
+}
 
 /**
  * Parses one journal line into a conversion candidate. Only plain objects
- * carrying a string `ts` are rows; everything else (arrays, scalars,
- * non-JSON, objects without a timestamp) rides as an unparseable line.
+ * carrying a string `ts` are rows; a Claude Code snapshot header (when the
+ * source can hold one) converts as the family's synthetic first row;
+ * everything else (arrays, scalars, non-JSON, objects without a timestamp)
+ * rides as an unparseable line.
  * @param line The raw line.
- * @returns The parsed row or the raw skip.
+ * @param ccHeaders Whether the source is a Claude Code session sink whose
+ *     first line can be a snapshot header.
+ * @returns The parsed row, the header, or the raw skip.
  */
-function parseEntryLine(line: string): ParsedLine {
+function parseEntryLine(line: string, ccHeaders: boolean): ParsedLine {
   try {
     const v: unknown = JSON.parse(line)
     if (v !== null && typeof v === "object" && !Array.isArray(v)) {
-      const ts = (v as Record<string, unknown>)["ts"]
+      const row = v as Record<string, unknown>
+      if (ccHeaders && isCcSnapshotHeader(row)) return { kind: "cc-header", row }
+      const ts = row["ts"]
       if (typeof ts === "string") {
-        return { kind: "row", row: v as Record<string, unknown>, ts }
+        return { kind: "row", row, ts }
       }
     }
   } catch {
@@ -506,9 +572,40 @@ function planSkipRow(sim: ChainSim, raw: string): PlannedRow {
 }
 
 /**
+ * Plans the synthetic first row a Claude Code session sink's snapshot header
+ * converts to: the header's seven fields ride chained in the payload (the
+ * replayed state seeds from them once the header itself is retired). The
+ * row is timestamped with the sink file's modification time (the header
+ * carries no timestamp of its own; the stable file stamp keeps the row's
+ * dedup key identical across re-runs).
+ * @param sim The family's chain state.
+ * @param header The parsed snapshot header.
+ * @param ts The sink file's modification time as an ISO timestamp.
+ * @returns The planned row.
+ */
+function planCcHeaderRow(sim: ChainSim, header: Record<string, unknown>, ts: string): PlannedRow {
+  const payloadObj = { type: "cc-snapshot", ts, snapshot: header }
+  const prevHash = sim.prevHash ?? ""
+  return {
+    ts,
+    type: "cc-snapshot",
+    // The header guard guaranteed sessionKey is a string.
+    sessionID: String(header.sessionKey),
+    payload: canonicalJson(payloadObj),
+    payloadObj,
+    prevHash,
+    hash: recordHash(prevHash, ts, payloadObj),
+    trustRoot: sim.prevHash === null,
+    skip: false,
+    epoch: false,
+  }
+}
+
+/**
  * Plans one line's conversion against the family's chain state: re-chains
  * the row (original timestamp, payload canonicalized, epoch rows re-rooted
- * over the re-chained window), dedups rebrand-era copies against the run's
+ * over the re-chained window), seeds a Claude Code snapshot header as the
+ * family's synthetic first row, dedups rebrand-era copies against the run's
  * seen set, and stamps the trust-root marker on the family's first row.
  * Shared by the live run and the dry-run count, so both agree exactly.
  * @param sim The family's chain state (advanced only by the caller, after
@@ -517,6 +614,8 @@ function planSkipRow(sim: ChainSim, raw: string): PlannedRow {
  * @param family The family key.
  * @param parsed The parsed line.
  * @param seen The run's dedup set (mutated when a row is planned).
+ * @param headerTs The snapshot-header timestamp (the sink file's
+ *     modification time) for Claude Code session sinks.
  * @returns The planned row, or null when the row is a duplicate.
  */
 function planConvertedRow(
@@ -525,8 +624,10 @@ function planConvertedRow(
   family: string,
   parsed: ParsedLine,
   seen: Set<string>,
+  headerTs: string,
 ): PlannedRow | null {
   if (parsed.kind === "skip") return planSkipRow(sim, parsed.raw)
+  if (parsed.kind === "cc-header") return planCcHeaderRow(sim, parsed.row, headerTs)
   const payloadObj = epochAdjusted(parsed.row, sim)
   const payload = canonicalJson(payloadObj)
   const type = typeof parsed.row.type === "string" ? parsed.row.type : ""
@@ -606,6 +707,38 @@ function recordEpochRoot(
 }
 
 /**
+ * Reads a file's modification time as an ISO timestamp, falling back to the
+ * current time when the file cannot be stat'ed (a source file vanishing
+ * mid-run: conversion then fails open with a migration-time stamp).
+ * Exported because both arms are part of the conversion's behavior and the
+ * fallback arm needs a direct test.
+ * @param file The file to stamp from.
+ * @returns The modification time as an ISO string.
+ */
+export function mtimeIso(file: string): string {
+  try {
+    return new Date(fs.statSync(file).mtimeMs).toISOString()
+  } catch {
+    return now()
+  }
+}
+
+/**
+ * Seeds the family's chain simulation from its existing database head, so a
+ * conversion continues the family's chain instead of restarting it.
+ * @param head The family's existing chain head, or null when it has none.
+ * @returns The chain state to plan rows against.
+ */
+function chainSimFromHead(head: ChainHead | null): ChainSim {
+  return {
+    prevHash: head?.headHash ?? null,
+    seq: head?.seq ?? 0,
+    epochIndex: head?.epochIndex ?? 0,
+    windowHashes: [...(head?.epochLeaves ?? [])],
+  }
+}
+
+/**
  * Converts one entries family: reads every generation oldest-first and
  * re-chains the rows inside one serialized write unit (the per-family
  * transaction boundary). The family's existing database chain, when one is
@@ -628,16 +761,18 @@ function convertEntriesSource(
   // session sink's key); only the non-family kinds leave it null.
   const family = source.family as string
   const lines = source.generations.flatMap(readFileLines)
+  const headerTs = mtimeIso(source.path)
   store.withImmediateWrite((tx) => {
-    convertEntriesInTx(tx, harness, family, lines, seen, epochRoots, report)
+    convertEntriesInTx(tx, harness, family, lines, seen, epochRoots, report, headerTs)
   })
   return report
 }
 
 /**
  * Runs one entries family's conversion inside the caller's write unit:
- * seeds the chain simulation from the family's existing head, converts each
- * line in order, and writes the advanced head back when anything landed.
+ * seeds the chain simulation from the family's existing head, marks the
+ * family's existing rows so a re-run after a lost meta stamp skips them,
+ * then converts each line in order and writes the advanced head back.
  * @param tx The transaction-scoped write view.
  * @param harness The harness data key.
  * @param family The family key.
@@ -645,6 +780,7 @@ function convertEntriesSource(
  * @param seen The run's dedup set.
  * @param epochRoots The run's epoch-root map.
  * @param report The summary to mutate.
+ * @param headerTs The snapshot-header timestamp for Claude Code sinks.
  */
 function convertEntriesInTx(
   tx: WriteTx,
@@ -654,18 +790,64 @@ function convertEntriesInTx(
   seen: Set<string>,
   epochRoots: EpochRootMap,
   report: SourceReport,
+  headerTs: string,
 ): void {
-  const head = tx.readChainHead(harness, family)
-  const sim: ChainSim = {
-    prevHash: head?.headHash ?? null,
-    seq: head?.seq ?? 0,
-    epochIndex: head?.epochIndex ?? 0,
-    windowHashes: [...(head?.epochLeaves ?? [])],
+  const sim = chainSimFromHead(tx.readChainHead(harness, family))
+  markExistingRows(tx, harness, family, seen)
+  convertEntryLines(tx, harness, family, lines, sim, seen, epochRoots, report, headerTs)
+}
+
+/**
+ * Marks the family's existing database rows in the run's dedup set: a row
+ * the database already holds (an earlier run whose meta stamp was lost) is
+ * skipped as a duplicate instead of appended a second time.
+ * @param tx The transaction-scoped write view.
+ * @param harness The harness data key.
+ * @param family The family key.
+ * @param seen The run's dedup set (mutated).
+ */
+function markExistingRows(tx: WriteTx, harness: string, family: string, seen: Set<string>): void {
+  for (const existing of tx.readEntries({ harness, family })) {
+    seen.add(dedupKey(harness, family, existing.ts, existing.type, existing.payload))
   }
+}
+
+/**
+ * Converts each line in order inside the caller's write unit and writes the
+ * family's advanced chain head back when anything landed (a no-op
+ * conversion leaves the head untouched).
+ * @param tx The transaction-scoped write view.
+ * @param harness The harness data key.
+ * @param family The family key.
+ * @param lines The family's raw lines, oldest-first.
+ * @param sim The family's chain state (advanced as rows convert).
+ * @param seen The run's dedup set.
+ * @param epochRoots The run's epoch-root map.
+ * @param report The summary to mutate.
+ * @param headerTs The snapshot-header timestamp for Claude Code sinks.
+ */
+function convertEntryLines(
+  tx: WriteTx,
+  harness: string,
+  family: string,
+  lines: readonly string[],
+  sim: ChainSim,
+  seen: Set<string>,
+  epochRoots: EpochRootMap,
+  report: SourceReport,
+  headerTs: string,
+): void {
   let inserted = 0
   let headHash = ""
   for (const line of lines) {
-    const planned = planConvertedRow(sim, harness, family, parseEntryLine(line), seen)
+    const planned = planConvertedRow(
+      sim,
+      harness,
+      family,
+      parseEntryLine(line, harness === "claude-code"),
+      seen,
+      headerTs,
+    )
     if (planned === null) {
       report.duplicates += 1
       continue
@@ -745,47 +927,229 @@ function emptyReport(source: LegacySource): SourceReport {
   }
 }
 
+/** One non-entry line parsed and keyed for conversion: the dedup key and
+ * the record the port's write method takes. Shared by the live run and the
+ * dry-run count, so both compute the same keys. */
+interface PreparedLine<T> {
+  /** The run's dedup key for the record. */
+  key: string
+  /** The record to write (or, on a dry run, to count). */
+  record: T
+}
+
+/** One parsed non-entry record, tagged with the port method that writes it. */
+type PreparedRecord =
+  | { kind: "anchors"; row: AnchorRow }
+  | { kind: "trace"; row: TraceRow }
+  | { kind: "evidence"; row: EvidenceRow }
+  | { kind: "approvals"; row: ApprovalRow }
+
 /**
- * Converts one anchors source: every parsed row becomes an `anchors` row
- * with its source relabeled to the composite `<harness>/<family>` form and
- * its root and head re-pointed at the converted family's recomputed epoch
- * values (a family that was not converted in this run keeps its declared
- * values, which verify reports honestly).
+ * Builds the trace dedup key: the harness plus the row's structured fields.
+ * The harness is part of the key so the same telemetry line under two
+ * harness attributions converts twice (once per harness), matching the
+ * other converters.
+ * @param harness The harness data key.
+ * @param row The trace row (without its harness field).
+ * @returns The dedup key.
+ */
+function traceKey(harness: string, row: Omit<TraceRow, "harness">): string {
+  return [harness, row.ts, row.agent, row.event, row.detail, row.sessionID ?? ""].join("\u0000")
+}
+
+/**
+ * Parses one anchors line into its dedup key and anchor row: the composite
+ * source label, the session-state sink the file-world store published to,
+ * and the converted family's recomputed epoch root and head when available.
+ * @param source The anchors source the line belongs to.
+ * @param line The raw line.
+ * @param epochRoots The run's epoch-root map.
+ * @returns The prepared record, or null when the line is not a usable
+ *     anchor row.
+ */
+function prepareAnchorLine(
+  source: LegacySource,
+  line: string,
+  epochRoots: EpochRootMap,
+): PreparedLine<PreparedRecord> | null {
+  const row = parseJsonObject(line)
+  if (
+    row === null ||
+    typeof row.source !== "string" ||
+    typeof row.epoch !== "number" ||
+    !Number.isInteger(row.epoch)
+  ) {
+    return null
+  }
+  const ref = anchorRefOf(source.harness, row, epochRoots)
+  return {
+    key: `${ref.harness}\u0000${ref.source}\u0000${ref.epoch}\u0000${ref.sink}`,
+    record: { kind: "anchors", row: ref },
+  }
+}
+
+/**
+ * Parses one trace line into its dedup key and trace row: the gate-events
+ * log by its pipe-delimited line format, the Claude Code telemetry sink as
+ * JSON rows.
+ * @param source The trace source the line belongs to.
+ * @param line The raw line.
+ * @returns The prepared record, or null when the line is not a usable
+ *     trace row.
+ */
+function prepareTraceLine(source: LegacySource, line: string): PreparedLine<PreparedRecord> | null {
+  const parsed = source.path.endsWith("gate-events.log")
+    ? parseGateEventLine(line)
+    : telemetryTraceRow(source.harness, parseJsonObject(line))
+  if (parsed === null) return null
+  return {
+    key: traceKey(source.harness, parsed),
+    record: { kind: "trace", row: { ...parsed, harness: source.harness } },
+  }
+}
+
+/**
+ * Parses one evidence line into its dedup key and bundle row: the bundle
+ * document is content-addressed, so the key is the recomputed `bundle_id`.
+ * @param source The evidence source the line belongs to.
+ * @param line The raw line.
+ * @returns The prepared record, or null when the line is not a usable
+ *     bundle row.
+ */
+function prepareEvidenceLine(
+  source: LegacySource,
+  line: string,
+): PreparedLine<PreparedRecord> | null {
+  const row = parseJsonObject(line)
+  if (row === null || typeof row.sessionID !== "string" || row.sessionID === "") return null
+  const doc = canonicalJson(row)
+  return {
+    key: `${source.harness}\u0000${row.sessionID}\u0000${sha256Hex16(doc)}`,
+    record: {
+      kind: "evidence",
+      row: {
+        harness: source.harness,
+        sessionID: row.sessionID,
+        bundleID: sha256Hex16(doc),
+        createdAt: typeof row.ts === "string" ? row.ts : now(),
+        committedAt: null,
+        pushedAt: null,
+        doc,
+      },
+    },
+  }
+}
+
+/**
+ * Parses one approval sidecar line into its dedup key and approval row. The
+ * key is the full canonical record: identical re-copies of an already
+ * converted record (rebrand-era copies) dedup, while two different records
+ * under one content key both convert, and the database's upsert makes the
+ * last one win, matching the sidecar's last-wins fold.
+ * @param source The approvals source the line belongs to.
+ * @param line The raw line.
+ * @returns The prepared record, or null when the line is not a usable
+ *     approval record.
+ */
+function prepareApprovalLine(
+  source: LegacySource,
+  line: string,
+): PreparedLine<PreparedRecord> | null {
+  const row = parseApprovalRow(line)
+  if (row === null) return null
+  const record = canonicalJson(row)
+  return {
+    key: `${source.harness}\u0000${record}`,
+    record: {
+      kind: "approvals",
+      row: {
+        harness: source.harness,
+        key: String(row.key),
+        record,
+        updatedAt: now(),
+      },
+    },
+  }
+}
+
+/**
+ * Dispatches one non-entry line to its kind's prepare function.
+ * @param source The source the line belongs to.
+ * @param line The raw line.
+ * @param epochRoots The run's epoch-root map (anchor re-pointing).
+ * @returns The prepared record, or null when the line is not usable.
+ */
+function prepareNonEntryLine(
+  source: NonEntrySource,
+  line: string,
+  epochRoots: EpochRootMap,
+): PreparedLine<PreparedRecord> | null {
+  switch (source.kind) {
+    case "anchors":
+      return prepareAnchorLine(source, line, epochRoots)
+    case "trace":
+      return prepareTraceLine(source, line)
+    case "evidence":
+      return prepareEvidenceLine(source, line)
+    case "approvals":
+      return prepareApprovalLine(source, line)
+  }
+}
+
+/**
+ * Converts one non-entry source: parses and keys every line through the
+ * shared prepare functions, dedups against the run's seen set, and writes
+ * each new record through its kind's port method.
  * @param store The storage port to write through.
- * @param source The anchors source to convert.
+ * @param source The source to convert.
  * @param seen The run's dedup set.
  * @param epochRoots The run's epoch-root map.
  * @returns The source's conversion summary.
  */
-function convertAnchorsSource(
+function convertNonEntrySource(
   store: JournalStore,
-  source: LegacySource,
+  source: NonEntrySource,
   seen: Set<string>,
   epochRoots: EpochRootMap,
 ): SourceReport {
   const report = emptyReport(source)
   for (const line of source.generations.flatMap(readFileLines)) {
-    const row = parseJsonObject(line)
-    if (
-      row === null ||
-      typeof row.source !== "string" ||
-      typeof row.epoch !== "number" ||
-      !Number.isInteger(row.epoch)
-    ) {
+    const prepared = prepareNonEntryLine(source, line, epochRoots)
+    if (prepared === null) {
       report.skip += 1
       continue
     }
-    const ref = anchorRefOf(source.harness, row, epochRoots)
-    const key = `${ref.harness}\u0000${ref.source}\u0000${ref.epoch}\u0000${ref.sink}`
-    if (seen.has(key)) {
+    if (seen.has(prepared.key)) {
       report.duplicates += 1
       continue
     }
-    seen.add(key)
-    store.recordAnchor(ref)
+    seen.add(prepared.key)
+    writePreparedRecord(store, prepared.record)
     report.rows += 1
   }
   return report
+}
+
+/**
+ * Writes one prepared non-entry record through its kind's port method.
+ * @param store The storage port to write through.
+ * @param prepared The prepared record (its kind selects the port method).
+ */
+function writePreparedRecord(store: JournalStore, prepared: PreparedRecord): void {
+  switch (prepared.kind) {
+    case "anchors":
+      store.recordAnchor(prepared.row)
+      return
+    case "trace":
+      store.appendTrace(prepared.row)
+      return
+    case "evidence":
+      store.recordEvidence(prepared.row)
+      return
+    case "approvals":
+      store.upsertApproval(prepared.row)
+      return
+  }
 }
 
 /**
@@ -812,43 +1176,6 @@ function anchorRefOf(
     head: converted?.head ?? (typeof row.head === "string" ? row.head : ""),
     ts: typeof row.ts === "string" ? row.ts : now(),
   }
-}
-
-/**
- * Converts one trace source into `trace_events` rows (never entries): the
- * gate-events log by its pipe-delimited line format, the Claude Code
- * telemetry sink as JSON rows.
- * @param store The storage port to write through.
- * @param source The trace source to convert.
- * @param seen The run's dedup set.
- * @returns The source's conversion summary.
- */
-function convertTraceSource(
-  store: JournalStore,
-  source: LegacySource,
-  seen: Set<string>,
-): SourceReport {
-  const report = emptyReport(source)
-  for (const line of source.generations.flatMap(readFileLines)) {
-    const parsed = source.path.endsWith("gate-events.log")
-      ? parseGateEventLine(line)
-      : telemetryTraceRow(source.harness, parseJsonObject(line))
-    if (parsed === null) {
-      report.skip += 1
-      continue
-    }
-    const key = [parsed.ts, parsed.agent, parsed.event, parsed.detail, parsed.sessionID].join(
-      "\u0000",
-    )
-    if (seen.has(key)) {
-      report.duplicates += 1
-      continue
-    }
-    seen.add(key)
-    store.appendTrace({ ...parsed, harness: source.harness })
-    report.rows += 1
-  }
-  return report
 }
 
 /**
@@ -893,49 +1220,6 @@ function telemetryTraceRow(harness: string, row: Record<string, unknown> | null)
 }
 
 /**
- * Converts one Claude Code evidence source into `evidence` rows: each
- * parsed row is stored as a bundle document with a recomputed
- * content-addressed `bundle_id` (the port's primary key dedups re-runs).
- * @param store The storage port to write through.
- * @param source The evidence source to convert.
- * @param seen The run's dedup set.
- * @returns The source's conversion summary.
- */
-function convertEvidenceSource(
-  store: JournalStore,
-  source: LegacySource,
-  seen: Set<string>,
-): SourceReport {
-  const report = emptyReport(source)
-  for (const line of source.generations.flatMap(readFileLines)) {
-    const row = parseJsonObject(line)
-    if (row === null || typeof row.sessionID !== "string" || row.sessionID === "") {
-      report.skip += 1
-      continue
-    }
-    const doc = canonicalJson(row)
-    const bundleID = sha256Hex16(doc)
-    const key = `${source.harness}\u0000${row.sessionID}\u0000${bundleID}`
-    if (seen.has(key)) {
-      report.duplicates += 1
-      continue
-    }
-    seen.add(key)
-    store.recordEvidence({
-      harness: source.harness,
-      sessionID: row.sessionID,
-      bundleID,
-      createdAt: typeof row.ts === "string" ? row.ts : now(),
-      committedAt: null,
-      pushedAt: null,
-      doc,
-    })
-    report.rows += 1
-  }
-  return report
-}
-
-/**
  * Parses one sidecar line into an approval record row: the record's three
  * identity fields (plan name, content key, project scope) must all be
  * non-empty strings.
@@ -953,44 +1237,6 @@ function parseApprovalRow(line: string): Record<string, unknown> | null {
     typeof row.project === "string" &&
     row.project !== ""
   return usable ? row : null
-}
-
-/**
- * Converts one approved-plans source into `approvals` rows: each usable
- * record line is stored under its content key (last record per key wins,
- * matching the sidecar's last-wins fold).
- * @param store The storage port to write through.
- * @param source The approvals source to convert.
- * @param seen The run's dedup set.
- * @returns The source's conversion summary.
- */
-function convertApprovalsSource(
-  store: JournalStore,
-  source: LegacySource,
-  seen: Set<string>,
-): SourceReport {
-  const report = emptyReport(source)
-  for (const line of source.generations.flatMap(readFileLines)) {
-    const row = parseApprovalRow(line)
-    if (row === null) {
-      report.skip += 1
-      continue
-    }
-    const key = `${source.harness}\u0000${String(row.key)}`
-    if (seen.has(key)) {
-      report.duplicates += 1
-      continue
-    }
-    seen.add(key)
-    store.upsertApproval({
-      harness: source.harness,
-      key: String(row.key),
-      record: canonicalJson(row),
-      updatedAt: now(),
-    })
-    report.rows += 1
-  }
-  return report
 }
 
 /**
@@ -1042,18 +1288,11 @@ function convertSource(
   seen: Set<string>,
   epochRoots: EpochRootMap,
 ): SourceReport {
-  switch (source.kind) {
-    case "entries":
-      return convertEntriesSource(store, source, seen, epochRoots)
-    case "anchors":
-      return convertAnchorsSource(store, source, seen, epochRoots)
-    case "trace":
-      return convertTraceSource(store, source, seen)
-    case "evidence":
-      return convertEvidenceSource(store, source, seen)
-    case "approvals":
-      return convertApprovalsSource(store, source, seen)
-  }
+  if (source.kind === "entries") return convertEntriesSource(store, source, seen, epochRoots)
+  // The early return above narrows the kind to the non-entry union; the
+  // destructure carries the narrowed kind into the non-entry shape.
+  const { kind, ...rest } = source
+  return convertNonEntrySource(store, { ...rest, kind }, seen, epochRoots)
 }
 
 /**
@@ -1087,15 +1326,25 @@ function stampMigrationMeta(store: JournalStore, root: string, paths: ReadonlySe
 }
 
 /**
- * Folds every family in the database after conversion.
+ * Folds every family in the database after conversion and checks the
+ * migrated anchors the same way the verify surface does: a broken family
+ * fold or an anchored epoch the surviving journal cannot vouch for is
+ * reported, so the migration's verdict matches what the verify surface will
+ * say on that home.
  * @param store The storage port to read through.
- * @returns The verify summary: ok when every family folds clean.
+ * @returns The verify summary: ok when every family folds clean and every
+ *     anchored ref is vouched for.
  */
 function verifyConverted(store: JournalStore): { ok: boolean; broken: string[] } {
-  const broken = foldAllFamilies(store)
+  const folded = foldAllFamilies(store)
+  const broken = folded
     .filter((f): f is FamilyFoldBroken => f.verdict.status === "broken")
     .map((f) => `${f.source}: ${f.verdict.detail}`)
-  return { ok: broken.length === 0, broken }
+  const absent = absentAnchoredRefs(
+    store,
+    folded.flatMap((f) => f.refs),
+  )
+  return { ok: broken.length === 0 && absent.length === 0, broken: [...broken, ...absent] }
 }
 
 /** A family fold whose verdict is the broken arm (the type guard's target). */
@@ -1297,28 +1546,39 @@ function dryRunConfig(
 }
 
 /**
- * Counts one source's convertible rows without writing. Entries sources
- * plan through the same chain simulation the live run uses; the other kinds
- * count parseable lines.
+ * Counts one source's convertible rows without writing: the entries kinds
+ * plan through the chain simulation the live run uses, the other kinds
+ * through the same prepare functions the live run writes through.
  * @param source The source to count.
  * @param seen The run's dedup set.
  * @returns The source's would-be summary.
  */
 function dryRunSource(source: LegacySource, seen: Set<string>): SourceReport {
+  if (source.kind === "entries") return dryRunEntriesSource(source, seen)
+  // The early return above narrows the kind to the non-entry union; the
+  // destructure carries the narrowed kind into the non-entry shape.
+  const { kind, ...rest } = source
+  return dryRunNonEntrySource({ ...rest, kind }, seen)
+}
+
+/**
+ * Counts one entries source's convertible rows without writing, planning
+ * through the same chain simulation and dedup keys as the live run.
+ * @param source The entries source to count.
+ * @param seen The run's dedup set.
+ * @returns The source's would-be summary.
+ */
+function dryRunEntriesSource(source: LegacySource, seen: Set<string>): SourceReport {
   const report = emptyReport(source)
-  if (source.kind !== "entries") {
-    for (const line of source.generations.flatMap(readFileLines)) {
-      countNonEntryLine(source, line, seen, report)
-    }
-    return report
-  }
   const harness = source.harness
   // Entries sources always carry the family key (see convertEntriesSource).
   const family = source.family as string
   const sim: ChainSim = { prevHash: null, seq: 0, epochIndex: 0, windowHashes: [] }
   const epochRoots: EpochRootMap = new Map()
+  const headerTs = mtimeIso(source.path)
   for (const line of source.generations.flatMap(readFileLines)) {
-    const planned = planConvertedRow(sim, harness, family, parseEntryLine(line), seen)
+    const parsed = parseEntryLine(line, harness === "claude-code")
+    const planned = planConvertedRow(sim, harness, family, parsed, seen, headerTs)
     if (planned === null) {
       report.duplicates += 1
       continue
@@ -1331,31 +1591,30 @@ function dryRunSource(source: LegacySource, seen: Set<string>): SourceReport {
 }
 
 /**
- * Counts one non-entries line for the dry-run listing: a duplicate of a
- * line already counted in this run, a parseable row, or a skip.
- * @param source The source the line belongs to.
- * @param line The raw line.
+ * Counts one non-entry source's convertible rows without writing, keying
+ * through the same prepare functions the live run writes through, so the
+ * listing's keys are exactly the live run's.
+ * @param source The non-entry source to count.
  * @param seen The run's dedup set.
- * @param report The summary to mutate.
+ * @returns The source's would-be summary.
  */
-function countNonEntryLine(
-  source: LegacySource,
-  line: string,
-  seen: Set<string>,
-  report: SourceReport,
-): void {
-  const key = `${source.kind}\u0000${source.harness}\u0000${line}`
-  if (seen.has(key)) {
-    report.duplicates += 1
-    return
+function dryRunNonEntrySource(source: NonEntrySource, seen: Set<string>): SourceReport {
+  const report = emptyReport(source)
+  const epochRoots: EpochRootMap = new Map()
+  for (const line of source.generations.flatMap(readFileLines)) {
+    const prepared = prepareNonEntryLine(source, line, epochRoots)
+    if (prepared === null) {
+      report.skip += 1
+      continue
+    }
+    if (seen.has(prepared.key)) {
+      report.duplicates += 1
+      continue
+    }
+    seen.add(prepared.key)
+    report.rows += 1
   }
-  seen.add(key)
-  const countable =
-    source.kind === "trace" && source.path.endsWith("gate-events.log")
-      ? parseGateEventLine(line) !== null
-      : parseJsonObject(line) !== null
-  if (countable) report.rows += 1
-  else report.skip += 1
+  return report
 }
 
 /**
@@ -1434,7 +1693,9 @@ export function thrownReason(e: unknown): string {
 /**
  * The migrate CLI entry: parses `--dry-run` and `--home`, runs the engine,
  * prints the report to stdout, and maps failures to a stderr line plus
- * exit 1. Unknown arguments are a usage error (exit 2).
+ * exit 1. The exit code is 3 when the conversion landed but the
+ * post-conversion verify folded broken (the report on stdout names the
+ * broken families). Unknown arguments are a usage error (exit 2).
  * @param argv The arguments after the program name.
  * @returns The process exit code.
  */
@@ -1444,7 +1705,7 @@ export async function runMigrateCli(argv: readonly string[]): Promise<number> {
   try {
     const report = await migrateHome(parsed)
     process.stdout.write(`${formatMigrateReport(report)}\n`)
-    return 0
+    return report.verify !== null && !report.verify.ok ? 3 : 0
   } catch (e) {
     process.stderr.write(`migrate: ${thrownReason(e)}\n`)
     return 1

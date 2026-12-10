@@ -59,8 +59,10 @@ start while legacy manifest journal files sit beside an absent or empty
 database (`opencode-turnstile migrate` converts them, see
 [journal/migration.md](../journal/migration.md)), and the writability probe
 blocks a start whose database cannot take writes. A persisted dropped-writes
-counter is read then reset at each start, so a degraded session is
-re-announced once with the window since the last announcement. These are
+counter is read at each start and reset after the re-announcement is
+delivered, so a degraded session is re-announced once with the window since
+the last announcement (a crash before the reset repeats the announcement
+rather than losing it). These are
 the plugin's only fail-closed paths; every hook body stays fail-open.
 
 The full catalog lives in [journal/entry-types.md](../journal/entry-types.md). It lists every entry

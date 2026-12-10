@@ -15,7 +15,7 @@ import * as fs from "node:fs"
 import * as path from "node:path"
 
 import { openDatabase } from "./db.ts"
-import { droppedWrites, resetDroppedWrites } from "./db-journaler.ts"
+import { droppedWrites } from "./db-journaler.ts"
 import { discoverLegacySources, thrownReason } from "./migrate.ts"
 import type { LegacySource } from "./migrate.ts"
 import { DATABASE_FILE_NAME, resolveDbHome } from "./journal.ts"
@@ -87,7 +87,10 @@ function guardExistingDb(dbPath: string, sources: LegacySource[]): string | null
 /**
  * Opens the database as the writability probe: any open failure (bad path,
  * permissions, read-only home, corrupted file) is the deliberate
- * fail-closed message naming the path and the errno.
+ * fail-closed message naming the path and the errno, with advice that
+ * matches the failure class (an errno failure points at permissions; a
+ * failure without one, such as a foreign or too-new database file, carries
+ * its own detail and points at resolving it).
  * @param dbPath The database file path.
  * @returns The opened database.
  * @throws {Error} The writability-probe message.
@@ -96,11 +99,21 @@ function probeWritable(dbPath: string): ReturnType<typeof openDatabase> {
   try {
     return openDatabase(dbPath)
   } catch (e) {
-    throw new Error(
-      `${dbPath} not writable: ${errnoOf(e)}; fix permissions or set TURNSTILE_HOME`,
-      { cause: e },
-    )
+    throw new Error(`${dbPath} not writable: ${errnoOf(e)}; ${writabilityAdvice(e)}`, {
+      cause: e,
+    })
   }
+}
+
+/**
+ * Extracts an open failure's errno code, or null when the failure carries
+ * none (its message is the actionable detail instead).
+ * @param e The thrown error.
+ * @returns The errno code, or null.
+ */
+function errnoCodeOf(e: unknown): string | null {
+  const code = (e as NodeJS.ErrnoException).code
+  return typeof code === "string" && code !== "" ? code : null
 }
 
 /**
@@ -110,9 +123,21 @@ function probeWritable(dbPath: string): ReturnType<typeof openDatabase> {
  * @returns The errno code or reason text.
  */
 function errnoOf(e: unknown): string {
-  const code = (e as NodeJS.ErrnoException).code
-  if (typeof code === "string" && code !== "") return code
-  return thrownReason(e)
+  return errnoCodeOf(e) ?? thrownReason(e)
+}
+
+/**
+ * Builds the writability probe's fix advice for the failure class: an
+ * errno failure (bad path, permissions, read-only home) points at
+ * permissions; a failure without one (a corrupted or foreign database
+ * file) is not fixed by permissions, so the advice names the error detail.
+ * @param e The thrown error.
+ * @returns The advice sentence fragment.
+ */
+function writabilityAdvice(e: unknown): string {
+  return errnoCodeOf(e) !== null
+    ? "fix permissions or set TURNSTILE_HOME"
+    : "resolve the error detail above or set TURNSTILE_HOME"
 }
 
 /**
@@ -145,15 +170,16 @@ function allRootsMigrated(store: JournalStore, sources: readonly LegacySource[])
 
 /**
  * Reads the persisted dropped-write counter and re-announces a non-zero
- * window: the counter is read and then reset, so N is the writes dropped
- * since the last announcement and a clean window announces nothing.
- * @param store The storage port to read and reset through.
+ * window: N is the writes dropped since the last announcement and a clean
+ * window announces nothing. The counter is deliberately not reset here: the
+ * surfacing side resets it after the announcement is delivered, so a crash
+ * between the two repeats the announcement rather than losing it.
+ * @param store The storage port to read through.
  * @returns The one-line notice, or null when the window is clean.
  */
 function announceDroppedWrites(store: JournalStore): string | null {
   const n = droppedWrites(store)
   if (n <= 0) return null
-  resetDroppedWrites(store)
   return (
     `turnstile: previous session dropped ${n} journal writes (degraded); ` +
     'see "opencode-turnstile status"'

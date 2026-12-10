@@ -20,6 +20,7 @@ import { fileURLToPath } from "node:url"
 
 import { configDigest, opencodeMetricsDir } from "../config/config.ts"
 import { resolveAnchorSinks } from "../journal/anchor.ts"
+import { resetDroppedWrites } from "../journal/db-journaler.ts"
 import {
   openCodePermissionEvaluate,
   openCodeSessionHooks,
@@ -254,18 +255,27 @@ function writeSetupHeartbeat(
 
 /**
  * Surfaces the startup guards' dropped-writes re-announcement: one journaled
- * error row (the audit trail) and one warning toast (the visible channel).
- * Fail-open: a broken toast is journaled and never blocks setup.
+ * error row (the audit trail) and one warning toast (the visible channel),
+ * then the counter reset. The reset follows the surface deliberately: a
+ * crash in between repeats the announcement at the next session start
+ * rather than losing it. Fail-open: a broken toast or a failed reset is
+ * journaled and never blocks setup. Exported because the reset-failure arm
+ * needs a stubbed store to reach.
  * @param ctx The per-setup shared context (journaler, toast).
  * @param notice The announcement (the caller passes a non-null
  *     `ctx.startupNotice`).
  */
-async function surfaceStartupNotice(ctx: TurnstileContext, notice: string): Promise<void> {
+export async function surfaceStartupNotice(ctx: TurnstileContext, notice: string): Promise<void> {
   ctx.journaler.journal({ type: "error", error: notice })
   try {
     await ctx.toast?.(notice, "warning")
   } catch (e) {
     ctx.journaler.journal({ type: "error", error: `startup notice toast: ${e}` })
+  }
+  try {
+    resetDroppedWrites(ctx.journaler.store)
+  } catch (e) {
+    ctx.journaler.journal({ type: "error", error: `startup notice reset: ${e}` })
   }
 }
 

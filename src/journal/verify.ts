@@ -166,11 +166,13 @@ function foldFamily(
  * prefix was pruned, so absence is undetectable). It is reported absent
  * only when the root matches nothing AND the index is at or above the
  * lowest retained index (a gap within, or truncation of, retained history).
+ * Exported for the migration's post-conversion check, which reports the
+ * same verdict the verify surface will.
  * @param store The storage port to read the anchor rows through.
  * @param refs The epoch refs collected from the journal's chain-epoch rows.
  * @returns One detail string per absent anchored epoch.
  */
-function absentAnchoredRefs(store: JournalStore, refs: readonly AnchorRef[]): string[] {
+export function absentAnchoredRefs(store: JournalStore, refs: readonly AnchorRef[]): string[] {
   const roots = new Set(refs.map((r) => r.root))
   const retained = new Set(refs.map((r) => `${r.source}#${r.epoch}`))
   const lowest = new Map<string, number>()

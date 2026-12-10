@@ -300,8 +300,10 @@ export interface FileLockResult {
 const DEFAULT_TIMEOUT_MS = 1_000
 
 /** Default staleness bound: a lock older than this marks a crashed holder
- *  (the guarded critical sections are far shorter). */
-const DEFAULT_STALE_MS = 10_000
+ *  (the guarded critical sections are far shorter). Exported for the
+ *  migration's live-blocker probe, which applies the same bound: a mutex
+ *  past it is stealable by this protocol and never blocks a migration. */
+export const DEFAULT_STALE_MS = 10_000
 
 /** Sleep between acquisition retries. */
 const RETRY_BACKOFF_MS = 25
