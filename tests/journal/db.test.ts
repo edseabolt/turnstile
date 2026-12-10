@@ -108,6 +108,39 @@ test("an unparseable schema version is a hard stop", () => {
   fs.rmSync(dir, { recursive: true, force: true })
 })
 
+test("a read-only open serves reads without writing and refuses a versionless file", () => {
+  const dir = scratch()
+  const file = path.join(dir, "turnstile.db")
+  // A read-only open of an existing database answers reads through the port.
+  const opened = openDatabase(file)
+  opened.store.setMeta("marker", "kept")
+  closeDatabase(opened)
+  const peek = openDatabase(file, { readOnly: true })
+  try {
+    assert.equal(peek.store.getMeta("marker"), "kept")
+    assert.deepEqual(peek.store.readEntries(), [])
+    assert.equal(peek.store.capabilities.fullTextSearch, false)
+  } finally {
+    closeDatabase(peek)
+  }
+  // A versionless file (a foreign or interrupted init) is refused: the
+  // read-only open cannot initialize it, and the handle is closed on the
+  // failure path.
+  const raw = new DatabaseSync(path.join(dir, "bare.db"))
+  raw.exec("CREATE TABLE other (x TEXT)")
+  raw.close()
+  assert.throws(
+    () => openDatabase(path.join(dir, "bare.db"), { readOnly: true }),
+    /no schema version/,
+  )
+  // A missing file is never created by a read-only open.
+  assert.throws(
+    () => openDatabase(path.join(dir, "absent.db"), { readOnly: true }),
+    () => !fs.existsSync(path.join(dir, "absent.db")),
+  )
+  fs.rmSync(dir, { recursive: true, force: true })
+})
+
 test("a meta table without a version row recovers as a fresh init", () => {
   const dir = scratch()
   const file = path.join(dir, "turnstile.db")

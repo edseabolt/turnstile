@@ -623,32 +623,46 @@ test("recordEvidence dedups on the content-addressed bundle_id and push stamping
   }
 })
 
-test("approvals upsert, get, and delete", () => {
+test("approvals upsert, get, and delete per (harness, project, key)", () => {
   const { opened, dir } = openedStore()
   try {
-    assert.equal(opened.store.getApproval("oc", "plan-1"), null)
+    assert.equal(opened.store.getApproval("oc", "p1", "plan-1"), null)
     opened.store.upsertApproval({
       harness: "oc",
+      project: "p1",
       key: "plan-1",
       record: '{"v":1}',
       updatedAt: "t1",
     })
-    assert.deepEqual(opened.store.getApproval("oc", "plan-1"), {
+    assert.deepEqual(opened.store.getApproval("oc", "p1", "plan-1"), {
       harness: "oc",
+      project: "p1",
       key: "plan-1",
       record: '{"v":1}',
       updatedAt: "t1",
     })
     opened.store.upsertApproval({
       harness: "oc",
+      project: "p1",
       key: "plan-1",
       record: '{"v":2}',
       updatedAt: "t2",
     })
-    assert.equal(opened.store.getApproval("oc", "plan-1")?.record, '{"v":2}')
-    opened.store.deleteApproval("oc", "plan-1")
-    assert.equal(opened.store.getApproval("oc", "plan-1"), null)
-    opened.store.deleteApproval("oc", "plan-1")
+    assert.equal(opened.store.getApproval("oc", "p1", "plan-1")?.record, '{"v":2}')
+    // The same content key under a second project is its own record.
+    opened.store.upsertApproval({
+      harness: "oc",
+      project: "p2",
+      key: "plan-1",
+      record: '{"v":3}',
+      updatedAt: "t3",
+    })
+    assert.equal(opened.store.getApproval("oc", "p2", "plan-1")?.record, '{"v":3}')
+    assert.equal(opened.store.getApproval("oc", "p1", "plan-1")?.record, '{"v":2}')
+    opened.store.deleteApproval("oc", "p1", "plan-1")
+    assert.equal(opened.store.getApproval("oc", "p1", "plan-1"), null)
+    assert.equal(opened.store.getApproval("oc", "p2", "plan-1")?.record, '{"v":3}')
+    opened.store.deleteApproval("oc", "p2", "plan-1")
   } finally {
     cleanup(opened, dir)
   }

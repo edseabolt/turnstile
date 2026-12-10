@@ -585,46 +585,62 @@ function evidenceBundles(prepare, filter) {
 }
 
 /**
- * Upserts one durable approved-plan record.
+ * Upserts one durable approved-plan record. The identity is
+ * `(harness, project, key)`: the legacy sidecar keys a record per
+ * `(project, plan)`, so the same content key under two projects is two
+ * records, and a re-upsert under one identity is last-wins.
  * @param {Prepare} prepare The prepare-once cache.
  * @param {Record<string, unknown>} row The approval row (port shape).
  * @returns {void}
  */
 function upsertApproval(prepare, row) {
   prepare(
-    "INSERT INTO approvals (harness, key, record, updated_at) VALUES (?, ?, ?, ?)" +
-      " ON CONFLICT(harness, key) DO UPDATE SET record = excluded.record," +
+    "INSERT INTO approvals (harness, project, key, record, updated_at) VALUES (?, ?, ?, ?, ?)" +
+      " ON CONFLICT(harness, project, key) DO UPDATE SET record = excluded.record," +
       " updated_at = excluded.updated_at",
-  ).run(row.harness, row.key, row.record, row.updatedAt)
+  ).run(row.harness, row.project, row.key, row.record, row.updatedAt)
 }
 
 /**
  * Deletes one approved-plan record.
  * @param {Prepare} prepare The prepare-once cache.
  * @param {string} harness The harness value.
+ * @param {string} project The record's project scope.
  * @param {string} key The approval key.
  * @returns {void}
  */
-function deleteApproval(prepare, harness, key) {
-  prepare("DELETE FROM approvals WHERE harness = ? AND key = ?").run(harness, key)
+function deleteApproval(prepare, harness, project, key) {
+  prepare("DELETE FROM approvals WHERE harness = ? AND project = ? AND key = ?").run(
+    harness,
+    project,
+    key,
+  )
 }
 
 /**
  * Reads one approved-plan record, or null when absent.
  * @param {Prepare} prepare The prepare-once cache.
  * @param {string} harness The harness value.
+ * @param {string} project The record's project scope.
  * @param {string} key The approval key.
  * @returns {Record<string, unknown> | null} The approval row, or null.
  */
-function getApproval(prepare, harness, key) {
+function getApproval(prepare, harness, project, key) {
   const row = preparedGet(
     prepare,
-    "SELECT harness, key, record, updated_at FROM approvals WHERE harness = ? AND key = ?",
-    [harness, key],
+    "SELECT harness, project, key, record, updated_at FROM approvals" +
+      " WHERE harness = ? AND project = ? AND key = ?",
+    [harness, project, key],
   )
   return row === undefined
     ? null
-    : { harness: row.harness, key: row.key, record: row.record, updatedAt: row.updated_at }
+    : {
+        harness: row.harness,
+        project: row.project,
+        key: row.key,
+        record: row.record,
+        updatedAt: row.updated_at,
+      }
 }
 
 /**
@@ -853,7 +869,7 @@ function writeMembers(prepare) {
     markEvidencePushed: (harness, sessionID, bundleID, pushedAt) =>
       markEvidencePushed(prepare, harness, sessionID, bundleID, pushedAt),
     upsertApproval: (row) => upsertApproval(prepare, row),
-    deleteApproval: (harness, key) => deleteApproval(prepare, harness, key),
+    deleteApproval: (harness, project, key) => deleteApproval(prepare, harness, project, key),
     putConfigRow: (row) => putConfigRow(prepare, row),
     setMeta: (key, value) => setMeta(prepare, key, value),
     saveFollowCursor: (name, harness, cursor, updatedAt) =>
@@ -878,7 +894,7 @@ function readMembers(prepare, fullTextSearch) {
     searchText: (query, filter) => searchText(prepare, fullTextSearch, query, filter),
     anchorsForVerify: () => anchorsForVerify(prepare),
     evidenceBundles: (filter) => evidenceBundles(prepare, filter),
-    getApproval: (harness, key) => getApproval(prepare, harness, key),
+    getApproval: (harness, project, key) => getApproval(prepare, harness, project, key),
     configRows: (scope) => configRows(prepare, scope),
     getMeta: (key) => getMeta(prepare, key),
     getFollowCursor: (name, harness) => getFollowCursor(prepare, name, harness),

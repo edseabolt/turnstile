@@ -39,6 +39,14 @@ export interface OpenDatabaseOptions {
    * exercise the degraded path). Defaults to the adapter's probe.
    */
   ftsProbe?: (db: DatabaseSync) => boolean
+  /**
+   * Opens the file read-only: no pragmas (the journal-mode switch is a
+   * write), no schema creation or version stamp, no FTS maintenance. The
+   * file must already exist and carry this build's schema version; the
+   * returned store is for reads only. Serves the migration dry run's peek
+   * at an already-migrated home's meta and rows.
+   */
+  readOnly?: boolean
 }
 
 /** An opened turnstile database: the storage port plus its close handle. */
@@ -158,6 +166,37 @@ function assertNoForeignTables(db: DatabaseSync, filePath: string): void {
 }
 
 /**
+ * Opens an existing turnstile database read-only and returns the storage
+ * port over it. No pragma, DDL, or stamp runs (every one of them writes);
+ * a file with no stamped version is refused the same way an unsupported
+ * one is, because this open cannot initialize it. Search capability is
+ * reported off: the read-only store serves reads only, and probing would
+ * add nothing a read needs.
+ * @param filePath Absolute path of the existing database file.
+ * @returns The opened database: storage port, path, and close handle.
+ * @throws {Error} When the file cannot be opened read-only or carries no
+ *     or an unsupported schema version.
+ */
+function openReadOnly(filePath: string): OpenedDatabase {
+  const db = new DatabaseSync(filePath, { readOnly: true })
+  try {
+    const version = readSchemaVersion(db)
+    if (version === null) {
+      throw new Error(
+        `turnstile: database at ${filePath} has no schema version, which this build ` +
+          `(version ${SCHEMA_VERSION}) cannot read. Move or delete the file and re-run setup.`,
+      )
+    }
+    assertSupportedVersion(version, filePath)
+    const store: JournalStore = createDbStore(db, { fullTextSearch: false })
+    return { path: filePath, store, close: () => db.close() }
+  } catch (err) {
+    db.close()
+    throw err
+  }
+}
+
+/**
  * Opens (creating if needed) the turnstile database at `filePath` and
  * returns the storage port over it. Fresh databases get the shared DDL
  * from `schema.mjs` and a stamped schema version; existing databases must
@@ -165,7 +204,8 @@ function assertNoForeignTables(db: DatabaseSync, filePath: string): void {
  * probe passes, the FTS schema is (re)applied idempotently so a database
  * created under a probe-failing runtime gains the index on reopen.
  * @param filePath Absolute path of the database file.
- * @param options Open options (busy-timeout override, probe override).
+ * @param options Open options (busy-timeout override, probe override,
+ *     read-only peek).
  * @returns The opened database: storage port, path, and close handle.
  * @throws {Error} When the path is not creatable, the busy-timeout option
  *     is invalid, the file is a foreign database, or the schema version is
@@ -178,6 +218,7 @@ export function openDatabase(filePath: string, options: OpenDatabaseOptions = {}
       `turnstile: busyTimeoutMs must be a positive integer, got ${String(busyTimeoutMs)}`,
     )
   }
+  if (options.readOnly === true) return openReadOnly(filePath)
   fs.mkdirSync(path.dirname(filePath), { recursive: true })
   const db = new DatabaseSync(filePath)
   try {

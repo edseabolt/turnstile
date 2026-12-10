@@ -12,14 +12,17 @@
  * table after a fresh init and refuses to open a database stamped with any
  * other version: there is no file fallback to degrade into, so a foreign or
  * mismatched database is a hard stop with an actionable message. Version 2
- * adds the `entries.trust_root` column; `CREATE TABLE IF NOT EXISTS` never
- * adds a column to an existing table, so a version-1 database is discarded
- * on the version guard's "Move or delete the file" path (the ALTER TABLE
- * path arrives with the migration feature; no release has shipped a
- * database yet).
+ * adds the `entries.trust_root` column, and version 3 widens the `approvals`
+ * identity with the project scope (the legacy sidecar keys a record per
+ * `(project, plan)`, so a same-key approval from a second project must not
+ * collapse into the first project's row). `CREATE TABLE IF NOT EXISTS` never
+ * adds a column or a primary-key part to an existing table, so a database
+ * stamped with an older version is discarded on the version guard's "Move or
+ * delete the file" path (no release has shipped a database yet, so
+ * pre-release databases carry no data worth altering in place).
  * @type {number}
  */
-export const SCHEMA_VERSION = 2
+export const SCHEMA_VERSION = 3
 
 /**
  * Connection pragmas, applied on every open before any other statement,
@@ -128,10 +131,11 @@ export const BASE_STATEMENTS = [
   )`,
   `CREATE TABLE IF NOT EXISTS approvals (
     harness TEXT NOT NULL,
+    project TEXT NOT NULL,
     key TEXT NOT NULL,
     record TEXT NOT NULL,
     updated_at TEXT NOT NULL,
-    PRIMARY KEY (harness, key)
+    PRIMARY KEY (harness, project, key)
   )`,
   `CREATE TABLE IF NOT EXISTS follow_cursors (
     name TEXT NOT NULL,

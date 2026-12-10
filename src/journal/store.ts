@@ -156,10 +156,13 @@ export interface EvidenceFilter {
   sessionID?: string
 }
 
-/** One durable approved-plan record. `record` is the canonical JSON of the
- * approval record. */
+/** One durable approved-plan record. `project` is the record's project
+ * scope (part of the identity: the legacy sidecar keys a record per
+ * `(project, plan)`, so the same content key under two projects is two
+ * records). `record` is the canonical JSON of the approval record. */
 export interface ApprovalRow {
   harness: string
+  project: string
   key: string
   record: string
   updatedAt: string
@@ -242,7 +245,7 @@ export interface JournalStore {
   recordEvidence(bundle: EvidenceRow): void
   markEvidencePushed(harness: string, sessionID: string, bundleID: string, pushedAt: string): void
   upsertApproval(row: ApprovalRow): void
-  deleteApproval(harness: string, key: string): void
+  deleteApproval(harness: string, project: string, key: string): void
   putConfigRow(row: ConfigRow): void
   setMeta(key: string, value: string): void
   saveFollowCursor(name: string, harness: string, cursor: string, updatedAt: string): void
@@ -259,7 +262,7 @@ export interface JournalStore {
   searchText(query: string, filter?: EntryFilter): EntryRow[]
   anchorsForVerify(): AnchorRow[]
   evidenceBundles(filter?: EvidenceFilter): EvidenceBundleRow[]
-  getApproval(harness: string, key: string): ApprovalRow | null
+  getApproval(harness: string, project: string, key: string): ApprovalRow | null
   configRows(scope: string): ConfigRow[]
   getMeta(key: string): string | null
   getFollowCursor(name: string, harness: string): FollowCursorRow | null

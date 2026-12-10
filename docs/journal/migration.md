@@ -41,34 +41,50 @@ The family's first converted row carries the `trust_root` stamp, and its
 when the oldest generation is present). Legacy `chain-epoch` rows are
 re-rooted over the re-chained window, and migrated anchor rows re-point at
 the recomputed epoch roots, so the verify fold stays ok across the cut.
-Unparseable lines ride as inert chained `migrate-skip` rows so counts
-reconcile, and a torn tail (a final line without a terminating newline,
-left by a crash mid-append) is carried like the legacy readers carry it: a
-parseable torn row converts, an unparseable one rides as its skip carrier.
-A Claude Code session sink's snapshot header (the seven-field first line)
-converts as the family's synthetic first row, carrying the header fields in
-its payload so the replayed state can seed from them. Trace files become
-`trace_events` rows (never entries); the CC evidence sink becomes `evidence`
-rows with recomputed content-addressed `bundle_id` values; the approval
-sidecar becomes `approvals` rows, last record per content key winning
-(matching the sidecar's fold, identical re-copies counting as duplicates);
-the user-level config file becomes `config` rows stamped
-`layer = 'migrated'` (the home-resolving keys are ignored: the home never
-comes from the database).
+Every entries family converts before the anchor and approval sidecars do
+(a global entries-first ordering over the discovered sources), so an
+anchor re-points within the same run even when its family converts under a
+different legacy root. Unparseable lines ride as inert chained
+`migrate-skip` rows so counts reconcile, and a torn tail (a final line
+without a terminating newline, left by a crash mid-append) is carried like
+the legacy readers carry it: a parseable torn row converts, an
+unparseable one rides as its skip carrier. A Claude Code session sink's
+snapshot header (the seven-field first line) converts as the family's
+synthetic first row, carrying the header fields in its payload so the
+replayed state can seed from them. Trace files become `trace_events` rows
+(never entries); the CC evidence sink becomes `evidence` rows with
+recomputed content-addressed `bundle_id` values; the approval sidecar
+becomes `approvals` rows keyed per `(harness, project, content key)`, the
+sidecar's `(project, plan)` identity plus the content key, so the same
+plan content approved under two projects survives as two records, and a
+re-approval within one identity is last-wins (matching the sidecar's
+fold, identical re-copies counting as duplicates); the user-level config
+file becomes `config` rows stamped `layer = 'migrated'` (the
+home-resolving keys are ignored: the home never comes from the database).
 
 Rebrand-era copies (the same family present at a legacy tree root and in
-its `opencode/` subtree) dedup: a row whose `(ts, type, payload)` a
-previously converted source in the same run already carried is skipped, and
-the summary reports `rows / duplicates / skip` per source so the overlap is
-visible. The same check covers an earlier run whose meta stamp was lost: a
-row the database already holds is skipped, so a crash between a family's
-commit and its stamp never appends that family twice.
+its `opencode/` subtree) dedup: a data row whose `(ts, type, payload)` a
+previously converted source in the same run already carried is skipped,
+an epoch row dedups by its legacy identity (its timestamp plus the epoch
+it declares; the recomputed root and head cannot be part of the identity
+because conversion recomputes them), and the skip carriers and snapshot
+rows dedup by their stable content (the raw line, the header fields). The
+same checks cover an earlier run whose meta stamp was lost: a row the
+database already holds is skipped, so a crash between a family's commit
+and its stamp never appends that family twice. A generation file that
+cannot be read (a corrupt gzip archive) contributes zero rows and is
+counted per source as `generations unreadable`, so the summary reconciles
+honestly.
 
 The migration is idempotent through `meta` rows keyed `migration:<root>`
 (and one for the config file): a source recorded there is skipped on a
 re-run, and the stamp lands after each source so an interrupted run re-runs
-only the unrecorded ones. The report ends with a per-family verify fold of
-the converted database, checked the way the verify surface checks it: a
+only the unrecorded ones. The `--dry-run` listing consults the same meta
+stamps and, when the database already exists, opens it read-only (never
+created, never written) to seed the dedup set from the rows it holds, so
+an already-migrated home's dry run reports `already` and the dedup counts
+the live run would produce. The report ends with a per-family verify fold
+of the converted database, checked the way the verify surface checks it: a
 broken family fold or an anchored epoch the surviving journal cannot vouch
 for (an anchor whose epoch was never converted and sits at or above the
 family's oldest converted epoch) is reported, and the command exits `3`
