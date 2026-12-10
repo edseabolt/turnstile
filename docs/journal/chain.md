@@ -47,14 +47,19 @@ ref identity is stable for the anchor cross-check.
 
 Every database row is chained (the journaler writes no unchained rows and
 allocates `seq` from 1), so the fold has no unchained-row class. A family's
-first row folds as a **trust root** when it carries the `trust_root` stamp
-(its `prev_hash` carries out-of-database provenance: the first converted
-row of a migrated family, or the oldest survivor after a retention cut) or
-when its `prev_hash` is `""` (a genuine chain start): the prevHash
-continuity and expected-seq checks are waived for that row only (its own
-hash and a plausible `seq` are still verified), and the epoch window in
-progress there is incomplete until the next committed epoch (its declared
-root is recorded as declared). Any other first row folds broken
+A family's first row folds as a **trust root** only when it carries the
+`trust_root` stamp (its `prev_hash` carries out-of-database provenance: the
+first converted row of a migrated family, or the oldest survivor after a
+retention cut). There the prevHash continuity and expected-seq checks are
+waived for that row only (its own hash and a plausible `seq` are still
+verified), and the epoch window in progress there is incomplete until the
+next committed epoch: its declared root is recorded as declared, because
+the window's earliest data rows lie outside the database. An unstamped
+first row with an empty `prev_hash` is a genuine chain start, not a trust
+root: continuity holds naturally, the expected seq is the adapter's first
+allocation (the port allocates per-family `seq` from 1), and the first
+epoch window is root-verified like any complete window — the same treatment
+the file-world fold gave fresh families. Any other first row folds broken
 (`prevHash mismatch`): deleting a prefix of rows without leaving a stamped
 boundary is detected, so truncation cannot masquerade as a legitimate
 family start. The stamp is a column, not payload, so it sits outside the

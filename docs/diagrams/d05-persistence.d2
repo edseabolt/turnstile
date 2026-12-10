@@ -4,13 +4,10 @@ writers: "Writers" {
   hooks: "hooks & gates"
 }
 
-jsonl: "turnstile.jsonl\nshared fallback\n5 MB × 5 generations\n+ archive/ (5 gz,\ncold storage)" {
+db: "turnstile.db\none SQLite database per home\nentries keyed (harness, family):\n'shared' or the session key\n+ chain_heads, trace_events\n+ anchors (see below)" {
   shape: cylinder
 }
-sessions: "sessions/<parentID>.jsonl\nper parent session\nsame bounds per file" {
-  shape: cylinder
-}
-trace: "gate-events.log" {
+jsonl: "LEGACY, read-only\nturnstile.jsonl +\nsessions/<parentID>.jsonl\n(nothing writes them since\nthe DB journaler; the boot\nreplay walk, readJournalEntries,\nand the CLI surfaces still\nread them until the ledger,\nsummary, and script rewrites)" {
   shape: cylinder
 }
 approval: "approved-plans.jsonl\nbound plan approvals\nname + content key + project scope\nscheme tag (spec; untagged = legacy)\n256 cap, rewrite on eviction" {
@@ -23,19 +20,16 @@ enforce: "execute.before guards"
 cli: "opencode-turnstile status\n(read-only aggregation)"
 chain: "hash chain (tamperEvidence.enabled)\nhash = sha256(canonical(\n  prevHash + ts + payload))\nper row: seq, prevHash, hash"
 epoch: "chain-epoch rows\nper epochEntries (512):\nMerkle root + head\nover the epoch's data rows"
-anchors: "anchors table\n(turnstile.db)\npublished epoch refs\n(session-state sink)\nPK (harness, source,\nepoch, sink)" {
+anchors: "anchors table\n(in turnstile.db)\npublished epoch refs\n(session-state sink)\nPK (harness, source,\nepoch, sink)" {
   shape: cylinder
 }
 sinks: "anchor sinks\nsession-state (host)\ngit-note / commit-trailer (repo)\n{plugin} (external)"
 verify: "verifyJournalChain\nsession-end (verifyOnSessionEnd)\n+ prov --verify (offline)\n+ prov --verify --session <id>\n  (scoped, per-row Merkle\n  inclusion proofs)"
 
-writers.hooks -> jsonl: "every decision,\n51 entry types\n(incl. maintenance / observe /\nwould-block / suspended / session-summary /\ngenerate-draft / marker-retry /\ndispatch-tamper /\nchain-epoch / chain-verify)\nno/unknown sessionID → shared"
-writers.hooks -> sessions: "entry with a resolvable\nparent sessionID\n(sinkFor → parent's file)"
-writers.hooks -> trace: "trace:true only"
+writers.hooks -> db: "every decision,\n51 entry types\n(incl. maintenance / observe /\nwould-block / suspended / session-summary /\ngenerate-draft / marker-retry /\ndispatch-tamper /\nchain-epoch / chain-verify)\nno/unknown sessionID → shared\ntrace:true: trace_events rows"
 writers.hooks -> approval: "bound APPROVE credits\n(fail-open; unbound records nothing)"
 approval -> ledger: "at ledger creation:\nload, last-wins per (project, plan),\nevict to cap"
 jsonl -> replay: "at ledger creation:\nreplayTailLines (2000) newest,\nwalking all retained\ngenerations, early stop\nonce the bound is met;\ntamperEvidence.enabled:\nper-family chain verify\n(verifyReplayFamily),\nonly verified rows fold"
-sessions -> replay: "same walk per file,\nmerged ts-ordered"
 replay -> ledger
 ledger -> enforce
 jsonl -> cli
@@ -43,10 +37,10 @@ jsonl -> summary: "readJournalEntries\n(current file only — rotation\nstraddle
 summary: "countSessionActivity\n→ session-summary entry\n(+ toast when the host\noffers tui.toast)"
 writers.hooks -> chain: "task-complete + session-end triggers:\nappend chained rows,\ncommit epoch on cadence"
 chain -> epoch: "every epochEntries rows"
-chain -> jsonl: "rows carry seq/prevHash/hash"
+chain -> db: "rows carry seq/prevHash/hash"
 epoch -> sinks: "publish epoch ref\n(fire-and-forget on task-complete,\nawaited before the session-end\nverify, fail-open)"
 sinks -> anchors: "session-state sink records\na row through the port\n(first root wins on the PK)"
-jsonl -> verify: "fold (harness, family) pairs\nacross the DB, re-derive roots\n(trust-root rule on the\nfirst row)"
+db -> verify: "fold (harness, family) pairs\nacross the entries table,\nre-derive roots\n(trust-root rule on the\nfirst row)"
 anchors -> verify: "verify refs against sinks"
 verify -> sinks: "session idle: anchorAsync\n(session-end) publishes first,\nthen the verify runs"
 ccwriters: "CC adapter writers\n(shim + profile + state cycle)"
