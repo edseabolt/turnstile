@@ -34,33 +34,32 @@ Code, old explicit flat.
 
 ## OpenCode family layout (`<home>/opencode/`)
 
-- **`turnstile.jsonl`**: the shared, always-on audit trail. Entries without
-  a resolvable parent sessionID land here.
-- **`sessions/<parentID>.jsonl`**: the per-session sink (the default, when
-  per-session segmentation is on). Every entry with a resolvable parent sessionID
-  (via the ledger's `parentOf` map) appends here instead of the shared file,
-  so one session's dispatches, verdicts, gates, blocks, and waivers read
-  top-to-bottom in one file. Entries without a sessionID, or with an ID
-  failing the session-ID shape rule, land in the shared `turnstile.jsonl`.
+- **`turnstile.jsonl`** (legacy channel): the pre-database shared journal.
+  Nothing journals to it since the DB journaler, but it is not read-only:
+  replay-drop telemetry (`journalReplayDrops`) and pre-journaler config
+  errors (`journalConfigError`) still append, and the boot replay walk and
+  the CLI surfaces still read it until the ledger and script rewrites.
+- **`sessions/<parentID>.jsonl`** (legacy channel): the pre-database
+  per-session sinks, same append and read status as the shared file.
 - **`sessions/<parentID>/evidence.json`**: the local evidence mirror written
   by the standalone `evidence` emitter on every `--out` artifact write
   (best-effort): the same bytes as the committed artifact, co-located with
   the producing session's sink for audit.
-- **`archive/`** (and **`sessions/archive/`**): gzip-archived pruned
-  generations, one directory per journal family. By default
-  (5 archived generations) rotation archives the outgoing final
-  generation instead of destroying it; at most 5
-  archives are kept per family (0 disables). Cold storage only: replay
-  never reads it, verify and the CLI surfaces do.
-- **`gate-events.log`**: human-readable trace, only when `trace:true`.
+- **`archive/`** (and **`sessions/archive/`**) (retired machinery):
+  gzip-archived pruned generations of the rotation era. Nothing creates
+  them anymore; existing archives stay readable by the CLI surfaces until
+  the migration feature converts or retires them.
+- **`gate-events.log`** (retired machinery): the pre-database trace file.
+  Trace rows land in the database's `trace_events` table now; the legacy
+  file is only read back by the not-yet-ported surfaces.
 - **`<file>.lock`**: transient lock directories (never data): one per
-  guarded file (`turnstile.jsonl.lock`, a session sink's `.lock`, the
-  sidecar's `.lock`), the atomic mkdir mutex of the cross-process append,
-  sidecar, and rotation protocol. A lock older than its staleness bound
-  (10 s for appends and the sidecar, 60 s for rotation) is stolen once as a
-  crashed holder's; the steal is journaled. Released (rmdir) when the
-  guarded write returns; a lock left behind means a crashed process and
-  disappears on the next contended write past the bound.
+  guarded file (the sidecar's `.lock`), the atomic mkdir mutex of the
+  cross-process sidecar append. A lock older than its staleness bound
+  (10 s) is stolen once as a crashed holder's; the steal is journaled.
+  Released (rmdir) when the guarded write returns; a lock left behind means
+  a crashed process and disappears on the next contended write past the
+  bound. (The journal-append and rotation locks are retired with the file
+  journaler.)
 - **`turnstile.db`**: the journal database (the one SQLite database per
   turnstile home, at the home root; see [the chain doc](chain.md)). The
   session-state anchor store lives here as the `anchors` table, written

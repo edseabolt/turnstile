@@ -46,8 +46,8 @@ cross-check. Epoch indices are monotonic per family, so a `source#epoch`
 ref identity is stable for the anchor cross-check.
 
 Every database row is chained (the journaler writes no unchained rows and
-allocates `seq` from 1), so the fold has no unchained-row class. A family's
-A family's first row folds as a **trust root** only when it carries the
+allocates `seq` from 1), so the fold has no unchained-row class. A
+family's first row folds as a **trust root** only when it carries the
 `trust_root` stamp (its `prev_hash` carries out-of-database provenance: the
 first converted row of a migrated family, or the oldest survivor after a
 retention cut). There the prevHash continuity and expected-seq checks are

@@ -8,12 +8,12 @@ absolute-only `TURNSTILE_HOME`; the OpenCode family under
 `opencode/`). The store is the one SQLite database per home
 (`<home>/turnstile.db`): rows are keyed by the harness data key and routed
 to the `shared` family or a per-session family (the session-key shape
-rule). `gate-events.log` (trace only) and `approved-plans.jsonl` sit
-beside the database; the session-state anchor store is the database's
-`anchors` table. Retention is bounded: 5 MB per file, 5 generations per
-file, plus gzip-archived pruned
-generations (5 archived per family; cold storage, replay
-never reads them, verify and the CLI surfaces do). `replayTailLines` (default 2000) bounds the boot window.
+rule). The `approved-plans.jsonl` sidecar sits beside the database, and
+the session-state anchor store is the database's `anchors` table. Size
+control for the journal arrives with the retention feature
+(`journal.retention.maxRows` / `maxAgeDays`); the retired file-rotation
+machinery no longer sets any bound. `replayTailLines` (default 2000)
+bounds the boot window.
 The standalone `evidence` emitter is the one external writer: each
 artifact write appends one unchained `event:"emit"` row and mirrors the
 artifact to `sessions/<parentID>/evidence.json` beside the session's sink

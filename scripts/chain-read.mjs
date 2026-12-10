@@ -522,8 +522,10 @@ export function verifySessionFamilies(metricsDir, sessionID, maxGenerations = 5)
 }
 
 /**
- * Reads the session-state anchor store (`<metricsDir>/anchors.jsonl`) and
- * returns the refs it names. Fail-open: a missing or malformed file yields
+ * Reads the legacy session-state anchor store (`<metricsDir>/anchors.jsonl`)
+ * and returns the refs it names. The production store moved to the database's
+ * `anchors` table; this mirror reads the deleted file-world store until the
+ * scripts port to the database. Fail-open: a missing or malformed file yields
  * no anchored refs. Mirrors `readAnchoredRefs` in src/journal/verify.ts.
  * @param {string} metricsDir The metrics directory hosting the anchor store.
  * @returns {object[]} The anchored refs, oldest-first.
@@ -582,8 +584,10 @@ export function absentAnchoredRefs(metricsDir, refs) {
 
 /**
  * Builds the builtin `session-state` sink mirror: refs are read from
- * `<metricsDir>/anchors.jsonl`. Must stay identical to `sessionStateSink`
- * in src/journal/anchor.ts.
+ * `<metricsDir>/anchors.jsonl`. Mirrors the deleted file-world
+ * `sessionStateSink` in src/journal/anchor.ts (the production sink records
+ * into the database's `anchors` table now); this mirror stays byte-faithful
+ * to the file-world behavior until the scripts port to the database.
  * @param {{ metricsDir: string }} options The anchor options.
  * @returns {object} The sink.
  */

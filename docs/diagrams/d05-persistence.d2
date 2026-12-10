@@ -7,7 +7,7 @@ writers: "Writers" {
 db: "turnstile.db\none SQLite database per home\nentries keyed (harness, family):\n'shared' or the session key\n+ chain_heads, trace_events\n+ anchors (see below)" {
   shape: cylinder
 }
-jsonl: "LEGACY, read-only\nturnstile.jsonl +\nsessions/<parentID>.jsonl\n(nothing writes them since\nthe DB journaler; the boot\nreplay walk, readJournalEntries,\nand the CLI surfaces still\nread them until the ledger,\nsummary, and script rewrites)" {
+jsonl: "LEGACY channel\nturnstile.jsonl +\nsessions/<parentID>.jsonl\n(nothing journals to them\nsince the DB journaler, but\nthey are not read-only:\nreplay-drop telemetry and\npre-journaler config errors\nstill append; the boot replay\nwalk, readJournalEntries, and\nthe CLI surfaces still read\nthem until the ledger,\nsummary, and script rewrites)" {
   shape: cylinder
 }
 approval: "approved-plans.jsonl\nbound plan approvals\nname + content key + project scope\nscheme tag (spec; untagged = legacy)\n256 cap, rewrite on eviction" {
