@@ -921,6 +921,9 @@ export function createDbStore(db, options) {
     stampTrustRoot: (harness, family) => stampTrustRoot(prepare, harness, family),
     deleteEntriesThrough: (harness, family, through) =>
       deleteEntriesThrough(prepare, harness, family, through),
+    recordEvidence: (bundle) => recordEvidence(prepare, bundle),
+    markEvidencePushed: (harness, sessionID, bundleID, pushedAt) =>
+      markEvidencePushed(prepare, harness, sessionID, bundleID, pushedAt),
   }
   return {
     capabilities: { fullTextSearch },

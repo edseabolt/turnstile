@@ -4,7 +4,7 @@ writers: "Writers" {
   hooks: "hooks & gates"
 }
 
-db: "turnstile.db\none SQLite database per home\nentries keyed (harness, family):\n'shared' or the session key\n+ chain_heads, trace_events\n+ approvals (bound plan approvals)\n+ anchors (see below)" {
+db: "turnstile.db\none SQLite database per home\nentries keyed (harness, family):\n'shared' or the session key\n+ chain_heads, trace_events\n+ approvals (bound plan approvals)\n+ evidence (artifact bundles)\n+ anchors (see below)" {
   shape: cylinder
 }
 jsonl: "LEGACY channel\nturnstile.jsonl +\nsessions/<parentID>.jsonl\n(nothing journals to them\nsince the DB journaler, but\nthey are not read-only:\npre-journaler config errors\nstill append)" {
@@ -30,7 +30,7 @@ replay -> ledger
 ledger -> enforce
 jsonl -> cli
 db -> summary: "entriesForSession\n(src/journal/db-read.ts,\nthrough the storage port)"
-migrate: "opencode-turnstile migrate\nconvert-not-move through the\nstorage port: manifest discovery\n(fixed legacy-root order),\nre-chained rows with the original\nts/payload, trust_root stamp on\neach family's first converted row,\nepoch rows re-rooted, anchors\nre-pointed, migrate-skip carriers,\nmeta migration:<root> idempotency\nrefuses while a legacy pidfile/\nlock is live"
+migrate: "opencode-turnstile migrate\nconvert-not-move through the\nstorage port: manifest discovery\n(fixed legacy-root order),\nre-chained rows with the original\nts/payload, trust_root stamp on\neach family's first converted row,\nepoch rows re-rooted, anchors\nre-pointed, migrate-skip carriers,\nevidence/approval/config rows,\nmeta migration:<root> idempotency\nrefuses while a legacy pidfile/\nlock is live"
 guards: "startup guards (once per process,\nsrc/journal/startup-guards.ts):\nmigration guard (legacy files +\nempty DB → block with the\nmigrate message) + writability\nprobe (unopenable DB → block\nnaming path + errno); dropped-\nwrites counter read then reset\nat each start (window notice)\nTURNSTILE_SKIP_STARTUP_GUARDS=1\nbypasses both"
 jsonl -> migrate: "legacy manifest files\n(archives and generations\noldest-first)"
 migrate -> db
@@ -46,6 +46,8 @@ anchors -> verify: "verify refs against sinks"
 verify -> sinks: "session idle: anchorAsync\n(session-end) publishes first,\nthen the verify runs"
 ccwriters: "CC adapter writers\n(shim + profile + state cycle)"
 
+emitter: "evidence emitter\n(scripts/evidence.mjs)\n--out artifact write:\none content-addressed bundle row\n+ push stamp (one\nwithImmediateWrite unit);\nstdout journals nothing"
+
 ccfamilies: "claude-code families in\nturnstile.db: one family per\nsession key + shared (telemetry)" {
   shape: cylinder
 }
@@ -54,4 +56,5 @@ ccreplay: "CC state cycle\n(db-state.ts / state-cycle.ts):\nread-replay-modify-w
 
 ccwriters -> ccfamilies
 ccfamilies -> ccreplay
+emitter -> db: "recordEvidence +\nmarkEvidencePushed\n(PK dedups a re-push)"
 ccreplay -> ccfamilies: "earned rows + cc-snapshot\non an enforcement-field change"

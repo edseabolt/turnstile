@@ -101,6 +101,20 @@ describe what the migration engine converts (see
   An unbound approval records nothing: human releases, prompts naming no
   single plan, a reviewer approval whose dispatch named no resolvable plan.
 
+- **the `evidence` table** (inside `turnstile.db`): the first-class evidence
+  bundle store. One row per emitted artifact bundle, keyed
+  `(harness, session_id, bundle_id)` with the content-addressed `bundle_id`
+  (the truncated sha256 of the canonical bundle document), so a re-recorded
+  identical bundle is a no-op and concurrent emitters never collide: the
+  database serializes writers and the primary key dedups. The standalone
+  `evidence` emitter records one row on every `--out` artifact write (the
+  artifact document itself, redacted by construction) and stamps `pushed_at`
+  in the same serialized write unit; a re-push of a recorded bundle stamps
+  the existing row instead of duplicating it. Stdout output, `--validate`,
+  and a degraded emit record nothing. The migration converts the legacy
+  Claude Code evidence sink into the same rows (see
+  [migration](migration.md)).
+
   Upgrade note: the legacy `approved-plans.jsonl` sidecar converts once per
   migration run, but the migration never treats the sidecar as finished
   (see [migration](migration.md)): every run re-reads it, and records the

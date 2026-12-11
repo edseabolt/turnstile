@@ -58,6 +58,17 @@ export function recordHash(prevHash, ts, payload) {
 }
 
 /**
+ * Computes the 16-char truncated sha256 hex used as a content address: the
+ * evidence bundles' `bundle_id`. Must stay identical to `sha256Hex16` in
+ * src/journal/chain.ts.
+ * @param {string} text The text to hash.
+ * @returns {string} The first 16 hex chars of the digest.
+ */
+export function sha256Hex16(text) {
+  return createHash("sha256").update(text).digest("hex").slice(0, 16)
+}
+
+/**
  * Computes the Merkle root over a list of hex hashes: pairwise
  * `sha256(a + b)` per level, odd trailing node hashed with itself, the
  * single survivor hashed with itself once more, empty list hashing the

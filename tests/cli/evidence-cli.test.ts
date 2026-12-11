@@ -21,6 +21,9 @@
  *  - the journal-head sha's stability;
  *  - the chained emit row (one `event:"emit"` row per artifact write, in the
  *    task's family, under the task rows' harness);
+ *  - the evidence bundle row (one content-addressed row per artifact write,
+ *    push-stamped, deduped by the primary key; stdout, `--validate`, and a
+ *    degraded emit record none);
  *  - `--validate` accepting an emitted artifact (and a legacy `journal.files`
  *    list) and rejecting a smuggled forbidden key, an unknown top-level key,
  *    a non-canonical marker, a smuggled path-shaped value, a bad handle/sha,
@@ -42,6 +45,7 @@ import { dirname, join } from "node:path"
 import { fileURLToPath } from "node:url"
 
 import { closeDatabase, openDatabase } from "../../src/journal/db.ts"
+import { canonicalJson, sha256Hex16 } from "../../src/journal/chain.ts"
 import {
   journalEntries,
   seedJournal,
@@ -1688,6 +1692,83 @@ test("evidence: each task's emit row lands in that task's own family", () => {
     assert.equal(emitRows(familyRows(dir, "sp-shared")).length, 1)
   } finally {
     rmSync(dir, { recursive: true, force: true })
+  }
+})
+
+test("evidence: an --out emit records one content-addressed evidence bundle row", () => {
+  // docstring: the artifact write is the push: the emitted document lands in
+  // the evidence table under the task rows' harness, addressed by the
+  // truncated sha256 of the canonical document (the migration's convention,
+  // recomputed here through src/journal/chain.ts), with the push stamped and
+  // nothing committed.
+  const dir = metricsDir()
+  try {
+    seedJournal(dir, greenTask("sp-bundle"))
+    const out = join(dir, "e.json")
+    runEvidence(dir, ["--task", "sp-bundle", "--out", out])
+    const doc = JSON.parse(readFileSync(out, "utf8")) as Record<string, unknown>
+    const opened = openDatabase(join(dir, "turnstile.db"))
+    try {
+      const bundles = opened.store.evidenceBundles({ sessionID: "sp-bundle" })
+      assert.equal(bundles.length, 1)
+      assert.equal(bundles[0]!.harness, "opencode")
+      assert.equal(bundles[0]!.bundleID, sha256Hex16(canonicalJson(doc)))
+      assert.equal(bundles[0]!.doc, canonicalJson(doc))
+      assert.equal(bundles[0]!.committedAt, null)
+      assert.match(bundles[0]!.pushedAt ?? "", /^\d{4}-\d{2}-\d{2}T/)
+      assert.equal(bundles[0]!.createdAt, doc.generatedAt)
+    } finally {
+      closeDatabase(opened)
+    }
+  } finally {
+    rmSync(dir, { recursive: true, force: true })
+  }
+})
+
+test("evidence: a stdout emit, a --validate, and a degraded emit record no bundle rows", () => {
+  // docstring: the bundle row records a published artifact, so only the
+  // --out write records one: stdout output, a re-check, and a degraded
+  // document (which prints instead of overwriting) all leave the table
+  // untouched.
+  const dir = metricsDir()
+  try {
+    seedJournal(dir, greenTask("sp-nobundle"))
+    runEvidence(dir, ["--task", "sp-nobundle", "--format", "json"])
+    const opened = openDatabase(join(dir, "turnstile.db"))
+    try {
+      assert.equal(opened.store.evidenceBundles().length, 0, "stdout records nothing")
+    } finally {
+      closeDatabase(opened)
+    }
+    const out = join(dir, "e.json")
+    runEvidence(dir, ["--task", "sp-nobundle", "--out", out])
+    runEvidence(dir, ["--validate", out])
+    const after = openDatabase(join(dir, "turnstile.db"))
+    try {
+      assert.equal(after.store.evidenceBundles().length, 1, "only the --out emit records")
+    } finally {
+      closeDatabase(after)
+    }
+  } finally {
+    rmSync(dir, { recursive: true, force: true })
+  }
+  // A degraded emit with --out (no valid session id in the tail) prints the
+  // noTask document instead of writing the artifact: no bundle row either.
+  const degraded = metricsDir()
+  try {
+    seedJournal(degraded, [
+      line(1, { type: "gate", sessionID: "not a session id", result: "PASS" }),
+    ])
+    runEvidence(degraded, ["--out", join(degraded, "e.json")])
+    assert.ok(!existsSync(join(degraded, "e.json")), "a degraded emit writes no artifact")
+    const opened = openDatabase(join(degraded, "turnstile.db"))
+    try {
+      assert.equal(opened.store.evidenceBundles().length, 0)
+    } finally {
+      closeDatabase(opened)
+    }
+  } finally {
+    rmSync(degraded, { recursive: true, force: true })
   }
 })
 

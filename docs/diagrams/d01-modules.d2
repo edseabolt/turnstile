@@ -105,6 +105,7 @@ core: "src/ — one concern per boundary" {
   dbopen: "journal/db.ts\ndatabase open boundary: pragmas, DDL,\nschema-version guard, FTS capability\n(nothing above sees the raw handle)"
   storeport: "journal/store.ts\nstorage port: JournalStore types only\n(one implementation, no engine knowledge)"
   configstore: "journal/config-store.ts\nconfig table read/write over the port:\n(scope, key) rows, no-secret invariant\non write, store constructor for a home"
+  evidencestore: "journal/evidence-store.ts\nevidence table writer over the port:\ncontent-addressed bundles (truncated\nsha256), push = record + stamp in one\nwithImmediateWrite unit"
   dbstore: "journal/db-store.mjs\nSQLite adapter: prepare-once statements,\nwithImmediateWrite (BEGIN IMMEDIATE),\nFTS probe, opaque cursor token"
   dbjournaler: "journal/db-journaler.ts\nthe one Journaler implementation:\nchained append in one withImmediateWrite\nunit, anchor fan-out, fail-open\ndegradation latch (persisted in meta)"
   overrideadjacency: "override-adjacency.ts\nchild-write adjacency for prov:override\ncapture (bounded, in-memory)"

@@ -40,8 +40,9 @@
 // same way);
 // `--format` defaults to `json`. `--out` writes the artifact (and, for a
 // `.json` path, the sibling `.md` the Action posts) instead of stdout, and
-// journals one chained `event:"emit"` row for the task (stdout output
-// journals nothing). The one exception: a degraded emit (a scoped-latest
+// journals one chained `event:"emit"` row plus one content-addressed
+// evidence bundle row for the task (stdout output journals nothing). The
+// one exception: a degraded emit (a scoped-latest
 // `noTask`, or a global-tail `noJournal`/`noTask`) prints to stdout and
 // writes nothing, so a stale committed artifact is never overwritten by a
 // degraded document. `--validate` re-checks a committed artifact and writes
@@ -76,6 +77,7 @@ import {
   readTailEntries,
   unopenableDatabaseMessage,
 } from "./db.mjs"
+import { canonicalJson, sha256Hex16 } from "./chain-read.mjs"
 import { REPLAY_SESSION_RE, resolveConfig } from "./journal-fold.mjs"
 import { emitJson, emitJsonError, runWithRuntimeGuard } from "./envelope.mjs"
 
@@ -84,7 +86,8 @@ const USAGE = `Usage: opencode-turnstile evidence [--task <session|latest>] [--f
                                      [--help]
 
 Emit a shareable evidence summary for one task. An artifact write (--out)
-appends one chained emit event to the journal; stdout output is read-only.
+appends one chained emit event and one evidence bundle row to the journal;
+stdout output is read-only.
 The summary is a whitelist projection — derived counts,
 canonical marker lines, and shas; session IDs, prompts, and command text never
 appear.
@@ -1014,13 +1017,15 @@ async function writeOut(out, format, doc, mirrorDir, sessionID) {
  * @param {string} home The turnstile home (the mirror target's base).
  * @param {string} sessionID The task's parent session ID.
  * @param {number} epochEntries The configured epoch-close cadence.
+ * @param {string | null} harness The task rows' harness data key (resolved
+ *     once by the caller and shared with the bundle row; null skips the
+ *     append).
  * @returns {string | null} The mirror directory the emit used, or null when
  *     the append failed.
  */
-function journalEmit(db, home, sessionID, epochEntries) {
-  if (db === null) return null
+function journalEmit(db, home, sessionID, epochEntries, harness) {
+  if (db === null || harness === null) return null
   try {
-    const harness = harnessOfTask(db.store, sessionID)
     const appended = appendChainedEntry(
       db.store,
       harness,
@@ -1056,6 +1061,49 @@ function journalEmit(db, home, sessionID, epochEntries) {
 function harnessOfTask(store, sessionID) {
   const rows = store.readEntries({ sessionID })
   return typeof rows[0]?.harness === "string" ? rows[0].harness : "opencode"
+}
+
+/**
+ * Records one evidence bundle row for an artifact write: the row shape and
+ * the content addressing are the plain-JS twin of
+ * src/journal/evidence-store.ts (scripts cannot import TS); the convention
+ * is pinned by tests/cli/evidence-cli.test.ts, which recomputes the bundle
+ * ID through src/journal/chain.ts. The insert and the push stamp run inside
+ * one `withImmediateWrite` unit, so a concurrent emitter pushing the same
+ * bundle waits on the write lock and then no-ops on the primary key. An
+ * artifact write is the push: the row records the document as written and
+ * is stamped pushed at the write time. Fail-open: a failure writes a
+ * one-line stderr note and never affects the exit code.
+ * @param {object | null} db The opened journal database (null when the open
+ *     failed: nothing is recorded).
+ * @param {string} harness The task rows' harness data key.
+ * @param {string} sessionID The task's parent session ID.
+ * @param {Record<string, unknown>} doc The artifact document as written.
+ * @returns {void}
+ */
+function recordBundleRow(db, harness, sessionID, doc) {
+  if (db === null) return
+  try {
+    const pushedAt = new Date().toISOString()
+    const docJson = canonicalJson(doc)
+    const row = {
+      harness,
+      sessionID,
+      bundleID: sha256Hex16(docJson),
+      createdAt: typeof doc.generatedAt === "string" ? doc.generatedAt : pushedAt,
+      committedAt: null,
+      pushedAt,
+      doc: docJson,
+    }
+    db.store.withImmediateWrite((tx) => {
+      tx.recordEvidence(row)
+      tx.markEvidencePushed(harness, sessionID, row.bundleID, pushedAt)
+    })
+  } catch (e) {
+    process.stderr.write(
+      `evidence: could not record the bundle row: ${e instanceof Error ? e.message : String(e)}\n`,
+    )
+  }
 }
 
 /**
@@ -1267,13 +1315,15 @@ async function main(argv) {
     const taskArg = flags.task ?? "latest"
     // An explicit task reads only that session's tree (no global scan), so a
     // quiet session's rows are emitted even when a hot tail evicted them.
+    // Each emit is awaited before returning so the bundle row it records on
+    // success lands before the finally closes the database.
     if (taskArg !== "latest") {
-      return emitExplicitTask(flags, db, home, taskArg, bar, epochEntries, dbOpenError)
+      return await emitExplicitTask(flags, db, home, taskArg, bar, epochEntries, dbOpenError)
     }
     if (emitter !== null) {
-      return emitEmitterTask(flags, db, home, emitter, bar, epochEntries)
+      return await emitEmitterTask(flags, db, home, emitter, bar, epochEntries)
     }
-    return emitLatestTask(flags, db, home, tailLines, bar, epochEntries)
+    return await emitLatestTask(flags, db, home, tailLines, bar, epochEntries)
   } finally {
     db?.close()
   }
@@ -1285,6 +1335,9 @@ async function main(argv) {
  * journals one emit event, then the tree is re-read so the emit row is
  * inside the folded window and `journal.head` reflects the post-append tail;
  * a re-read that comes back empty keeps the pre-append window (fail-open).
+ * A successful artifact write also records one content-addressed evidence
+ * bundle row (the document as written, push-stamped in the same write unit);
+ * the stdout path journals nothing.
  * @param {{ out: string | null, emitIfStale: boolean, format: string }} flags
  *     The parsed flags.
  * @param {object | null} db The opened journal database.
@@ -1299,10 +1352,14 @@ async function main(argv) {
 async function emitTaskWindow(flags, db, home, taskSid, window, bar, epochEntries) {
   if (flags.out !== null) {
     if (flags.emitIfStale && badgeIsFresh(buildDoc(window, taskSid), process.cwd())) return 0
-    const mirrorDir = journalEmit(db, home, taskSid, epochEntries)
+    const harness = db === null ? null : harnessOfTask(db.store, taskSid)
+    const mirrorDir = journalEmit(db, home, taskSid, epochEntries, harness)
     const reread = readTaskTree(db, taskSid)
     if (reread.entries.length > 0) window = taskWindow(reread, taskSid, bar)
-    return emit(flags, buildDoc(window, taskSid), mirrorDir, taskSid)
+    const doc = buildDoc(window, taskSid)
+    const written = await emit(flags, doc, mirrorDir, taskSid)
+    if (written === 0 && harness !== null) recordBundleRow(db, harness, taskSid, doc)
+    return written
   }
   return emit(flags, buildDoc(window, taskSid), mirrorDirFor(home), taskSid)
 }

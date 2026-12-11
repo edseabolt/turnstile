@@ -228,6 +228,15 @@ export interface WriteTx {
    * trust-root row, so the cut must re-stamp the oldest survivor
    * afterwards (`stampTrustRoot`) in the same write unit. */
   deleteEntriesThrough(harness: string, family: string, through: string): void
+  /** Records one evidence bundle inside the caller's write unit: the same
+   * insert the standalone `recordEvidence` member runs (the content-addressed
+   * `(harness, session, bundle_id)` key makes a re-record a no-op). The
+   * evidence writer composes this with `markEvidencePushed` so a bundle's
+   * insert and its push stamp commit in one unit. */
+  recordEvidence(bundle: EvidenceRow): void
+  /** Stamps the push time on one evidence bundle inside the caller's write
+   * unit: the same update the standalone `markEvidencePushed` member runs. */
+  markEvidencePushed(harness: string, sessionID: string, bundleID: string, pushedAt: string): void
 }
 
 /** The storage port. Every persistence consumer depends on this type only;
