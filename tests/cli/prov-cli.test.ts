@@ -2,32 +2,34 @@
  * @fileoverview Tests for the `turnstile prov` surface (scripts/prov.mjs),
  * driven by spawning the script the same way bin/cli.mjs does. It covers:
  *
- *  - the ledger-row filter (a sink seeded with prov:*, gate, and verdict
+ *  - the ledger-row filter (a journal seeded with prov:*, gate, and verdict
  *    rows renders exactly those rows, each kind rendered correctly — stated
  *    text, denied kind, waiver stages, gate/verdict credit with the
  *    producer identity when present);
  *  - `--json` printing the raw rows (parseable, types preserved);
  *  - `--tail` bounding the output and the default tail;
- *  - session filtering (an explicit sessionID covers its per-session sink
- *    and the shared journal's rows for that session);
- *  - the no-sessionID walk across every session's sink plus the shared
- *    journal;
- *  - rotation (a `.jsonl.1` generation is included, ts-ordered);
+ *  - session filtering (an explicit sessionID picks that session's rows
+ *    across families; without one, every session's rows are shown);
+ *  - the cross-family merge (rows from different families render
+ *    ts-ordered);
  *  - the CLI surface (--help, unknown flag, malformed session ID, empty
- *    journal exits 0 with no output, malformed lines skipped).
+ *    journal exits 0 with no output, malformed payload rows skipped).
  *
- * All fixtures live in a temp dir under the OS temp dir, never the real
- * metrics directory, and the script is read-only.
+ * Fixtures are seeded into a temp home's journal database, never the real
+ * metrics directory, and the script is read-only. Entries seed through the
+ * raw-payload path so each fixture keeps its written `ts` (the journaler
+ * stamps the seeding clock instead, and the rendered clock and row order
+ * come from the payload).
  */
 
 import { test } from "node:test"
 import assert from "node:assert/strict"
 import { spawnSync } from "node:child_process"
-import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from "node:fs"
-import { gzipSync } from "node:zlib"
+import { mkdtempSync, rmSync } from "node:fs"
 import { tmpdir } from "node:os"
 import { dirname, join } from "node:path"
 import { fileURLToPath } from "node:url"
+import { seedJournal, seedRawPayloads } from "../support/helpers.ts"
 
 const repoRoot = join(dirname(fileURLToPath(import.meta.url)), "..", "..")
 const provScript = join(repoRoot, "scripts", "prov.mjs")
@@ -35,26 +37,20 @@ const provScript = join(repoRoot, "scripts", "prov.mjs")
 /** A journaled entry; fields are deliberately loose (typed `any`). */
 type Entry = Record<string, any>
 
-/** Creates a fresh temp metrics dir, returned so the test can remove it. */
+/** Creates a fresh temp turnstile home, returned so the test can remove it. */
 function metricsDir(): string {
-  const dir = mkdtempSync(join(tmpdir(), "turnstile-prov-test-"))
-  mkdirSync(join(dir, "opencode"), { recursive: true })
-  return dir
+  return mkdtempSync(join(tmpdir(), "turnstile-prov-test-"))
 }
 
 /**
- * Runs prov.mjs against a temp metrics dir.
- * @param dir The temp metrics directory.
+ * Runs prov.mjs against a temp turnstile home.
+ * @param dir The temp turnstile home.
  * @param args Arguments after the subcommand (e.g. `["--json"]`).
  * @returns The spawn result with stdout coerced to string.
  */
 function runProv(dir: string, args: string[] = []) {
   return spawnSync(process.execPath, [provScript, ...args], {
-    env: {
-      ...process.env,
-      TURNSTILE_HOME: dir,
-      XDG_DATA_HOME: join(dir, "xdg"),
-    },
+    env: { ...process.env, TURNSTILE_HOME: dir },
     encoding: "utf8",
   })
 }
@@ -70,37 +66,29 @@ function code(res: { status: number | null; exitCode?: number | null }): number 
 }
 
 /**
- * Writes a per-session journal file (current or a rotated generation).
- * @param dir The temp metrics directory.
- * @param sessionID The parent session ID.
- * @param lines The journal entries, oldest-first.
- * @param generation Omit for the current file; a number writes `.jsonl.<n>`.
+ * Seeds entries with their fixture timestamps preserved: the raw-payload
+ * path stores each payload verbatim, so the `ts` the assertions render comes
+ * from the fixture rather than the seeding clock. Rows group per session
+ * family (the journaler's routing: a sessionID-shaped key is its own family,
+ * anything else lands in "shared").
+ * @param dir The temp turnstile home.
+ * @param entries The journal entries, oldest-first.
  */
-function writeSessionJournal(dir: string, sessionID: string, lines: Entry[], generation?: number) {
-  mkdirSync(join(dir, "opencode", "sessions"), { recursive: true })
-  const name = generation === undefined ? `${sessionID}.jsonl` : `${sessionID}.jsonl.${generation}`
-  writeFileSync(
-    join(dir, "opencode", "sessions", name),
-    lines.map((l) => JSON.stringify(l)).join("\n") + "\n",
-  )
+function seedRawEntries(dir: string, entries: Entry[]): void {
+  const byFamily = new Map<string, string[]>()
+  for (const e of entries) {
+    const family = typeof e.sessionID === "string" && e.sessionID !== "" ? e.sessionID : "shared"
+    const list = byFamily.get(family) ?? []
+    list.push(JSON.stringify(e))
+    byFamily.set(family, list)
+  }
+  for (const [family, payloads] of byFamily) seedRawPayloads(dir, family, payloads)
 }
 
-/**
- * Writes the shared journal file (current or a rotated generation).
- * @param dir The temp metrics directory.
- * @param lines The journal entries, oldest-first.
- */
-function writeSharedJournal(dir: string, lines: Entry[]) {
-  writeFileSync(
-    join(dir, "opencode", "turnstile.jsonl"),
-    lines.map((l) => JSON.stringify(l)).join("\n") + "\n",
-  )
-}
-
-test("renders ledger rows from a sink seeded with prov and gate rows", () => {
+test("renders ledger rows from a journal seeded with prov and gate rows", () => {
   const dir = metricsDir()
   try {
-    writeSessionJournal(dir, "ses1", [
+    seedRawEntries(dir, [
       {
         ts: "2026-01-01T10:00:00Z",
         type: "gate",
@@ -149,7 +137,7 @@ test("renders ledger rows from a sink seeded with prov and gate rows", () => {
 test("a gate row with identity renders model and host", () => {
   const dir = metricsDir()
   try {
-    writeSessionJournal(dir, "ses1", [
+    seedRawEntries(dir, [
       {
         ts: "2026-01-01T10:00:00Z",
         type: "gate",
@@ -174,7 +162,7 @@ test("a gate row with identity renders model and host", () => {
 test("legacy gate and verdict rows without identity render unchanged", () => {
   const dir = metricsDir()
   try {
-    writeSessionJournal(dir, "ses1", [
+    seedRawEntries(dir, [
       {
         ts: "2026-01-01T10:00:00Z",
         type: "gate",
@@ -207,7 +195,7 @@ test("legacy gate and verdict rows without identity render unchanged", () => {
 test("a verdict row with identity renders model and host", () => {
   const dir = metricsDir()
   try {
-    writeSessionJournal(dir, "ses1", [
+    seedRawEntries(dir, [
       {
         ts: "2026-01-01T10:00:00Z",
         type: "verdict",
@@ -232,7 +220,7 @@ test("a verdict row with identity renders model and host", () => {
 test("--json prints the raw rows with types preserved", () => {
   const dir = metricsDir()
   try {
-    writeSessionJournal(dir, "ses1", [
+    seedRawEntries(dir, [
       {
         ts: "2026-01-01T10:00:05Z",
         type: "prov:stated",
@@ -280,7 +268,7 @@ test("--tail bounds the output to the last N prov rows", () => {
         truncated: false,
       })
     }
-    writeSessionJournal(dir, "ses1", rows)
+    seedRawEntries(dir, rows)
     const r = runProv(dir, ["ses1", "--tail", "2"])
     assert.equal(code(r), 0)
     const lines = r.stdout.trim().split("\n")
@@ -307,7 +295,7 @@ test("the default tail matches the replay default of 2000 rows", () => {
         truncated: false,
       })
     }
-    writeSessionJournal(dir, "ses1", rows)
+    seedRawEntries(dir, rows)
     const r = runProv(dir, ["ses1"])
     assert.equal(code(r), 0)
     const lines = r.stdout.trim().split("\n")
@@ -319,13 +307,13 @@ test("the default tail matches the replay default of 2000 rows", () => {
   }
 })
 
-test("a sessionID argument filters both the per-session sink and the shared journal", () => {
+test("a sessionID argument filters to that session's rows across families", () => {
   const dir = metricsDir()
   try {
-    writeSessionJournal(dir, "ses1", [
+    seedRawEntries(dir, [
       { ts: "2026-01-01T10:00:05Z", type: "prov:stated", sessionID: "ses1", text: "mine" },
-    ])
-    writeSharedJournal(dir, [
+      // A ses1 row can sit in the shared family (the routing that predates
+      // per-session families); the session filter still picks it up.
       { ts: "2026-01-01T10:00:10Z", type: "prov:stated", sessionID: "ses1", text: "shared mine" },
       { ts: "2026-01-01T10:00:15Z", type: "prov:stated", sessionID: "ses2", text: "theirs" },
       {
@@ -352,13 +340,9 @@ test("a sessionID argument filters both the per-session sink and the shared jour
 test("without a sessionID, every session's prov rows are shown", () => {
   const dir = metricsDir()
   try {
-    writeSessionJournal(dir, "ses1", [
+    seedRawEntries(dir, [
       { ts: "2026-01-01T10:00:05Z", type: "prov:stated", sessionID: "ses1", text: "one" },
-    ])
-    writeSessionJournal(dir, "ses2", [
       { ts: "2026-01-01T10:00:10Z", type: "prov:denied", sessionID: "ses2", kind: "hands-on" },
-    ])
-    writeSharedJournal(dir, [
       { ts: "2026-01-01T10:00:15Z", type: "prov:stated", sessionID: "ses3", text: "three" },
     ])
     const r = runProv(dir, [])
@@ -373,39 +357,30 @@ test("without a sessionID, every session's prov rows are shown", () => {
   }
 })
 
-test("a prov row present in both sinks renders once", () => {
+test("rows from different families merge ts-ordered", () => {
   const dir = metricsDir()
   try {
-    // A parent-keyed row also present in the shared journal (routing changed
-    // mid-session, or a legacy journalPerSession:false layout) must not
-    // double-count: journal writes are append-only, so the duplicate is a
-    // byte-identical line in the other sink.
-    const row = { ts: "2026-01-01T10:00:05Z", type: "prov:stated", sessionID: "ses1", text: "once" }
-    writeSessionJournal(dir, "ses1", [row])
-    writeSharedJournal(dir, [row])
-    const r = runProv(dir, [])
-    assert.equal(code(r), 0)
-    const lines = r.stdout.trim().split("\n")
-    assert.equal(lines.length, 1, `expected one rendered row, got: ${r.stdout}`)
-    assert.match(lines[0]!, /once/)
-  } finally {
-    rmSync(dir, { recursive: true, force: true })
-  }
-})
-
-test("rotated generations are read and ts-ordered", () => {
-  const dir = metricsDir()
-  try {
-    writeSessionJournal(dir, "ses1", [
-      { ts: "2026-01-01T10:00:20Z", type: "prov:stated", sessionID: "ses1", text: "newest" },
+    // The tail read walks every family and merges by ts; a session's rows
+    // can sit in more than one family (the shared family beside the
+    // per-session one), and the ledger must interleave them by ts.
+    seedRawPayloads(dir, "shared", [
+      JSON.stringify({
+        ts: "2026-01-01T10:00:05Z",
+        type: "prov:stated",
+        sessionID: "ses1",
+        text: "older",
+      }),
     ])
-    writeSessionJournal(
-      dir,
-      "ses1",
-      [{ ts: "2026-01-01T10:00:05Z", type: "prov:stated", sessionID: "ses1", text: "older" }],
-      1,
-    )
-    const r = runProv(dir, ["ses1"])
+    seedRawEntries(dir, [
+      {
+        ts: "2026-01-01T10:00:20Z",
+        type: "prov:stated",
+        sessionID: "ses1",
+        text: "newest",
+        truncated: false,
+      },
+    ])
+    const r = runProv(dir, [])
     assert.equal(code(r), 0)
     const lines = r.stdout.trim().split("\n")
     assert.equal(lines.length, 2)
@@ -430,9 +405,7 @@ test("an empty journal exits 0 with no output", () => {
 test("a journal with no ledger rows exits 0 with no output", () => {
   const dir = metricsDir()
   try {
-    writeSessionJournal(dir, "ses1", [
-      { ts: "2026-01-01T10:00:00Z", type: "dispatch", sessionID: "ses1", agent: "executor" },
-    ])
+    seedJournal(dir, [{ type: "dispatch", sessionID: "ses1", agent: "executor" }])
     const r = runProv(dir, ["ses1"])
     assert.equal(code(r), 0)
     assert.equal(r.stdout, "")
@@ -441,22 +414,18 @@ test("a journal with no ledger rows exits 0 with no output", () => {
   }
 })
 
-test("malformed lines are skipped", () => {
+test("malformed rows are skipped", () => {
   const dir = metricsDir()
   try {
-    mkdirSync(join(dir, "opencode", "sessions"), { recursive: true })
-    writeFileSync(
-      join(dir, "opencode", "sessions", "ses1.jsonl"),
-      [
-        "not json at all",
-        JSON.stringify({
-          ts: "2026-01-01T10:00:05Z",
-          type: "prov:stated",
-          sessionID: "ses1",
-          text: "ok",
-        }),
-      ].join("\n") + "\n",
-    )
+    seedRawPayloads(dir, "ses1", [
+      "not json at all",
+      JSON.stringify({
+        ts: "2026-01-01T10:00:05Z",
+        type: "prov:stated",
+        sessionID: "ses1",
+        text: "ok",
+      }),
+    ])
     const r = runProv(dir, ["ses1"])
     assert.equal(code(r), 0)
     const lines = r.stdout.trim().split("\n")
@@ -506,43 +475,11 @@ test("the prov subcommand is routed from the CLI router", () => {
   const dir = metricsDir()
   try {
     const cli = spawnSync(process.execPath, [join(repoRoot, "bin", "cli.mjs"), "prov"], {
-      env: {
-        ...process.env,
-        TURNSTILE_HOME: dir,
-        XDG_DATA_HOME: join(dir, "xdg"),
-      },
+      env: { ...process.env, TURNSTILE_HOME: dir },
       encoding: "utf8",
     })
     assert.equal(code(cli), 0)
     assert.equal(cli.stdout, "")
-  } finally {
-    rmSync(dir, { recursive: true, force: true })
-  }
-})
-
-test("archived generations are read after the live ones, oldest-first", () => {
-  const dir = metricsDir()
-  try {
-    // The live window holds only the newest row; the older row sits in a
-    // gzip-archived generation (as rotation leaves it). A tail larger than
-    // the live rows must walk into the archive and render its row first.
-    writeSessionJournal(dir, "ses1", [
-      { ts: "2026-01-01T10:00:20Z", type: "prov:stated", sessionID: "ses1", text: "newest" },
-    ])
-    mkdirSync(join(dir, "opencode", "sessions", "archive"), { recursive: true })
-    const archived = [
-      { ts: "2026-01-01T10:00:05Z", type: "prov:stated", sessionID: "ses1", text: "archived" },
-    ]
-    writeFileSync(
-      join(dir, "opencode", "sessions", "archive", "ses1.jsonl.1.000000000000001-000.gz"),
-      gzipSync(Buffer.from(archived.map((l) => JSON.stringify(l)).join("\n") + "\n")),
-    )
-    const r = runProv(dir, ["ses1", "--tail", "10"])
-    assert.equal(code(r), 0)
-    const lines = r.stdout.trim().split("\n")
-    assert.equal(lines.length, 2, `expected archived + live rows, got: ${r.stdout}`)
-    assert.match(lines[0]!, /archived/)
-    assert.match(lines[1]!, /newest/)
   } finally {
     rmSync(dir, { recursive: true, force: true })
   }

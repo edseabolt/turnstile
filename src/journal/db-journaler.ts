@@ -18,6 +18,7 @@
 import { publishRefs } from "./anchor.ts"
 import { merkleRoot, recordHash, canonicalJson } from "./chain.ts"
 import { now, REPLAY_SESSION_RE } from "./journal-fs.ts"
+import { TRACE_DETAIL_BOUND } from "./schema.mjs"
 import type { AnchorRef, AnchorSink } from "../util/types.ts"
 import type { Journaler } from "./journal.ts"
 import type { JournalStore, WriteTx } from "./store.ts"
@@ -44,9 +45,6 @@ const DROPPED_WRITES_KEY = "droppedWrites"
  * first dropped write until the next successful operation clears it, so a
  * restart does not hide a degraded window. */
 const DEGRADED_KEY = "degraded"
-
-/** Upper bound on a stored trace detail, matching the file trace contract. */
-const TRACE_DETAIL_BOUND = 200
 
 /**
  * Resolves the family key one journal entry routes to: the entry's session

@@ -15,7 +15,7 @@ import { test } from "node:test"
 import assert from "node:assert/strict"
 import { spawnSync, execFileSync } from "node:child_process"
 import type { StdioOptions } from "node:child_process"
-import { mkdtempSync, rmSync, writeFileSync, appendFileSync, mkdirSync } from "node:fs"
+import { mkdtempSync, rmSync, writeFileSync } from "node:fs"
 import { tmpdir } from "node:os"
 import { dirname, join } from "node:path"
 import { fileURLToPath, pathToFileURL } from "node:url"
@@ -32,9 +32,9 @@ import {
   verifyAnchors,
 } from "../../src/journal/anchor.ts"
 import { verifyJournalChain } from "../../src/journal/verify.ts"
-import { canonicalJson, merkleRoot, recordHash } from "../../src/journal/chain.ts"
+import { canonicalJson, recordHash } from "../../src/journal/chain.ts"
 import type { AnchorRef } from "../../src/util/types.ts"
-import { chainSeeder, SEED_TS, stubStore } from "../support/helpers.ts"
+import { chainSeeder, stubStore } from "../support/helpers.ts"
 
 const repoRoot = join(dirname(fileURLToPath(import.meta.url)), "..", "..")
 const provScript = join(repoRoot, "scripts", "prov.mjs")
@@ -147,40 +147,16 @@ function tamperRaw(dbPath: string, mutate: (db: DatabaseSync) => void): void {
  */
 function buildHonestFileJournal(): string {
   const dir = mkdtempSync(join(tmpdir(), "turnstile-tamper-matrix-"))
-  const family = join(dir, "opencode")
-  const file = join(family, "turnstile.jsonl")
-  mkdirSync(family, { recursive: true })
-  let prevHash = ""
-  let seq = 0
-  let leaves: string[] = []
-  let epochIndex = 0
-  const append = (payload: Record<string, unknown>): string => {
-    const data = { ...payload, ts: SEED_TS }
-    const hash = recordHash(prevHash, SEED_TS, data)
-    appendFileSync(file, JSON.stringify({ ...data, seq, prevHash, hash }) + "\n")
-    prevHash = hash
-    seq++
-    return hash
+  const opened = openDatabase(join(dir, "turnstile.db"))
+  try {
+    const seeder = chainSeeder(opened.store, "opencode", "shared", 4)
+    for (let i = 0; i < 10; i++) {
+      seeder.append({ type: "gate", sessionID: "p1", result: "PASS", i })
+    }
+    seeder.closeEpoch()
+  } finally {
+    closeDatabase(opened)
   }
-  const closeEpoch = (): void => {
-    const root = merkleRoot(leaves)
-    const head = leaves[leaves.length - 1]!
-    append({
-      type: "chain-epoch",
-      source: "shared",
-      epoch: epochIndex,
-      count: leaves.length,
-      root,
-      head,
-    })
-    epochIndex++
-    leaves = []
-  }
-  for (let i = 0; i < 10; i++) {
-    leaves.push(append({ type: "gate", sessionID: "p1", result: "PASS", i }))
-    if (leaves.length === 4) closeEpoch()
-  }
-  closeEpoch()
   return dir
 }
 
@@ -511,7 +487,7 @@ test("a mismatched plugin sink fails the real prov --verify CLI", () => {
       tamperEvidence: { anchor: [{ plugin: pathToFileURL(mod).href, options: {} }] },
     })
     assert.equal(code(r), 1, r.stdout)
-    assert.match(r.stdout, /unanchored: shared#\d+: head not published by this sink/)
+    assert.match(r.stdout, /unanchored: opencode\/shared#\d+: head not published by this sink/)
   } finally {
     rmSync(dir, { recursive: true, force: true })
   }

@@ -13,7 +13,13 @@ import assert from "node:assert/strict"
 
 import { createLedgerForConfig, type GateLedger } from "../../src/state/ledger.ts"
 import { defaultConfig } from "../../src/config/config.ts"
-import { ledgerOverJournalerRows, seedJournal, testJournaler, tmpDir } from "../support/helpers.ts"
+import {
+  ledgerOverJournalerRows,
+  seedJournal,
+  seedRawPayloads,
+  testJournaler,
+  tmpDir,
+} from "../support/helpers.ts"
 
 test("a hot unrelated family does not evict the active session's gate pass", () => {
   const metricsDir = tmpDir()
@@ -185,4 +191,19 @@ test("createLedgerForConfig: the reviewerAgent override governs verdict credit",
     false,
     "the config's reviewer name does not credit another agent's verdict",
   )
+})
+
+test("replayDrops counts the boot's dropped rows without parsing the journal", () => {
+  const metricsDir = tmpDir()
+  // One well-formed row and two shape-dropped rows: a malformed payload
+  // (seeded raw) and an entry whose session ID fails the shape check.
+  seedJournal(metricsDir, [
+    { type: "gate", sessionID: "p1", raw: "c1", result: "PASS" },
+    { type: "gate", sessionID: "not a session id", raw: "c2", result: "PASS" },
+  ])
+  seedRawPayloads(metricsDir, "p1", ['{"type":"gate","sessionID":"p1","resu'])
+  const ledger = ledgerOverJournalerRows(metricsDir)
+  assert.equal(ledger.replayDrops(), 2, "the malformed row and the bad session ID both dropped")
+  assert.equal(ledger.replayDrops(), 2, "the count is stable across reads")
+  assert.equal(ledger.peek("p1")?.hasGatePass, true, "the well-formed row still restores")
 })

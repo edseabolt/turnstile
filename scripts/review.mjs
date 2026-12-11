@@ -1,23 +1,22 @@
 #!/usr/bin/env node
 // Read-only per-task review bundle: the plan-delta evidence chain for one
-// task, rendered as Markdown (or JSON with --json) from the journal sinks
+// task, rendered as Markdown (or JSON with --json) from the journal database
 // alone.
 //
 // This is the `turnstile review` surface. It reads the task's session tree
-// (its per-session sink family, its children's sinks, and the shared file
-// filtered to the tree (including rotated generations and gzip archives),
-// plus the bound plan file (default `.opencode/plans/` under the cwd,
-// overridable with `--plans-dir`), and renders: the plan verdict history, the
-// plan's `## Decomposition` items with their journal-derived evidence, the
-// files touched grouped per item, the gate history (with waivers and refusal
-// stamps), the reviewer verdicts (credited and uncredited), and the
-// recovery/continuation rows.
+// from the journal database (the session's rows in every family and harness
+// that holds them, plus the rows of the child sessions the tail's
+// `child-edge` rows name), plus the bound plan file (default
+// `.opencode/plans/` under the cwd, overridable with `--plans-dir`), and
+// renders: the plan verdict history, the plan's `## Decomposition` items with
+// their journal-derived evidence, the files touched grouped per item, the
+// gate history (with waivers and refusal stamps), the reviewer verdicts
+// (credited and uncredited), and the recovery/continuation rows.
 //
 // Contract: read-only. Unlike `evidence --out`, this surface writes nothing:
-// no journal row, no artifact file, no trace read (it works with `trace:
-// false`, since the JSONL journal is always written). It exits 0 on a
-// rendered bundle (including a degraded one) and 2 on a usage error (unknown
-// flag, malformed or unknown explicit session ID).
+// no journal row, no artifact file. It exits 0 on a rendered bundle
+// (including a degraded one) and 2 on a usage error (unknown flag, malformed
+// or unknown explicit session ID).
 //
 //   opencode-turnstile review [<sessionID|latest>] [--plans-dir <path>]
 //                             [--json] [--tail <n>] [--help]
@@ -26,19 +25,22 @@ import * as fs from "node:fs"
 import * as path from "node:path"
 
 import {
+  dbPathFor,
+  openScriptsDatabase,
+  readSessionTreeEntries,
+  readTailEntries,
+  unopenableDatabaseMessage,
+} from "./db.mjs"
+import {
   clockOf,
   finalPlanApproval,
-  lastSharedSessionID,
   MAX_REPLAY_MARKER_LEN,
-  newestSinkSessionID,
-  parseLine,
+  newestSessionIDOf,
   parseTailValue,
-  readSessionTreeLines,
   REPLAY_SESSION_RE,
   requireSessionShape,
   resolveConfig,
-  sessionSinkPaths,
-} from "./journal-read.mjs"
+} from "./journal-fold.mjs"
 import { emitJson, emitJsonError, runWithRuntimeGuard } from "./envelope.mjs"
 
 const USAGE = `Usage: opencode-turnstile review [<sessionID|latest>] [--plans-dir <path>]
@@ -124,54 +126,36 @@ function parseArgs(argv) {
 /**
  * Resolves a candidate session ID through `child-edge` rows to its parent:
  * the fold rows are parent-keyed, so the tree read must cover the parent when
- * the newest row is child-keyed. An unreadable shared journal leaves the
- * candidate standing as-is.
- * @param {string} metricsDir The metrics directory.
- * @param {number} tailLines The tail bound for the shared-file scan.
+ * the newest row is child-keyed.
+ * @param {Record<string, unknown>[]} tail The journal tail, oldest-first.
  * @param {string} sid The candidate session ID.
  * @returns {string} The parent session ID, or the candidate when it has none.
  */
-function parentOfChildEdge(metricsDir, tailLines, sid) {
+function parentOfChildEdge(tail, sid) {
   const parentOf = new Map()
-  try {
-    const lines = fs
-      .readFileSync(path.join(metricsDir, "turnstile.jsonl"), "utf8")
-      .split("\n")
-      .filter(Boolean)
-      .slice(-tailLines)
-    for (const line of lines) {
-      const e = parseLine(line)
-      if (
-        e !== null &&
-        e.type === "child-edge" &&
-        typeof e.sessionID === "string" &&
-        typeof e.parent === "string" &&
-        REPLAY_SESSION_RE.test(e.parent)
-      ) {
-        parentOf.set(e.sessionID, e.parent)
-      }
+  for (const e of tail) {
+    if (
+      e.type === "child-edge" &&
+      typeof e.sessionID === "string" &&
+      typeof e.parent === "string" &&
+      REPLAY_SESSION_RE.test(e.parent)
+    ) {
+      parentOf.set(e.sessionID, e.parent)
     }
-  } catch {
-    return sid // unreadable shared journal: the candidate stands as-is
   }
   return parentOf.get(sid) ?? sid
 }
 
 /**
- * Resolves the `latest` task: the newest per-session sink, falling back to
- * the last distinct sessionID in the shared journal's tail, then through
- * `child-edge` rows to the parent.
- * @param {string} metricsDir The metrics directory.
- * @param {number} tailLines The tail bound for the shared-file fallback scan.
+ * Resolves the `latest` task: the session of the most recently journaled
+ * row, then through `child-edge` rows to the parent.
+ * @param {Record<string, unknown>[]} tail The journal tail, oldest-first.
  * @returns {string} The session ID, or "" when nothing is recorded.
  */
-function resolveLatest(metricsDir, tailLines) {
-  let sid = newestSinkSessionID(sessionSinkPaths(metricsDir))
-  if (sid === "" || !REPLAY_SESSION_RE.test(sid)) {
-    sid = lastSharedSessionID(path.join(metricsDir, "turnstile.jsonl"), tailLines)
-  }
+function resolveLatest(tail) {
+  const sid = newestSessionIDOf(tail)
   if (sid === "") return ""
-  return parentOfChildEdge(metricsDir, tailLines, sid)
+  return parentOfChildEdge(tail, sid)
 }
 
 /**
@@ -479,7 +463,8 @@ function loadPlanFile(plansDir, planName, files, entries) {
 /**
  * Assembles the bundle object (also the `--json` payload).
  * @param {string} sessionID The task's session ID.
- * @param {{ files: string[], lines: string[] }} scoped The session-tree read.
+ * @param {{ rows: number, entries: Record<string, unknown>[] }} scoped The
+ *     session-tree read.
  * @param {Record<string, unknown>[]} entries Parsed journal entries, oldest-first.
  * @param {string} reviewerAgent The configured reviewer agent name.
  * @param {string} plansDir The resolved plans directory.
@@ -493,8 +478,7 @@ function buildBundle(sessionID, scoped, entries, reviewerAgent, plansDir) {
     schema: SCHEMA,
     task: sessionID,
     window: {
-      files: scoped.files,
-      rows: scoped.lines.length,
+      rows: scoped.rows,
       first: entries[0]?.ts ?? null,
       last: entries[entries.length - 1]?.ts ?? null,
     },
@@ -507,13 +491,12 @@ function buildBundle(sessionID, scoped, entries, reviewerAgent, plansDir) {
   }
 }
 
-/** Renders the bundle header: the task, the window, and the files read. */
+/** Renders the bundle header: the task and the window. */
 function renderHeader(b) {
-  const basenames = [...new Set(b.window.files.map((f) => f.split("/").pop()))]
   return [
     `# turnstile review: ${b.task}`,
     `_${b.window.first ?? "no rows"} → ${b.window.last ?? "no rows"} · ` +
-      `${b.window.rows} journal rows · files: ${basenames.join(", ")}_`,
+      `${b.window.rows} journal rows_`,
   ]
 }
 
@@ -673,16 +656,15 @@ function parseArgsOrUsage(argv) {
  * Resolves the task's session ID: `latest` (or the default) through the
  * journal sinks, an explicit ID through the session-shape check.
  * @param {ReturnType<typeof parseArgs>} args The parsed arguments.
- * @param {string} metricsDir The metrics directory.
- * @param {number} tailLines The tail bound for the `latest` fallback scan.
+ * @param {Record<string, unknown>[]} tail The journal tail, oldest-first.
  * @returns {{ sessionID: string | null, exit: number | null }}
  *     The session ID, or the exit code when the ID is malformed.
  */
-function resolveSessionID(args, metricsDir, tailLines) {
+function resolveSessionID(args, tail) {
   try {
     const sessionID =
       args.sessionID === "" || args.sessionID === "latest"
-        ? resolveLatest(metricsDir, tailLines)
+        ? resolveLatest(tail)
         : requireSessionShape(args.sessionID)
     return { sessionID, exit: null }
   } catch (e) {
@@ -697,29 +679,75 @@ function resolveSessionID(args, metricsDir, tailLines) {
  * names no rows is an input error (reported on stderr).
  * @param {ReturnType<typeof parseArgs>} args The parsed arguments.
  * @param {string} sessionID The resolved task session ID.
- * @param {string} metricsDir The metrics directory.
+ * @param {string} home The turnstile home (the database's parent).
  * @param {number} tailLines The tail bound for the tree read.
  * @param {string} reviewerAgent The configured reviewer agent name.
  * @returns {Record<string, unknown> | null} The bundle, or null for an
  *     unknown explicit task.
  */
-function readAndBuild(args, sessionID, metricsDir, tailLines, reviewerAgent) {
+function readAndBuild(args, sessionID, home, tailLines, reviewerAgent) {
   const scoped =
     sessionID === ""
-      ? { files: [], lines: [] }
-      : readSessionTreeLines(metricsDir, sessionID, tailLines)
+      ? { rows: 0, entries: [], openError: false }
+      : readSessionTree(home, sessionID, tailLines)
   if (
     sessionID !== "" &&
     args.sessionID !== "" &&
     args.sessionID !== "latest" &&
-    scoped.lines.length === 0
+    scoped.entries.length === 0
   ) {
-    process.stderr.write(`unknown task "${sessionID}"\n`)
+    // An unopenable database already printed its guidance from main's tail
+    // read; the bare unknown-task note would mislead, so it prints only when
+    // the database was read and the session is genuinely absent.
+    if (!scoped.openError) process.stderr.write(`unknown task "${sessionID}"\n`)
     return null
   }
-  const entries = scoped.lines.map(parseLine).filter(Boolean)
   const plansDir = args.plansDir ?? path.join(process.cwd(), ".opencode", "plans")
-  return buildBundle(sessionID, scoped, entries, reviewerAgent, plansDir)
+  return buildBundle(sessionID, scoped, scoped.entries, reviewerAgent, plansDir)
+}
+
+/**
+ * Reads one session's tree from the database through the shared tree read
+ * (scripts/db.mjs's `readSessionTreeEntries`, the same read the evidence
+ * surface scopes through): the session's rows in every family and harness
+ * that holds them, plus the rows of the child sessions the `child-edge` rows
+ * name, discovered from every child-edge row (not just the tail's), with the
+ * tail bound applied to the tree's own merged rows.
+ * @param {string} home The turnstile home.
+ * @param {string} sessionID The requested parent session ID.
+ * @param {number} tailLines The tail bound applied to the tree's rows.
+ * @returns {{ rows: number, entries: Record<string, unknown>[], openError: boolean }}
+ *     The tree's row count, its entries oldest-first, and whether the database
+ *     is present but could not be opened (the caller's cue to suppress the
+ *     misleading unknown-task note; the open guidance is already on stderr).
+ */
+function readSessionTree(home, sessionID, tailLines) {
+  let db
+  try {
+    db = openScriptsDatabase(process.env, home)
+  } catch {
+    // Fail-open: an empty tree. openError marks the present-but-unopenable
+    // case so the caller suppresses the misleading unknown-task note (the
+    // open guidance is already on stderr from main's tail read).
+    return { rows: 0, entries: [], openError: isUnopenable(home) }
+  }
+  try {
+    const entries = readSessionTreeEntries(db.store, sessionID, tailLines).entries
+    return { rows: entries.length, entries, openError: false }
+  } finally {
+    db.close()
+  }
+}
+
+/**
+ * Reports whether the home's journal database file exists. An open failure
+ * over a present file is the unopenable case; over an absent file the empty
+ * tree is the honest result and the unknown-task note still applies.
+ * @param {string} home The turnstile home.
+ * @returns {boolean} Whether the database file exists.
+ */
+function isUnopenable(home) {
+  return fs.existsSync(dbPathFor(process.env, home))
 }
 
 /**
@@ -736,10 +764,27 @@ function main(argv) {
     process.stdout.write(`${USAGE}\n`)
     return 0
   }
-  const { metricsDir, tailLines, reviewerAgent } = resolveConfig(process.env, parsed.args.tail)
-  const resolved = resolveSessionID(parsed.args, metricsDir, tailLines)
+  const { home, tailLines, reviewerAgent } = resolveConfig(process.env, parsed.args.tail)
+  let tail = []
+  try {
+    const db = openScriptsDatabase(process.env, home)
+    try {
+      tail = readTailEntries(db.store, tailLines).entries
+    } finally {
+      db.close()
+    }
+  } catch (e) {
+    // Fail-open either way (an empty tail degrades to the no-rows bundle),
+    // but a database file that exists and cannot be opened must surface the
+    // open error's guidance instead of degrading silently. This is the one
+    // print point: the explicit-task tree read below reuses it via the
+    // openError flag instead of printing again.
+    const msg = unopenableDatabaseMessage(process.env, home, e)
+    if (msg !== null) process.stderr.write(`${msg}\n`)
+  }
+  const resolved = resolveSessionID(parsed.args, tail)
   if (resolved.exit !== null) return resolved.exit
-  const bundle = readAndBuild(parsed.args, resolved.sessionID, metricsDir, tailLines, reviewerAgent)
+  const bundle = readAndBuild(parsed.args, resolved.sessionID, home, tailLines, reviewerAgent)
   if (bundle === null) return 2
   emit(bundle, parsed.args.json)
   return 0

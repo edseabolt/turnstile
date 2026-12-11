@@ -7,7 +7,7 @@ writers: "Writers" {
 db: "turnstile.db\none SQLite database per home\nentries keyed (harness, family):\n'shared' or the session key\n+ chain_heads, trace_events\n+ approvals (bound plan approvals)\n+ anchors (see below)" {
   shape: cylinder
 }
-jsonl: "LEGACY channel\nturnstile.jsonl +\nsessions/<parentID>.jsonl\n(nothing journals to them\nsince the DB journaler, but\nthey are not read-only:\npre-journaler config errors\nstill append, and the CLI\nand script surfaces still\nread them until the script\nrewrites)" {
+jsonl: "LEGACY channel\nturnstile.jsonl +\nsessions/<parentID>.jsonl\n(nothing journals to them\nsince the DB journaler, but\nthey are not read-only:\npre-journaler config errors\nstill append)" {
   shape: cylinder
 }
 

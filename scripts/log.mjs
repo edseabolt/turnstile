@@ -9,35 +9,37 @@
 // (bin/ and scripts/ never are), exercised by tests/cli/log.test.ts via spawn
 // rather than imported.
 //
-// Sources: the per-session sink `sessions/<sessionID>.jsonl` (+ rotated
-// generations) is primary; the shared `turnstile.jsonl` (+ generations) is
-// also walked, keeping only rows whose `sessionID` matches the requested
-// session — or one of its children (child-keyed rows such as `marker-retry`
-// are journaled with the child session ID; children are recovered from
-// `child-edge` rows whose `parent` is the requested session). This covers
-// pre-segmentation rows and `journalPerSession: false` layouts.
+// Source: the journal database (scripts/db.mjs). An explicit session reads
+// its own session tree (the session's rows plus its children's, recovered
+// from `child-edge` rows whose `parent` is the requested session, wherever
+// they live); without one, the per-family replay tail across every harness
+// value is read and the newest session's rows are filtered from it
+// (child-keyed rows such as `marker-retry` are journaled with the child
+// session ID).
 //
 //   opencode-turnstile log [sessionID] [--json] [--tail <n>]
 //   opencode-turnstile log --help       This usage. Unknown flags exit 2.
 
 import {
+  dbPathFor,
+  openScriptsDatabase,
+  readSessionTreeEntries,
+  readTailEntries,
+  unopenableDatabaseMessage,
+} from "./db.mjs"
+import {
+  addTokenRow,
+  childIDsOf,
   clockOf,
-  dedupeSinks,
   finalGateState as finalGateOf,
   finalPlanApproval as creditedApprovalOf,
-  lastSharedSessionID,
-  newestSinkSessionID,
-  parseLine,
+  newestSessionIDOf,
   parseTailValue,
-  readFileGenerations,
-  REPLAY_SESSION_RE,
   requireSessionShape,
   resolveConfig,
-  sessionSinkPaths,
   truncateField,
-  tsKey,
-} from "./journal-read.mjs"
-import * as path from "node:path"
+  zeroTokenTotals,
+} from "./journal-fold.mjs"
 import { emitJson, emitJsonError, runWithRuntimeGuard } from "./envelope.mjs"
 
 const USAGE = `Usage: opencode-turnstile log [sessionID] [--json] [--tail <n>]
@@ -76,79 +78,20 @@ function parseArgs(argv) {
 }
 
 /**
- * Resolves the session to render: an explicit positional wins (shape
- * validated); otherwise the newest per-session sink; otherwise the last
- * distinct sessionID in the shared journal's tail (the shared-file fallback
- * for `journalPerSession: false` layouts); otherwise "".
- * @param {string} positional The positional sessionID argument ("" when absent).
- * @param {string} metricsDir The metrics directory.
- * @param {number} tailLines The tail bound for the shared-file fallback scan.
- * @returns {string} The session ID, or "" when nothing is recorded.
- */
-function resolveSessionID(positional, metricsDir, tailLines) {
-  if (positional !== "") return requireSessionShape(positional)
-  const newest = newestSinkSessionID(sessionSinkPaths(metricsDir))
-  if (newest !== "" && REPLAY_SESSION_RE.test(newest)) return newest
-  return lastSharedSessionID(path.join(metricsDir, "turnstile.jsonl"), tailLines)
-}
-
-/**
- * Collects the child session IDs of one parent from `child-edge` rows in the
- * given entries (child-keyed rows such as `marker-retry` carry the child
- * session ID, so the shared-file filter must admit them too).
- * @param {Record<string, unknown>[]} entries Parsed shared-file entries.
+ * Reads the session's journal entries from the tail read: the requested
+ * session's rows plus its child-keyed rows (child-edge rows carry the child
+ * session ID, so the filter must admit them too). The tail read is already
+ * ts-ordered; the filter keeps that order and re-applies the global tail
+ * bound.
+ * @param {Record<string, unknown>[]} tail The journal tail, oldest-first.
  * @param {string} sessionID The requested parent session ID.
- * @returns {Set<string>} The child IDs whose parent is the requested session.
+ * @param {number} tailLines The global tail bound in rows.
+ * @returns {Record<string, unknown>[]} The session's entries, oldest-first.
  */
-function childIDsOf(entries, sessionID) {
-  const children = new Set()
-  for (const e of entries) {
-    if (e.type === "child-edge" && e.parent === sessionID && typeof e.sessionID === "string") {
-      children.add(e.sessionID)
-    }
-  }
-  return children
-}
-
-/**
- * Reads the session's journal lines: the per-session sink family plus the
- * shared file filtered to the requested session (and its child-keyed rows).
- * Merged lines are `ts`-ordered (missing/unparseable sorts oldest) and the
- * global tail is kept. Fail-open: unreadable files contribute nothing.
- * @param {string} metricsDir The metrics directory.
- * @param {string} sessionID The requested parent session ID.
- * @param {number} tailLines The global tail bound in lines.
- * @returns {{ files: string[], entries: Record<string, unknown>[] }} The
- *     files read (oldest-first basenames) and the tail-bounded entries,
- *     oldest-first.
- */
-function readSessionLines(metricsDir, sessionID, tailLines) {
-  const sessionBlocks = readFileGenerations(
-    path.join(metricsDir, "sessions", `${sessionID}.jsonl`),
-    tailLines,
-  )
-  const sharedBlocks = readFileGenerations(path.join(metricsDir, "turnstile.jsonl"), tailLines)
-  const sharedEntries = sharedBlocks
-    .flatMap((b) => b.lines)
-    .map(parseLine)
-    .filter(Boolean)
-  const keep = new Set([sessionID, ...childIDsOf(sharedEntries, sessionID)])
-  const sharedLines = sharedBlocks
-    .flatMap((b) => b.lines)
-    .filter((line) => {
-      const e = parseLine(line)
-      return e !== null && keep.has(e.sessionID)
-    })
-  const lines = dedupeSinks([...sessionBlocks.flatMap((b) => b.lines), ...sharedLines])
-  lines.sort((a, b) => {
-    const ka = tsKey(a)
-    const kb = tsKey(b)
-    return ka === kb ? 0 : ka < kb ? -1 : 1
-  })
-  return {
-    files: [...sessionBlocks, ...sharedBlocks].map((b) => b.name),
-    entries: lines.slice(-tailLines).map(parseLine).filter(Boolean),
-  }
+function readSessionEntries(tail, sessionID, tailLines) {
+  const keep = childIDsOf(tail, sessionID)
+  keep.add(sessionID)
+  return tail.filter((e) => keep.has(e.sessionID)).slice(-tailLines)
 }
 
 /**
@@ -408,31 +351,11 @@ function buildTimeline(entries) {
 }
 
 // finalGateOf and creditedApprovalOf are the gate/plan-approval folds,
-// extracted to journal-read.mjs (finalGateState / finalPlanApproval) and
+// extracted to journal-fold.mjs (finalGateState / finalPlanApproval) and
 // imported under their local names above.
 
-// Local fold helpers: standalone scripts cannot import src/, so this fold is
-// duplicated in log.mjs and status.mjs; a third consumer triggers the repo's
-// three-strike DRY rule — extract to journal-read.mjs then.
-/** The numeric keys of a token-usage totals object. */
-const TOKEN_TOTAL_KEYS = ["input", "output", "reasoning", "cacheRead", "cacheWrite", "cost"]
-
-/**
- * Adds one `token-usage` row's tokens and cost into a totals accumulator
- * (missing or non-numeric fields add 0).
- * @param {Record<string, number>} into The accumulator to add into.
- * @param {Record<string, unknown>} e The parsed `token-usage` row.
- * @returns {Record<string, number>} The accumulator.
- */
-function addTokenRow(into, e) {
-  const t = e.tokens && typeof e.tokens === "object" ? e.tokens : {}
-  const n = (v) => (typeof v === "number" && Number.isFinite(v) ? v : 0)
-  for (const k of TOKEN_TOTAL_KEYS) {
-    if (k === "cost") into.cost += n(e.cost)
-    else into[k] += n(t[k])
-  }
-  return into
-}
+// The token-usage fold (tokenTotalsOf, addTokenRow, zeroTokenTotals) lives in
+// journal-fold.mjs, the shared script-side fold module.
 
 /**
  * Sums the timeline's token usage, rollup-preferred per session (the same
@@ -451,18 +374,18 @@ function tokenTotalsOf(entries) {
     const sid = typeof e.sessionID === "string" && e.sessionID ? e.sessionID : "?"
     const target = e.event === "session-rollup" ? rollups : perMessage
     if (!target.has(sid)) {
-      target.set(sid, { input: 0, output: 0, reasoning: 0, cacheRead: 0, cacheWrite: 0, cost: 0 })
+      target.set(sid, zeroTokenTotals())
     }
     addTokenRow(target.get(sid), e)
   }
   if (rollups.size === 0 && perMessage.size === 0) return null
-  const total = { input: 0, output: 0, reasoning: 0, cacheRead: 0, cacheWrite: 0, cost: 0 }
+  const total = zeroTokenTotals()
   const sources = [
     ...rollups.entries(),
     ...perMessage.entries().filter(([sid]) => !rollups.has(sid)),
   ]
   for (const [, t] of sources) {
-    for (const k of TOKEN_TOTAL_KEYS) total[k] += t[k]
+    for (const k of Object.keys(total)) total[k] += t[k]
   }
   return total
 }
@@ -527,7 +450,6 @@ function renderSummary(s) {
  * @param {{ ts: string, text: string }[]} rows The rendered rows.
  * @param {ReturnType<typeof summarize>} summary The summary fields.
  * @param {string} sessionID The rendered session ID.
- * @param {string[]} files The journal files read (basenames).
  * @returns {string} The full timeline text.
  */
 /**
@@ -543,8 +465,8 @@ function renderTokenTotals(t) {
   )
 }
 
-function renderTimeline(rows, summary, sessionID, files) {
-  const out = [`turnstile log — ${sessionID} (${rows.length} entries; files: ${files.join(", ")})`]
+function renderTimeline(rows, summary, sessionID) {
+  const out = [`turnstile log — ${sessionID} (${rows.length} entries)`]
   for (const row of rows) out.push(`${row.ts}  ${row.text}`)
   out.push(renderSummary(summary))
   if (summary.tokens) out.push(renderTokenTotals(summary.tokens))
@@ -554,42 +476,45 @@ function renderTimeline(rows, summary, sessionID, files) {
 /**
  * Builds the machine-readable `--json` document.
  * @param {string} sessionID The rendered session ID.
- * @param {string[]} files The journal files read (basenames).
  * @param {Record<string, unknown>[]} entries The parsed entries, oldest-first.
  * @param {string} reviewerAgent The configured reviewer agent name.
  * @returns {Record<string, unknown>} The JSON document.
  */
-function jsonDocument(sessionID, files, entries, reviewerAgent) {
-  return { session: sessionID, files, entries, summary: summarize(entries, reviewerAgent) }
+function jsonDocument(sessionID, entries, reviewerAgent) {
+  return { session: sessionID, entries, summary: summarize(entries, reviewerAgent) }
 }
 
 /**
  * Emits the rendered output: the machine-readable `--json` document or the
  * human-readable timeline.
  * @param {string} sessionID The rendered session ID.
- * @param {string[]} files The journal files read (basenames).
  * @param {Record<string, unknown>[]} entries The parsed entries, oldest-first.
  * @param {boolean} json Whether `--json` was requested.
  * @param {string} reviewerAgent The configured reviewer agent name.
  * @returns {void}
  */
-function emit(sessionID, files, entries, json, reviewerAgent) {
+function emit(sessionID, entries, json, reviewerAgent) {
   if (json) {
-    emitJson("log", jsonDocument(sessionID, files, entries, reviewerAgent))
+    emitJson("log", jsonDocument(sessionID, entries, reviewerAgent))
   } else {
     const rows = buildTimeline(entries)
-    process.stdout.write(
-      `${renderTimeline(rows, summarize(entries, reviewerAgent), sessionID, files)}\n`,
-    )
+    process.stdout.write(`${renderTimeline(rows, summarize(entries, reviewerAgent), sessionID)}\n`)
   }
 }
 
 /**
  * Resolves the session and reads its journal lines (the resolve-and-read
- * step of `main`). A malformed explicit session ID writes the error to
- * stderr (plus a JSON error envelope when `--json` is set); an unresolvable
- * session writes the no-journal note to stdout, or an empty envelope under
- * `--json`.
+ * step of `main`). An explicit session ID reads its own session tree through
+ * the store (the session's rows plus its children's, wherever they live),
+ * with `--tail` bounding the session's own rows, so a quiet session's rows
+ * render even when a hot newer session fills the global tail. Without one,
+ * the global tail is read only to pick the newest session, and its entries
+ * are filtered from that tail. A malformed explicit session ID writes the
+ * error to stderr (plus a JSON error envelope when `--json` is set); an
+ * unresolvable session writes the no-journal note to stdout, or an empty
+ * envelope under `--json`. A database that exists but cannot be opened
+ * prints the open error's guidance to stderr and reads as empty (fail-open,
+ * exit 0 unchanged).
  * @param {{ sessionID: string, tail: number | null }} args The parsed args.
  * @param {boolean} json Whether `--json` was requested.
  * @returns {{ sessionID: string, files: string[], entries: Record<string, unknown>[], reviewerAgent: string } | number}
@@ -598,24 +523,44 @@ function emit(sessionID, files, entries, json, reviewerAgent) {
  *     0 for the no-journal note).
  */
 function resolveAndRead(args, json) {
-  const { metricsDir, tailLines, reviewerAgent } = resolveConfig(process.env, args.tail)
-  let sessionID
+  const { home, tailLines, reviewerAgent } = resolveConfig(process.env, args.tail)
+  let db = null
   try {
-    sessionID = resolveSessionID(args.sessionID, metricsDir, tailLines)
+    db = openScriptsDatabase(process.env, home)
   } catch (e) {
-    const msg = e instanceof Error ? e.message : String(e)
-    if (json) emitJsonError("log", "usage", msg)
-    process.stderr.write(`${msg}\n`)
-    return 2
+    const msg = unopenableDatabaseMessage(process.env, home, e)
+    if (msg !== null) process.stderr.write(`${msg}\n`)
   }
-  if (sessionID === "") {
-    if (json) {
-      return { sessionID: "", files: [], entries: [], reviewerAgent }
+  try {
+    if (args.sessionID !== "") {
+      let sessionID
+      try {
+        sessionID = requireSessionShape(args.sessionID)
+      } catch (e) {
+        const msg = e instanceof Error ? e.message : String(e)
+        if (json) emitJsonError("log", "usage", msg)
+        process.stderr.write(`${msg}\n`)
+        return 2
+      }
+      const entries =
+        db === null ? [] : readSessionTreeEntries(db.store, sessionID, tailLines).entries
+      return { sessionID, entries, reviewerAgent }
     }
-    process.stdout.write(`No turnstile journal yet at ${metricsDir} — nothing to report.\n`)
-    return 0
+    const tail = db === null ? [] : readTailEntries(db.store, tailLines).entries
+    const sessionID = newestSessionIDOf(tail)
+    if (sessionID === "") {
+      if (json) {
+        return { sessionID: "", entries: [], reviewerAgent }
+      }
+      process.stdout.write(
+        `No turnstile journal yet at ${dbPathFor(process.env, home)} — nothing to report.\n`,
+      )
+      return 0
+    }
+    return { sessionID, entries: readSessionEntries(tail, sessionID, tailLines), reviewerAgent }
+  } finally {
+    db?.close()
   }
-  return { sessionID, ...readSessionLines(metricsDir, sessionID, tailLines), reviewerAgent }
 }
 
 /**
@@ -642,7 +587,7 @@ function main(argv) {
   }
   const read = resolveAndRead(args, args.json)
   if (typeof read === "number") return read
-  emit(read.sessionID, read.files, read.entries, args.json, read.reviewerAgent)
+  emit(read.sessionID, read.entries, args.json, read.reviewerAgent)
   return 0
 }
 

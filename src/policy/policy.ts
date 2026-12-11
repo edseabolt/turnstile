@@ -154,14 +154,14 @@ function worktreeCommitSection(): string {
 }
 
 /**
- * Trace line: the human-readable dispatch/verdict trace and the JSONL
- * journal, at the OpenCode family root inside the configured turnstile home.
+ * Trace line: the SQLite journal's read surfaces and the plugin-off trace
+ * append, anchored at the configured turnstile home.
  * @param c The resolved config slice (turnstile home).
  * @returns The trace line.
  */
 function traceSection(c: PolicyConfig): string {
-  const dir = `${c.home}/opencode`
-  return `Trace (works with the plugin off): append every dispatch/verdict to ${dir}/gate-events.log as \`YYYY-MM-DD HH:MM | agent | event | detail\` (session-bound lines carry an optional trailing \` | <sessionID>\` segment). The plugin also writes ${dir}/turnstile.jsonl ({ts,sessionID,type,...}; per-session copies live under ${dir}/sessions/<parentID>.jsonl); read: grep/glob/rg first, whole-file reads last.`
+  const home = c.home
+  return `Trace: read history with \`opencode-turnstile search "<query>"\`, \`opencode-turnstile follow\`, and \`opencode-turnstile log\` (the SQLite journal under ${home}; scope with \`--harness\`). Plugin-off tracing: append a row with \`opencode-turnstile trace --agent <agent> --event <event> --detail "<detail>" [--session <sessionID>]\`; it lands in the same trace store the plugin writes.`
 }
 
 /**

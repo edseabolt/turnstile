@@ -14,31 +14,27 @@
  *  - the `pluginLoad` JSON shape carries exactly the four documented keys.
  *
  * Fixture versions are derived from the repo's real package.json version, so
- * the tests never hardcode stale/current. All fixtures live in a temp dir
- * under the OS temp dir, never the real metrics directory, and the script is
- * read-only.
+ * the tests never hardcode stale/current. Setup rows are seeded as raw
+ * payload rows so the fixtures' own timestamps survive (the journaler-backed
+ * seeder stamps the append time, and the report surfaces the row's `ts` as
+ * `loadedAt`). All fixtures live in a temp dir under the OS temp dir, never
+ * the real metrics directory, and the script is read-only.
  */
 
 import { test } from "node:test"
 import assert from "node:assert/strict"
 import { spawnSync } from "node:child_process"
-import { copyFileSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs"
-import { tmpdir } from "node:os"
+import { copyFileSync, mkdirSync, readFileSync, rmSync, writeFileSync } from "node:fs"
 import { dirname, join } from "node:path"
 import { fileURLToPath } from "node:url"
+
+import { seedRawPayloads, tmpDir } from "../support/helpers.ts"
 
 const repoRoot = join(dirname(fileURLToPath(import.meta.url)), "..", "..")
 const statusScript = join(repoRoot, "scripts", "status.mjs")
 
 /** A journaled entry; fields are deliberately loose (typed `any`). */
 type Entry = Record<string, any>
-
-/** Creates a fresh temp metrics dir, returned so the test can remove it. */
-function metricsDir(): string {
-  const dir = mkdtempSync(join(tmpdir(), "turnstile-status-loaded-test-"))
-  mkdirSync(join(dir, "opencode"), { recursive: true })
-  return dir
-}
 
 /**
  * Runs status.mjs against a temp metrics dir.
@@ -51,7 +47,6 @@ function runStatus(dir: string, args: string[] = []) {
     env: {
       ...process.env,
       TURNSTILE_HOME: dir,
-      XDG_DATA_HOME: join(dir, "xdg"),
       // Pin the host-config probe off the real ~/.config/opencode/cli.json so
       // the autoaccept advisory never leaks into an assertion unexpectedly.
       TURNSTILE_CLI_CONFIG: join(dir, "absent-cli.json"),
@@ -70,9 +65,19 @@ function code(res: { status: number | null; exitCode?: number | null }): number 
   return res.status ?? res.exitCode ?? -1
 }
 
-/** Writes a journal file (current or a rotated generation) from JSONL lines. */
-function writeJournal(dir: string, file: string, lines: Entry[]): void {
-  writeFileSync(join(dir, "opencode", file), lines.map((l) => JSON.stringify(l)).join("\n") + "\n")
+/**
+ * Seeds entries as raw payload rows, verbatim: the fold reads the stored
+ * payload, so the fixtures' own timestamps reach the report unchanged (the
+ * journaler-backed seeder stamps the append time instead).
+ * @param dir The temp metrics directory (the turnstile home).
+ * @param entries The entries to store, in append order.
+ */
+function seedRows(dir: string, entries: Entry[]): void {
+  seedRawPayloads(
+    dir,
+    "shared",
+    entries.map((e) => JSON.stringify(e)),
+  )
 }
 
 /**
@@ -117,10 +122,10 @@ function gateRow(ts: string): Entry {
 }
 
 test("warns when the loaded plugin is older than the installed one", () => {
-  const dir = metricsDir()
+  const dir = tmpDir("turnstile-status-loaded-test-")
   try {
     const v = installedPkgVersion()
-    writeJournal(dir, "turnstile.jsonl", [setupRow("2026-01-01T10:00:00Z", decPatch(v))])
+    seedRows(dir, [setupRow("2026-01-01T10:00:00Z", decPatch(v))])
     const res = runStatus(dir)
     assert.equal(code(res), 0)
     assert.match(res.stdout, /loaded plugin: .* RESTART OPENCODE \(installed: /)
@@ -135,10 +140,10 @@ test("warns when the loaded plugin is older than the installed one", () => {
 })
 
 test("reports the loaded plugin as current when versions match", () => {
-  const dir = metricsDir()
+  const dir = tmpDir("turnstile-status-loaded-test-")
   try {
     const v = installedPkgVersion()
-    writeJournal(dir, "turnstile.jsonl", [setupRow("2026-01-01T10:00:00Z", v)])
+    seedRows(dir, [setupRow("2026-01-01T10:00:00Z", v)])
     const res = runStatus(dir)
     assert.equal(code(res), 0)
     assert.match(res.stdout, new RegExp(`loaded plugin: ${v} \\(current\\)`))
@@ -152,13 +157,13 @@ test("reports the loaded plugin as current when versions match", () => {
 })
 
 test("reports a newer loaded plugin as current", () => {
-  const dir = metricsDir()
+  const dir = tmpDir("turnstile-status-loaded-test-")
   try {
     const v = installedPkgVersion()
     const m = /^(\d+)\.(\d+)\.(\d+)$/.exec(v)
     assert.ok(m, `installed version must be strict semver: ${v}`)
     const newer = `${Number(m[1])}.${Number(m[2])}.${Number(m[3]) + 1}`
-    writeJournal(dir, "turnstile.jsonl", [setupRow("2026-01-01T10:00:00Z", newer)])
+    seedRows(dir, [setupRow("2026-01-01T10:00:00Z", newer)])
     const res = runStatus(dir)
     assert.equal(code(res), 0)
     assert.match(res.stdout, new RegExp(`loaded plugin: ${newer} \\(current\\)`))
@@ -170,9 +175,9 @@ test("reports a newer loaded plugin as current", () => {
 })
 
 test("omits the loaded-plugin line and pluginLoad key without a setup row", () => {
-  const dir = metricsDir()
+  const dir = tmpDir("turnstile-status-loaded-test-")
   try {
-    writeJournal(dir, "turnstile.jsonl", [gateRow("2026-01-01T10:00:00Z")])
+    seedRows(dir, [gateRow("2026-01-01T10:00:00Z")])
     const res = runStatus(dir)
     assert.equal(code(res), 0)
     assert.doesNotMatch(res.stdout, /loaded plugin:/)
@@ -184,9 +189,9 @@ test("omits the loaded-plugin line and pluginLoad key without a setup row", () =
 })
 
 test("treats an unparseable loaded version as unknown and omits the report", () => {
-  const dir = metricsDir()
+  const dir = tmpDir("turnstile-status-loaded-test-")
   try {
-    writeJournal(dir, "turnstile.jsonl", [
+    seedRows(dir, [
       setupRow("2026-01-01T10:00:00Z", null),
       setupRow("2026-01-01T10:01:00Z", "not-a-version"),
     ])
@@ -201,10 +206,10 @@ test("treats an unparseable loaded version as unknown and omits the report", () 
 })
 
 test("uses the newest setup row when several exist", () => {
-  const dir = metricsDir()
+  const dir = tmpDir("turnstile-status-loaded-test-")
   try {
     const v = installedPkgVersion()
-    writeJournal(dir, "turnstile.jsonl", [
+    seedRows(dir, [
       setupRow("2026-01-01T10:00:00Z", decPatch(v)),
       gateRow("2026-01-01T10:01:00Z"),
       setupRow("2026-01-01T10:02:00Z", v),
@@ -222,10 +227,10 @@ test("uses the newest setup row when several exist", () => {
 })
 
 test("pluginLoad carries exactly the documented keys", () => {
-  const dir = metricsDir()
+  const dir = tmpDir("turnstile-status-loaded-test-")
   try {
     const v = installedPkgVersion()
-    writeJournal(dir, "turnstile.jsonl", [setupRow("2026-01-01T10:00:00Z", v)])
+    seedRows(dir, [setupRow("2026-01-01T10:00:00Z", v)])
     const json = JSON.parse(runStatus(dir, ["--json"]).stdout).data
     assert.deepEqual(Object.keys(json.pluginLoad).sort(), [
       "installedVersion",
@@ -241,22 +246,36 @@ test("pluginLoad carries exactly the documented keys", () => {
 /**
  * Runs the status script from a copy whose sibling package.json carries a
  * malformed version, exercising the unparseable-installed-version edge
- * (installedVersion() returns a string parseSemverJs cannot parse).
+ * (installedVersion() returns a string parseSemverJs cannot parse). The
+ * copy preserves the scripts' relative layout: the script entry point and
+ * its whole local import closure under `scripts/`, plus the shared storage
+ * adapter and schema the database open pulls in under `src/journal/`.
  * @param dir The temp metrics directory holding the journal fixture.
+ * @param args Arguments after the script path.
  * @returns The spawn result with stdout coerced to string.
  */
 function runStatusWithMalformedInstalled(dir: string, args: string[] = []) {
   const pkgRoot = join(dir, "pkg")
   mkdirSync(join(pkgRoot, "scripts"), { recursive: true })
-  for (const f of ["status.mjs", "journal-read.mjs", "envelope.mjs"]) {
+  mkdirSync(join(pkgRoot, "src", "journal"), { recursive: true })
+  for (const f of [
+    "status.mjs",
+    "envelope.mjs",
+    "journal-read.mjs",
+    "journal-fold.mjs",
+    "db.mjs",
+    "chain-read.mjs",
+  ]) {
     copyFileSync(join(repoRoot, "scripts", f), join(pkgRoot, "scripts", f))
+  }
+  for (const f of ["db-store.mjs", "schema.mjs"]) {
+    copyFileSync(join(repoRoot, "src", "journal", f), join(pkgRoot, "src", "journal", f))
   }
   writeFileSync(join(pkgRoot, "package.json"), JSON.stringify({ version: "not-a-version" }))
   return spawnSync(process.execPath, [join(pkgRoot, "scripts", "status.mjs"), ...args], {
     env: {
       ...process.env,
       TURNSTILE_HOME: dir,
-      XDG_DATA_HOME: join(dir, "xdg"),
       TURNSTILE_CLI_CONFIG: join(dir, "absent-cli.json"),
     },
     encoding: "utf8",
@@ -264,9 +283,9 @@ function runStatusWithMalformedInstalled(dir: string, args: string[] = []) {
 }
 
 test("omits the report when the installed version is not parseable semver", () => {
-  const dir = metricsDir()
+  const dir = tmpDir("turnstile-status-loaded-test-")
   try {
-    writeJournal(dir, "turnstile.jsonl", [setupRow("2026-01-01T10:00:00Z", installedPkgVersion())])
+    seedRows(dir, [setupRow("2026-01-01T10:00:00Z", installedPkgVersion())])
     const res = runStatusWithMalformedInstalled(dir)
     assert.equal(code(res), 0)
     assert.doesNotMatch(res.stdout, /loaded plugin:/)
@@ -278,9 +297,8 @@ test("omits the report when the installed version is not parseable semver", () =
 })
 
 test("an empty journal directory reports nothing and exits 0", () => {
-  const dir = metricsDir()
+  const dir = tmpDir("turnstile-status-loaded-test-")
   try {
-    mkdirSync(join(dir, "opencode", "sessions"), { recursive: true })
     const res = runStatus(dir)
     assert.equal(code(res), 0)
     assert.doesNotMatch(res.stdout, /loaded plugin:/)

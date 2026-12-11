@@ -96,8 +96,8 @@ the executor.
 **Diagnosing a red gate.** A `no-gate-pass` block despite a real green test
 run usually means the marker was emitted by an agent turnstile does not
 contract for gate markers, so the marker was journaled as `suppressed`
-instead of flipping state. Check
-`~/.turnstile/opencode/turnstile.jsonl` for entries with
+instead of flipping state. Check the journal database with
+`opencode-turnstile log` for entries with
 `type:"suppressed", kind:"gate"`: the `reason` field names the cause:
 `emitter agent unresolved` (the emitting session's agent could not be
 resolved) versus `agent not contracted for kind` (the agent is known but is

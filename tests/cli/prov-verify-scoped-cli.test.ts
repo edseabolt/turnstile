@@ -1,11 +1,11 @@
 /**
  * @fileoverview Tests for the scoped `turnstile prov --verify --session <id>`
  * surface (scripts/prov.mjs), driven by spawning the script the same way
- * bin/cli.mjs does. Journals are seeded through the real src/ chain helpers
- * (recordHash/merkleRoot), so the test cross-checks the CLI-side fold mirror
- * in scripts/chain-read.mjs against the src/ logic:
+ * bin/cli.mjs does. Journals are seeded through the real src/ storage port
+ * (chainSeeder over openDatabase), so the test cross-checks the CLI-side
+ * fold mirror in scripts/chain-read.mjs against the src/ logic:
  *
- *  - an intact chained journal with matching anchors exits 0 and reports
+ *  - intact chained families with matching anchors exit 0 and report
  *    per-row inclusion facts (row hash, epoch, merkleOk, anchored status,
  *    weakest vouching domain) in both JSON and human form;
  *  - a mutated prov:* row exits 1, localized to the row and its epoch;
@@ -16,19 +16,21 @@
  *  - usage errors (--session without --verify, --session plus a positional,
  *    a malformed session id, a missing value, an unknown flag) exit 2.
  *
- * All fixtures live in a temp dir under the OS temp dir, never the real
- * metrics directory, and the script is read-only.
+ * All fixtures live in a temp home under the OS temp dir, never the real
+ * turnstile home, and the script is read-only.
  */
 
 import { test } from "node:test"
 import assert from "node:assert/strict"
 import { spawnSync } from "node:child_process"
-import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs"
-import { tmpdir } from "node:os"
+import { rmSync } from "node:fs"
 import { dirname, join } from "node:path"
 import { fileURLToPath } from "node:url"
+import { DatabaseSync } from "node:sqlite"
 
-import { merkleRoot, recordHash } from "../../src/journal/chain.ts"
+import { closeDatabase, openDatabase } from "../../src/journal/db.ts"
+import { chainSeeder, tmpDir } from "../support/helpers.ts"
+import type { AnchorRef } from "../../src/util/types.ts"
 
 const repoRoot = join(dirname(fileURLToPath(import.meta.url)), "..", "..")
 const provScript = join(repoRoot, "scripts", "prov.mjs")
@@ -36,16 +38,20 @@ const provScript = join(repoRoot, "scripts", "prov.mjs")
 /** A journaled entry; fields are deliberately loose (typed `any`). */
 type Entry = Record<string, any>
 
-/** Creates a fresh temp metrics dir, returned so the test can remove it. */
+/** An epoch ref as the seeder publishes it (composite source label). */
+type Ref = AnchorRef
+
+/**
+ * Creates a fresh temp turnstile home, returned so the test can remove it.
+ * @returns The temp home directory.
+ */
 function metricsDir(): string {
-  const dir = mkdtempSync(join(tmpdir(), "turnstile-prov-scoped-test-"))
-  mkdirSync(join(dir, "opencode"), { recursive: true })
-  return dir
+  return tmpDir("turnstile-prov-scoped-test-")
 }
 
 /**
- * Runs prov.mjs against a temp metrics dir.
- * @param dir The temp metrics directory.
+ * Runs prov.mjs against a temp turnstile home.
+ * @param dir The temp home directory.
  * @param args Arguments after the subcommand.
  * @returns The spawn result with stdout coerced to string.
  */
@@ -54,7 +60,6 @@ function runProv(dir: string, args: string[] = []) {
     env: {
       ...process.env,
       TURNSTILE_HOME: dir,
-      XDG_DATA_HOME: join(dir, "xdg"),
     },
     encoding: "utf8",
   })
@@ -70,96 +75,125 @@ function code(res: { status: number | null; exitCode?: number | null }): number 
 }
 
 /**
- * Seeds one chained family file: prov data rows plus a `chain-epoch` commit
- * per requested epoch, all hashed through the real src/ recordHash.
- * @param dir The temp metrics directory.
- * @param name The family's file name ("turnstile.jsonl" or
- *     "sessions/<id>.jsonl").
+ * Seeds one chained family through the storage port: prov data rows plus a
+ * `chain-epoch` commit per requested epoch, all hashed through the real
+ * src/ recordHash.
+ * @param dir The temp home directory.
+ * @param family The family key ("shared" or the session's own family).
  * @param counts The number of prov data rows before each epoch commit.
  * @param text The prompt text stamped into each prov:stated row.
- * @returns The epoch refs the commits carry (root/head), in epoch order.
+ * @returns The epoch refs the commits carry, in epoch order.
  */
-function seedProvFamily(
-  dir: string,
-  name: string,
-  counts: number[],
-  text: string,
-): { root: string; head: string; epoch: number }[] {
-  const file = join(dir, "opencode", name)
-  mkdirSync(dirname(file), { recursive: true })
-  const lines: string[] = []
-  let prevHash = ""
-  let seq = 0
-  const append = (payload: Entry): string => {
-    const ts = "2026-01-01T10:00:00.000Z"
-    const full = { ts, ...payload }
-    const hash = recordHash(prevHash, ts, full)
-    lines.push(JSON.stringify({ ...full, seq, prevHash, hash }))
-    prevHash = hash
-    seq++
-    return hash
-  }
-  const refs: { root: string; head: string; epoch: number }[] = []
-  for (let epoch = 0; epoch < counts.length; epoch++) {
-    const hashes: string[] = []
-    for (let i = 0; i < counts[epoch]!; i++) {
-      hashes.push(append({ type: "prov:stated", sessionID: "ses1", text }))
+function seedProvFamily(dir: string, family: string, counts: number[], text: string): Ref[] {
+  const opened = openDatabase(join(dir, "turnstile.db"))
+  try {
+    const seed = chainSeeder(opened.store, "opencode", family)
+    const refs: Ref[] = []
+    for (let epoch = 0; epoch < counts.length; epoch++) {
+      for (let i = 0; i < counts[epoch]!; i++) {
+        seed.append({ type: "prov:stated", sessionID: "ses1", text })
+      }
+      refs.push(seed.closeEpoch())
     }
-    const root = merkleRoot(hashes)
-    const head = prevHash
-    append({ type: "chain-epoch", source: "ses1", epoch, count: counts[epoch], root, head })
-    refs.push({ root, head, epoch })
+    return refs
+  } finally {
+    closeDatabase(opened)
   }
-  writeFileSync(file, lines.join("\n") + "\n")
-  return refs
 }
 
 /**
- * Seeds the shared journal and the ses1 sink with one prov epoch each.
- * @param dir The temp metrics directory.
- * @returns The refs per family, keyed by source.
+ * Seeds the shared family and the ses1 family with one prov epoch each.
+ * @param dir The temp home directory.
+ * @returns The refs per family, keyed by family.
  */
 function seedProvEpochs(dir: string): { shared: Ref[]; ses1: Ref[] } {
   return {
-    shared: seedProvFamily(dir, "turnstile.jsonl", [2], "shared prompt"),
-    ses1: seedProvFamily(dir, join("sessions", "ses1.jsonl"), [2], "session prompt"),
+    shared: seedProvFamily(dir, "shared", [2], "shared prompt"),
+    ses1: seedProvFamily(dir, "ses1", [2], "session prompt"),
   }
 }
 
-/** An epoch ref as seeded (root/head plus its epoch index). */
-type Ref = { root: string; head: string; epoch: number }
+/**
+ * Appends one prov row to a family without closing its epoch window: the
+ * open-window fixture (a row the next commit has not covered yet).
+ * @param dir The temp home directory.
+ * @param family The family key to append to.
+ * @param text The prompt text stamped into the row.
+ */
+function seedOpenProvRow(dir: string, family: string, text: string): void {
+  const opened = openDatabase(join(dir, "turnstile.db"))
+  try {
+    const seed = chainSeeder(opened.store, "opencode", family)
+    seed.append({ type: "prov:stated", sessionID: "ses1", text })
+  } finally {
+    closeDatabase(opened)
+  }
+}
 
 /**
- * Appends one session-state anchor line to the anchors file.
- * @param dir The temp metrics directory.
- * @param source The family source the ref belongs to.
- * @param ref The epoch ref to anchor.
+ * Records one session-state anchor row for an epoch ref through the port.
+ * @param dir The temp home directory.
+ * @param ref The epoch ref to anchor (its composite source is used).
  * @param root Overrides the anchored root (for the root-mismatch fixture).
  */
-function appendAnchor(dir: string, source: string, ref: Ref, root?: string): void {
-  const file = join(dir, "opencode", "anchors.jsonl")
-  const lines = existsSync(file) ? readLines(file) : []
-  lines.push(
-    JSON.stringify({
-      sink: "session-state",
-      source,
+function anchorRef(dir: string, ref: Ref, root = ref.root): void {
+  const opened = openDatabase(join(dir, "turnstile.db"))
+  try {
+    opened.store.recordAnchor({
+      harness: "opencode",
+      source: ref.source,
       epoch: ref.epoch,
-      root: root ?? ref.root,
+      sink: "session-state",
+      root,
       head: ref.head,
-      ts: "2026-01-01T10:00:01.000Z",
-    }),
-  )
-  writeFileSync(file, lines.join("\n") + "\n")
+      ts: ref.ts,
+    })
+  } finally {
+    closeDatabase(opened)
+  }
 }
 
 /**
  * Anchors every seeded ref of both families with their honest roots.
- * @param dir The temp metrics directory.
- * @param refs The refs per family, keyed by source.
+ * @param dir The temp home directory.
+ * @param refs The refs per family, keyed by family.
  */
 function seedAnchorsAll(dir: string, refs: { shared: Ref[]; ses1: Ref[] }): void {
-  for (const [source, list] of Object.entries(refs)) {
-    for (const ref of list) appendAnchor(dir, source, ref)
+  for (const list of Object.values(refs)) {
+    for (const ref of list) anchorRef(dir, ref)
+  }
+}
+
+/**
+ * Rewrites one family row's payload through a second raw connection (the
+ * port cannot produce a tampered payload). The rewritten payload stays
+ * valid JSON, so the fold rejects it as a hash mismatch, not a corrupt
+ * payload.
+ * @param dir The temp home directory.
+ * @param family The family key.
+ * @param seq The row's sequence number.
+ * @param mutate The payload mutation.
+ */
+function tamperPayload(
+  dir: string,
+  family: string,
+  seq: number,
+  mutate: (payload: Entry) => Entry,
+): void {
+  const db = new DatabaseSync(join(dir, "turnstile.db"))
+  try {
+    const row = db
+      .prepare("SELECT payload FROM entries WHERE harness = ? AND family = ? AND seq = ?")
+      .get("opencode", family, seq) as { payload: string }
+    const mutated = mutate(JSON.parse(row.payload) as Entry)
+    db.prepare("UPDATE entries SET payload = ? WHERE harness = ? AND family = ? AND seq = ?").run(
+      JSON.stringify(mutated),
+      "opencode",
+      family,
+      seq,
+    )
+  } finally {
+    db.close()
   }
 }
 
@@ -175,7 +209,7 @@ test("scoped verify reports per-row inclusion facts and exits 0", () => {
     assert.equal(j.chain.status, "ok")
     assert.equal(j.broken, null)
     assert.equal(j.rows.length, 4)
-    const sesRow = j.rows.find((x: Entry) => x.source === "ses1")
+    const sesRow = j.rows.find((x: Entry) => x.source === "opencode/ses1")
     assert.equal(sesRow.type, "prov:stated")
     assert.equal(sesRow.epoch, 0)
     assert.equal(sesRow.epochRoot, refs.ses1[0]!.root)
@@ -185,7 +219,7 @@ test("scoped verify reports per-row inclusion facts and exits 0", () => {
     assert.equal(sesRow.weakestDomain, "host")
     assert.deepEqual(sesRow.sinks, ["session-state"])
     assert.equal(sesRow.reason, null)
-    const epoch = j.epochs.find((e: Entry) => e.source === "ses1")
+    const epoch = j.epochs.find((e: Entry) => e.source === "opencode/ses1")
     assert.equal(epoch.anchored, true)
     assert.equal(epoch.weakestDomain, "host")
     assert.equal(epoch.count, 2)
@@ -216,11 +250,7 @@ test("a mutated prov row is localized to row and epoch", () => {
   try {
     const refs = seedProvEpochs(dir)
     seedAnchorsAll(dir, refs)
-    const file = join(dir, "opencode", "sessions", "ses1.jsonl")
-    const lines = readLines(file)
-    const first = JSON.parse(lines[0]!) as Entry
-    lines[0] = JSON.stringify({ ...first, text: "forged" })
-    writeFileSync(file, lines.join("\n") + "\n")
+    tamperPayload(dir, "ses1", 1, (payload) => ({ ...payload, text: "forged" }))
     const r = runProv(dir, ["--verify", "--session", "ses1", "--json"])
     assert.equal(code(r), 1)
     const j = JSON.parse(r.stdout).data
@@ -242,14 +272,10 @@ test("a mutated prov row is localized in human output too", () => {
   try {
     const refs = seedProvEpochs(dir)
     seedAnchorsAll(dir, refs)
-    const file = join(dir, "opencode", "sessions", "ses1.jsonl")
-    const lines = readLines(file)
-    const first = JSON.parse(lines[0]!) as Entry
-    lines[0] = JSON.stringify({ ...first, text: "forged" })
-    writeFileSync(file, lines.join("\n") + "\n")
+    tamperPayload(dir, "ses1", 1, (payload) => ({ ...payload, text: "forged" }))
     const r = runProv(dir, ["--verify", "--session", "ses1"])
     assert.equal(code(r), 1)
-    assert.match(r.stdout, /chain broken at ses1:1: hash mismatch/)
+    assert.match(r.stdout, /chain broken at opencode\/ses1:1: hash mismatch/)
     assert.match(r.stdout, /mutated prov row: prov:stated at ses1:1 \(epoch \d+\)/)
   } finally {
     rmSync(dir, { recursive: true, force: true })
@@ -263,16 +289,16 @@ test("an anchored ref whose root differs from the commit yields merkleOk false",
     // Anchor ses1#0 against a forged root: the sink verdict is a mismatch,
     // so the epoch is unanchored and the anchored ref's root disagrees with
     // the journal's commit — merkleOk must be false, not vacuously true.
-    appendAnchor(dir, "shared", refs.shared[0]!)
-    appendAnchor(dir, "ses1", refs.ses1[0]!, "forged-root")
+    anchorRef(dir, refs.shared[0]!)
+    anchorRef(dir, refs.ses1[0]!, "forged-root")
     const r = runProv(dir, ["--verify", "--session", "ses1", "--json"])
     assert.equal(code(r), 1)
     const j = JSON.parse(r.stdout).data
-    const sesRow = j.rows.find((x: Entry) => x.source === "ses1")
+    const sesRow = j.rows.find((x: Entry) => x.source === "opencode/ses1")
     assert.equal(sesRow.anchored, false)
     assert.equal(sesRow.merkleOk, false)
     assert.equal(sesRow.weakestDomain, null)
-    const sharedRow = j.rows.find((x: Entry) => x.source === "shared")
+    const sharedRow = j.rows.find((x: Entry) => x.source === "opencode/shared")
     assert.equal(sharedRow.anchored, true)
     assert.equal(sharedRow.merkleOk, true)
   } finally {
@@ -283,27 +309,22 @@ test("an anchored ref whose root differs from the commit yields merkleOk false",
 test("open-window prov rows report unanchored without flipping the exit code", () => {
   const dir = metricsDir()
   try {
-    const refs = seedProvFamily(dir, "turnstile.jsonl", [1], "committed prompt")
-    appendAnchor(dir, "shared", refs[0]!)
-    // One trailing prov row after the last epoch commit: an open window.
-    seedProvFamily(dir, join("sessions", "ses1.jsonl"), [], "ignored")
-    const file = join(dir, "opencode", "sessions", "ses1.jsonl")
-    const ts = "2026-01-01T10:00:00.000Z"
-    const payload = { ts, type: "prov:stated", sessionID: "ses1", text: "trailing prompt" }
-    const hash = recordHash("", ts, payload)
-    writeFileSync(file, `${JSON.stringify({ ...payload, seq: 0, prevHash: "", hash })}\n`)
+    const refs = seedProvFamily(dir, "shared", [1], "committed prompt")
+    anchorRef(dir, refs[0]!)
+    // One trailing prov row after no commit at all: an open window.
+    seedOpenProvRow(dir, "ses1", "trailing prompt")
     const r = runProv(dir, ["--verify", "--session", "ses1", "--json"])
     assert.equal(code(r), 0, `stderr: ${r.stderr}`)
     const j = JSON.parse(r.stdout).data
     assert.equal(j.rows.length, 2)
-    const open = j.rows.find((x: Entry) => x.source === "ses1")!
+    const open = j.rows.find((x: Entry) => x.source === "opencode/ses1")!
     assert.equal(open.epoch, null)
     assert.equal(open.epochRoot, null)
     assert.equal(open.merklePath, null)
     assert.equal(open.merkleOk, null)
     assert.equal(open.anchored, false)
     assert.equal(open.reason, "open epoch window (not yet committed)")
-    assert.equal(j.rows.find((x: Entry) => x.source === "shared")!.merkleOk, true)
+    assert.equal(j.rows.find((x: Entry) => x.source === "opencode/shared")!.merkleOk, true)
   } finally {
     rmSync(dir, { recursive: true, force: true })
   }
@@ -312,14 +333,9 @@ test("open-window prov rows report unanchored without flipping the exit code", (
 test("open-window prov rows render the open-window line in human output", () => {
   const dir = metricsDir()
   try {
-    const refs = seedProvFamily(dir, "turnstile.jsonl", [1], "committed prompt")
-    appendAnchor(dir, "shared", refs[0]!)
-    mkdirSync(join(dir, "opencode", "sessions"), { recursive: true })
-    const file = join(dir, "opencode", "sessions", "ses1.jsonl")
-    const ts = "2026-01-01T10:00:00.000Z"
-    const payload = { ts, type: "prov:stated", sessionID: "ses1", text: "trailing prompt" }
-    const hash = recordHash("", ts, payload)
-    writeFileSync(file, `${JSON.stringify({ ...payload, seq: 0, prevHash: "", hash })}\n`)
+    const refs = seedProvFamily(dir, "shared", [1], "committed prompt")
+    anchorRef(dir, refs[0]!)
+    seedOpenProvRow(dir, "ses1", "trailing prompt")
     const r = runProv(dir, ["--verify", "--session", "ses1"])
     assert.equal(code(r), 0)
     assert.match(
@@ -334,51 +350,39 @@ test("open-window prov rows render the open-window line in human output", () => 
 test("pruned-window rows report null proofs and the committed epoch count", () => {
   const dir = metricsDir()
   try {
-    mkdirSync(join(dir, "opencode", "sessions"), { recursive: true })
-    const ts = "2026-01-01T10:00:00.000Z"
-    const hashes: string[] = []
-    let prevHash = "pruned-hash" // points into a rotation generation that no longer exists
-    let seq = 0
-    const append = (sink: string[], payload: Entry): string => {
-      const full = { ts, ...payload }
-      const hash = recordHash(prevHash, ts, full)
-      sink.push(JSON.stringify({ ...full, seq, prevHash, hash }))
-      hashes.push(hash)
-      prevHash = hash
-      seq++
-      return hash
+    // Two rows the retention cut will drop, then five more data rows and
+    // the commit (the port chains every appended row into the open window,
+    // so the dropped rows are part of epoch 0 when it commits), then a
+    // complete second epoch.
+    const opened = openDatabase(join(dir, "turnstile.db"))
+    let boundaryCursor = ""
+    const refs: Ref[] = []
+    try {
+      const seed = chainSeeder(opened.store, "opencode", "ses1")
+      const prov = (text: string): Entry => ({ type: "prov:stated", sessionID: "ses1", text })
+      seed.append(prov("dropped prompt x"))
+      boundaryCursor = seed.append(prov("dropped prompt y")).cursor
+      for (const text of ["pruned prompt a", "pruned prompt b", "surviving prompt c"]) {
+        seed.append(prov(text))
+      }
+      seed.append(prov("surviving prompt d"))
+      seed.append(prov("surviving prompt e"))
+      refs.push(seed.closeEpoch())
+      seed.append(prov("later prompt f"))
+      seed.append(prov("later prompt g"))
+      refs.push(seed.closeEpoch())
+      // The retention-style cut: drop the prefix through the boundary row
+      // and stamp the oldest survivor, whose stored prevHash still names
+      // the deleted predecessor (the fold waives continuity there).
+      opened.store.withImmediateWrite((tx) => {
+        tx.deleteEntriesThrough("opencode", "ses1", boundaryCursor)
+        tx.stampTrustRoot("opencode", "ses1")
+      })
+    } finally {
+      closeDatabase(opened)
     }
-    const prov = (text: string): Entry => ({ type: "prov:stated", sessionID: "ses1", text })
-    // Epoch rows r0–r1 lived in generation .1, which rotation deleted; .2
-    // survives and folds as a trust root.
-    const gen2: string[] = []
-    append(gen2, prov("pruned prompt a"))
-    append(gen2, prov("pruned prompt b"))
-    writeFileSync(join(dir, "opencode", "sessions", "ses1.jsonl.2"), gen2.join("\n") + "\n")
-    const current: string[] = []
-    append(current, prov("surviving prompt c"))
-    append(current, prov("surviving prompt d"))
-    append(current, prov("surviving prompt e"))
-    const root = merkleRoot(hashes)
-    const head = prevHash
-    append(current, { type: "chain-epoch", source: "ses1", epoch: 0, count: 5, root, head })
-    // A second, complete epoch: its rows prove inclusion normally.
-    hashes.length = 0
-    append(current, prov("later prompt f"))
-    append(current, prov("later prompt g"))
-    const root1 = merkleRoot(hashes)
-    const head1 = prevHash
-    append(current, {
-      type: "chain-epoch",
-      source: "ses1",
-      epoch: 1,
-      count: 2,
-      root: root1,
-      head: head1,
-    })
-    writeFileSync(join(dir, "opencode", "sessions", "ses1.jsonl"), current.join("\n") + "\n")
-    appendAnchor(dir, "ses1", { epoch: 0, root, head })
-    appendAnchor(dir, "ses1", { epoch: 1, root: root1, head: head1 })
+    anchorRef(dir, refs[0]!)
+    anchorRef(dir, refs[1]!)
     const r = runProv(dir, ["--verify", "--session", "ses1", "--json"])
     assert.equal(code(r), 0, `stderr: ${r.stderr}`)
     const j = JSON.parse(r.stdout).data
@@ -399,7 +403,9 @@ test("pruned-window rows report null proofs and the committed epoch count", () =
       assert.equal(row.reason, null)
     }
     assert.equal(j.epochs.length, 2)
-    assert.equal(j.epochs[0].count, 5)
+    // The committed count is the commit's declared count, not the surviving
+    // leaf list: epoch 0 committed 7 rows, of which the cut kept 5.
+    assert.equal(j.epochs[0].count, 7)
     assert.equal(j.epochs[1].count, 2)
     assert.equal(j.epochs[0].anchored, true)
     const human = runProv(dir, ["--verify", "--session", "ses1"])
@@ -450,12 +456,3 @@ test("scoped verify rejects usage errors with exit 2", () => {
     rmSync(dir, { recursive: true, force: true })
   }
 })
-
-/**
- * Reads a file into non-empty lines.
- * @param file The file path.
- * @returns The lines.
- */
-function readLines(file: string): string[] {
-  return readFileSync(file, "utf8").split("\n").filter(Boolean)
-}

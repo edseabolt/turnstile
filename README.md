@@ -15,11 +15,11 @@ stage pays the toll: a plan, an approval, a green test run. The journal is
 the receipt. The same gates also run on Claude Code through command hooks;
 see [Claude Code adapter](#claude-code-adapter).
 
-![turnstile runs the ensemble end to end: planner → plan-reviewer → executor → test-runner → reviewer, with blocked dispatches (red) until VERDICT: APPROVE and verified GATE: PASS evidence flip each gate green, and every decision lands in turnstile.jsonl](docs/images/demo.svg)
+![turnstile runs the ensemble end to end: planner → plan-reviewer → executor → test-runner → reviewer, with blocked dispatches (red) until VERDICT: APPROVE and verified GATE: PASS evidence flip each gate green, and every decision lands in the journal database](docs/images/demo.svg)
 
 A real run: the two red `BLOCKED by turnstile:` lines flip green once the
 plan approval and verified `GATE: PASS` land. Every decision appends to
-`turnstile.jsonl`.
+the journal database.
 
 **What you see:**
 
@@ -139,24 +139,24 @@ Gates are decided in `execute.before` hooks; every gate has a human escape
 hatch. Full detail (guards, state fields, escape ladders, diagrams) lives in
 [`docs/architecture/gates.md`](docs/architecture/gates.md).
 
-| Gate                   | In one line                                                                                                                                                                                                                                                              |
-| ---------------------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------ |
-| Plan approval          | `executor` dispatches blocked while the plans dir holds a pending plan (no reviewer `VERDICT: APPROVE` or human approval); editing the plan's spec region invalidates an earlier approval                                                                                |
-| Reviewer dispatch gate | `reviewer` dispatches blocked until a `GATE: PASS` verified by a real exit-0 test execution in this task                                                                                                                                                                 |
-| Reviewer round cap     | Max 2 `reviewer` dispatches per task; waived dispatches bypass and don't count                                                                                                                                                                                           |
-| Reviewer ensemble      | A reviewer APPROVE credits the landing gate only at ≥2 unwaived reviewer dispatches, and only when grounded in a journaled `GATE: PASS` or test-run evidence hit (ungrounded verdicts are uncounted and re-prompted once for a citation)                                 |
-| Loop caps              | Per task: planner 3, plan-reviewer 3, test-runner 4, 16 total dispatches; exhaustion blocks and journals an `escalation` entry                                                                                                                                           |
-| Decomposition gate     | `executor` dispatches must cite `chunk-N` / `AC-n` when a plan has a `## Decomposition` block                                                                                                                                                                            |
-| Read horizon           | Warns at 8 whole-file `read` calls per session, blocks at 15 (prefer grep/glob)                                                                                                                                                                                          |
-| Tool-call policy       | `bash`/`shell` commands and `write`/`edit` paths matched against a configured denylist (default empty; the empty lists are the off switch)                                                                                                                               |
-| Commit-lint            | `git commit -m` subjects must be conventional commits when `gitGates.commitMessages` is on (default)                                                                                                                                                                     |
-| Landing gate           | `git push` without a credited reviewer `VERDICT: APPROVE` blocks; a repeat attempt forces the interactive human ask                                                                                                                                                      |
-| Marker parsing         | `GATE:` / `VERDICT:` markers parsed from task results and child text; only marker-contracted emitters flip state — echoes are journaled `suppressed`                                                                                                                     |
-| Question pause         | an executor `QUESTION:` pauses pipeline dispatches for the task until you answer (the next dispatch prompt), cancel with `QUESTION CANCELLED:`, or the configured timeout resolves it (`hold` default)                                                                   |
-| Trace & telemetry      | JSONL journal of dispatches, gate transitions, verdicts, blocked calls, errors, per-session token/cost usage                                                                                                                                                             |
-| Journal concurrency    | Concurrent OpenCode instances share one journal safely: chained appends and the approval sidecar write under a per-file lock with an in-lock re-read; lock contention degrades to an unlocked write with a journaled `journal-lock:` warning, never blocking enforcement |
-| Decoding clamps        | reviewer/plan-reviewer temperature = 0; executor/test-runner/debugger ≤ 0.2                                                                                                                                                                                              |
-| Compaction             | Injects a "preserve verbatim" instruction, then the live gate-state snapshot, de-tokenized so it can never re-parse as a marker                                                                                                                                          |
+| Gate                   | In one line                                                                                                                                                                                                                              |
+| ---------------------- | ---------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| Plan approval          | `executor` dispatches blocked while the plans dir holds a pending plan (no reviewer `VERDICT: APPROVE` or human approval); editing the plan's spec region invalidates an earlier approval                                                |
+| Reviewer dispatch gate | `reviewer` dispatches blocked until a `GATE: PASS` verified by a real exit-0 test execution in this task                                                                                                                                 |
+| Reviewer round cap     | Max 2 `reviewer` dispatches per task; waived dispatches bypass and don't count                                                                                                                                                           |
+| Reviewer ensemble      | A reviewer APPROVE credits the landing gate only at ≥2 unwaived reviewer dispatches, and only when grounded in a journaled `GATE: PASS` or test-run evidence hit (ungrounded verdicts are uncounted and re-prompted once for a citation) |
+| Loop caps              | Per task: planner 3, plan-reviewer 3, test-runner 4, 16 total dispatches; exhaustion blocks and journals an `escalation` entry                                                                                                           |
+| Decomposition gate     | `executor` dispatches must cite `chunk-N` / `AC-n` when a plan has a `## Decomposition` block                                                                                                                                            |
+| Read horizon           | Warns at 8 whole-file `read` calls per session, blocks at 15 (prefer grep/glob)                                                                                                                                                          |
+| Tool-call policy       | `bash`/`shell` commands and `write`/`edit` paths matched against a configured denylist (default empty; the empty lists are the off switch)                                                                                               |
+| Commit-lint            | `git commit -m` subjects must be conventional commits when `gitGates.commitMessages` is on (default)                                                                                                                                     |
+| Landing gate           | `git push` without a credited reviewer `VERDICT: APPROVE` blocks; a repeat attempt forces the interactive human ask                                                                                                                      |
+| Marker parsing         | `GATE:` / `VERDICT:` markers parsed from task results and child text; only marker-contracted emitters flip state — echoes are journaled `suppressed`                                                                                     |
+| Question pause         | an executor `QUESTION:` pauses pipeline dispatches for the task until you answer (the next dispatch prompt), cancel with `QUESTION CANCELLED:`, or the configured timeout resolves it (`hold` default)                                   |
+| Trace & telemetry      | SQLite journal of dispatches, gate transitions, verdicts, blocked calls, errors, per-session token/cost usage                                                                                                                            |
+| Journal concurrency    | Concurrent OpenCode instances share one journal database safely: SQLite serializes the chained appends and the approval writes; enforcement never blocks on contention                                                                   |
+| Decoding clamps        | reviewer/plan-reviewer temperature = 0; executor/test-runner/debugger ≤ 0.2                                                                                                                                                              |
+| Compaction             | Injects a "preserve verbatim" instruction, then the live gate-state snapshot, de-tokenized so it can never re-parse as a marker                                                                                                          |
 
 A few behaviors worth knowing; the mechanics live in
 [`docs/architecture/gates.md`](docs/architecture/gates.md) and
@@ -315,15 +315,14 @@ no derived value feeds gates.
 ### `opencode-turnstile review`
 
 Renders a per-task review bundle: the plan-delta evidence chain for one task,
-read from the journal sinks alone (including rotated and archived
-generations). It folds the plan verdict history, the bound plan file's
+read from the journal database alone. It folds the plan verdict history, the bound plan file's
 `## Decomposition` items with their per-item journal evidence (dispatches,
 writes to paths the item names, plan-impact classifications), the files
 touched (unmatched writes called out), the gate history with waivers and
 refusal stamps, the reviewer verdicts (credited and uncredited), and the
 recovery/continuation rows. Read-only: nothing is written, and it works with
-`trace: false` (the JSONL journal is always written; the trace file is never
-touched).
+`trace: false` (the journal database is always written; the trace store is
+never touched).
 
     opencode-turnstile review                 # most recent session
     opencode-turnstile review <sessionID>     # a specific session
@@ -382,6 +381,14 @@ with a nonzero exit (2 for usage errors, 1 otherwise). The `evidence`
 exception: `--out` writes the bare artifact (its own
 `turnstile-evidence/v1` schema), and only stdout output carries the
 envelope.
+
+On an unreadable journal database the surfaces deliberately split: `status`,
+`stats`, and `log` fold an empty journal and exit 0 (the no-journal note or
+empty rollups), while `prov` and `ps` surface the error envelope and exit 1.
+When the database file exists but cannot be opened (a schema-version
+mismatch, a foreign database), `status`, `stats`, and `log` print the open
+error's guidance on stderr before folding empty, so the fix it names is not
+hidden behind a "no journal yet" note.
 
 ## Markers
 
@@ -446,11 +453,11 @@ or desktop app, and any persistent service (`opencode service restart`,
 plugin module, so sessions it serves keep enforcing the old version until it
 restarts, with no error to tell you.
 
-To confirm what a machine is actually running, read the newest `setup` row in
-the journal; it stamps the plugin version and load time:
+To confirm what a machine is actually running, read the newest `setup` row
+in the journal database; it stamps the plugin version and load time:
 
 ```sh
-grep '"type":"setup"' ~/.turnstile/opencode/turnstile.jsonl | tail -1
+opencode-turnstile status | grep "loaded plugin"
 ```
 
 If that row's version is older than the installed package, a process still
@@ -549,7 +556,8 @@ completion.
 The journal is per-machine; your teammates never see it. Turn the last
 task's evidence into a shareable artifact: derived counts, canonical marker
 lines, and shas, never session IDs or prompts. Claude Code adapter sessions
-are included: the evidence surface walks both harnesses' journal trees, and
+are included: the evidence surface reads the one journal database, where the
+harness is a data key on every row, and
 the Claude Code family root follows the same `TURNSTILE_HOME` env or config
 `home` key as the OpenCode side:
 

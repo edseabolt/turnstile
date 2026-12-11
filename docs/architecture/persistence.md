@@ -17,7 +17,7 @@ control for the journal arrives with the retention feature
 machinery no longer sets any bound. `replayTailLines` (default 2000)
 bounds the boot window.
 The standalone `evidence` emitter is the one external writer: each
-artifact write appends one unchained `event:"emit"` row and mirrors the
+artifact write appends one chained `event:"emit"` row and mirrors the
 artifact to `sessions/<parentID>/evidence.json` beside the session's sink
 (best-effort, fail-open).
 

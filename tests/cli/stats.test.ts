@@ -4,33 +4,31 @@
  * the near-miss per-day counts and rate line, the waiver breakdown per gate
  * and per worktree fingerprint (including the "(none)" degradation for rows
  * without a usable `fp`), the blocked-reason breakdown, the per-task
- * token/cost rollup, the `--json` document shape, the empty-journal zeroed
+ * token/cost rollup, the `--json` document shape, the empty-database zeroed
  * output with no rate line, and unknown flags (exit 2).
  *
- * All fixtures live in a temp dir under the OS temp dir, never the real
- * metrics directory, and the script is read-only.
+ * Fixtures are seeded into a temp home's journal database before the spawn:
+ * well-formed rows through the real journaler, and rows whose stored
+ * timestamp an assertion keys off as raw payload rows (the journaler stamps
+ * its own append time over the entry's `ts`, so exact-date fixtures are
+ * inserted verbatim). All fixtures live in a temp dir under the OS temp dir,
+ * never the real home, and the script is read-only.
  */
 
 import { test } from "node:test"
 import assert from "node:assert/strict"
 import { spawnSync } from "node:child_process"
-import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from "node:fs"
-import { tmpdir } from "node:os"
+import { rmSync } from "node:fs"
 import { dirname, join } from "node:path"
 import { fileURLToPath } from "node:url"
+
+import { seedJournal, seedRawPayloads, tmpDir } from "../support/helpers.ts"
 
 const repoRoot = join(dirname(fileURLToPath(import.meta.url)), "..", "..")
 const statsScript = join(repoRoot, "scripts", "stats.mjs")
 
 /** A journaled entry; fields are deliberately loose (typed `any`). */
 type Entry = Record<string, any>
-
-/** Creates a fresh temp metrics dir, returned so the test can remove it. */
-function metricsDir(): string {
-  const dir = mkdtempSync(join(tmpdir(), "turnstile-stats-test-"))
-  mkdirSync(join(dir, "opencode"), { recursive: true })
-  return dir
-}
 
 /**
  * Runs stats.mjs against a temp metrics dir.
@@ -43,7 +41,6 @@ function runStats(dir: string, args: string[] = []) {
     env: {
       ...process.env,
       TURNSTILE_HOME: dir,
-      XDG_DATA_HOME: join(dir, "xdg"),
     },
     encoding: "utf8",
   })
@@ -58,14 +55,24 @@ function code(res: { status: number | null; exitCode?: number | null }): number 
   return res.status ?? res.exitCode ?? -1
 }
 
-/** Writes a journal file from JSONL lines. */
-function writeJournal(dir: string, file: string, lines: Entry[]): void {
-  writeFileSync(join(dir, "opencode", file), lines.map((l) => JSON.stringify(l)).join("\n") + "\n")
+/**
+ * Seeds entries as raw payload rows, verbatim: the fold reads the stored
+ * payload, so the fixtures' own timestamps reach the per-day fold unchanged
+ * (the journaler-backed seeder stamps the append time instead).
+ * @param dir The temp metrics directory (the turnstile home).
+ * @param entries The entries to store, in append order.
+ */
+function seedRows(dir: string, entries: Entry[]): void {
+  seedRawPayloads(
+    dir,
+    "shared",
+    entries.map((e) => JSON.stringify(e)),
+  )
 }
 
 /** Seeds one journal with a blocked row, WAIVED rows, a near miss, and token rollups. */
-function seedJournal(dir: string): void {
-  writeJournal(dir, "turnstile.jsonl", [
+function seedStatsJournal(dir: string): void {
+  seedRows(dir, [
     { type: "blocked", sessionID: "p1", reason: "secret-write", ts: "2026-03-01T10:00:00Z" },
     { type: "blocked", sessionID: "p1", ts: "2026-03-01T10:01:00Z" },
     { type: "plan", sessionID: "p1", result: "WAIVED", fp: "wt-a", ts: "2026-03-01T10:02:00Z" },
@@ -86,9 +93,9 @@ function seedJournal(dir: string): void {
 }
 
 test("stats: reason breakdown, waivers, near-miss rate, and per-task cost render from seeded rows", () => {
-  const dir = metricsDir()
+  const dir = tmpDir("turnstile-stats-test-")
   try {
-    seedJournal(dir)
+    seedStatsJournal(dir)
     const r = runStats(dir)
     assert.equal(code(r), 0)
     assert.match(r.stdout, /blocked reasons/)
@@ -108,9 +115,9 @@ test("stats: reason breakdown, waivers, near-miss rate, and per-task cost render
 })
 
 test("stats --json: folds match the shared fold outputs", () => {
-  const dir = metricsDir()
+  const dir = tmpDir("turnstile-stats-test-")
   try {
-    seedJournal(dir)
+    seedStatsJournal(dir)
     const r = runStats(dir, ["--json"])
     assert.equal(code(r), 0)
     const doc = JSON.parse(r.stdout)
@@ -126,10 +133,9 @@ test("stats --json: folds match the shared fold outputs", () => {
   }
 })
 
-test("stats: an empty journal renders zeroed blocks with no rate line", () => {
-  const dir = metricsDir()
+test("stats: an empty database renders zeroed blocks with no rate line", () => {
+  const dir = tmpDir("turnstile-stats-test-")
   try {
-    writeJournal(dir, "turnstile.jsonl", [])
     const r = runStats(dir)
     assert.equal(code(r), 0)
     assert.match(r.stdout, /near misses: 0/)
@@ -142,9 +148,9 @@ test("stats: an empty journal renders zeroed blocks with no rate line", () => {
 })
 
 test("stats: a hostile fp (non-string or over bound) degrades to (none)", () => {
-  const dir = metricsDir()
+  const dir = tmpDir("turnstile-stats-test-")
   try {
-    writeJournal(dir, "turnstile.jsonl", [
+    seedJournal(dir, [
       { type: "gate", sessionID: "p1", result: "WAIVED", fp: 42, ts: "2026-03-01T10:00:00Z" },
       {
         type: "gate",
@@ -164,7 +170,7 @@ test("stats: a hostile fp (non-string or over bound) degrades to (none)", () => 
 })
 
 test("stats: unknown flag exits 2", () => {
-  const dir = metricsDir()
+  const dir = tmpDir("turnstile-stats-test-")
   try {
     const r = runStats(dir, ["--nope"])
     assert.equal(code(r), 2)
@@ -175,7 +181,7 @@ test("stats: unknown flag exits 2", () => {
 })
 
 test("stats: --help prints usage and exits 0", () => {
-  const dir = metricsDir()
+  const dir = tmpDir("turnstile-stats-test-")
   try {
     const r = runStats(dir, ["--help"])
     assert.equal(code(r), 0)

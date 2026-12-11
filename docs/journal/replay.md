@@ -202,7 +202,8 @@ Nothing is filtered out
 of a larger object: the document is built from whitelisted keys, so a
 journal field cannot leak into a public artifact by oversight. It adds no
 entry type and changes no replay rule; an artifact write (`--out`) appends
-one unchained `evidence` `event:"emit"` row to the task's journal sink, so
+one chained `evidence` `event:"emit"` row to the task's family in the
+journal database, so
 a re-emit is visible in the audit trail and carries the emit timestamp
 into the committed artifact's `emittedAt` field, and mirrors the artifact
 to `sessions/<parentID>/evidence.json` beside the sink (best-effort,

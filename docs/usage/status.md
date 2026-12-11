@@ -10,9 +10,13 @@ opencode-turnstile status --json
 opencode-turnstile status --check-updates
 ```
 
-It is read-only: it never writes to the journal or config. The one write it
+It is read-only: it never appends journal rows or changes config. The one
+write it
 can make is `--check-updates`' cache file (`<home>/opencode/update-check.json`,
 24h TTL), an opt-in npm lookup for a newer turnstile; failures are never cached.
+(The read surfaces open the journal database read-write, so a first read on a
+fresh home creates the database file; see
+[file layout](../journal/file-layout.md).)
 
 Per session it
 replays the same gate/plan last-wins rules the runtime uses (a trailing
@@ -143,7 +147,7 @@ is a correlated claim, not proof; say so in the comment you post.
 
 `opencode-turnstile review` answers "what did this task claim, and what does
 the journal back it with?" for one task. It renders the plan-delta evidence
-chain from the journal sinks alone: the plan verdict history, the bound plan
+chain from the journal database alone: the plan verdict history, the bound plan
 file's `## Decomposition` items with their per-item journal evidence
 (dispatches citing the item, writes to paths the item names, plan-impact
 classifications), the files touched (writes not matched to a plan item are
@@ -154,9 +158,9 @@ render an explicit "none" line: the bundle shows absence rather than hiding
 it.
 
 It is read-only: it writes nothing (no journal row, unlike `evidence --out`,
-which journals an emit event) and never touches the trace file, so it works
-with `trace: false`. The window is scoped to the task's session tree and
-includes rotated generations and gzip archives. The plan file itself is read
+which journals an emit event) and never touches the trace store, so it works
+with `trace: false`. The window is scoped to the task's session tree and is
+read from the journal database. The plan file itself is read
 from `.opencode/plans/` under the cwd (override with `--plans-dir`); when it
 is absent or the plan row is unbound, the decomposition section says so
 honestly and the identity fields still render.
@@ -175,8 +179,8 @@ default `latest` with no rows renders a degraded bundle and exits 0.
 ### Aggregate rollups
 
 `opencode-turnstile stats` answers "what do the journals say over time?" by
-folding the same journal stream as `status` (shared file plus every
-per-session sink, ts-ordered, `replayTailLines`-bounded) into four rollups:
+folding the same journal rows as `status` (the database's rows, ts-ordered,
+`replayTailLines`-bounded) into four rollups:
 the marker near-miss rate by UTC day (near misses ÷ distinct active journal
 days), waiver frequency per gate and per worktree fingerprint, the
 blocked-reason breakdown, and token/cost per task. It is read-only: it

@@ -67,6 +67,15 @@ export interface GateLedger {
    */
   replayTruncated(): boolean
   /**
+   * The number of journal rows the boot replay dropped (malformed payloads,
+   * unusable session IDs, shape-invalid entries, chain-verify failures).
+   * Display/diagnostic surface: the same drops the boot journals as
+   * `suppressed`/`replay` telemetry rows, countable without parsing them
+   * back out of the journal.
+   * @returns The dropped-row count recorded at boot.
+   */
+  replayDrops(): number
+  /**
    * Returns the gate state for a parent session, creating an empty one on
    * first access.
    * @param sessionID The parent session ID.
@@ -2121,6 +2130,9 @@ function parseApprovalRecord(raw: string, expectedKey: string): ApprovalRecord |
  *     applied here.
  * @param verifyReplay When true, replay folds only chain-verified rows (see
  *     {@link readReplayRows}); when false, replay is unverified.
+ * @param drops The accumulator the replay's dropped rows are collected into
+ *     (the caller surfaces the count through the ledger's `replayDrops`
+ *     accessor).
  * @returns True when a family's tail bound skipped a row that carried
  *     gate-pass or task-result approval state (see
  *     {@link familySkipsApproval}); one `replay-truncated` audit row is
@@ -2137,9 +2149,9 @@ function replayGatePasses(
   childEdges: Map<string, { parent: string; agent: string }>,
   evidenceHits: Map<string, number>,
   verifyReplay: boolean,
+  drops: ReplayDrop[],
 ): boolean {
   const maps = newReplayMaps()
-  const drops: ReplayDrop[] = []
   const trunc = { hit: false }
   replayJournalTail(
     maps,
@@ -2933,7 +2945,8 @@ function replayLedgerMaps(
   replayTailLines: number,
   reviewerAgent: string,
   verifyReplay: boolean,
-): boolean {
+): { truncated: boolean; drops: ReplayDrop[] } {
+  const drops: ReplayDrop[] = []
   const truncated = replayGatePasses(
     maps.states,
     maps.journaler,
@@ -2945,11 +2958,12 @@ function replayLedgerMaps(
     reseededEdges,
     evidenceHits,
     verifyReplay,
+    drops,
   )
   cap(maps.states, maxSessions, isParent)
   cap(creditedApprovals, maxSessions)
   cap(maps.suspended, maxSessions)
-  return truncated
+  return { truncated, drops }
 }
 
 /**
@@ -3027,6 +3041,7 @@ function composeLedger(
   maxSessions: number,
   observeSessions: number,
   replayTruncated: boolean,
+  replayDropCount: number,
 ): GateLedger {
   return {
     ...ledgerEdgeViews(registry),
@@ -3046,6 +3061,7 @@ function composeLedger(
     ...createObserveCap(observeSessions, maps.observePeriod),
     ...createSuspension(maxSessions, maps.suspended),
     replayTruncated: () => replayTruncated,
+    replayDrops: () => replayDropCount,
   }
 }
 
@@ -3117,7 +3133,7 @@ export function createLedgerForConfig(
   const maps = createLedgerMaps(journaler)
   const registry = bootLedgerRegistry(maps, maxSessions)
   const credit = createCreditTrace({ maxSessions })
-  const truncated = replayLedgerMaps(
+  const { truncated, drops } = replayLedgerMaps(
     maps,
     credit.creditedApprovals,
     registry.isParent,
@@ -3128,5 +3144,13 @@ export function createLedgerForConfig(
     reviewerAgent,
     verifyReplay,
   )
-  return composeLedger(maps, registry, credit, maxSessions, observeSessions, truncated)
+  return composeLedger(
+    maps,
+    registry,
+    credit,
+    maxSessions,
+    observeSessions,
+    truncated,
+    drops.length,
+  )
 }

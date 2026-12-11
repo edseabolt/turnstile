@@ -3,15 +3,16 @@
 // cannot import src/*.ts, so the fold is re-implemented here; the sync
 // obligation is cross-checked by tests/cli/prov-verify-cli.test.ts, which seeds
 // journals through the real src/ path and verifies through this mirror.
-// This is the repo's one deliberate DRY exception (the journal-read.mjs
+// This is the repo's one deliberate DRY exception (the journal-fold.mjs
 // precedent).
 //
-// Zero dependencies beyond node:crypto/node:fs/node:path.
+// The fold reads through the storage port (scripts/db.mjs opens it): one
+// fold per `(harness, family)` pair under the composite `<harness>/<family>`
+// source label, with the anchors table as the session-state anchor store.
+//
+// Zero dependencies beyond node:crypto/node:child_process.
 
-import * as fs from "node:fs"
-import * as path from "node:path"
 import * as childProcess from "node:child_process"
-import * as zlib from "node:zlib"
 import { createHash } from "node:crypto"
 
 /**
@@ -165,7 +166,7 @@ export function merklePathRoot(leaf, path) {
 export function foldChain(rows, source, options = {}) {
   const ctx = {
     prevHash: "",
-    expectedSeq: 0,
+    expectedSeq: options.seqBase ?? 0,
     epochHashes: [],
     epochs: [],
     atRoot: options.chainRootAtStart ?? false,
@@ -320,95 +321,86 @@ function consumeRow(row, ctx, source) {
 }
 
 /**
- * Lists a family's archived generations oldest-first (the `.gz` files in the
- * sibling `archive/` directory), or nothing when it is missing/unreadable.
- * Mirrors `archiveFiles` in src/journal/verify.ts.
- * @param {string} file Absolute path of the current journal file.
- * @returns {string[]} The archive paths, lexicographically sorted.
+ * Reads one family's rows into the fold's row shape through the storage
+ * port, skipping nothing: a corrupt payload (a raw-database write) is
+ * reported to the caller, which breaks that family at that row instead of
+ * aborting the whole verify. Mirrors `toParsedRow`/`foldFamily` in
+ * src/journal/verify.ts.
+ * @param {object} store The storage port to read through.
+ * @param {string} harness The harness data key.
+ * @param {string} family The family key.
+ * @returns {{ rows: object[], corrupt: { seq: number } | null }} The parsed
+ *     rows oldest-first, and the first corrupt payload's seq when one exists.
  */
-function archiveFiles(file) {
-  try {
-    const dir = path.join(path.dirname(file), "archive")
-    const base = path.basename(file)
-    return fs
-      .readdirSync(dir)
-      .filter((name) => name.startsWith(`${base}.`) && name.endsWith(".gz"))
-      .sort()
-      .map((name) => path.join(dir, name))
-  } catch {
-    return [] // no archive dir (opt-out or nothing rotated yet)
-  }
-}
-
-/**
- * Lists one file family's generations oldest-first (archived generations,
- * then the numbered generations that exist, then the current file), plus
- * whether the family folds with a trust root: the oldest surviving file is
- * neither the current file nor `.1` only when the journaler pruned (or
- * archived). Mirrors `familyFiles` in src/journal/verify.ts.
- * @param {string} file Absolute path of the current journal file.
- * @param {number} maxGenerations The generation count convention.
- * @returns {{ files: string[], chainRootAtStart: boolean }} The existing
- *     file paths oldest-first plus the trust-root flag.
- */
-export function familyFiles(file, maxGenerations) {
-  const files = archiveFiles(file)
-  for (let gen = maxGenerations; gen >= 1; gen--) {
-    if (fs.existsSync(`${file}.${gen}`)) files.push(`${file}.${gen}`)
-  }
-  if (fs.existsSync(file)) files.push(file)
-  const oldest = files[0]
-  const chainRootAtStart = oldest !== undefined && oldest !== file && oldest !== `${file}.1`
-  return { files, chainRootAtStart }
-}
-
-/**
- * Reads one journal file into the fold's row shape, skipping malformed
- * lines and non-object rows. Mirrors `readFamilyRows` in src/journal/verify.ts.
- * @param {string} file The file to read.
- * @returns {{ ts: string, payload: Record<string, unknown>, seq: unknown,
- *     prevHash: unknown, hash: unknown }[]} The parsed rows, oldest-first.
- */
-export function readFamilyRows(file) {
-  let text
-  try {
-    const raw = fs.readFileSync(file)
-    text = (file.endsWith(".gz") ? zlib.gunzipSync(raw) : raw).toString("utf8")
-  } catch {
-    return []
-  }
+function familyRowsFromStore(store, harness, family) {
+  const entries = store.readEntries({ harness, family })
   const rows = []
-  for (const line of text.split("\n")) {
-    if (line.trim() === "") continue
+  for (const row of entries) {
+    let payload
     try {
-      const parsed = JSON.parse(line)
-      if (parsed === null || typeof parsed !== "object" || Array.isArray(parsed)) continue
-      const { seq, prevHash, hash, ...payload } = parsed
-      rows.push({
-        ts: typeof payload.ts === "string" ? payload.ts : "",
-        payload,
-        seq,
-        prevHash,
-        hash,
-      })
+      payload = JSON.parse(row.payload)
     } catch {
-      // malformed line: skip, keep the rest
+      return { rows, corrupt: { seq: row.seq } }
+    }
+    if (payload === null || typeof payload !== "object" || Array.isArray(payload)) {
+      return { rows, corrupt: { seq: row.seq } }
+    }
+    rows.push({
+      ts: row.ts,
+      payload,
+      seq: row.seq,
+      prevHash: row.prevHash,
+      hash: row.hash,
+      trustRoot: row.trustRoot === true,
+    })
+  }
+  return { rows, corrupt: null }
+}
+
+/**
+ * Builds the fold options for one family from its first row (the scripts
+ * twin of `foldOptionsFor` in src/journal/verify.ts): a stamped row is the
+ * family's trust root (out-of-database prevHash provenance); an unstamped
+ * first row is a genuine chain start whose expected seq is the adapter's
+ * first allocation.
+ * @param {object[]} rows The family's rows, oldest-first.
+ * @returns {{ chainRootAtStart?: boolean, seqBase?: number }} The fold options.
+ */
+function foldOptionsFor(rows) {
+  const first = rows[0]
+  if (first?.trustRoot === true) return { chainRootAtStart: true }
+  return { seqBase: 1 }
+}
+
+/**
+ * Folds one family's rows oldest-first and collects the epoch refs its
+ * committed `chain-epoch` rows carry. The composite source label keeps two
+ * harnesses sharing a family name from colliding in the report and the
+ * anchor stores (the `familyLabel` rule in src/journal/verify.ts).
+ * @param {object} store The storage port to read through.
+ * @param {string} harness The harness data key.
+ * @param {string} family The family key.
+ * @param {object} [options] Forwarded to foldChain (`collectRows`).
+ * @returns {{ source: string, verdict: object, refs: object[], rows: number,
+ *     collected: object[] }} The verdict plus refs and row count.
+ */
+export function foldFamily(store, harness, family, options = {}) {
+  const source = `${harness}/${family}`
+  const { rows, corrupt } = familyRowsFromStore(store, harness, family)
+  if (corrupt !== null) {
+    return {
+      source,
+      verdict: {
+        status: "broken",
+        detail: `${source}: corrupt payload JSON at seq ${corrupt.seq}`,
+        index: rows.length + 1,
+      },
+      refs: [],
+      rows: rows.length,
+      collected: [],
     }
   }
-  return rows
-}
-
-/**
- * Folds one family across its generations and collects the epoch refs its
- * committed `chain-epoch` rows carry. Mirrors `foldFamily` in src/journal/verify.ts.
- * @param {string} source The family label.
- * @param {{ files: string[], chainRootAtStart: boolean }} family The
- *     family's files oldest-first plus the trust-root flag.
- * @returns {{ verdict: object, refs: object[] }} The verdict plus refs.
- */
-export function foldFamily(source, family, options = {}) {
-  const rows = family.files.flatMap((file) => readFamilyRows(file))
-  const verdict = foldChain(rows, source, { chainRootAtStart: family.chainRootAtStart, ...options })
+  const verdict = foldChain(rows, source, { ...foldOptionsFor(rows), ...options })
   const refs = []
   if (verdict.status === "ok") {
     for (const epoch of verdict.epochs) {
@@ -422,51 +414,25 @@ export function foldFamily(source, family, options = {}) {
       })
     }
   }
-  return { verdict, refs, rows: rows.length, collected: verdict.rows ?? [] }
+  return { source, verdict, refs, rows: rows.length, collected: verdict.rows ?? [] }
 }
 
 /**
- * Lists the per-session sink families (current files only; generations are
- * walked per family). Mirrors `sessionSinkPaths` in scripts/journal-read.mjs.
- * @param {string} metricsDir The metrics directory.
- * @returns {string[]} Absolute paths of the current per-session files.
- */
-export function sessionSinkPathsLocal(metricsDir) {
-  try {
-    return fs
-      .readdirSync(path.join(metricsDir, "sessions"))
-      .filter((name) => /\.jsonl$/.test(name) && !/\.jsonl\.\d+$/.test(name))
-      .sort()
-      .map((name) => path.join(metricsDir, "sessions", name))
-  } catch {
-    return []
-  }
-}
-
-/**
- * Runs the full verify over a metrics directory: every journal family
- * folds across its generations and the committed epoch refs are collected.
- * Mirrors `verifyJournalChain` in src/journal/verify.ts (anchor verification is
+ * Runs the full verify over the journal database: every `(harness, family)`
+ * pair folds oldest-first and the committed epoch refs are collected.
+ * Mirrors `foldAllFamilies` in src/journal/verify.ts (anchor verification is
  * performed by the caller, which resolves sinks).
- * @param {string} metricsDir The metrics directory.
- * @param {number} [maxGenerations=5] The rotation generation count convention
- *     (`journalMaxGenerations`); defaults to 5 like the src/ mirror.
- * @returns {{ families: { source: string, verdict: object }[], refs: object[] }}
+ * @param {object} store The storage port to read through.
+ * @returns {{ families: { source: string, verdict: object }[], refs: object[], rows: number }}
  *     The per-family verdicts and the collected epoch refs.
  */
-export function verifyFamilies(metricsDir, maxGenerations = 5) {
-  const journalPath = path.join(metricsDir, "turnstile.jsonl")
+export function verifyFamilies(store) {
   const families = []
   const refs = []
   let rows = 0
-  const shared = foldFamily("shared", familyFiles(journalPath, maxGenerations))
-  families.push({ source: "shared", verdict: shared.verdict })
-  refs.push(...shared.refs)
-  rows += shared.rows
-  for (const sink of sessionSinkPathsLocal(metricsDir)) {
-    const source = path.basename(sink).replace(/\.jsonl$/, "")
-    const folded = foldFamily(source, familyFiles(sink, maxGenerations))
-    families.push({ source, verdict: folded.verdict })
+  for (const { harness, family } of store.listFamilies()) {
+    const folded = foldFamily(store, harness, family)
+    families.push({ source: folded.source, verdict: folded.verdict })
     refs.push(...folded.refs)
     rows += folded.rows
   }
@@ -474,40 +440,32 @@ export function verifyFamilies(metricsDir, maxGenerations = 5) {
 }
 
 /**
- * Runs the scoped verify over a metrics directory for one session: folds
- * only the shared family and that session's sink family (across their
- * rotation generations), collecting per-row epoch attribution for the
- * per-row inclusion proofs. Epoch refs are collected the same way the
- * global walk collects them, but only from the two folded families.
- * @param {string} metricsDir The metrics directory.
+ * Runs the scoped verify for one session: folds the session's own families
+ * plus every harness's shared family (the rows that carry its `child-edge`
+ * context), collecting per-row epoch attribution for the inclusion proofs.
+ * @param {object} store The storage port to read through.
  * @param {string} sessionID The target session's ID (shape-validated by
  *     the caller).
- * @param {number} [maxGenerations=5] The rotation generation count convention
- *     (`journalMaxGenerations`); defaults to 5 like the src/ mirror.
  * @returns {{ families: { source: string, verdict: object }[], refs:
  *     object[], rows: number, collected: object[] }} The per-family
  *     verdicts, the collected epoch refs, the total folded row count, and
  *     every collected data row attributed to its epoch (each carrying
  *     `{ source, seq, hash, epoch, position, ts, payload, incompleteWindow }`).
  */
-export function verifySessionFamilies(metricsDir, sessionID, maxGenerations = 5) {
-  const journalPath = path.join(metricsDir, "turnstile.jsonl")
-  const sinkFile = path.join(metricsDir, "sessions", `${sessionID}.jsonl`)
+export function verifySessionFamilies(store, sessionID) {
   const families = []
   const refs = []
   const collected = []
   let rows = 0
-  for (const [source, file] of [
-    ["shared", journalPath],
-    [sessionID, sinkFile],
-  ]) {
-    const folded = foldFamily(source, familyFiles(file, maxGenerations), { collectRows: true })
-    families.push({ source, verdict: folded.verdict })
+  const scoped = store.listFamilies().filter((f) => f.family === sessionID || f.family === "shared")
+  for (const { harness, family } of scoped) {
+    const folded = foldFamily(store, harness, family, { collectRows: true })
+    families.push({ source: folded.source, verdict: folded.verdict })
     refs.push(...folded.refs)
     rows += folded.rows
     for (const r of folded.collected) {
       collected.push({
-        source,
+        source: folded.source,
         seq: r.seq,
         hash: r.hash,
         epoch: r.epoch,
@@ -522,22 +480,23 @@ export function verifySessionFamilies(metricsDir, sessionID, maxGenerations = 5)
 }
 
 /**
- * Reads the legacy session-state anchor store (`<metricsDir>/anchors.jsonl`)
- * and returns the refs it names. The production store moved to the database's
- * `anchors` table; this mirror reads the deleted file-world store until the
- * scripts port to the database. Fail-open: a missing or malformed file yields
- * no anchored refs. Mirrors `readAnchoredRefs` in src/journal/verify.ts.
- * @param {string} metricsDir The metrics directory hosting the anchor store.
- * @returns {object[]} The anchored refs, oldest-first.
+ * Reads the anchored refs from the database's `anchors` table (the
+ * production session-state anchor store). Fail-open: an unreadable
+ * database yields no anchored refs. Mirrors `readAnchoredRefs` in
+ * src/journal/verify.ts.
+ * @param {object} store The storage port to read through.
+ * @returns {object[]} The anchored refs, key order.
  */
-export function readAnchoredRefs(metricsDir) {
+export function readAnchoredRefs(store) {
   try {
-    return fs
-      .readFileSync(path.join(metricsDir, "anchors.jsonl"), "utf8")
-      .trim()
-      .split("\n")
-      .filter(Boolean)
-      .map((line) => JSON.parse(line))
+    return store.anchorsForVerify().map((row) => ({
+      sink: row.sink,
+      source: row.source,
+      epoch: row.epoch,
+      root: row.root,
+      head: row.head,
+      ts: row.ts,
+    }))
   } catch {
     return []
   }
@@ -545,18 +504,18 @@ export function readAnchoredRefs(metricsDir) {
 
 /**
  * Names the anchored refs the surviving journal positively fails to vouch
- * for. The committed root is the identity that survives rotation: an
+ * for. The committed root is the identity that survives retention: an
  * anchored ref is satisfied when a retained epoch carries its root, or when
  * its epoch index lies below the family's lowest retained index (that
- * generation was pruned, so absence is undetectable). It is reported absent
+ * prefix was pruned, so absence is undetectable). It is reported absent
  * only when the root matches nothing AND the index is at or above the
  * lowest retained index — a gap within, or truncation of, retained history.
  * Mirrors `absentAnchoredRefs` in src/journal/verify.ts.
- * @param {string} metricsDir The metrics directory hosting the anchor store.
+ * @param {object} store The storage port to read through.
  * @param {object[]} refs The epoch refs collected from the journal.
  * @returns {string[]} One detail string per absent anchored epoch.
  */
-export function absentAnchoredRefs(metricsDir, refs) {
+export function absentAnchoredRefs(store, refs) {
   const roots = new Set(refs.map((r) => r.root))
   const retained = new Set(refs.map((r) => `${r.source}#${r.epoch}`))
   const lowest = new Map()
@@ -564,7 +523,7 @@ export function absentAnchoredRefs(metricsDir, refs) {
     const cur = lowest.get(r.source)
     if (cur === undefined || r.epoch < cur) lowest.set(r.source, r.epoch)
   }
-  return readAnchoredRefs(metricsDir)
+  return readAnchoredRefs(store)
     .filter((a) => {
       if (roots.has(a.root)) return false
       // No retained epoch for the source at all: any anchored index is a
@@ -583,28 +542,15 @@ export function absentAnchoredRefs(metricsDir, refs) {
 // ---------------------------------------------------------------------------
 
 /**
- * Builds the builtin `session-state` sink mirror: refs are read from
- * `<metricsDir>/anchors.jsonl`. Mirrors the deleted file-world
- * `sessionStateSink` in src/journal/anchor.ts (the production sink records
- * into the database's `anchors` table now); this mirror stays byte-faithful
- * to the file-world behavior until the scripts port to the database.
- * @param {{ metricsDir: string }} options The anchor options.
+ * Builds the builtin `session-state` sink mirror: refs are read from the
+ * database's `anchors` table, filtered to the rows this sink published (the
+ * table holds every sink's rows; the file-world store held only this
+ * sink's). Mirrors `sessionStateSink` in src/journal/anchor.ts.
+ * @param {{ store: object }} options The anchor options (the storage port).
  * @returns {object} The sink.
  */
 export function sessionStateSink(options) {
-  const file = path.join(options.metricsDir, "anchors.jsonl")
-  const readRefs = () => {
-    try {
-      return fs
-        .readFileSync(file, "utf8")
-        .trim()
-        .split("\n")
-        .filter(Boolean)
-        .map((line) => JSON.parse(line))
-    } catch {
-      return []
-    }
-  }
+  const readRefs = () => readAnchoredRefs(options.store).filter((r) => r.sink === "session-state")
   return {
     id: "session-state",
     trustDomain: "host",
@@ -740,7 +686,7 @@ function isSink(value) {
  * lazy-imported — the CLI is a separate process and may).
  * @param {string | { plugin: string, options?: Record<string, unknown> }} element
  *     The selection element.
- * @param {{ metricsDir: string, projectDir: string }} options The anchor options.
+ * @param {{ store: object, projectDir: string }} options The anchor options.
  * @param {string[]} warnings The warning list to append to.
  * @returns {Promise<object | undefined>} The sink, or undefined when malformed.
  */
@@ -782,7 +728,7 @@ async function resolveSinkElement(element, options, warnings) {
  * Resolves the configured anchor selection into sinks. Must stay identical
  * to `resolveAnchorSinks` in src/journal/anchor.ts.
  * @param {string | object | Array<string | object>} anchor The selection.
- * @param {{ metricsDir: string, projectDir: string }} options The anchor options.
+ * @param {{ store: object, projectDir: string }} options The anchor options.
  * @returns {Promise<{ sinks: object[], warnings: string[] }>} The sinks and warnings.
  */
 export async function resolveAnchorSinks(anchor, options) {

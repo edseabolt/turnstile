@@ -1,20 +1,21 @@
 #!/usr/bin/env node
-// Thin argv router for the opencode-turnstile package. Maps the seven
-// subcommands onto the installer scripts (spawned, not imported, so each
-// keeps its own process.exit and stdio) or prints the package version. Paths
-// are resolved against this file, not cwd, so `npx opencode-turnstile` works
-// from any directory.
+// Thin argv router for the opencode-turnstile package. Maps the subcommands
+// onto the installer scripts (spawned, not imported, so each keeps its own
+// process.exit and stdio), runs the inline `version` and `trace` cases, or
+// prints the package usage. Paths are resolved against this file, not cwd,
+// so `npx opencode-turnstile` works from any directory.
 //
 //   opencode-turnstile init       Install/sync artifacts into ~/.config/opencode
 //   opencode-turnstile check      Verify artifacts against the manifest
 //   opencode-turnstile uninstall  Remove installed artifacts (manifest artifacts)
-//   opencode-turnstile status     Report gate/plan state from the JSONL journal
+//   opencode-turnstile status     Report gate/plan state from the journal database
 //   opencode-turnstile stats      Aggregate journal rollups (near-miss rate, waivers, block reasons, token/cost)
-//   opencode-turnstile log        Render a session's turnstile timeline from the JSONL journal
+//   opencode-turnstile log        Render a session's turnstile timeline from the journal database
 //   opencode-turnstile ps         Show the live pipeline view (in-flight children, wait state)
-//   opencode-turnstile prov       Render the decision-provenance ledger (prov:* rows) from the JSONL journal
+//   opencode-turnstile prov       Render the decision-provenance ledger (prov:* rows) from the journal database
 //   opencode-turnstile prov-views Derive views over the decision ledger (origin labels, noise rate, taste-drift)
 //   opencode-turnstile review     Render a per-task review bundle (plan-delta evidence chain)
+//   opencode-turnstile trace      Append one trace_events row (works with the plugin off)
 //   opencode-turnstile migrate    Convert the legacy file journals into the journal database
 //   opencode-turnstile config     Show or set the user-level config in the journal database
 //   opencode-turnstile evidence   Emit a shareable evidence summary for one task
@@ -30,6 +31,8 @@ import { spawn } from "node:child_process"
 import { readFileSync } from "node:fs"
 import { dirname, join, resolve } from "node:path"
 import { fileURLToPath } from "node:url"
+import { openScriptsDatabase } from "../scripts/db.mjs"
+import { TRACE_DETAIL_BOUND } from "../src/journal/schema.mjs"
 
 const here = dirname(fileURLToPath(import.meta.url))
 const repoRoot = resolve(here, "..")
@@ -97,6 +100,10 @@ Commands:
   config     Show or set the user-level config stored in the journal database
              (config show [--json] prints the resolved config with the layer
              breakdown; config set <key> <value> upserts a db-layer row)
+  trace      Append one trace event row to the journal database's trace
+             store, usable with the plugin off
+             (trace --agent <agent> --event <event> --detail "<detail>"
+              [--session <sessionID>])
   version   Print the installed package version
 
 init also accepts convenience flags (passthrough to scripts/install.mjs), with or without a leading "--" separator:
@@ -127,112 +134,203 @@ function spawnInstaller(script, passthrough) {
   })
 }
 
+/** The trace usage line (the help text capitalizes it; parse errors don't). */
+const TRACE_USAGE_LINE =
+  "opencode-turnstile trace --agent <agent> --event <event> " +
+  '--detail "<detail>" [--session <sessionID>]'
+
+/**
+ * Parses the `trace` arguments: `--agent`, `--event`, `--detail`, the
+ * optional `--session`, and `--help`. Unknown or valueless flags throw with
+ * the offending flag named.
+ * @param {string[]} argv Arguments after the `trace` subcommand.
+ * @returns {{ agent: string, event: string, detail: string, sessionID: string | undefined, help: boolean }}
+ *     The parsed row fields (`sessionID` undefined when the flag is absent).
+ * @throws {Error} On an unknown flag or a flag missing its value.
+ */
+function parseTraceArgs(argv) {
+  const row = { agent: "", event: "", detail: "", sessionID: undefined, help: false }
+  for (let i = 0; i < argv.length; i++) {
+    const a = argv[i]
+    const value = () => {
+      i++
+      if (i >= argv.length) throw new Error(`--${a.slice(2)} expects a value`)
+      return argv[i]
+    }
+    if (a === "--agent") row.agent = value()
+    else if (a === "--event") row.event = value()
+    else if (a === "--detail") row.detail = value()
+    else if (a === "--session") row.sessionID = value()
+    else if (a === "--help") row.help = true
+    else throw new Error(`unknown argument "${a}"`)
+  }
+  return row
+}
+
+/**
+ * Appends one trace row through the opened database's trace store: the
+ * detail truncates to the shared TRACE_DETAIL_BOUND (the same bound the
+ * plugin's trace writes apply). The harness key is the OpenCode CLI's own.
+ * @param {object} db The opened journal database.
+ * @param {{ agent: string, event: string, detail: string, sessionID: string | undefined }} row
+ *     The parsed row fields.
+ * @returns {number} The exit code: 0 appended, 1 append failure.
+ */
+function appendTraceRow(db, row) {
+  try {
+    db.store.appendTrace({
+      harness: "opencode",
+      ts: new Date().toISOString(),
+      agent: row.agent,
+      event: row.event,
+      detail: row.detail.slice(0, TRACE_DETAIL_BOUND),
+      sessionID: row.sessionID,
+    })
+    return 0
+  } catch (e) {
+    console.error(`trace: append failed: ${e?.message ?? e}`)
+    return 1
+  } finally {
+    db.close()
+  }
+}
+
+/**
+ * Runs the `trace` subcommand: parses `--agent`, `--event`, `--detail`, and
+ * the optional `--session`, opens the turnstile database read-write, and
+ * appends one unchained `trace_events` row (the same store the plugin's
+ * trace writes land in).
+ * @param {string[]} argv Arguments after the `trace` subcommand.
+ * @returns {number} The exit code: 0 appended, 2 usage, 1 database failure.
+ */
+function runTrace(argv) {
+  let row
+  try {
+    row = parseTraceArgs(argv)
+  } catch (e) {
+    console.error(`trace: ${e?.message ?? e}`)
+    console.error(`usage: ${TRACE_USAGE_LINE}`)
+    return 2
+  }
+  if (row.help) {
+    console.log(`Usage: ${TRACE_USAGE_LINE}`)
+    return 0
+  }
+  if (row.agent === "" || row.event === "" || row.detail === "") {
+    console.error("trace: --agent, --event, and --detail are required")
+    return 2
+  }
+  let db
+  try {
+    db = openScriptsDatabase(process.env)
+  } catch (e) {
+    console.error(`trace: could not open the journal database: ${e?.message ?? e}`)
+    return 1
+  }
+  return appendTraceRow(db, row)
+}
+
+/**
+ * Strips a leading "--" separator from the args forwarded to a spawned
+ * subcommand (`init -- --print-model-config`); install.mjs rejects a literal
+ * "--" as an unknown argument, so it is dropped before forwarding.
+ * @param {string[]} passthrough The args after the subcommand.
+ * @returns {string[]} The forwarded args.
+ */
+function forwardArgs(passthrough) {
+  return passthrough[0] === "--" ? passthrough.slice(1) : passthrough
+}
+
+/**
+ * Spawns one script surface with the forwarded args and exits with its exit
+ * code (inherited stdio surfaces the child's report verbatim).
+ * @param {string} script The script path to spawn.
+ * @param {string[]} passthrough The args after the subcommand.
+ * @returns {Promise<number>} The child's exit code (after process.exit).
+ */
+async function spawnSurface(script, passthrough) {
+  return process.exit(await spawnInstaller(script, forwardArgs(passthrough)))
+}
+
+/**
+ * Full install: manifest artifacts (plugin + agents) via a single install.mjs
+ * spawn. This installer never writes to AGENTS.md: the legacy contract-block
+ * installer was deleted; any pre-existing block is removed by hand by the
+ * user, not by npm/init.
+ *
+ * Printer-mode short-circuit: --print-model-config makes init write
+ * completely free. install.mjs prints the snippet and short-circuits before
+ * any manifest work, so the router returns install.mjs's exit code verbatim.
+ * This is what makes "print mode writes nothing" literally true.
+ * @param {string[]} passthrough The args after the `init` subcommand.
+ * @returns {Promise<number>} The child's exit code (after process.exit).
+ */
+async function runInit(passthrough) {
+  return process.exit(await spawnInstaller(installScript, forwardArgs(passthrough)))
+}
+
+/**
+ * Reverse the copy/symlink install via a single install.mjs spawn. Inherited
+ * stdio surfaces the report verbatim; exit non-zero only if it failed. No
+ * restart note is printed here; the child prints its own, gated on whether
+ * it changed anything.
+ * @returns {Promise<number>} The exit code (after process.exit).
+ */
+async function runUninstall() {
+  const byInstall = await spawnInstaller(installScript, ["--uninstall"])
+  return process.exit(byInstall ? 1 : 0)
+}
+
+// The spawn-per-surface commands: read-only surfaces over the journal
+// database (no journal rows are written; the read-write open creates or
+// repairs the database file on first use, and status --check-updates writes
+// its 24h cache file), each spawning its script with forwarded args.
+const SPAWN_COMMANDS = new Map([
+  ["status", statusScript],
+  ["stats", statsScript],
+  // Evidence surface: a shareable summary of one task's journaled evidence.
+  // Stdout output writes nothing; an artifact write (--out) journals one
+  // emit event.
+  ["evidence", evidenceScript],
+  ["log", logScript],
+  ["ps", psScript],
+  ["prov", provScript],
+  // Read-only derived views over the provenance ledger (writes nothing).
+  ["prov-views", provViewsScript],
+  // Read-only review-bundle surface over the journal database (writes
+  // nothing).
+  ["review", reviewScript],
+  // The migration cutover surface: converts the legacy file journals into
+  // the journal database through the storage port (scripts/migrate.mjs, the
+  // thin bridge to the TS engine).
+  ["migrate", migrateScript],
+  // The config read/write surface over the journal database's config table
+  // (scripts/config.mjs, the thin bridge to the TS engine).
+  ["config", configScript],
+])
+
 async function main() {
   const [command, ...passthrough] = process.argv.slice(2)
 
+  const surface = SPAWN_COMMANDS.get(command)
+  if (surface !== undefined) return spawnSurface(surface, passthrough)
+
   switch (command) {
-    case "init": {
-      // Full install: manifest artifacts (plugin + agents) via a single
-      // install.mjs spawn. This installer never writes to AGENTS.md — the
-      // legacy contract-block installer was deleted; any pre-existing
-      // block is removed by hand by the user, not by npm/init.
-      //
-      // Printer-mode short-circuit: --print-model-config makes init write
-      // completely free. install.mjs prints the snippet and short-circuits
-      // before any manifest work, so the router returns install.mjs's exit
-      // code verbatim. This is what makes "print mode writes nothing"
-      // literally true.
-      //
-      // A leading "--" separates the subcommand from its flags
-      // (`init -- --print-model-config`); install.mjs rejects a literal "--"
-      // as an unknown argument, so drop it before forwarding.
-      const initPassthrough = passthrough[0] === "--" ? passthrough.slice(1) : passthrough
-      return process.exit(await spawnInstaller(installScript, initPassthrough))
-    }
+    case "init":
+      return runInit(passthrough)
     case "check":
       return spawnInstaller(installScript, ["--check", ...passthrough])
-    case "uninstall": {
-      // Reverse the copy/symlink install via a single install.mjs spawn.
-      // Inherited stdio surfaces the report verbatim; exit non-zero only if
-      // it failed. No restart note is printed here; the child prints its own,
-      // gated on whether it changed anything.
-      const byInstall = await spawnInstaller(installScript, ["--uninstall"])
-      return process.exit(byInstall ? 1 : 0)
-    }
+    case "uninstall":
+      return runUninstall()
     case "version":
       console.log(JSON.parse(readFileSync(join(repoRoot, "package.json"), "utf8")).version)
       return
-    case "status": {
-      // Read-only status surface over the JSONL journal (the only write is
-      // --check-updates' 24h cache file): spawn scripts/status.mjs
-      // with passthrough args (mirrors the init case's leading-"--" stripping).
-      const statusPassthrough = passthrough[0] === "--" ? passthrough.slice(1) : passthrough
-      return process.exit(await spawnInstaller(statusScript, statusPassthrough))
-    }
-    case "stats": {
-      // Read-only stats surface over the JSONL journal (writes nothing):
-      // spawn scripts/stats.mjs with passthrough args (same leading-"--"
-      // strip as the status case).
-      const statsPassthrough = passthrough[0] === "--" ? passthrough.slice(1) : passthrough
-      return process.exit(await spawnInstaller(statsScript, statsPassthrough))
-    }
-    case "evidence": {
-      // Read-only evidence surface: a shareable summary of one task's journaled
-      // evidence (spawn scripts/evidence.mjs with passthrough args, same
-      // leading-"--" strip as the status case).
-      const evidencePassthrough = passthrough[0] === "--" ? passthrough.slice(1) : passthrough
-      return process.exit(await spawnInstaller(evidenceScript, evidencePassthrough))
-    }
-    case "log": {
-      // Read-only timeline surface over the JSONL journal (writes nothing):
-      // spawn scripts/log.mjs with passthrough args (same leading-"--" strip
-      // as the status case).
-      const logPassthrough = passthrough[0] === "--" ? passthrough.slice(1) : passthrough
-      return process.exit(await spawnInstaller(logScript, logPassthrough))
-    }
-    case "ps": {
-      // Read-only live pipeline view over the JSONL journal (writes nothing):
-      // spawn scripts/ps.mjs with passthrough args (same leading-"--" strip
-      // as the status case).
-      const psPassthrough = passthrough[0] === "--" ? passthrough.slice(1) : passthrough
-      return process.exit(await spawnInstaller(psScript, psPassthrough))
-    }
-    case "prov": {
-      // Read-only provenance-ledger surface over the JSONL journal (writes
-      // nothing): spawn scripts/prov.mjs with passthrough args (same
-      // leading-"--" strip as the status case).
-      const provPassthrough = passthrough[0] === "--" ? passthrough.slice(1) : passthrough
-      return process.exit(await spawnInstaller(provScript, provPassthrough))
-    }
-    case "prov-views": {
-      // Read-only derived-views surface over the provenance ledger (writes
-      // nothing): spawn scripts/prov-views.mjs with passthrough args (same
-      // leading-"--" strip as the status case).
-      const viewsPassthrough = passthrough[0] === "--" ? passthrough.slice(1) : passthrough
-      return process.exit(await spawnInstaller(provViewsScript, viewsPassthrough))
-    }
-    case "review": {
-      // Read-only review-bundle surface over the JSONL journal (writes
-      // nothing): spawn scripts/review.mjs with passthrough args (same
-      // leading-"--" strip as the status case).
-      const reviewPassthrough = passthrough[0] === "--" ? passthrough.slice(1) : passthrough
-      return process.exit(await spawnInstaller(reviewScript, reviewPassthrough))
-    }
-    case "migrate": {
-      // The migration cutover surface: converts the legacy file journals
-      // into the journal database through the storage port. Spawn
-      // scripts/migrate.mjs (the thin bridge to the TS engine) with
-      // passthrough args (same leading-"--" strip as the status case).
-      const migratePassthrough = passthrough[0] === "--" ? passthrough.slice(1) : passthrough
-      return process.exit(await spawnInstaller(migrateScript, migratePassthrough))
-    }
-    case "config": {
-      // The config read/write surface over the journal database's config
-      // table: spawn scripts/config.mjs (the thin bridge to the TS engine)
-      // with passthrough args (same leading-"--" strip as the status case).
-      const configPassthrough = passthrough[0] === "--" ? passthrough.slice(1) : passthrough
-      return process.exit(await spawnInstaller(configScript, configPassthrough))
-    }
+    case "trace":
+      // The plugin-off trace append: one unchained trace_events row through
+      // the shared storage port (the database opens read-write regardless of
+      // plugin state). Inline (no spawn): the write is one port call, and the
+      // router owns the exit codes (0 appended, 2 usage, 1 database failure).
+      return process.exit(runTrace(passthrough))
     default:
       console.log(USAGE)
       process.exit(2)

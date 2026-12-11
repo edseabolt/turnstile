@@ -13,16 +13,15 @@
  * `SKIPPED (absent in ref)` instead of crashing.
  */
 
-import * as path from "node:path"
 import {
   callHook,
   emit,
-  familyRoot,
   importPlugin,
   isolatedEnv,
   makeFakeHost,
   normalize,
   readJournal,
+  seedJournalEntries,
   tmpMetricsDir,
   tmpProjectDir,
   waitUntil,
@@ -133,20 +132,17 @@ const PLAN_ASK_PREFIX = "turnstile: plan approval required"
  * Boots the full plugin over a fake host in a temp project dir.
  * @param {string} treeRoot The tree root directory.
  * @param {Record<string, unknown>} configExtra Extra config overrides.
- * @param {string[]} [seedLines] Raw journal lines seeded before setup, so the
- *     boot replay restores state from them (e.g. a `child-edge` row).
+ * @param {Object[]} [seedEntries] Journal entries seeded through the tree's
+ *     journaler before setup, so the boot replay restores state from them
+ *     (e.g. a `child-edge` row).
  * @returns {Promise<{h: Object, dispose: () => void, metricsDir: string}>} The boot.
  */
-async function boot(treeRoot, configExtra = {}, seedLines = []) {
+async function boot(treeRoot, configExtra = {}, seedEntries = []) {
   const plugin = await importPlugin(treeRoot)
   const turnstile = plugin.turnstile
   const metricsDir = tmpMetricsDir()
-  if (seedLines.length > 0) {
-    const { writeFileSync, mkdirSync } = await import("node:fs")
-    const root = familyRoot(metricsDir)
-    mkdirSync(root, { recursive: true })
-    writeFileSync(path.join(root, "turnstile.jsonl"), seedLines.join("\n") + "\n")
-    mkdirSync(path.join(root, "sessions"), { recursive: true })
+  if (seedEntries.length > 0) {
+    await seedJournalEntries(treeRoot, metricsDir, seedEntries)
   }
   const project = tmpProjectDir()
   const prevCwd = process.cwd()
@@ -154,7 +150,7 @@ async function boot(treeRoot, configExtra = {}, seedLines = []) {
   const h = makeFakeHost()
   const setup = turnstile(h.host, {
     env: isolatedEnv(metricsDir),
-    config: { metricsDir, alwaysEnforce: false, ...configExtra },
+    config: { home: metricsDir, alwaysEnforce: false, ...configExtra },
   })
   const dispose = await setup(h.host)
   return {
@@ -196,16 +192,15 @@ async function awaitProvRows(metricsDir, n) {
  * @param {Object<string, unknown>} cells The cell map to add to.
  */
 /**
- * The `child-edge` journal row seeding a pipeline-child session `c1` under
+ * The `child-edge` journal entry seeding a pipeline-child session `c1` under
  * parent `p1` (used by the exclusion and adjacency boots).
  */
-const CHILD_EDGE_SEED = JSON.stringify({
-  ts: "t",
+const CHILD_EDGE_SEED = {
   type: "child-edge",
   sessionID: "c1",
   parent: "p1",
   agent: "executor",
-})
+}
 
 /**
  * Runs the prompt-dedupe and permission-denial boot: two identical parent

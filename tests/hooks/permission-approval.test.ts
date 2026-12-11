@@ -20,6 +20,7 @@ import { fileURLToPath } from "node:url"
 import { turnstile } from "../../opencode/turnstile.ts"
 import { createHooksCore } from "../../src/hooks/hooks-core.ts"
 import { BlockError, createGates } from "../../src/gates/gates.ts"
+import { seedJournal } from "../support/helpers.ts"
 import { defaultConfig } from "../../src/config/config.ts"
 import type { GateLedger } from "../../src/state/ledger.ts"
 import { LANDING_REQUIREMENT } from "../../src/tool-policy/tool-policy.ts"
@@ -1986,32 +1987,11 @@ test("evaluate: the landing consume stamps event:forced with no action:ask", asy
 test("status-inert: the three permission sub-kinds leave the PERM counters untouched", () => {
   const dir = tmpDir()
   try {
-    fs.writeFileSync(
-      path.join(dir, "opencode", "turnstile.jsonl"),
-      [
-        JSON.stringify({
-          ts: "t",
-          type: "permission",
-          sessionID: "s-inert",
-          event: "latch-steal",
-          reason: "plan-gate",
-        }),
-        JSON.stringify({
-          ts: "t",
-          type: "permission",
-          sessionID: "s-inert",
-          event: "forced",
-          reason: "landing",
-        }),
-        JSON.stringify({
-          ts: "t",
-          type: "permission",
-          sessionID: "s-inert",
-          event: "unrecorded-reply",
-          requestID: "ghost-1",
-        }),
-      ].join("\n") + "\n",
-    )
+    seedJournal(dir, [
+      { type: "permission", sessionID: "s-inert", event: "latch-steal", reason: "plan-gate" },
+      { type: "permission", sessionID: "s-inert", event: "forced", reason: "landing" },
+      { type: "permission", sessionID: "s-inert", event: "unrecorded-reply", requestID: "ghost-1" },
+    ])
     const res = spawnSync(process.execPath, [statusScript, "--json"], {
       env: { ...process.env, TURNSTILE_HOME: dir },
       encoding: "utf8",

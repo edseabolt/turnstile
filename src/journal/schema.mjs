@@ -25,6 +25,15 @@
 export const SCHEMA_VERSION = 3
 
 /**
+ * Upper bound on a stored trace detail, matching the file trace contract.
+ * Shared here (not in `db-journaler.ts`) because the standalone CLI's
+ * `trace` subcommand appends through the same store and must truncate to the
+ * same bound: one constant, both writers.
+ * @type {number}
+ */
+export const TRACE_DETAIL_BOUND = 200
+
+/**
  * Connection pragmas, applied on every open before any other statement,
  * in this order: the busy timeout and sync level are set before the WAL
  * switch so a first-open `journal_mode = WAL` under contention waits for

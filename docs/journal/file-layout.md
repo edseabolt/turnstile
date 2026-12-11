@@ -11,49 +11,38 @@ config `home` value is the same parent
 home and nests identically; a relative value is ignored and the default
 applies.
 
-Reads cover more than writes, on the standalone CLI surfaces only (the
-`evidence`, `review`, `status`, `stats`, and `prov` commands). Besides the
-resolved family roots, those commands walk the pre-rename default trees
-under `$XDG_DATA_HOME/opencode/metrics` (defaulting to
-`~/.local/share/opencode/metrics`; both its `opencode/` and `claude-code/`
-subtrees) and the pre-upgrade default tree `$XDG_DATA_HOME/turnstile`
-(defaulting to `~/.local/share/turnstile`; both harness subtrees) so
-journals written by an older install stay visible, and, only while an
-explicit home is set, the old flat explicit layout (`<home>/sessions/`,
-`<home>/turnstile.jsonl`). Runtime replay and verify do not fall back:
-they read the resolved family root only, so removing `XDG_DATA_HOME` from
-the environment strands the legacy trees for the CLI surfaces the same way
-an explicit-root change strands an explicit home.
-Writes go to the resolved family roots only; there is no one-time
-migration. For reads, a session id present in several trees is read from
-every tree that holds it (a session whose rows straddle a rename folds
-completely); for emit routing, the first tree in the fixed order wins:
-resolved OpenCode, resolved Claude Code, pre-rename OpenCode, pre-rename
-Claude Code, pre-upgrade default OpenCode, pre-upgrade default Claude
-Code, old explicit flat.
+The standalone CLI read surfaces (the `evidence`, `review`, `status`,
+`stats`, `log`, `ps`, `prov`, and `prov-views` commands) read the journal
+database at the home root (`<home>/turnstile.db`); the harness is a data
+key on every row. They no longer walk the legacy JSONL trees, rotation
+generations, gzip archives, or `anchors.jsonl`. The read surfaces open the
+database read-write, so a first read on a fresh home creates the database
+file (about 190 KB, plus `-shm`/`-wal` side files while it is open); no
+journal rows are written by a read. The legacy trees below
+describe what the migration engine converts (see
+[migration](migration.md)); they are not read paths anymore.
 
 ## OpenCode family layout (`<home>/opencode/`)
 
 - **`turnstile.jsonl`** (legacy channel): the pre-database shared journal.
   Nothing journals to it since the DB journaler; pre-journaler config
-  errors (`journalConfigError`) still append, and the CLI surfaces still
-  read it until the script rewrites. The boot replay reads the database
-  (see [replay](replay.md)). The migration converts the file into the
-  database (see [migration](migration.md)); the startup guard blocks a
+  errors (`journalConfigError`) still append. The boot replay reads the
+  database (see [replay](replay.md)). The migration converts the file into
+  the database (see [migration](migration.md)); the startup guard blocks a
   session start while it sits unmigrated beside an empty database.
 - **`sessions/<parentID>.jsonl`** (legacy channel): the pre-database
-  per-session sinks, same append and read status as the shared file.
+  per-session sinks, same legacy status as the shared file.
 - **`sessions/<parentID>/evidence.json`**: the local evidence mirror written
   by the standalone `evidence` emitter on every `--out` artifact write
   (best-effort): the same bytes as the committed artifact, co-located with
   the producing session's sink for audit.
 - **`archive/`** (and **`sessions/archive/`**) (retired machinery):
   gzip-archived pruned generations of the rotation era. Nothing creates
-  them anymore; existing archives stay readable by the CLI surfaces until
-  the migration feature converts or retires them.
+  them anymore, and the CLI surfaces no longer read them; the migration
+  converts or retires them.
 - **`gate-events.log`** (retired machinery): the pre-database trace file.
-  Trace rows land in the database's `trace_events` table now; the legacy
-  file is only read back by the not-yet-ported surfaces.
+  Trace rows land in the database's `trace_events` table now; the migration
+  converts the file, and no surface reads it anymore.
 - **`<file>.lock`** (retired machinery): transient lock directories
   (never data), the atomic mkdir mutex of the file-era guarded appends. The
   durable approved-plan store's lock is retired with the sidecar (the
@@ -71,8 +60,8 @@ Code, old explicit flat.
   `session-state` sink at the task-completion and session-end triggers.
 - **`anchors.jsonl`** (legacy, read-only): the pre-database session-state
   anchor store. Nothing writes it anymore; the migration converts it into
-  the database's `anchors` table (see [migration](migration.md)), and the
-  CLI mirror still reads it until the scripts port to the database.
+  the database's `anchors` table (see [migration](migration.md)), which the
+  CLI mirror reads now.
 - **the `approvals` table** (inside `turnstile.db`): the durable
   approved-plan store. One row per record, keyed `(harness, project, key)`:
   the plan's content key, the project scope the approval was recorded under

@@ -2,7 +2,7 @@
 // Shareable, schema-versioned summary of one task's journaled evidence.
 //
 // This is the `turnstile evidence` surface: it derives, for a single task, a
-// whitelist projection of the JSONL journal that is safe to publish. It is
+// whitelist projection of the journal database that is safe to publish. It is
 // deliberately a plain ESM script outside the 100% coverage gate (bin/ and
 // scripts/ never are), and it is exercised by tests/cli/evidence-cli.test.ts via
 // spawn rather than import.
@@ -13,23 +13,19 @@
 // two shas survive. The raw session ID, prompt text, dispatch descriptions,
 // and bash command text never appear.
 //
-// Journal resolution precedence (mirrors config.ts's env → file → default):
-//   TURNSTILE_METRICS_DIR  →  TURNSTILE_CONFIG's metricsDir  →  ~ default
-// The journal file is `turnstile.jsonl`; its rotated generations
-// (`${journal}.1`, `.2`, …) are walked newest-first with an early stop, so the
-// `replayTailLines` replay tail (default 2000) holds across all retained
-// generations — replay parity with src/state/ledger.ts. The walk also covers
-// the Claude Code adapter's per-session sinks under its family root and the
-// pre-rename legacy layouts under the opencode data directory (and the old
-// flat explicit-root layout); CC rows carry `sessionID`/`ts` stamps written
-// by the adapter's state cycle. The task window is scoped
-// to the task's session tree: its per-session sink, the child sinks its
-// `child-edge` rows name, and the shared file filtered to those sessions —
-// another session's journal activity can neither enter the artifact nor
-// refresh its freshness signal. `latest` resolves within the emitting
-// session's own journal tree when the host provides `OPENCODE_SESSION_ID`
-// (a child-keyed emitter resolves to its parent); without it the global tail
-// is scanned, where a child-keyed last line (a `child-edge` row) resolves to
+// Journal source: the SQLite journal database under the resolved turnstile
+// home (scripts/db.mjs); home resolution precedence (mirrors config.ts's
+// env → file → default):
+//   TURNSTILE_HOME  →  TURNSTILE_CONFIG's home  →  ~ default
+// The read is the per-family replay tail (default 2000) across every harness
+// value (replay parity with src/state/ledger.ts). The task window is scoped
+// to the task's session tree: the task's rows and the rows of the child
+// sessions its `child-edge` rows name, wherever they live; another
+// session's journal activity can neither enter the artifact nor refresh its
+// freshness signal. `latest` resolves within the emitting session's own
+// journal tree when the host provides `OPENCODE_SESSION_ID` (a child-keyed
+// emitter resolves to its parent); without it the global tail is scanned,
+// where a child-keyed last row (a `child-edge` row) resolves to
 // the parent session whose tree the window reads. An explicit `--task` reads
 // only that session's tree.
 //
@@ -44,7 +40,7 @@
 // same way);
 // `--format` defaults to `json`. `--out` writes the artifact (and, for a
 // `.json` path, the sibling `.md` the Action posts) instead of stdout, and
-// journals one unchained `event:"emit"` row for the task (stdout output
+// journals one chained `event:"emit"` row for the task (stdout output
 // journals nothing). The one exception: a degraded emit (a scoped-latest
 // `noTask`, or a global-tail `noJournal`/`noTask`) prints to stdout and
 // writes nothing, so a stale committed artifact is never overwritten by a
@@ -70,20 +66,17 @@
 import * as crypto from "node:crypto"
 import * as cp from "node:child_process"
 import * as fs from "node:fs"
-import * as os from "node:os"
 import * as path from "node:path"
-import * as zlib from "node:zlib"
 
+import { loadConfigFile } from "./journal-read.mjs"
 import {
-  familyDirsHolding,
-  isExplicitHome,
-  legacyDefaultMetricsDir,
-  oldDefaultMetricsDir,
-  listSinkFamilies,
-  parseLine,
-  readSessionTreeLines,
-  tsKey,
-} from "./journal-read.mjs"
+  appendChainedEntry,
+  openScriptsDatabase,
+  readSessionTreeEntries,
+  readTailEntries,
+  unopenableDatabaseMessage,
+} from "./db.mjs"
+import { REPLAY_SESSION_RE, resolveConfig } from "./journal-fold.mjs"
 import { emitJson, emitJsonError, runWithRuntimeGuard } from "./envelope.mjs"
 
 const USAGE = `Usage: opencode-turnstile evidence [--task <session|latest>] [--format json|markdown]
@@ -91,7 +84,7 @@ const USAGE = `Usage: opencode-turnstile evidence [--task <session|latest>] [--f
                                      [--help]
 
 Emit a shareable evidence summary for one task. An artifact write (--out)
-appends one unchained emit event to the journal; stdout output is read-only.
+appends one chained emit event to the journal; stdout output is read-only.
 The summary is a whitelist projection — derived counts,
 canonical marker lines, and shas; session IDs, prompts, and command text never
 appear.
@@ -114,13 +107,6 @@ Options:
 const SCHEMA = "turnstile-evidence/v1"
 
 /**
- * The default replay tail bound (lines). This mirrors the runtime config
- * default so the standalone script needs no TS source; a configured
- * `replayTailLines` in the config file overrides it.
- */
-const DEFAULT_REPLAY_TAIL_LINES = 2000
-
-/**
  * The reviewer-ensemble size (src/state/state.ts `REVIEW_ENSEMBLE_SIZE`). The
  * standalone script cannot import TS source, so the constant is copied: under
  * the default `enforce` mode the landing gate credits at two unwaived reviewer
@@ -136,18 +122,6 @@ const REVIEW_ENSEMBLE_SIZE = 2
 const DEFAULT_REVIEW_ENSEMBLE = "enforce"
 
 /**
- * The default rotation bounds (src/config/config.ts `journalMaxBytes`,
- * `journalMaxGenerations`, `journalArchiveGenerations`). A configured value
- * in the config file overrides each; the CC evidence sink rotates under the
- * same bounds as the session sinks.
- */
-const DEFAULT_ROTATE = {
-  maxBytes: 5 * 1024 * 1024,
-  maxGenerations: 5,
-  archiveGenerations: 5,
-}
-
-/**
  * The staleness walk-back bound and the evidence-only prefix. These mirror
  * the CI posting job's `MAX_WALK = 100` and `.turnstile/` prefix (the
  * parameters are pinned together by tests/cli/script-defaults.test.ts), so
@@ -155,108 +129,6 @@ const DEFAULT_ROTATE = {
  */
 const MAX_WALK = 100
 const EVIDENCE_PREFIX = ".turnstile/"
-
-/**
- * Rotates a journal file when it grows past the size limit, keeping at most
- * `maxGenerations` numbered generations; when `archiveGenerations` is
- * positive the outgoing final generation is gzip-archived before the prune.
- * Standalone copy of `rotateIfLarge` in src/journal/journal-fs.ts (the
- * canonical source; this script cannot import TS source) — the DRY pair is
- * pinned by tests/cli/script-defaults.test.ts. A symlinked journal file or
- * generation is never renamed into the generation chain. Silent on failure.
- * @param {string} file Path of the journal file to check and rotate.
- * @param {number} maxBytes Rotation threshold in bytes.
- * @param {number} maxGenerations Number of numbered generations to keep.
- * @param {number} archiveGenerations Archived generations kept; 0 = off.
- * @returns {void}
- */
-function rotateIfLarge(file, maxBytes, maxGenerations, archiveGenerations) {
-  try {
-    if (fs.statSync(file).size <= maxBytes) return
-    const oldest = `${file}.${maxGenerations}`
-    if (archiveGenerations > 0) archiveGeneration(oldest, archiveGenerations)
-    try {
-      fs.unlinkSync(oldest)
-    } catch {
-      // no generation at the limit yet; nothing to prune
-    }
-    for (let gen = maxGenerations - 1; gen >= 1; gen--) {
-      try {
-        if (!isRegularFile(`${file}.${gen}`)) continue
-        fs.renameSync(`${file}.${gen}`, `${file}.${gen + 1}`)
-      } catch {
-        // missing generation: skip; lower generations still shift correctly
-      }
-    }
-    if (!isRegularFile(file)) return
-    fs.renameSync(file, `${file}.1`)
-  } catch {
-    // missing file or stat failure: nothing to rotate
-  }
-}
-
-/**
- * Gzip-archives one outgoing generation into `<dir>/archive/` next to its
- * journal, then prunes archives beyond the keep bound. Standalone copy of
- * `archiveGeneration` in src/journal/journal-fs.ts. Silent on failure:
- * archiving must never break rotation.
- * @param {string} gen Path of the outgoing generation file.
- * @param {number} keep Maximum number of archives to retain.
- * @returns {void}
- */
-function archiveGeneration(gen, keep) {
-  try {
-    if (!isRegularFile(gen)) return
-    const text = fs.readFileSync(gen, "utf8")
-    const dir = path.join(path.dirname(gen), "archive")
-    const base = path.basename(gen)
-    fs.mkdirSync(dir, { recursive: true })
-    const ts = String(Date.now()).padStart(15, "0")
-    let seq = 0
-    let target = path.join(dir, `${base}.${ts}-${String(seq).padStart(3, "0")}.gz`)
-    while (fs.existsSync(target)) {
-      seq++
-      target = path.join(dir, `${base}.${ts}-${String(seq).padStart(3, "0")}.gz`)
-    }
-    fs.writeFileSync(target, zlib.gzipSync(text))
-    const archives = fs
-      .readdirSync(dir)
-      .filter((name) => name.startsWith(`${base}.`) && name.endsWith(".gz"))
-      .sort()
-    for (const stale of archives.slice(0, Math.max(0, archives.length - keep))) {
-      try {
-        fs.unlinkSync(path.join(dir, stale))
-      } catch {
-        // already gone: nothing to prune
-      }
-    }
-  } catch {
-    // archiving must never break rotation
-  }
-}
-
-/**
- * Whether a path is a regular file (or absent, so an append would create
- * one): a symlink is never rotated into a generation chain. Standalone copy
- * of `isRegularFile` in src/journal/journal-fs.ts, without the cache.
- * @param {string} file The path to check.
- * @returns {boolean} True when the path is a regular file or absent.
- */
-function isRegularFile(file) {
-  try {
-    return fs.lstatSync(file).isFile()
-  } catch {
-    return true // missing file: not a symlink; the append creates it
-  }
-}
-
-/**
- * Host session-ID alphabet, length-capped. Mirrors the canonical constant in
- * src/state/ledger.ts (this standalone script cannot import TS source): a session
- * whose ID fails the shape is not a session, so a hostile journal line mints no
- * task key.
- */
-const REPLAY_SESSION_RE = /^[A-Za-z0-9._-]{1,64}$/
 
 /**
  * The canonical marker pair, rebuilt from the parser shape in src/markers/markers.ts.
@@ -289,12 +161,10 @@ const PLAN_VERDICT_OK = /^(?:APPROVE|BLOCK|STALE)$/
 const TEST_RESULT_OK = /^(?:PASS|FAIL)$/
 
 /**
- * The journal file basenames the artifact may report: the shared file and its
- * rotated generations (`turnstile.jsonl(.N)`), plus every per-session sink —
- * the same basenames `readJournal` itself walks and reports (the sessions/
- * layout names each sink `<sessionID>.jsonl`, session IDs drawn from the
- * REPLAY_SESSION_RE alphabet). The validator's set must track the emitter's
- * walk, or every artifact from a sessions/-layout machine fails --validate.
+ * The journal file basenames a legacy artifact may report: the shared file
+ * and its rotated generations (`turnstile.jsonl(.N)`), plus every per-session
+ * sink. The emitter no longer writes `journal.files` (the database journal
+ * has no files to name), but committed artifacts that predate it stay valid.
  */
 const JOURNAL_FILE_OK = /^[A-Za-z0-9][A-Za-z0-9._-]{0,63}\.jsonl(?:\.\d+)?$/
 
@@ -304,51 +174,6 @@ const JOURNAL_FILE_OK = /^[A-Za-z0-9][A-Za-z0-9._-]{0,63}\.jsonl(?:\.\d+)?$/
  * surface, so a leak must be deliberately re-keyed to survive it.
  */
 const FORBIDDEN_KEYS = new Set(["sessionID", "raw", "command", "description", "waiver", "error"])
-
-/**
- * Resolves the default turnstile home (standalone one-line copy of
- * `defaultTurnstileHome` in src/journal/journal.ts, the canonical source;
- * the pair is checked by test). The home is the parent directory shared by
- * both harnesses: OpenCode journals nest under `<home>/opencode` and Claude
- * Code journals under `<home>/claude-code`. Honors an absolute HOME;
- * anything relative falls back to the OS-provided home. XDG_DATA_HOME no
- * longer influences the default.
- * @param {Record<string, string | undefined>} env Environment to consult.
- * @returns {string} The absolute default turnstile home.
- */
-function defaultMetricsDir(env) {
-  const abs = (v) => (typeof v === "string" && path.isAbsolute(v) ? v : undefined)
-  const home = abs(env.HOME) ?? os.homedir()
-  return path.join(home, ".turnstile")
-}
-
-/**
- * Reads and parses the config file the config layer uses, silently tolerating
- * a missing or malformed file (fail-open). Returns `null` when nothing usable
- * is present.
- * @param {NodeJS.ProcessEnv} env The process environment.
- * @returns {Record<string, unknown> | null} The parsed config object, or null.
- */
-function loadConfigFile(env) {
-  const configPath =
-    env.TURNSTILE_CONFIG ?? path.join(os.homedir(), ".config", "opencode", "turnstile.json")
-  try {
-    const cfg = JSON.parse(fs.readFileSync(configPath, "utf8"))
-    return cfg && typeof cfg === "object" && !Array.isArray(cfg) ? cfg : null
-  } catch {
-    return null
-  }
-}
-
-/**
- * Validates a configured `replayTailLines`. Only a finite positive integer is
- * accepted; anything else falls back to the default.
- * @param {unknown} value The raw `replayTailLines` from the config file.
- * @returns {number} The validated tail bound.
- */
-function resolveReplayTailLines(value) {
-  return Number.isInteger(value) && value > 0 ? value : DEFAULT_REPLAY_TAIL_LINES
-}
 
 /**
  * Validates a configured `reviewEnsemble`. Only the two mode literals are
@@ -377,143 +202,26 @@ function ensembleBar(mode) {
 }
 
 /**
- * Resolves the turnstile home the read surface reads: an absolute
- * `TURNSTILE_HOME` wins, then an absolute config `home`, then the deprecated
- * absolute `TURNSTILE_METRICS_DIR`, then an absolute legacy config
- * `metricsDir`, then the legacy XDG default. Mirrors the runtime env/file
- * layering in src/config/config.ts.
- * @param {Record<string, string | undefined>} env The process environment.
- * @param {Record<string, unknown> | undefined} config The parsed config file.
- * @returns {string} The absolute turnstile home.
- */
-function resolveHome(env, config) {
-  const abs = (v) => (typeof v === "string" && path.isAbsolute(v) ? v : undefined)
-  const file = (key) =>
-    config && typeof config[key] === "string" && config[key] ? config[key] : undefined
-  return (
-    abs(env.TURNSTILE_HOME) ??
-    abs(file("home")) ??
-    abs(env.TURNSTILE_METRICS_DIR) ??
-    abs(file("metricsDir")) ??
-    defaultMetricsDir(env)
-  )
-}
-
-/**
- * Resolves the metrics home and the two config values the evidence surface
- * uses. The config file is parsed once (silently-failing, fail-open) and
- * always supplies the tail bound and the ensemble mode; the home resolves
- * through the shared chain (`resolveHome`: TURNSTILE_HOME → config home →
- * deprecated TURNSTILE_METRICS_DIR → legacy default). The resolved home is
- * the parent directory shared by
- * both harnesses; the family roots derive from it by the same one-line joins
- * the TS helpers use (`opencodeMetricsDir` / `ccMetricsRoot`).
+ * Resolves the turnstile home, the tail bound, the ensemble mode, and the
+ * epoch-close cadence the evidence surface uses. The home, tail bound, and
+ * cadence resolve through the shared chain (journal-fold.mjs's
+ * `resolveConfig`: the DB config layer over the user config file, env →
+ * file → default for the home); the config file is re-read here for the
+ * ensemble mode (fail-open, same as the tail bound).
  * @param {NodeJS.ProcessEnv} env The process environment.
- * @returns {{ home: string, ocRoot: string, ccRoot: string, replayTailLines: number, reviewEnsemble: "enforce" | "advise" }} The resolved values.
+ * @returns {{ home: string, tailLines: number, reviewEnsemble: "enforce" | "advise", epochEntries: number }}
+ *     The resolved values.
  */
-function resolveConfig(env) {
+function resolveEvidenceConfig(env) {
+  const shared = resolveConfig(env, null)
   const config = loadConfigFile(env)
-  const home = resolveHome(env, config)
-  const positive = (v) => (typeof v === "number" && Number.isFinite(v) && v > 0 ? v : null)
   return {
-    home,
-    ocRoot: path.join(home, "opencode"),
-    ccRoot: path.join(home, "claude-code"),
-    replayTailLines: resolveReplayTailLines(config?.replayTailLines),
+    home: shared.home,
+    tailLines: shared.tailLines,
     reviewEnsemble: resolveReviewEnsemble(config?.reviewEnsemble),
-    rotate: {
-      maxBytes: positive(config?.journalMaxBytes) ?? DEFAULT_ROTATE.maxBytes,
-      maxGenerations: positive(config?.journalMaxGenerations) ?? DEFAULT_ROTATE.maxGenerations,
-      archiveGenerations:
-        positive(config?.journalArchiveGenerations) ?? DEFAULT_ROTATE.archiveGenerations,
-    },
+    epochEntries: shared.epochEntries,
   }
 }
-
-/**
- * Reads one journal file family (the current file plus its rotated
- * generations) as oldest-first blocks: a newest-first walk over `file`, then
- * `.1`, `.2`, … (stopping at the first missing generation — a missing
- * current file is the post-rotation state, so the walk starts at `.1`),
- * stopping once the collected lines satisfy the tail bound. Silently
- * tolerates missing generations.
- * @param {string} file Absolute path of the current journal file.
- * @param {number} tailLines The per-file tail bound in lines to keep.
- * @returns {{ name: string, lines: string[] }[]} The blocks, oldest-first.
- */
-function readFileGenerations(file, tailLines) {
-  const blocks = []
-  let generation = fs.existsSync(file) ? 0 : 1
-  for (;;) {
-    const gen = generation === 0 ? file : `${file}.${generation}`
-    if (!fs.existsSync(gen)) break
-    blocks.unshift({
-      name: path.basename(gen),
-      lines: fs.readFileSync(gen, "utf8").split("\n").filter(Boolean),
-    })
-    if (blocks.reduce((total, b) => total + b.lines.length, 0) >= tailLines) break
-    generation++
-  }
-  return blocks
-}
-
-/**
- * Reads the journals' retained generations as a single oldest-first line
- * stream across every tree the read side covers: the shared `turnstile.jsonl`
- * files (resolved OpenCode family, old-default tree, and — with an explicit
- * home — the old explicit flat layout), the Claude Code adapter's dedicated
- * evidence sink, and every `sessions/` file family from `listSinkFamilies`'
- * fixed order (every directory entry maps to its family root — `p1.jsonl.2`
- * roots at `p1.jsonl` — and the set of roots is deduplicated, so each
- * generation is visited exactly once by its own family's walk, including a
- * fully rotated family whose current file is absent). The merged lines are
- * ordered by their `ts` field (missing/unparseable sorts oldest) and the
- * global tail is kept, so the stream satisfies the `replayTailLines` tail
- * bound. Silently tolerates missing generations and unreadable directories.
- * @param {string} home The resolved metrics home.
- * @param {number} tailLines The replay tail bound in lines to keep.
- * @returns {{ files: string[], lines: string[] }} The files read (oldest-first
- *     basenames) and their tail-bounded lines, oldest-first.
- */
-function readJournal(home, tailLines) {
-  if (tailLines <= 0) return { files: [], lines: [] }
-  const legacy = legacyDefaultMetricsDir(process.env)
-  const oldDefault = oldDefaultMetricsDir(process.env)
-  const sharedFiles = [
-    path.join(home, "opencode", "turnstile.jsonl"),
-    path.join(legacy, "turnstile.jsonl"),
-    path.join(oldDefault, "opencode", "turnstile.jsonl"),
-    path.join(home, "claude-code", "evidence", "evidence.jsonl"),
-  ]
-  if (isExplicitHome(process.env)) sharedFiles.push(path.join(home, "turnstile.jsonl"))
-  const blocks = sharedFiles.flatMap((file) => readFileGenerations(file, tailLines))
-  const familyRoots = new Set()
-  for (const dir of listSinkFamilies(home)) {
-    try {
-      for (const name of fs.readdirSync(dir)) {
-        if (/\.jsonl(\.\d+)?$/.test(name))
-          familyRoots.add(path.join(dir, name.replace(/(\.\d+)+$/, "")))
-      }
-    } catch {
-      // Absent or unreadable family tree: contributes nothing.
-    }
-  }
-  for (const file of familyRoots) blocks.push(...readFileGenerations(file, tailLines))
-  const lines = blocks.flatMap((b) => b.lines)
-  lines.sort((a, b) => {
-    const ka = tsKey(a)
-    const kb = tsKey(b)
-    return ka === kb ? 0 : ka < kb ? -1 : 1
-  })
-  return {
-    files: blocks.map((b) => b.name),
-    lines: lines.slice(-tailLines),
-  }
-}
-
-// parseLine, readSessionTreeLines, and tsKey are the session-tree scoping
-// helpers, extracted to scripts/journal-read.mjs (the one canonical tree
-// read, shared with the review surface) and imported above.
 
 /**
  * True when a journal entry is exit-0 evidence: the journaled `exit` is 0
@@ -748,12 +456,13 @@ function foldTask(acc) {
  * Projects one task window into the `turnstile-evidence/v1` document. The
  * document is built key by key from whitelisted values, so a journal field
  * cannot leak by omission; the task is named by a one-way handle (a sha256
- * of the session ID, truncated) and the journal by the sha256 of the
- * task's last journaled entry line. The document's `generatedAt` is the
- * wall-clock time the artifact was emitted, distinct from the
- * journal-derived `emittedAt`.
+ * of the session ID, truncated) and the journal by the task's last row's
+ * chain hash (truncated). The document's `generatedAt` is the wall-clock
+ * time the artifact was emitted, distinct from the journal-derived
+ * `emittedAt`.
  * @param {{ entries: Record<string, unknown>[], head: string | null, expected: number }} window
- *     The task's journaled entries, the journal-head line, and the reviewer bar.
+ *     The task's journaled entries, the journal-head row hash, and the
+ *     reviewer bar.
  * @param {string} sessionID The parent session the task is named after.
  * @returns {Record<string, unknown>} The emitted document.
  */
@@ -776,7 +485,6 @@ function buildDoc(window, sessionID) {
     dispatches,
     nearMisses,
     journal: {
-      files: window.files,
       lines: window.lines,
       head: window.head === null ? null : "sha256:" + hash(window.head).slice(0, 12),
     },
@@ -788,7 +496,7 @@ function buildDoc(window, sessionID) {
  * tail. It carries the schema and the honest flags the validator re-checks.
  * The document's `generatedAt` is the wall-clock time the artifact was
  * emitted, distinct from the journal-derived `emittedAt`.
- * @param {{ noJournal: boolean, noTask: boolean, files: string[], lines: number, head: string | null, expected: number }} info
+ * @param {{ noJournal: boolean, noTask: boolean, lines: number, head: string | null, expected: number }} info
  *     The document's flags and the (empty) journal window.
  * @returns {Record<string, unknown>} The degraded document.
  */
@@ -808,7 +516,7 @@ function emptyDoc(info) {
     blocks: 0,
     dispatches: 0,
     nearMisses: 0,
-    journal: { files: info.files, lines: info.lines, head: info.head },
+    journal: { lines: info.lines, head: info.head },
   }
 }
 
@@ -1016,10 +724,15 @@ function checkShapes(doc) {
   const J = new Set(["files", "lines", "head"])
   if (doc.journal && typeof doc.journal === "object" && !Array.isArray(doc.journal)) {
     for (const k of Object.keys(doc.journal)) if (!J.has(k)) v.push(`journal.${k}: unknown key`)
-    if (!Array.isArray(doc.journal.files)) v.push("journal.files must be a list")
-    else
-      for (const f of doc.journal.files)
-        if (!JOURNAL_FILE_OK.test(f)) v.push(`journal.files ${f}: bad basename`)
+    // `files` is the legacy file-provenance list: the emitter no longer
+    // writes it (the journal has no files to name), but committed artifacts
+    // that predate the database journal stay valid.
+    if (doc.journal.files !== undefined) {
+      if (!Array.isArray(doc.journal.files)) v.push("journal.files must be a list")
+      else
+        for (const f of doc.journal.files)
+          if (!JOURNAL_FILE_OK.test(f)) v.push(`journal.files ${f}: bad basename`)
+    }
     if (!isCount(doc.journal.lines)) v.push("journal.lines: must be a non-negative integer")
     if (doc.journal.head !== null && !HEAD_RE.test(doc.journal.head))
       v.push("journal.head: bad sha")
@@ -1289,180 +1002,94 @@ async function writeOut(out, format, doc, mirrorDir, sessionID) {
 }
 
 /**
- * Resolves the emit routing for one task: the first tree in the fixed
- * resolution order whose sessions directory holds the session's sink family
- * wins. Writes go to the resolved family roots only: a family found in a
- * legacy tree routes to the corresponding resolved root (a legacy Claude
- * Code family to the resolved CC evidence sink, a legacy or explicit-flat
- * OpenCode family to the resolved OpenCode session sink). A family in a
- * resolved Claude Code tree routes to the dedicated append-only CC evidence
- * sink — a CC state sink is never touched by an emit. A task with no family
- * anywhere routes to its adapter's resolved family root: CC when the
- * evidence sink already carries the task's rows, otherwise the OpenCode
- * shared sink (rows live there going forward).
- * @param {string} home The resolved metrics home.
- * @param {string} ocRoot The resolved OpenCode family root.
- * @param {string} ccRoot The resolved Claude Code family root.
+ * Appends one chained `event:"emit"` journal row for an artifact write. The
+ * row routes to the task's own family (the session-keyed family the task's
+ * rows live in), stamped with the task rows' harness so a Claude Code task's
+ * emit lands under the CC data key. The epoch cadence is the configured
+ * `tamperEvidence.epochEntries` (the same key the plugin's journaler reads).
+ * Fail-open: an append failure writes a one-line stderr note and the artifact
+ * is still emitted (without a fresh `emittedAt`).
+ * @param {object | null} db The opened journal database (null when the open
+ *     failed: the emit is skipped, the artifact still renders).
+ * @param {string} home The turnstile home (the mirror target's base).
  * @param {string} sessionID The task's parent session ID.
- * @returns {{ sink: string, mirrorDir: string }} The sink to append the emit
- *     row to and the family directory to mirror under.
+ * @param {number} epochEntries The configured epoch-close cadence.
+ * @returns {string | null} The mirror directory the emit used, or null when
+ *     the append failed.
  */
-function resolveEmitRouting(home, ocRoot, ccRoot, sessionID) {
-  const ccEvidenceDir = path.join(ccRoot, "evidence")
-  const ccTarget = { sink: path.join(ccEvidenceDir, "evidence.jsonl"), mirrorDir: ccEvidenceDir }
-  const ocSessions = path.join(ocRoot, "sessions")
-  const ocTarget = { sink: path.join(ocSessions, sessionID + ".jsonl"), mirrorDir: ocSessions }
-  const legacy = legacyDefaultMetricsDir(process.env)
-  const oldDefault = oldDefaultMetricsDir(process.env)
-  const ccSessions = new Set([
-    path.join(ccRoot, "sessions"),
-    path.join(legacy, "claude-code", "sessions"),
-    path.join(oldDefault, "claude-code", "sessions"),
-  ])
-  const legacyOcSessions = new Set([
-    path.join(legacy, "sessions"),
-    path.join(oldDefault, "opencode", "sessions"),
-  ])
-  if (isExplicitHome(process.env)) legacyOcSessions.add(path.join(home, "sessions"))
-  const dirs = familyDirsHolding(ocRoot, sessionID)
-  if (dirs.length > 0) {
-    const dir = dirs[0]
-    if (ccSessions.has(dir)) return ccTarget
-    if (legacyOcSessions.has(dir)) return ocTarget
-    return { sink: path.join(dir, sessionID + ".jsonl"), mirrorDir: dir }
-  }
-  return noFamilyRouting(ccTarget, ocRoot, sessionID)
-}
-
-/**
- * Resolves the emit routing for a task whose sink family exists in no tree:
- * the CC evidence sink wins when it already carries the task's rows (a CC
- * task's emit rows live there going forward), otherwise the OpenCode shared
- * sink.
- * @param {{ sink: string, mirrorDir: string }} ccTarget The resolved CC
- *     evidence-sink routing.
- * @param {string} ocRoot The resolved OpenCode family root.
- * @param {string} sessionID The task's parent session ID.
- * @returns {{ sink: string, mirrorDir: string }} The routing.
- */
-function noFamilyRouting(ccTarget, ocRoot, sessionID) {
+function journalEmit(db, home, sessionID, epochEntries) {
+  if (db === null) return null
   try {
-    const rows = fs.readFileSync(ccTarget.sink, "utf8").split("\n").filter(Boolean)
-    const hasRows = rows.some((l) => {
-      const e = parseLine(l)
-      return e !== null && e.sessionID === sessionID
-    })
-    if (hasRows) return ccTarget
-  } catch {
-    // No evidence sink yet: the OpenCode shared sink is the fallback.
-  }
-  return { sink: path.join(ocRoot, "turnstile.jsonl"), mirrorDir: path.join(ocRoot, "sessions") }
-}
-
-/**
- * Appends one unchained `event:"emit"` journal row for an artifact write.
- * The row routes beside the task's existing rows (see resolveEmitRouting):
- * an OpenCode family's session sink or shared file, or — for a Claude Code
- * task — the dedicated append-only CC evidence sink, never a CC state sink.
- * The sink is rotated under the same size bounds as the session sinks
- * before the append (see rotateIfLarge below), so the CC evidence sink never
- * grows unbounded. The row is the unchained legacy shape (no `hash` field),
- * so it is inert to the hash chain and to the host's chain seeding.
- * Fail-open: an append failure writes a one-line stderr note and the
- * artifact is still emitted (without a fresh `emittedAt`).
- * @param {{ home: string, ocRoot: string, ccRoot: string, rotate: {maxBytes:
- *     number, maxGenerations: number, archiveGenerations: number} }} roots
- *     The resolved metrics home, family roots, and rotation bounds.
- * @param {string} sessionID The task's parent session ID.
- * @returns {{ sink: string, mirrorDir: string } | null} The routing the emit
- *     used (the mirror target), or null when the append failed.
- */
-function journalEmit(roots, sessionID) {
-  const row = { ts: new Date().toISOString(), type: "evidence", event: "emit", sessionID }
-  const routing = resolveEmitRouting(roots.home, roots.ocRoot, roots.ccRoot, sessionID)
-  try {
-    // The CC evidence sink may not exist yet (first CC emit): its directory is
-    // created on demand, matching the fail-open append contract.
-    fs.mkdirSync(path.dirname(routing.sink), { recursive: true })
-    rotateIfLarge(
-      routing.sink,
-      roots.rotate.maxBytes,
-      roots.rotate.maxGenerations,
-      roots.rotate.archiveGenerations,
+    const harness = harnessOfTask(db.store, sessionID)
+    const appended = appendChainedEntry(
+      db.store,
+      harness,
+      sessionID,
+      {
+        type: "evidence",
+        event: "emit",
+        sessionID,
+      },
+      epochEntries,
     )
-    const appended = appendEmitRow(routing.sink, JSON.stringify(row))
-    if (!appended) return null
+    if (!appended) {
+      process.stderr.write("evidence: could not journal the emit event\n")
+      return null
+    }
   } catch (e) {
     process.stderr.write(
       `evidence: could not journal the emit event: ${e instanceof Error ? e.message : String(e)}\n`,
     )
     return null
   }
-  return routing
+  return mirrorDirFor(home)
 }
 
 /**
- * Appends one emit row to a sink, replicating the canonical `appendLine`
- * contract (src/journal/journal-fs.ts): a torn final line (no trailing
- * newline, left by a crash mid-append) is separated with one `\n` first so
- * the new row always parses on its own, and a non-regular sink (a symlink,
- * directory, or FIFO) is never appended to. Fail-open: a refusal or repair
- * failure never throws — the caller's artifact emit is unaffected; the
- * boolean result lets the caller skip the mirror when the row never landed.
- * @param {string} sink Path of the sink file to append to.
- * @param {string} text The row text (a trailing newline is added).
- * @returns {boolean} True when the row was appended.
+ * Reads the harness data key of a task's first row (the adapter whose rows
+ * the task lives in), defaulting to the OpenCode harness for a task with no
+ * rows yet.
+ * @param {object} store The storage port to read through.
+ * @param {string} sessionID The task's parent session ID.
+ * @returns {string} The harness data key.
  */
-function appendEmitRow(sink, text) {
-  if (!isRegularFile(sink)) {
-    process.stderr.write(`evidence: refusing to append to a non-regular sink: ${sink}\n`)
-    return false
-  }
-  try {
-    let size = 0
-    try {
-      size = fs.statSync(sink).size
-    } catch {
-      // missing sink: nothing to repair; the append creates it
-    }
-    if (size > 0) {
-      const fd = fs.openSync(sink, "r")
-      try {
-        const last = Buffer.alloc(1)
-        fs.readSync(fd, last, 0, 1, size - 1)
-        if (last[0] !== 0x0a) fs.appendFileSync(sink, "\n")
-      } finally {
-        fs.closeSync(fd)
-      }
-    }
-    fs.appendFileSync(sink, text + "\n")
-    return true
-  } catch {
-    // a failed repair or append never blocks the artifact emit
-    return false
-  }
+function harnessOfTask(store, sessionID) {
+  const rows = store.readEntries({ sessionID })
+  return typeof rows[0]?.harness === "string" ? rows[0].harness : "opencode"
+}
+
+/**
+ * Resolves the mirror directory: the OpenCode family's sessions dir under
+ * the turnstile home (the artifact copy's fixed location; the database has
+ * no per-tree family directories to co-locate with).
+ * @param {string} home The turnstile home.
+ * @returns {string} The mirror directory.
+ */
+function mirrorDirFor(home) {
+  return path.join(home, "opencode", "sessions")
 }
 
 /**
  * Builds one task's window from a session-tree-scoped read: the fold entries
  * are the scoped stream's rows whose `sessionID` is the task's (the fold stays
- * parent-keyed — child rows count into `journal.lines`/`files` but never into
- * the fold), and `journal.head` is the scoped stream's last line (the
+ * parent-keyed: child rows count into `journal.lines` but never into the
+ * fold), and `journal.head` is the scoped stream's last row's chain hash (the
  * session-tree tail).
- * @param {{ files: string[], lines: string[] }} scoped The scoped read result.
+ * @param {{ entries: Record<string, unknown>[], headHash: string | null }} scoped
+ *     The scoped read result.
  * @param {string} sid The task's parent session ID.
  * @param {number} bar The reviewer ensemble bar.
  * @returns {{ entries: Record<string, unknown>[], head: string | null,
- *     expected: number, files: string[], lines: number }} The window.
+ *     expected: number, lines: number }} The window.
  */
 function taskWindow(scoped, sid, bar) {
-  const entries = []
-  for (const line of scoped.lines) {
-    const e = parseLine(line)
-    if (e !== null && e.sessionID === sid) entries.push(e)
+  const entries = scoped.entries.filter((e) => e.sessionID === sid)
+  return {
+    entries,
+    head: scoped.headHash,
+    expected: bar,
+    lines: scoped.entries.length,
   }
-  const head = scoped.lines.length > 0 ? scoped.lines[scoped.lines.length - 1] : null
-  return { entries, head, expected: bar, files: scoped.files, lines: scoped.lines.length }
 }
 
 /**
@@ -1607,9 +1234,7 @@ async function main(argv) {
     return 0
   }
 
-  const { home, ocRoot, ccRoot, replayTailLines, reviewEnsemble, rotate } = resolveConfig(
-    process.env,
-  )
+  const { home, tailLines, reviewEnsemble, epochEntries } = resolveEvidenceConfig(process.env)
   const bar = ensembleBar(reviewEnsemble)
   // The emitter's session id, when the host provides a well-shaped one. An
   // absent or ill-shaped value is null (fail-open: `latest` falls back to the
@@ -1622,163 +1247,242 @@ async function main(argv) {
     return runValidate(flags.validate)
   }
 
-  const roots = { home, ocRoot, ccRoot, rotate }
-  const taskArg = flags.task ?? "latest"
-
-  // An explicit task reads only that session's tree — no global scan — so a
-  // quiet session's rows are emitted even when a hot shared tail evicted them.
-  if (taskArg !== "latest") {
-    let scoped = readSessionTreeLines(ocRoot, taskArg, replayTailLines)
-    if (scoped.lines.length === 0) {
-      // An explicit id that names no session is an input error, not an empty
-      // result: it fails loudly so a mistyped id is never mistaken for "no task".
-      process.stderr.write(`unknown task "${taskArg}"\n`)
-      process.stderr.write(USAGE.replace(/^/gm, "  ") + "\n")
-      return 2
+  let db = null
+  let dbOpenError = false
+  try {
+    db = openScriptsDatabase(process.env, home)
+  } catch (e) {
+    // Fail-open either way (every path degrades honestly), but a database
+    // file that exists and cannot be opened must surface the open error's
+    // guidance instead of a misleading unknown-task note downstream. This is
+    // the one print point; emitExplicitTask suppresses its unknown-task note
+    // through the flag.
+    const msg = unopenableDatabaseMessage(process.env, home, e)
+    if (msg !== null) {
+      dbOpenError = true
+      process.stderr.write(`${msg}\n`)
     }
-    // An artifact write journals one emit event, then the tree is re-read so
-    // the emit row is inside the folded window and `journal.head` reflects
-    // the post-append tail. With --emit-if-stale, a fresh badge skips the
-    // write (and the journal row) entirely.
-    if (flags.out !== null) {
-      if (
-        flags.emitIfStale &&
-        badgeIsFresh(buildDoc(taskWindow(scoped, taskArg, bar), taskArg), process.cwd())
-      )
-        return 0
-      const routing = journalEmit(roots, taskArg)
-      scoped = readSessionTreeLines(ocRoot, taskArg, replayTailLines)
-      return emit(
-        flags,
-        buildDoc(taskWindow(scoped, taskArg, bar), taskArg),
-        routing?.mirrorDir ?? null,
-        taskArg,
-      )
-    }
-    const { mirrorDir } = resolveEmitRouting(home, ocRoot, ccRoot, taskArg)
-    return emit(flags, buildDoc(taskWindow(scoped, taskArg, bar), taskArg), mirrorDir, taskArg)
   }
-
-  // With a well-shaped emitter id, `latest` is scoped to the emitting
-  // session's own tree: another session's rows are never picked up, and a
-  // session with no journaled rows emits `noTask` rather than a foreign task.
-  if (emitter !== null) {
-    const scoped = readSessionTreeLines(ocRoot, emitter, replayTailLines)
-    if (scoped.lines.length === 0) {
-      const doc = emptyDoc({
-        noJournal: false,
-        noTask: true,
-        files: scoped.files,
-        lines: scoped.lines.length,
-        head: null,
-        expected: bar,
-      })
-      // A degraded emit with --out would overwrite a previously good committed
-      // artifact with a red, task-null document. Print to stdout instead: the
-      // caller sees the honest noTask signal, and the artifact file is left
-      // byte-unchanged. The explicit `--task` path is untouched.
-      return emitDegraded(flags, doc, ocRoot)
+  try {
+    const taskArg = flags.task ?? "latest"
+    // An explicit task reads only that session's tree (no global scan), so a
+    // quiet session's rows are emitted even when a hot tail evicted them.
+    if (taskArg !== "latest") {
+      return emitExplicitTask(flags, db, home, taskArg, bar, epochEntries, dbOpenError)
     }
-    // The emitter is normally the parent; keep the `child-edge` parent
-    // resolution for parity with the global path (the fold rows are
-    // parent-keyed).
-    let taskSid = emitter
-    for (const line of scoped.lines) {
-      const e = parseLine(line)
-      if (e === null) continue
-      if (
-        e.type === "child-edge" &&
-        e.sessionID === emitter &&
-        typeof e.parent === "string" &&
-        REPLAY_SESSION_RE.test(e.parent)
-      ) {
-        taskSid = e.parent
-        break
-      }
+    if (emitter !== null) {
+      return emitEmitterTask(flags, db, home, emitter, bar, epochEntries)
     }
-    let window = taskWindow(readSessionTreeLines(ocRoot, taskSid, replayTailLines), taskSid, bar)
-    if (flags.out !== null) {
-      if (flags.emitIfStale && badgeIsFresh(buildDoc(window, taskSid), process.cwd())) return 0
-      const routing = journalEmit(roots, taskSid)
-      const reread = readSessionTreeLines(ocRoot, taskSid, replayTailLines)
-      if (reread.lines.length > 0) window = taskWindow(reread, taskSid, bar)
-      const doc = buildDoc(window, taskSid)
-      return emit(flags, doc, routing?.mirrorDir ?? null, taskSid)
-    }
-    const doc = buildDoc(window, taskSid)
-    const { mirrorDir } = resolveEmitRouting(home, ocRoot, ccRoot, taskSid)
-    return emit(flags, doc, mirrorDir, taskSid)
+    return emitLatestTask(flags, db, home, tailLines, bar, epochEntries)
+  } finally {
+    db?.close()
   }
+}
 
-  const { files, lines } = readJournal(home, replayTailLines)
+/**
+ * Emits one task's window: the shared artifact-write path (staleness gate,
+ * emit journaling, tree re-read) and the stdout path. An artifact write
+ * journals one emit event, then the tree is re-read so the emit row is
+ * inside the folded window and `journal.head` reflects the post-append tail;
+ * a re-read that comes back empty keeps the pre-append window (fail-open).
+ * @param {{ out: string | null, emitIfStale: boolean, format: string }} flags
+ *     The parsed flags.
+ * @param {object | null} db The opened journal database.
+ * @param {string} home The turnstile home.
+ * @param {string} taskSid The task's parent session ID.
+ * @param {{ entries: Record<string, unknown>[], head: string | null, expected: number, lines: number }} window
+ *     The task's folded window.
+ * @param {number} bar The reviewer ensemble bar.
+ * @param {number} epochEntries The configured epoch-close cadence.
+ * @returns {Promise<number>} The process exit code.
+ */
+async function emitTaskWindow(flags, db, home, taskSid, window, bar, epochEntries) {
+  if (flags.out !== null) {
+    if (flags.emitIfStale && badgeIsFresh(buildDoc(window, taskSid), process.cwd())) return 0
+    const mirrorDir = journalEmit(db, home, taskSid, epochEntries)
+    const reread = readTaskTree(db, taskSid)
+    if (reread.entries.length > 0) window = taskWindow(reread, taskSid, bar)
+    return emit(flags, buildDoc(window, taskSid), mirrorDir, taskSid)
+  }
+  return emit(flags, buildDoc(window, taskSid), mirrorDirFor(home), taskSid)
+}
 
-  if (files.length === 0) {
+/**
+ * Emits one explicit task's document. An explicit id that names no session is
+ * an input error (exit 2), not an empty result: it fails loudly so a mistyped
+ * id is never mistaken for "no task".
+ * @param {{ out: string | null, emitIfStale: boolean, format: string }} flags
+ *     The parsed flags.
+ * @param {object | null} db The opened journal database.
+ * @param {string} home The turnstile home.
+ * @param {string} taskArg The explicit task session ID.
+ * @param {number} bar The reviewer ensemble bar.
+ * @param {number} epochEntries The configured epoch-close cadence.
+ * @param {boolean} dbOpenError Whether the database is present but could not
+ *     be opened (its guidance is already on stderr from main's open, so the
+ *     misleading unknown-task note is suppressed).
+ * @returns {Promise<number>} The process exit code.
+ */
+async function emitExplicitTask(flags, db, home, taskArg, bar, epochEntries, dbOpenError) {
+  const scoped = readTaskTree(db, taskArg)
+  if (scoped.entries.length === 0) {
+    if (!dbOpenError) process.stderr.write(`unknown task "${taskArg}"\n`)
+    process.stderr.write(USAGE.replace(/^/gm, "  ") + "\n")
+    return 2
+  }
+  return emitTaskWindow(
+    flags,
+    db,
+    home,
+    taskArg,
+    taskWindow(scoped, taskArg, bar),
+    bar,
+    epochEntries,
+  )
+}
+
+/**
+ * Emits the emitter-scoped `latest` document (a well-shaped
+ * OPENCODE_SESSION_ID): the emitting session's own tree, with the
+ * `child-edge` parent resolution for parity with the global path (the fold
+ * rows are parent-keyed). A session with no journaled rows emits `noTask`
+ * rather than a foreign task.
+ * @param {{ out: string | null, emitIfStale: boolean, format: string }} flags
+ *     The parsed flags.
+ * @param {object | null} db The opened journal database.
+ * @param {string} home The turnstile home.
+ * @param {string} emitter The emitting session ID.
+ * @param {number} bar The reviewer ensemble bar.
+ * @param {number} epochEntries The configured epoch-close cadence.
+ * @returns {Promise<number>} The process exit code.
+ */
+async function emitEmitterTask(flags, db, home, emitter, bar, epochEntries) {
+  const scoped = readTaskTree(db, emitter)
+  if (scoped.entries.length === 0) {
     const doc = emptyDoc({
-      noJournal: true,
-      noTask: false,
-      files: [],
+      noJournal: false,
+      noTask: true,
       lines: 0,
       head: null,
       expected: bar,
     })
-    return emitDegraded(flags, doc, ocRoot)
+    // A degraded emit with --out would overwrite a previously good committed
+    // artifact with a red, task-null document. Print to stdout instead: the
+    // caller sees the honest noTask signal, and the artifact file is left
+    // byte-unchanged. The explicit `--task` path is untouched.
+    return emitDegraded(flags, doc, mirrorDirFor(home))
   }
+  let taskSid = emitter
+  for (const e of scoped.entries) {
+    if (
+      e.type === "child-edge" &&
+      e.sessionID === emitter &&
+      typeof e.parent === "string" &&
+      REPLAY_SESSION_RE.test(e.parent)
+    ) {
+      taskSid = e.parent
+      break
+    }
+  }
+  const window = taskWindow(readTaskTree(db, taskSid), taskSid, bar)
+  return emitTaskWindow(flags, db, home, taskSid, window, bar, epochEntries)
+}
 
-  const bySession = new Map()
+/**
+ * Emits the global-tail `latest` document (no well-shaped emitter id): the
+ * newest session in the tail names the task, resolved through `child-edge`
+ * rows to its parent. An empty database emits the noJournal document.
+ * @param {{ out: string | null, emitIfStale: boolean, format: string }} flags
+ *     The parsed flags.
+ * @param {object | null} db The opened journal database.
+ * @param {string} home The turnstile home.
+ * @param {number} tailLines The replay tail bound in rows.
+ * @param {number} bar The reviewer ensemble bar.
+ * @param {number} epochEntries The configured epoch-close cadence.
+ * @returns {Promise<number>} The process exit code.
+ */
+async function emitLatestTask(flags, db, home, tailLines, bar, epochEntries) {
+  const { entries, headHash } = readGlobalTail(db, tailLines)
+  if (entries.length === 0) {
+    const doc = emptyDoc({
+      noJournal: true,
+      noTask: false,
+      lines: 0,
+      head: null,
+      expected: bar,
+    })
+    return emitDegraded(flags, doc, mirrorDirFor(home))
+  }
+  const taskSid = latestTaskSession(entries)
+  if (taskSid === null) {
+    const doc = emptyDoc({
+      noJournal: false,
+      noTask: true,
+      lines: entries.length,
+      head: headHash,
+      expected: bar,
+    })
+    return emitDegraded(flags, doc, mirrorDirFor(home))
+  }
+  const window = taskWindow(readTaskTree(db, taskSid), taskSid, bar)
+  return emitTaskWindow(flags, db, home, taskSid, window, bar, epochEntries)
+}
+
+/**
+ * Scans the global tail for the newest session and resolves the task it
+ * names: a child-keyed last row (a `child-edge` row) names the child, but
+ * the fold rows (gate/verdict/plan) are parent-keyed, so the session
+ * resolves to its parent and the scoped tree read covers the rows that
+ * carry the freshness signal. An unresolved id (no edge row) is used as-is.
+ * @param {Record<string, unknown>[]} entries The global tail, oldest-first.
+ * @returns {string | null} The task's parent session ID, or null when the
+ *     tail holds no shape-valid session.
+ */
+function latestTaskSession(entries) {
   const parentOf = new Map()
   let last = null
-  for (const line of lines) {
-    const e = parseLine(line)
-    if (e === null) continue
+  for (const e of entries) {
     const sid = e.sessionID
     if (typeof sid !== "string" || !REPLAY_SESSION_RE.test(sid)) continue
     if (e.type === "child-edge" && typeof e.parent === "string" && REPLAY_SESSION_RE.test(e.parent))
       parentOf.set(sid, e.parent)
-    if (!bySession.has(sid)) bySession.set(sid, { entries: [], head: line })
-    const w = bySession.get(sid)
-    w.entries.push(e)
-    w.head = line
-    last = { sid, line }
+    last = sid
   }
+  return last === null ? null : (parentOf.get(last) ?? last)
+}
 
-  if (!last || !bySession.has(last.sid)) {
-    const head = last ? last.line : null
-    const doc = emptyDoc({
-      noJournal: false,
-      noTask: true,
-      files,
-      lines: lines.length,
-      head:
-        head === null
-          ? null
-          : "sha256:" + crypto.createHash("sha256").update(head).digest("hex").slice(0, 12),
-      expected: bar,
-    })
-    return emitDegraded(flags, doc, ocRoot)
+/**
+ * Reads one task's session tree through the opened database (fail-open: an
+ * unreadable or absent database is an empty tree).
+ * @param {object | null} db The opened journal database.
+ * @param {string} sessionID The requested parent session ID.
+ * @returns {{ entries: Record<string, unknown>[], headHash: string | null }}
+ *     The tree's entries oldest-first and its last row's chain hash.
+ */
+function readTaskTree(db, sessionID) {
+  if (db === null) return { entries: [], headHash: null }
+  try {
+    return readSessionTreeEntries(db.store, sessionID)
+  } catch {
+    return { entries: [], headHash: null }
   }
+}
 
-  const sid = last.sid
-  // A child-keyed last line (a `child-edge` row) names the child, but the
-  // fold rows (gate/verdict/plan) are parent-keyed: resolve the task session
-  // to the parent so the scoped tree read covers the rows that carry the
-  // freshness signal. An unresolved id (no edge row) is used as-is.
-  const taskSid = parentOf.get(sid) ?? sid
-  // The window is scoped to the task's session tree, not the global walk.
-  let window = taskWindow(readSessionTreeLines(ocRoot, taskSid, replayTailLines), taskSid, bar)
-  // An artifact write journals one emit event, then the tree is re-read so
-  // the emit row is inside the folded window and `journal.head` reflects the
-  // post-append tail. The task selection stays from the global read.
-  if (flags.out !== null) {
-    if (flags.emitIfStale && badgeIsFresh(buildDoc(window, taskSid), process.cwd())) return 0
-    const routing = journalEmit(roots, taskSid)
-    const reread = readSessionTreeLines(ocRoot, taskSid, replayTailLines)
-    if (reread.lines.length > 0) window = taskWindow(reread, taskSid, bar)
-    const doc = buildDoc(window, taskSid)
-    return emit(flags, doc, routing?.mirrorDir ?? null, taskSid)
+/**
+ * Reads the global tail across every harness and family (fail-open: an
+ * unreadable or absent database is an empty tail).
+ * @param {object | null} db The opened journal database.
+ * @param {number} tailLines The per-family tail bound in rows.
+ * @returns {{ entries: Record<string, unknown>[], headHash: string | null }}
+ *     The tail-bounded entries oldest-first and the last row's chain hash.
+ */
+function readGlobalTail(db, tailLines) {
+  if (db === null) return { entries: [], headHash: null }
+  try {
+    return readTailEntries(db.store, tailLines)
+  } catch {
+    return { entries: [], headHash: null }
   }
-  const doc = buildDoc(window, taskSid)
-  const { mirrorDir } = resolveEmitRouting(home, ocRoot, ccRoot, taskSid)
-  return emit(flags, doc, mirrorDir, taskSid)
 }
 
 /**

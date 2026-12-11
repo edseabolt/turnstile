@@ -87,7 +87,7 @@ export async function runDispatchScript(treeRoot) {
     const h = makeFakeHost()
     const setup = plugin(h.host, {
       env: isolatedEnv(metricsDir),
-      config: { metricsDir, alwaysEnforce: true, maxReviewerRounds: 2 },
+      config: { home: metricsDir, alwaysEnforce: true, maxReviewerRounds: 2 },
     })
     const dispose = await setup(h.host)
     const steps = {}

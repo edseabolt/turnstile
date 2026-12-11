@@ -3,27 +3,31 @@
 - Journals live outside the repo under the turnstile home `~/.turnstile`
   (override with the absolute-only `TURNSTILE_HOME`; the
   metrics home; the OpenCode family nests under `opencode/`, the Claude
-  Code adapter's under `claude-code/`). Inside the OpenCode family:
-  - `turnstile.jsonl`: shared JSONL audit trail (the fallback sink for
-    entries without a sessionID); hot path is append-only and rotates
-    once per the internal rotation cadence (512 writes) under a
-    lock-guarded rename, keeps 5
-    generations; pruned generations are gzip-archived under `archive/`
-    (default depth 5); a lock left
-    behind by a crash between create and remove of
-    `<file>.lock` is stolen once its age passes a staleness bound
-    (`ROTATION_LOCK_STALE_MS`, 60s) and the rotation proceeds, and journaling
-    keeps appending through fresh contention
-  - `sessions/<parentID>.jsonl`: per-parent-session segments (when
-    per-session segmentation is on, the default); every entry with a resolvable
-    parent sessionID appends here, so one session's story reads
-    top-to-bottom; same rotation bounds per file. Grep one session's
-    history with `rg … ~/.turnstile/opencode/sessions/<parentID>.jsonl`
-  - `gate-events.log`: human-readable
+  Code adapter's under `claude-code/`). The live journal is the one SQLite
+  database per home, `<home>/turnstile.db`; see
+  [the journal file layout](../journal/file-layout.md) for the
+  authoritative layout. The files below are the legacy file layout that
+  the migration engine converts (see
+  [migration](../journal/migration.md)); nothing journals to them anymore:
+  - `turnstile.jsonl` (legacy channel): the pre-database shared JSONL
+    audit trail (the fallback sink for entries without a sessionID);
+    append-only, rotating once per the internal rotation cadence (512
+    writes) under a lock-guarded rename, keeping 5 generations, with
+    pruned generations gzip-archived under `archive/` (default depth 5)
+  - `sessions/<parentID>.jsonl` (legacy channel): the pre-database
+    per-parent-session segments (when per-session segmentation was on,
+    the default); every entry with a resolvable parent sessionID appended
+    here, so one session's story read top-to-bottom; same rotation bounds
+    per file. Read one session's history with
+    `opencode-turnstile log <sessionID>`
+  - `gate-events.log` (retired machinery): the pre-database
+    human-readable trace file of
     `YYYY-MM-DD HH:MM | agent | event | detail` lines, with an optional
-    trailing ` | <sessionID>` segment when the trace line is wired to a
+    trailing ` | <sessionID>` segment when the trace line was wired to a
     session (the first four segments are unchanged when it is absent);
-    suppressed entirely by `trace: false`
+    suppressed entirely by `trace: false`. Trace rows land in the
+    database's `trace_events` table now, and the plugin-off append is the
+    `opencode-turnstile trace` subcommand
   - `approved-plans.jsonl` (legacy channel): the pre-database durable
     store of bound plan-reviewer approvals. The live durable approval
     store is the `approvals` table inside `turnstile.db` (see
@@ -38,16 +42,14 @@
     `durable-key-stale` reason and a one-re-approval recovery message.
     Fail-open: read/write errors are journaled and the gate degrades to
     journal-replay semantics
-- Retention is bounded: each journal family is (1 current + 5 generations)
-  × 5 MB ≈ ~30 MB, so the two families together are ≈ ~60 MB, plus gzip
-  archives (≤ 5 pruned generations, ~2.5 MB per journal; worst case ~65 MB
-  total). With
-  per-session segmentation on, each live
-  session adds its own `sessions/<parentID>.jsonl` with the same per-file
-  bounds, so aggregate retention and boot replay read cost scale with the
-  live session count. Rotate overshoot is another
-  the 512-append rotation cadence × ~2 KB per journal,
-  taken between the size check and the rename on the lock tick.
+- Retention of the legacy file journals was bounded: each journal family
+  was (1 current + 5 generations) × 5 MB ≈ ~30 MB, so the two families
+  together were ≈ ~60 MB, plus gzip archives (≤ 5 pruned generations,
+  ~2.5 MB per journal; worst case ~65 MB total). With per-session
+  segmentation on, each live session added its own
+  `sessions/<parentID>.jsonl` with the same per-file bounds. The live
+  journal is the database; these bounds describe the files the migration
+  converts.
 - `.opencode/plans/*.md` containing `## Decomposition` are load-bearing:
   their presence activates the executor chunk-citation gate.
 - The journal also carries `{type:"ensemble", sessionID, agent, count}`

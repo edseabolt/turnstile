@@ -58,20 +58,23 @@ test("policy config: custom waiver and approval markers replace the defaults", (
   assert.ok(!policy.includes("PLAN APPROVED:"), "the default approval marker is absent")
 })
 
-/** 3. The configured turnstile home renders both journal paths (the
- *  human-readable trace and the JSONL journal); the stale tilde literal is
- *  gone from the text. */
-test("policy config: the custom home renders both journal paths without the tilde literal", () => {
+/** 3. The configured turnstile home anchors the trace section's SQLite
+ *  journal reference and the plugin-off `trace` append; the retired
+ *  gate-events.log protocol and the stale tilde literal are gone from the
+ *  text. */
+test("policy config: the trace section anchors the SQLite journal at the custom home", () => {
   const dir = "/srv/turnstile/metrics"
   const policy = expectedPolicy({ home: dir })
   assert.ok(
-    policy.includes(`${dir}/opencode/gate-events.log`),
-    "the trace path uses the configured dir",
+    policy.includes(`the SQLite journal under ${dir}`),
+    "the trace section anchors the journal at the configured home",
   )
   assert.ok(
-    policy.includes(`${dir}/opencode/turnstile.jsonl`),
-    "the journal path uses the configured dir",
+    policy.includes("`opencode-turnstile trace --agent <agent> --event <event>"),
+    "the plugin-off trace append names the trace subcommand",
   )
+  assert.ok(!policy.includes("gate-events.log"), "the retired trace file protocol is gone")
+  assert.ok(!policy.includes("turnstile.jsonl"), "the retired JSONL paths are gone")
   assert.ok(!policy.includes("~/.local/share"), "the tilde literal is gone")
 })
 
@@ -97,7 +100,7 @@ test("policy config: the default build keeps the two-paragraph, twelve-section s
     "Marker parsing (orchestrator):",
     "Reviewer ensemble:",
     "Worktree/commit:",
-    "Trace (works with the plugin off):",
+    "Trace:",
     "Verification:",
     "Questions (executor):",
   ]

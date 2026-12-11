@@ -592,7 +592,13 @@ export function ledgerOverJournalerRows(
  */
 export function testJournaler(
   home: string,
-  opts?: { trace?: boolean; epochEntries?: number; tamperEnabled?: boolean },
+  opts?: {
+    trace?: boolean
+    epochEntries?: number
+    tamperEnabled?: boolean
+    /** The harness data key the journaler stamps (default 'opencode'). */
+    harness?: string
+  },
 ): Journaler {
   const base = defaultConfig({})
   return createJournalerForConfig(
@@ -607,7 +613,7 @@ export function testJournaler(
       },
     },
     {},
-    "opencode",
+    opts?.harness ?? "opencode",
   )
 }
 
@@ -622,6 +628,78 @@ export function testJournaler(
 export function seedJournal(metricsDir: string, entries: Array<Record<string, unknown>>): void {
   const journaler = testJournaler(metricsDir)
   for (const e of entries) journaler.journal(e)
+}
+
+/**
+ * Seeds journal entries under an explicit harness value, so a test can place
+ * rows under a second harness key and the read surfaces' cross-harness
+ * visibility is exercised (the #524 shape: one database, vendor keys).
+ * @param home The turnstile home (the database is created inside it).
+ * @param entries The entries to journal, in append order.
+ * @param harness The harness data key to stamp.
+ */
+export function seedJournalHarness(
+  home: string,
+  entries: Array<Record<string, unknown>>,
+  harness: string,
+): void {
+  const journaler = testJournaler(home, { harness })
+  for (const e of entries) journaler.journal(e)
+}
+
+/**
+ * Extracts the type column a raw payload is seeded with: the payload's own
+ * `type` field when it parses to an object carrying a string, else "" (the
+ * journaler stamps the same value on journaled rows, so type-filtered reads
+ * such as the session-tree child-edge discovery see raw-seeded rows too).
+ * @param payload The raw payload text.
+ * @returns The stamped type, or "" when the payload does not name one.
+ */
+function seededPayloadType(payload: string): string {
+  try {
+    const parsed: unknown = JSON.parse(payload)
+    if (parsed !== null && typeof parsed === "object" && !Array.isArray(parsed)) {
+      const type = (parsed as Record<string, unknown>).type
+      return typeof type === "string" ? type : ""
+    }
+  } catch {
+    // Malformed payload: no type to stamp.
+  }
+  return ""
+}
+
+/**
+ * Seeds raw payload rows directly into a home's journal database: rows whose
+ * payload text is inserted verbatim (malformed JSON, non-object shapes), the
+ * fixtures the journaler API cannot produce. Chain fields are left empty:
+ * the replay and the CLI folds read the payload, and unverified reads never
+ * check them. The `type` column is stamped from the payload's `type` field
+ * (the journaler's own stamp), so column-filtered reads see raw rows too.
+ * @param home The turnstile home (the database is created inside it).
+ * @param family The family key to insert into.
+ * @param payloads The raw payload texts, in append order.
+ */
+export function seedRawPayloads(home: string, family: string, payloads: string[]): void {
+  const dbPath = path.join(home, "turnstile.db")
+  const opened = openDatabase(dbPath)
+  try {
+    opened.store.withImmediateWrite((tx) => {
+      for (const payload of payloads) {
+        tx.insertEntry({
+          harness: "opencode",
+          family,
+          ts: SEED_TS,
+          type: seededPayloadType(payload),
+          sessionID: family,
+          payload,
+          prevHash: "",
+          hash: "",
+        })
+      }
+    })
+  } finally {
+    closeDatabase(opened)
+  }
 }
 
 /**

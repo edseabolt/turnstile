@@ -21,18 +21,16 @@
 import { test } from "node:test"
 import assert from "node:assert/strict"
 import { spawnSync } from "node:child_process"
-import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from "node:fs"
+import { mkdirSync, mkdtempSync, rmSync } from "node:fs"
 import { tmpdir } from "node:os"
 import { dirname, join } from "node:path"
 import { fileURLToPath } from "node:url"
+import { seedJournal } from "../support/helpers.ts"
 
 const repoRoot = join(dirname(fileURLToPath(import.meta.url)), "..", "..")
 const script = (name: string) => join(repoRoot, "scripts", `${name}.mjs`)
 
 const COMMANDS = ["status", "stats", "log", "ps", "prov", "prov-views", "review", "evidence"]
-
-/** A journaled entry; fields are deliberately loose (typed `any`). */
-type Entry = Record<string, any>
 
 /** Creates a fresh temp metrics dir, returned so the test can remove it. */
 function metricsDir(): string {
@@ -68,28 +66,12 @@ function code(res: { status: number | null; exitCode?: number | null }): number 
   return res.status ?? res.exitCode ?? -1
 }
 
-/** Writes a minimal shared journal with one dispatch row and one prov row. */
-function seedJournal(dir: string): void {
-  writeJournal(dir, "turnstile.jsonl", [
-    {
-      ts: "2026-01-01T10:00:00Z",
-      type: "dispatch",
-      sessionID: "ses1",
-      agent: "executor",
-      description: "d",
-    },
-    {
-      ts: "2026-01-01T10:00:01Z",
-      type: "prov:stated",
-      sessionID: "ses1",
-      prompt: "do the thing",
-    },
+/** Seeds a minimal journal database with one dispatch row and one prov row. */
+function seedRows(dir: string): void {
+  seedJournal(dir, [
+    { type: "dispatch", sessionID: "ses1", agent: "executor", description: "d" },
+    { type: "prov:stated", sessionID: "ses1", prompt: "do the thing" },
   ])
-}
-
-/** Writes a journal file from JSONL lines. */
-function writeJournal(dir: string, file: string, lines: Entry[]): void {
-  writeFileSync(join(dir, "opencode", file), lines.map((l) => JSON.stringify(l)).join("\n") + "\n")
 }
 
 /**
@@ -113,7 +95,7 @@ function findEpochMs(node: unknown, hits: number[] = []): number[] {
 test("every read-only command --json parses as exactly one envelope document", () => {
   const dir = metricsDir()
   try {
-    seedJournal(dir)
+    seedRows(dir)
     for (const cmd of COMMANDS) {
       const args = cmd === "evidence" ? ["--format", "json"] : ["--json"]
       const r = run(cmd, dir, args)
@@ -147,7 +129,7 @@ test("an empty journal still emits an envelope (ps)", () => {
 test("a --json usage error emits the error envelope and exits 2", () => {
   const dir = metricsDir()
   try {
-    seedJournal(dir)
+    seedRows(dir)
     const r = run("stats", dir, ["--wat", "--json"])
     assert.equal(code(r), 2)
     const doc = JSON.parse(r.stdout)
@@ -164,7 +146,7 @@ test("a --json usage error emits the error envelope and exits 2", () => {
 test("human default output carries no envelope keys", () => {
   const dir = metricsDir()
   try {
-    seedJournal(dir)
+    seedRows(dir)
     // evidence's default format is json, so its human (prose) path is the
     // explicit markdown run; every other command's default output is prose.
     const cases: [string, string[]][] = COMMANDS.map((cmd) => [
@@ -186,7 +168,7 @@ test("human default output carries no envelope keys", () => {
 test("no epoch-ms timestamps anywhere in status or ps --json (tree walk)", () => {
   const dir = metricsDir()
   try {
-    seedJournal(dir)
+    seedRows(dir)
     for (const cmd of ["status", "ps"]) {
       const args = cmd === "status" ? ["--json", "--check-updates"] : ["--json"]
       const r = run(cmd, dir, args)
@@ -202,15 +184,15 @@ test("no epoch-ms timestamps anywhere in status or ps --json (tree walk)", () =>
 test("a --json runtime error emits the internal envelope and exits 1", () => {
   const dir = metricsDir()
   try {
-    // A directory where the shared journal file belongs makes the stats
-    // fold throw (readFileSync on a directory), exercising the top-level
+    // A directory where the journal database file belongs makes the prov
+    // tail read throw (the database cannot open), exercising the top-level
     // runtime guard the usage and journal-read handlers do not cover.
-    mkdirSync(join(dir, "opencode", "turnstile.jsonl"), { recursive: true })
-    const r = run("stats", dir, ["--json"])
+    mkdirSync(join(dir, "turnstile.db"), { recursive: true })
+    const r = run("prov", dir, ["--json"])
     assert.equal(code(r), 1)
     const doc = JSON.parse(r.stdout)
     assert.equal(doc.schema, 1)
-    assert.equal(doc.command, "stats")
+    assert.equal(doc.command, "prov")
     assert.equal(doc.error.code, "internal")
     assert.equal(typeof doc.error.message, "string")
     assert.equal(doc.data, null)
@@ -222,8 +204,8 @@ test("a --json runtime error emits the internal envelope and exits 1", () => {
 test("a human-mode runtime error keeps the crash behavior (no stdout envelope)", () => {
   const dir = metricsDir()
   try {
-    mkdirSync(join(dir, "opencode", "turnstile.jsonl"), { recursive: true })
-    const r = run("stats", dir, [])
+    mkdirSync(join(dir, "turnstile.db"), { recursive: true })
+    const r = run("prov", dir, [])
     assert.equal(code(r), 1)
     assert.equal(r.stdout, "")
     assert.match(r.stderr, /Error/)

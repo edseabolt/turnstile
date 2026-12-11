@@ -2,27 +2,32 @@
  * @fileoverview Tests for the `turnstile ps` surface (scripts/ps.mjs),
  * driven by spawning the script the same way bin/cli.mjs does. It covers:
  *
- *  - session resolution (explicit positional, newest per-session sink by
- *    mtime, no journal anywhere);
+ *  - session resolution (explicit positional, the most recently journaled
+ *    row, no journal anywhere);
  *  - the rendered view (per-child agent, round, running/done state, dispatch
  *    age; the waiting-on line; the gate line);
  *  - the derivation rules behind it (child-edge last-wins per child,
  *    blocked dispatches excluded from rounds, verdict-after-dispatch
  *    completion, wait-state precedence arms);
  *  - the CLI surface (--json shape, --help, unknown flag, malformed session
- *    ID, malformed lines skipped, fail-open on an empty journal).
+ *    ID, malformed payload rows skipped, the journal-read error envelope on
+ *    an unreadable database, fail-open on an empty journal).
  *
- * All fixtures live in a temp dir under the OS temp dir, never the real
- * metrics directory, and the script is read-only.
+ * Fixtures are seeded into a temp home's journal database, never the real
+ * metrics directory, and the script is read-only. Entries seed through the
+ * raw-payload path so each fixture keeps its written `ts` (the journaler
+ * stamps the seeding clock instead, and the wait-state and round folds read
+ * the payload timestamps).
  */
 
 import { test } from "node:test"
 import assert from "node:assert/strict"
 import { spawnSync } from "node:child_process"
-import { chmodSync, mkdirSync, mkdtempSync, rmSync, utimesSync, writeFileSync } from "node:fs"
+import { chmodSync, mkdtempSync, rmSync, writeFileSync } from "node:fs"
 import { tmpdir } from "node:os"
 import { dirname, join } from "node:path"
 import { fileURLToPath } from "node:url"
+import { seedRawPayloads } from "../support/helpers.ts"
 
 const repoRoot = join(dirname(fileURLToPath(import.meta.url)), "..", "..")
 const psScript = join(repoRoot, "scripts", "ps.mjs")
@@ -30,26 +35,20 @@ const psScript = join(repoRoot, "scripts", "ps.mjs")
 /** A journaled entry; fields are deliberately loose (typed `any`). */
 type Entry = Record<string, any>
 
-/** Creates a fresh temp metrics dir, returned so the test can remove it. */
+/** Creates a fresh temp turnstile home, returned so the test can remove it. */
 function metricsDir(): string {
-  const dir = mkdtempSync(join(tmpdir(), "turnstile-ps-test-"))
-  mkdirSync(join(dir, "opencode"), { recursive: true })
-  return dir
+  return mkdtempSync(join(tmpdir(), "turnstile-ps-test-"))
 }
 
 /**
- * Runs ps.mjs against a temp metrics dir.
- * @param dir The temp metrics directory.
+ * Runs ps.mjs against a temp turnstile home.
+ * @param dir The temp turnstile home.
  * @param args Arguments after the subcommand (e.g. `["--json"]`).
  * @returns The spawn result with stdout coerced to string.
  */
 function runPs(dir: string, args: string[] = []) {
   return spawnSync(process.execPath, [psScript, ...args], {
-    env: {
-      ...process.env,
-      TURNSTILE_HOME: dir,
-      XDG_DATA_HOME: join(dir, "xdg"),
-    },
+    env: { ...process.env, TURNSTILE_HOME: dir },
     encoding: "utf8",
   })
 }
@@ -65,23 +64,28 @@ function code(res: { status: number | null; exitCode?: number | null }): number 
 }
 
 /**
- * Writes a per-session journal file.
- * @param dir The temp metrics directory.
- * @param sessionID The parent session ID.
- * @param lines The journal entries, oldest-first.
+ * Seeds entries with their fixture timestamps preserved: the raw-payload
+ * path stores each payload verbatim, so the `ts` the folds read comes from
+ * the fixture rather than the seeding clock. Rows group per session family
+ * (the journaler's routing: a sessionID-shaped key is its own family).
+ * @param dir The temp turnstile home.
+ * @param entries The journal entries, oldest-first.
  */
-function writeSessionJournal(dir: string, sessionID: string, lines: Entry[]) {
-  mkdirSync(join(dir, "opencode", "sessions"), { recursive: true })
-  writeFileSync(
-    join(dir, "opencode", "sessions", `${sessionID}.jsonl`),
-    lines.map((l) => JSON.stringify(l)).join("\n") + "\n",
-  )
+function seedRawEntries(dir: string, entries: Entry[]): void {
+  const byFamily = new Map<string, string[]>()
+  for (const e of entries) {
+    const family = typeof e.sessionID === "string" && e.sessionID !== "" ? e.sessionID : "shared"
+    const list = byFamily.get(family) ?? []
+    list.push(JSON.stringify(e))
+    byFamily.set(family, list)
+  }
+  for (const [family, payloads] of byFamily) seedRawPayloads(dir, family, payloads)
 }
 
 test("renders in-flight children and the wait state for a fixture journal", () => {
   const dir = metricsDir()
   try {
-    writeSessionJournal(dir, "ses1", [
+    seedRawEntries(dir, [
       {
         ts: "2026-01-01T10:00:00Z",
         type: "child-edge",
@@ -130,10 +134,10 @@ test("renders in-flight children and the wait state for a fixture journal", () =
   }
 })
 
-test("no args defaults to the most recent per-session sink by mtime", () => {
+test("no args defaults to the session of the most recently journaled row", () => {
   const dir = metricsDir()
   try {
-    writeSessionJournal(dir, "old", [
+    seedRawEntries(dir, [
       {
         ts: "2026-01-01T10:00:00Z",
         type: "dispatch",
@@ -141,18 +145,14 @@ test("no args defaults to the most recent per-session sink by mtime", () => {
         agent: "planner",
         description: "d",
       },
-    ])
-    writeSessionJournal(dir, "new", [
       {
-        ts: "2026-01-01T10:00:00Z",
+        ts: "2026-01-01T10:00:05Z",
         type: "dispatch",
         sessionID: "new",
         agent: "executor",
         description: "d",
       },
     ])
-    const past = new Date(Date.now() - 60_000)
-    utimesSync(join(dir, "opencode", "sessions", "old.jsonl"), past, past)
     const r = runPs(dir, [])
     assert.match(r.stdout, /pipeline ps new\b/)
     assert.doesNotMatch(r.stdout, /pipeline ps old\b/)
@@ -164,7 +164,7 @@ test("no args defaults to the most recent per-session sink by mtime", () => {
 test("an explicit sessionID renders only that session's children", () => {
   const dir = metricsDir()
   try {
-    writeSessionJournal(dir, "ses1", [
+    seedRawEntries(dir, [
       {
         ts: "2026-01-01T10:00:00Z",
         type: "dispatch",
@@ -172,10 +172,8 @@ test("an explicit sessionID renders only that session's children", () => {
         agent: "planner",
         description: "d",
       },
-    ])
-    writeSessionJournal(dir, "ses2", [
       {
-        ts: "2026-01-01T10:00:00Z",
+        ts: "2026-01-01T10:00:05Z",
         type: "dispatch",
         sessionID: "ses2",
         agent: "executor",
@@ -194,7 +192,7 @@ test("an explicit sessionID renders only that session's children", () => {
 test("--json emits the sessionID, children, waitingOn, and gate shape", () => {
   const dir = metricsDir()
   try {
-    writeSessionJournal(dir, "ses1", [
+    seedRawEntries(dir, [
       {
         ts: "2026-01-01T10:00:00Z",
         type: "dispatch",
@@ -245,6 +243,40 @@ test("--help prints usage and exits 0", () => {
   }
 })
 
+test("an explicit old session still renders when a hot newer session fills the tail", () => {
+  const dir = metricsDir()
+  try {
+    // ps has no --tail flag, so the tail bound comes from the config file: a
+    // bound of 2 makes the global tail hold only the hot session's newest
+    // rows, which under a global-tail session filter would render the quiet
+    // session empty. An explicit session read must scope the bound to the
+    // session's own rows instead.
+    const cfg = join(dir, "tail-config.json")
+    writeFileSync(cfg, JSON.stringify({ replayTailLines: 2 }))
+    seedRawEntries(dir, [
+      {
+        ts: "2026-01-01T10:00:00Z",
+        type: "dispatch",
+        sessionID: "old1",
+        agent: "planner",
+        description: "old work",
+      },
+      { ts: "2026-01-01T10:05:00Z", type: "intent", sessionID: "hot2", kind: "hot-a" },
+      { ts: "2026-01-01T10:05:05Z", type: "intent", sessionID: "hot2", kind: "hot-b" },
+    ])
+    const r = spawnSync(process.execPath, [psScript, "old1"], {
+      env: { ...process.env, TURNSTILE_HOME: dir, TURNSTILE_CONFIG: cfg },
+      encoding: "utf8",
+    })
+    assert.equal(code(r), 0, `stderr: ${r.stderr}`)
+    assert.match(r.stdout, /pipeline ps old1/)
+    assert.match(r.stdout, /planner/)
+    assert.match(r.stdout, /round 1/)
+  } finally {
+    rmSync(dir, { recursive: true, force: true })
+  }
+})
+
 test("an unknown flag exits 2", () => {
   const dir = metricsDir()
   try {
@@ -270,10 +302,17 @@ test("a malformed session id exits 2 with a message", () => {
 test("a --json runtime read error emits the journal-read envelope and exits 1", () => {
   const dir = metricsDir()
   try {
-    mkdirSync(join(dir, "opencode", "sessions"), { recursive: true })
-    const sink = join(dir, "opencode", "sessions", "ses1.jsonl")
-    writeFileSync(sink, "")
-    chmodSync(sink, 0o000)
+    const dbPath = join(dir, "turnstile.db")
+    seedRawEntries(dir, [
+      {
+        ts: "2026-01-01T10:00:00Z",
+        type: "dispatch",
+        sessionID: "ses1",
+        agent: "planner",
+        description: "d",
+      },
+    ])
+    chmodSync(dbPath, 0o000)
     const r = runPs(dir, ["ses1", "--json"])
     assert.equal(code(r), 1, `stderr: ${r.stderr}`)
     const doc = JSON.parse(r.stdout)
@@ -283,7 +322,7 @@ test("a --json runtime read error emits the journal-read envelope and exits 1", 
     assert.equal(typeof doc.error.message, "string")
     assert.equal(doc.data, null)
   } finally {
-    chmodSync(join(dir, "opencode", "sessions", "ses1.jsonl"), 0o644)
+    chmodSync(join(dir, "turnstile.db"), 0o644)
     rmSync(dir, { recursive: true, force: true })
   }
 })
@@ -291,7 +330,7 @@ test("a --json runtime read error emits the journal-read envelope and exits 1", 
 test("child-edge rows are last-wins per child (a re-registered child's latest agent wins)", () => {
   const dir = metricsDir()
   try {
-    writeSessionJournal(dir, "ses1", [
+    seedRawEntries(dir, [
       {
         ts: "2026-01-01T10:00:00Z",
         type: "child-edge",
@@ -329,7 +368,7 @@ test("child-edge rows are last-wins per child (a re-registered child's latest ag
 test("blocked dispatches are excluded from round counting", () => {
   const dir = metricsDir()
   try {
-    writeSessionJournal(dir, "ses1", [
+    seedRawEntries(dir, [
       {
         ts: "2026-01-01T10:00:00Z",
         type: "dispatch",
@@ -363,7 +402,7 @@ test("blocked dispatches are excluded from round counting", () => {
 test("a verdict after the dispatch marks the child done, else running", () => {
   const dir = metricsDir()
   try {
-    writeSessionJournal(dir, "ses1", [
+    seedRawEntries(dir, [
       {
         ts: "2026-01-01T10:00:00Z",
         type: "dispatch",
@@ -398,7 +437,7 @@ test("a verdict after the dispatch marks the child done, else running", () => {
 test("wait-state precedence: an approved plan outranks a pending ensemble", () => {
   const dir = metricsDir()
   try {
-    writeSessionJournal(dir, "ses1", [
+    seedRawEntries(dir, [
       {
         ts: "2026-01-01T10:00:00Z",
         type: "ensemble",
@@ -424,7 +463,7 @@ test("wait-state precedence: an approved plan outranks a pending ensemble", () =
 test("wait-state: an APPROVE verdict followed by a refusedApprove ensemble row is not plan approved", () => {
   const dir = metricsDir()
   try {
-    writeSessionJournal(dir, "ses1", [
+    seedRawEntries(dir, [
       {
         ts: "2026-01-01T10:00:00Z",
         type: "verdict",
@@ -450,36 +489,10 @@ test("wait-state: an APPROVE verdict followed by a refusedApprove ensemble row i
   }
 })
 
-test("a legacy shared-file-only layout resolves the session from the shared journal", () => {
-  const dir = metricsDir()
-  try {
-    // No sessions/ dir: the journalPerSession:false legacy layout.
-    writeFileSync(
-      join(dir, "opencode", "turnstile.jsonl"),
-      [
-        {
-          ts: "2026-01-01T10:00:00Z",
-          type: "dispatch",
-          sessionID: "legacy1",
-          agent: "planner",
-          description: "d",
-        },
-      ]
-        .map((l) => JSON.stringify(l))
-        .join("\n") + "\n",
-    )
-    const r = runPs(dir, [])
-    assert.match(r.stdout, /pipeline ps legacy1/)
-    assert.match(r.stdout, /planner\s+round 1\s+running/)
-  } finally {
-    rmSync(dir, { recursive: true, force: true })
-  }
-})
-
 test("wait-state precedence: an ensemble with no later credited verdict is pending", () => {
   const dir = metricsDir()
   try {
-    writeSessionJournal(dir, "ses1", [
+    seedRawEntries(dir, [
       { ts: "2026-01-01T10:00:00Z", type: "ensemble", sessionID: "ses1", count: 1 },
     ])
     const r = runPs(dir, ["ses1"])
@@ -492,7 +505,7 @@ test("wait-state precedence: an ensemble with no later credited verdict is pendi
 test("wait-state precedence: a failing gate outranks nothing pending", () => {
   const dir = metricsDir()
   try {
-    writeSessionJournal(dir, "ses1", [
+    seedRawEntries(dir, [
       {
         ts: "2026-01-01T10:00:00Z",
         type: "dispatch",
@@ -520,7 +533,7 @@ test("wait-state precedence: a failing gate outranks nothing pending", () => {
 test("wait-state precedence: a green gate with no later rows", () => {
   const dir = metricsDir()
   try {
-    writeSessionJournal(dir, "ses1", [
+    seedRawEntries(dir, [
       {
         ts: "2026-01-01T10:00:00Z",
         type: "gate",
@@ -541,7 +554,7 @@ test("wait-state precedence: a green gate with no later rows", () => {
 test("wait-state falls back to idle with no pipeline rows", () => {
   const dir = metricsDir()
   try {
-    writeSessionJournal(dir, "ses1", [
+    seedRawEntries(dir, [
       { ts: "2026-01-01T10:00:00Z", type: "intent", sessionID: "ses1", kind: "landing" },
     ])
     const r = runPs(dir, ["ses1"])
@@ -552,7 +565,7 @@ test("wait-state falls back to idle with no pipeline rows", () => {
   }
 })
 
-test("an empty metrics dir prints the no-journal note and exits 0", () => {
+test("an empty home prints the no-journal note and exits 0", () => {
   const dir = metricsDir()
   try {
     const r = runPs(dir, [])
@@ -563,22 +576,19 @@ test("an empty metrics dir prints the no-journal note and exits 0", () => {
   }
 })
 
-test("malformed journal lines are skipped and the rest renders", () => {
+test("malformed journal rows are skipped and the rest renders", () => {
   const dir = metricsDir()
   try {
-    mkdirSync(join(dir, "opencode", "sessions"), { recursive: true })
-    writeFileSync(
-      join(dir, "opencode", "sessions", "ses1.jsonl"),
-      "{not json\n" +
-        JSON.stringify({
-          ts: "2026-01-01T10:00:00Z",
-          type: "dispatch",
-          sessionID: "ses1",
-          agent: "planner",
-          description: "d",
-        }) +
-        "\n",
-    )
+    seedRawPayloads(dir, "ses1", [
+      "{not json",
+      JSON.stringify({
+        ts: "2026-01-01T10:00:00Z",
+        type: "dispatch",
+        sessionID: "ses1",
+        agent: "planner",
+        description: "d",
+      }),
+    ])
     const r = runPs(dir, ["ses1"])
     assert.equal(code(r), 0)
     assert.match(r.stdout, /planner\s+round 1\s+running/)

@@ -1,5 +1,5 @@
 #!/usr/bin/env node
-// Read-only report of turnstile gate/plan state over the JSONL journal.
+// Read-only report of turnstile gate/plan state over the journal database.
 //
 // This is the `turnstile status` surface: it reports, per parent
 // session, what the journal says a task currently is — it never touches the
@@ -8,12 +8,11 @@
 // coverage gate (bin/ and scripts/ never are), and it is exercised by
 // tests/cli/status.test.ts via spawn rather than imported.
 //
-// Journal resolution precedence (mirrors config.ts's env → file → default):
-//   TURNSTILE_METRICS_DIR  →  TURNSTILE_CONFIG's metricsDir  →  ~ default
-// The journal file is `turnstile.jsonl`; its rotated generations
-// (`${journal}.1`, `.2`, …) are walked newest-first with an early stop, so the
-// `replayTailLines` replay tail (default 2000) holds across all retained
-// generations — replay parity with src/state/ledger.ts.
+// Journal source: the SQLite journal database under the resolved turnstile
+// home (scripts/db.mjs), read as the per-family replay tail across every
+// harness value (replay parity with src/state/ledger.ts). Home resolution
+// precedence (mirrors config.ts's env → file → default):
+//   TURNSTILE_HOME  →  TURNSTILE_CONFIG's home  →  ~ default
 //
 //   opencode-turnstile status            Human-readable table.
 //   opencode-turnstile status --json     Machine-readable JSON.
@@ -21,7 +20,7 @@
 //
 // `--check-updates` (opt-in) checks npm for a newer turnstile: the installed
 // version comes from the script's own package.json; the registry lookup is
-// cached at `<metricsDir>/update-check.json` for 24h so repeated runs stay
+// cached at `<home>/opencode/update-check.json` for 24h so repeated runs stay
 // network-free, and failures are never cached. Status also reports the
 // loaded plugin version (the newest `setup` row) against the installed one.
 
@@ -30,13 +29,16 @@ import * as os from "node:os"
 import * as path from "node:path"
 import { spawnSync } from "node:child_process"
 import { fileURLToPath } from "node:url"
-// Shared journal-read helpers (plain ESM sibling): the generation walker (with
-// the gzip-archive walk CLI surfaces do), the cross-sink dedupe/parse, and the
-// shared folds (waivers, blocked reasons, near misses, token rollups) —
-// imported once here rather than re-implemented (DRY; stats.mjs shares them).
+// Shared folds (waivers, blocked reasons, near misses, token rollups) and
+// the journal-database open (DRY; stats.mjs shares them).
 import {
-  readJournal,
-  telemetryEntriesOf,
+  dbPathFor,
+  openScriptsDatabase,
+  readTailEntries,
+  unopenableDatabaseMessage,
+} from "./db.mjs"
+import {
+  resolveConfig,
   countGateWaivers,
   countBlockedReasons,
   countMarkerNearMisses,
@@ -44,13 +46,14 @@ import {
   agentBySessionOf,
   buildTokenUsage,
   fmtSession,
-} from "./journal-read.mjs"
+} from "./journal-fold.mjs"
 import { emitJson, emitJsonError, runWithRuntimeGuard } from "./envelope.mjs"
 
 const USAGE = `Usage: opencode-turnstile status [--json] [--check-updates]
 
 Reports turnstile gate and plan state per parent session, read from the
-JSONL journal. Read-only: nothing is written. The journal reflects the last
+journal database. Read-only: no journal rows are written. The journal
+reflects the last
 prompt-cycle; in-memory state can be fresher. The report also compares the
 loaded plugin version (the newest setup row) against the installed one.
 
@@ -61,28 +64,6 @@ Options:
                     rendered by spawning the shared config engine)
   --check-updates   Check npm for a newer turnstile (network, cached 24h)
   --help            Show this help`
-
-/**
- * Resolves the default turnstile home (standalone one-line copy of
- * `defaultTurnstileHome` in src/journal/journal.ts, the canonical source;
- * the pair is checked by test). The home is the parent directory shared by
- * both harnesses. Honors an absolute HOME; anything relative falls back to
- * the OS-provided home. XDG_DATA_HOME no longer influences the default.
- * @param {Record<string, string | undefined>} env Environment to consult.
- * @returns {string} The absolute default turnstile home.
- */
-function defaultMetricsDir(env) {
-  const abs = (v) => (typeof v === "string" && path.isAbsolute(v) ? v : undefined)
-  const home = abs(env.HOME) ?? os.homedir()
-  return path.join(home, ".turnstile")
-}
-
-/**
- * The default replay tail bound (lines). This mirrors the runtime config
- * default so the standalone script needs no TS source; a configured
- * `replayTailLines` in the config file overrides it.
- */
-const DEFAULT_REPLAY_TAIL_LINES = 2000
 
 /**
  * Suspension-config defaults. These mirror the runtime config defaults in
@@ -140,12 +121,12 @@ function installedVersion() {
 
 /**
  * Reads the cached update-check result, tolerating missing/malformed files.
- * @param {string} metricsDir The metrics directory holding the cache file.
+ * @param {string} cacheDir The directory holding the cache file.
  * @returns {{ fetchedAt: number, latest: string } | null} The cache, or null.
  */
-function readUpdateCache(metricsDir) {
+function readUpdateCache(cacheDir) {
   try {
-    const c = JSON.parse(fs.readFileSync(path.join(metricsDir, "update-check.json"), "utf8"))
+    const c = JSON.parse(fs.readFileSync(path.join(cacheDir, "update-check.json"), "utf8"))
     return typeof c.fetchedAt === "number" && typeof c.latest === "string"
       ? { fetchedAt: c.fetchedAt, latest: c.latest }
       : null
@@ -177,12 +158,12 @@ async function fetchLatest(env) {
  * otherwise the registry is fetched and a success rewrites the cache
  * (failures are never cached).
  * @param {NodeJS.ProcessEnv} env Environment for the registry URL.
- * @param {string} metricsDir The metrics directory holding the cache file.
+ * @param {string} cacheDir The directory holding the cache file.
  * @returns {Promise<{ checked: boolean, latest?: string, error?: string }>}
  *     The update-check result block for the status output.
  */
-async function resolveUpdateCheck(env, metricsDir) {
-  const cached = readUpdateCache(metricsDir)
+async function resolveUpdateCheck(env, cacheDir) {
+  const cached = readUpdateCache(cacheDir)
   const fresh = cached && Date.now() - cached.fetchedAt < UPDATE_CACHE_TTL_MS
   const latest = fresh ? cached.latest : await fetchLatest(env)
   if (!fresh && !latest) {
@@ -191,7 +172,7 @@ async function resolveUpdateCheck(env, metricsDir) {
   if (!fresh && latest) {
     try {
       fs.writeFileSync(
-        path.join(metricsDir, "update-check.json"),
+        path.join(cacheDir, "update-check.json"),
         JSON.stringify({ fetchedAt: Date.now(), latest }),
       )
     } catch {
@@ -248,6 +229,17 @@ function planNameOf(plan) {
 }
 
 /**
+ * Resolves the update-check cache directory: the OpenCode family root under
+ * the turnstile home (the cache file's historical location, kept so an
+ * existing cache survives the journal's move into the database).
+ * @param {string} home The turnstile home.
+ * @returns {string} The cache directory.
+ */
+function updateCacheDir(home) {
+  return path.join(home, "opencode")
+}
+
+/**
  * Resolves the config file path the config layer uses (env override → home
  * default).
  * @param {NodeJS.ProcessEnv} env The process environment.
@@ -272,18 +264,6 @@ function loadConfigFile(env) {
   } catch {
     return null // missing/unreadable/malformed config: fall through to the default.
   }
-}
-
-/**
- * Validates a configured `replayTailLines`. Only a finite positive integer is
- * accepted; anything else falls back to the default so the script can never
- * slice past the start of the line array (mirrors the runtime config's junk
- * rejection — except this script journals nothing, so the fallback is silent).
- * @param {unknown} value The raw `replayTailLines` from the config file.
- * @returns {number} The validated tail bound.
- */
-function resolveReplayTailLines(value) {
-  return Number.isInteger(value) && value > 0 ? value : DEFAULT_REPLAY_TAIL_LINES
 }
 
 /**
@@ -323,18 +303,6 @@ function resolveSuspension(env) {
 }
 
 /**
- * Resolves both the metrics directory and the replay tail bound the status
- * surface uses. The config file is parsed once (silently-failing, fail-open)
- * and always supplies the replay tail bound and the observe period; the
- * home resolves through the shared chain (`resolveHome`: TURNSTILE_HOME →
- * config home → deprecated TURNSTILE_METRICS_DIR → legacy default). The
- * returned `metricsDir` is the OpenCode family
- * root (`<home>/opencode`), the same rule as journal-read.mjs's
- * `resolveConfig`; the display surface walks the resolved OpenCode family
- * only (no legacy-tree or Claude Code walk).
- */
-
-/**
  * Resolves the `--json` document's `config` block: the resolved config's
  * layer breakdown and stale-file notice, rendered by spawning the same TS
  * engine entry `config show` uses (`scripts/config-main.ts` via
@@ -361,47 +329,21 @@ function resolveConfigBlock(env) {
 }
 
 /**
- * Resolves the turnstile home the read surface reads: an absolute
- * `TURNSTILE_HOME` wins, then an absolute config `home`, then the deprecated
- * absolute `TURNSTILE_METRICS_DIR`, then an absolute legacy config
- * `metricsDir`, then the legacy XDG default. Mirrors the runtime env/file
- * layering in src/config/config.ts.
- * @param {Record<string, string | undefined>} env The process environment.
- * @param {Record<string, unknown> | undefined} config The parsed config file.
- * @returns {string} The absolute turnstile home.
- */
-function resolveHome(env, config) {
-  const abs = (v) => (typeof v === "string" && path.isAbsolute(v) ? v : undefined)
-  const file = (key) =>
-    config && typeof config[key] === "string" && config[key] ? config[key] : undefined
-  return (
-    abs(env.TURNSTILE_HOME) ??
-    abs(file("home")) ??
-    abs(env.TURNSTILE_METRICS_DIR) ??
-    abs(file("metricsDir")) ??
-    defaultMetricsDir(env)
-  )
-}
-
-/**
- * Resolves both the metrics directory and the replay tail bound the status
- * surface uses. The config file is parsed once (silently-failing, fail-open)
- * and always supplies the replay tail bound and the observe period; the
- * home resolves through the shared chain (`resolveHome`: TURNSTILE_HOME →
- * config home → deprecated TURNSTILE_METRICS_DIR → legacy default). The
- * returned `metricsDir` is the OpenCode family
- * root (`<home>/opencode`), the same rule as journal-read.mjs's
- * `resolveConfig`; the display surface walks the resolved OpenCode family
- * only (no legacy-tree or Claude Code walk).
+ * Resolves the replay tail bound and observe period the status surface uses.
+ * The home resolves through the shared chain (journal-fold.mjs's
+ * `resolveConfig`: TURNSTILE_HOME → config home → deprecated
+ * TURNSTILE_METRICS_DIR → legacy default); the config file is re-read here
+ * for the observe period (fail-open, same as the tail bound).
  * @param {NodeJS.ProcessEnv} env The process environment.
- * @returns {{ metricsDir: string, replayTailLines: number, observeSessions: number }} The resolved values.
+ * @returns {{ home: string, tailLines: number, observeSessions: number }}
+ *     The resolved values.
  */
-function resolveConfig(env) {
+function resolveStatusConfig(env) {
+  const shared = resolveConfig(env, null)
   const config = loadConfigFile(env)
-  const home = resolveHome(env, config)
   return {
-    metricsDir: path.join(home, "opencode"),
-    replayTailLines: resolveReplayTailLines(config?.replayTailLines),
+    home: shared.home,
+    tailLines: shared.tailLines,
     observeSessions: resolveObserveSessions(config?.observeSessions),
   }
 }
@@ -519,11 +461,11 @@ function suppressedMarkerCounts(entries) {
  *     `plan-rekey` rows (the durable-store scheme-migration audit), and the
  *     global suppressed marker-attempt total.
  */
-function aggregate(lines) {
+function aggregate(entries) {
   const sessions = new Map()
   const observe = { seen: 0, observed: 0, wouldBlocks: 0 }
   const rekeys = []
-  const telemetryEntries = telemetryEntriesOf(lines)
+  const telemetryEntries = entries
   const suppressed = suppressedMarkerCounts(telemetryEntries)
   const markerNearMisses = countMarkerNearMisses(telemetryEntries)
   const blockedReasons = countBlockedReasons(telemetryEntries)
@@ -931,11 +873,11 @@ function updateLineText(update) {
 /**
  * Async wrapper producing the table-mode update line for the empty-journal
  * path (the check must run before the line can render).
- * @param {string} metricsDir The metrics directory holding the cache file.
+ * @param {string} cacheDir The directory holding the cache file.
  * @returns {Promise<string>} The update line, or "".
  */
-async function updateLine(metricsDir) {
-  const update = await resolveUpdateCheck(process.env, metricsDir)
+async function updateLine(cacheDir) {
+  const update = await resolveUpdateCheck(process.env, cacheDir)
   return updateLineText(update)
 }
 
@@ -977,9 +919,9 @@ function autoacceptAdvisory(env) {
  * @returns {{ version: string, ts: string } | null} The newest row with a
  *     parseable version, or null when none exists (fail-open).
  */
-function newestSetupRow(lines) {
+function newestSetupRow(entries) {
   let best = null
-  for (const e of telemetryEntriesOf(lines)) {
+  for (const e of entries) {
     if (e === null || e.type !== "setup") continue
     if (typeof e.version !== "string" || parseSemverJs(e.version) === null) continue
     best = e
@@ -1056,38 +998,277 @@ function statusJsonDoc(base, parts) {
 }
 
 /**
- * Entry point. Parses args, resolves the journal, aggregates, and prints.
- * @param {string[]} argv Arguments after the `status` subcommand.
- * @returns {Promise<number>} The process exit code.
+ * Reads the global journal tail for the status window, fail-open: an absent
+ * or unreadable database is an empty tail, but a database file that exists
+ * and cannot be opened surfaces the open error's guidance instead of the
+ * misleading no-journal note.
+ * @param {string} home The turnstile home.
+ * @param {number} replayTailLines The configured replay tail bound.
+ * @returns {{ entries: Record<string, unknown>[], truncated: number | false }}
+ *     The tail entries oldest-first and the truncation marker.
  */
-async function main(argv) {
-  let flags
+function readStatusTail(home, replayTailLines) {
   try {
-    flags = parseArgs(argv)
+    const db = openScriptsDatabase(process.env, home)
+    try {
+      return readTailEntries(db.store, replayTailLines)
+    } finally {
+      db.close()
+    }
+  } catch (e) {
+    const msg = unopenableDatabaseMessage(process.env, home, e)
+    if (msg !== null) process.stderr.write(`${msg}\n`)
+    return { entries: [], truncated: false }
+  }
+}
+
+/**
+ * Emits the no-journal status (nothing recorded yet): the JSON doc or the
+ * text note, with the update-check and advisory lines appended to the text.
+ * @param {{ json: boolean, checkUpdates: boolean }} flags The parsed flags.
+ * @param {{ journal: string, noJournal: boolean, suspension: unknown, sessions: object }} base
+ *     The status document base.
+ * @param {string} home The turnstile home.
+ * @param {string | null} advisory The auto-accept advisory line, or null.
+ * @param {Record<string, unknown> | null} configBlock The JSON config block,
+ *     or null for the text output.
+ */
+async function emitNoJournalStatus(flags, base, home, advisory, configBlock) {
+  if (flags.json) {
+    const update = flags.checkUpdates
+      ? await resolveUpdateCheck(process.env, updateCacheDir(home))
+      : null
+    emitJson(
+      "status",
+      statusJsonDoc(base, {
+        tokenUsage: null,
+        markerNearMisses: { total: 0, byDay: {} },
+        blockedReasons: [],
+        pluginLoad: null,
+        waiverCounts: null,
+        update,
+        advisory,
+        config: configBlock,
+        replayTruncated: false,
+      }),
+    )
+  } else {
+    let text = `No turnstile journal yet at ${base.journal} — nothing to report.\n`
+    if (flags.checkUpdates) text += `${await updateLine(updateCacheDir(home))}\n`
+    if (advisory) text += `${advisory}\n`
+    process.stdout.write(text)
+  }
+}
+
+/**
+ * Renders the human-readable status table with its trailing advisory lines
+ * (blocked reasons, near misses, tokens, waivers, truncation, plugin load,
+ * update, auto-accept advisory).
+ * @param {Map<string, object>} v.sessions The aggregated per-session rows.
+ * @param {string} v.dbPath The database path, for the table header.
+ * @param {boolean} v.observe The observe-period flag.
+ * @param {number} v.observeSessions The configured observe-session count.
+ * @param {number} v.rekeys The plan-rekey count.
+ * @param {number} v.suppressedTotal The suppressed-approval count.
+ * @param {{ total: number, byDay: object }} v.markerNearMisses The near-miss counts.
+ * @param {[string, number][]} v.blockedReasons The blocked-event reason counts.
+ * @param {Record<string, number> | null} v.tokenUsage The token usage, or null.
+ * @param {Record<string, number> | null} v.waiverCounts The waiver counts, or null.
+ * @param {number | false} v.truncated The replay truncation marker.
+ * @param {object | null} v.setupRow The newest setup row, or null.
+ * @param {{ checked: boolean, latest?: string, error?: string } | null} v.update
+ *     The update-check result, or null.
+ * @param {string | null} v.advisory The auto-accept advisory line, or null.
+ * @returns {string} The rendered table.
+ */
+function renderStatusText(v) {
+  let table = renderTable(
+    v.sessions,
+    v.dbPath,
+    v.observe,
+    v.observeSessions,
+    v.rekeys,
+    v.suppressedTotal,
+  )
+  if (v.blockedReasons.length) {
+    const reasons = v.blockedReasons.map(([reason, count]) => `${reason}=${count}`).join(", ")
+    table += `\nblocked events by reason: ${reasons}`
+  }
+  if (v.markerNearMisses.total) table += `\nmarker near misses: ${v.markerNearMisses.total}`
+  if (v.tokenUsage) table += `\n${renderTokenLines(v.tokenUsage)}`
+  if (v.waiverCounts) {
+    table += `\nwaiver events by gate: plan=${v.waiverCounts.plan}, reviewer=${v.waiverCounts.reviewer}`
+  }
+  if (v.truncated !== false) {
+    table += `\nreplay: tail truncated at ${v.truncated} lines; older gate passes exist but were not replayed`
+  }
+  const loaded = loadedPluginLine(v.setupRow)
+  if (loaded) table += `\n${loaded}`
+  if (v.update) {
+    const line = updateLineText(v.update)
+    if (line) table += `\n${line}`
+  }
+  if (v.advisory) table += `\n${v.advisory}`
+  return table
+}
+
+/**
+ * Folds the populated journal tail into the status pieces: the per-session
+ * aggregate (copied into `base.sessions`), the token usage, and the newest
+ * setup row with its plugin-load doc.
+ * @param {Record<string, unknown>[]} entries Parsed journal entries, oldest-first.
+ * @param {{ journal: string, noJournal: boolean, suspension: unknown, sessions: object }} base
+ *     The status document base (its `sessions` is filled in place).
+ * @returns {{ sessions: Map<string, object>, observe: boolean, rekeys: number, suppressedTotal: number, markerNearMisses: object, blockedReasons: [string, number][], waiverCounts: object | null, tokenUsage: object | null, setupRow: object | null, pluginLoad: object | null }}
+ *     The folded pieces the emitters consume.
+ */
+function foldStatus(entries, base) {
+  const folded = aggregate(entries)
+  for (const [id, a] of folded.sessions) {
+    base.sessions[id] = a
+  }
+  const tokenRows = tokenRowsOf(entries)
+  const tokenUsage =
+    tokenRows.length > 0
+      ? withCacheHitRates(buildTokenUsage(tokenRows, agentBySessionOf(entries)))
+      : null
+  const setupRow = newestSetupRow(entries)
+  return { ...folded, tokenUsage, setupRow, pluginLoad: pluginLoadDoc(setupRow) }
+}
+
+/**
+ * Emits the populated status document: the JSON doc or the rendered table.
+ * @param {{ json: boolean, checkUpdates: boolean }} flags The parsed flags.
+ * @param {{ journal: string, noJournal: boolean, suspension: unknown, sessions: object }} base
+ *     The status document base.
+ * @param {string} home The turnstile home.
+ * @param {Record<string, unknown>[]} entries Parsed journal entries, oldest-first.
+ * @param {number | false} truncated The replay truncation marker.
+ * @param {string | null} advisory The auto-accept advisory line, or null.
+ * @param {Record<string, unknown> | null} configBlock The JSON config block,
+ *     or null for the text output.
+ * @param {number} observeSessions The configured observe-session count.
+ */
+async function emitStatus(
+  flags,
+  base,
+  home,
+  entries,
+  truncated,
+  advisory,
+  configBlock,
+  observeSessions,
+) {
+  const folded = foldStatus(entries, base)
+  const update = flags.checkUpdates
+    ? await resolveUpdateCheck(process.env, updateCacheDir(home))
+    : null
+  if (flags.json) {
+    emitStatusJson(base, folded, update, advisory, configBlock, truncated)
+  } else {
+    emitStatusText(base, observeSessions, folded, truncated, update, advisory)
+  }
+}
+
+/**
+ * Emits the populated status document as JSON.
+ * @param {{ journal: string, noJournal: boolean, suspension: unknown, sessions: object }} base
+ *     The status document base.
+ * @param {{ markerNearMisses: object, blockedReasons: [string, number][], waiverCounts: object | null, tokenUsage: object | null, pluginLoad: object | null }} folded
+ *     The folded status pieces.
+ * @param {{ checked: boolean, latest?: string, error?: string } | null} update
+ *     The update-check result, or null.
+ * @param {string | null} advisory The auto-accept advisory line, or null.
+ * @param {Record<string, unknown> | null} configBlock The JSON config block, or null.
+ * @param {number | false} truncated The replay truncation marker.
+ */
+function emitStatusJson(base, folded, update, advisory, configBlock, truncated) {
+  emitJson(
+    "status",
+    statusJsonDoc(base, {
+      tokenUsage: folded.tokenUsage,
+      markerNearMisses: folded.markerNearMisses,
+      blockedReasons: folded.blockedReasons,
+      pluginLoad: folded.pluginLoad,
+      waiverCounts: folded.waiverCounts,
+      update,
+      advisory,
+      config: configBlock,
+      replayTruncated: truncated,
+    }),
+  )
+}
+
+/**
+ * Emits the populated status document as the rendered table.
+ * @param {{ journal: string }} base The status document base.
+ * @param {number} observeSessions The configured observe-session count.
+ * @param {{ sessions: Map<string, object>, observe: boolean, rekeys: number, suppressedTotal: number, markerNearMisses: object, blockedReasons: [string, number][], tokenUsage: object | null, waiverCounts: object | null, setupRow: object | null }} folded
+ *     The folded status pieces.
+ * @param {number | false} truncated The replay truncation marker.
+ * @param {{ checked: boolean, latest?: string, error?: string } | null} update
+ *     The update-check result, or null.
+ * @param {string | null} advisory The auto-accept advisory line, or null.
+ */
+function emitStatusText(base, observeSessions, folded, truncated, update, advisory) {
+  const table = renderStatusText({
+    sessions: folded.sessions,
+    dbPath: base.journal,
+    observe: folded.observe,
+    observeSessions,
+    rekeys: folded.rekeys,
+    suppressedTotal: folded.suppressedTotal,
+    markerNearMisses: folded.markerNearMisses,
+    blockedReasons: folded.blockedReasons,
+    tokenUsage: folded.tokenUsage,
+    waiverCounts: folded.waiverCounts,
+    truncated,
+    setupRow: folded.setupRow,
+    update,
+    advisory,
+  })
+  process.stdout.write(`${table}\n`)
+}
+
+/**
+ * Parses the status arguments, reporting usage errors the JSON-aware way.
+ * @param {string[]} argv Arguments after the `status` subcommand.
+ * @returns {{ flags: { json: boolean, checkUpdates: boolean, help: boolean }, exit: number | null }}
+ *     The parsed flags, or the exit code for a usage error (2).
+ */
+function parseArgsOrUsage(argv) {
+  try {
+    return { flags: parseArgs(argv), exit: null }
   } catch (e) {
     const msg = e instanceof Error ? e.message : String(e)
     if (argv.includes("--json")) emitJsonError("status", "usage", msg)
     process.stderr.write(`${msg}\n`)
     process.stderr.write("usage: opencode-turnstile status [--json] [--check-updates]\n")
-    return 2
+    return { flags: null, exit: 2 }
   }
+}
+
+/**
+ * Entry point. Parses args, resolves the journal, aggregates, and prints.
+ * @param {string[]} argv Arguments after the `status` subcommand.
+ * @returns {Promise<number>} The process exit code.
+ */
+async function main(argv) {
+  const parsed = parseArgsOrUsage(argv)
+  if (parsed.exit !== null) return parsed.exit
+  const flags = parsed.flags
   if (flags.help) {
     process.stdout.write(`${USAGE}\n`)
     return 0
   }
 
-  const { metricsDir, replayTailLines, observeSessions } = resolveConfig(process.env)
-  const journalPath = path.join(metricsDir, "turnstile.jsonl")
-  const { files, lines, truncated } = readJournal(
-    journalPath,
-    path.join(metricsDir, "sessions"),
-    replayTailLines,
-  )
+  const { home, tailLines: replayTailLines, observeSessions } = resolveStatusConfig(process.env)
+  const dbPath = dbPathFor(process.env, home)
+  const { entries, truncated } = readStatusTail(home, replayTailLines)
 
   const base = {
-    journal: journalPath,
-    files,
-    noJournal: files.length === 0,
+    journal: dbPath,
+    noJournal: entries.length === 0,
     suspension: resolveSuspension(process.env),
     sessions: {},
   }
@@ -1095,100 +1276,11 @@ async function main(argv) {
   const advisory = autoacceptAdvisory(process.env)
   const configBlock = flags.json ? resolveConfigBlock(process.env) : null
 
-  if (files.length === 0) {
-    // Read-only no-op: nothing recorded yet.
-    if (flags.json) {
-      const update = flags.checkUpdates ? await resolveUpdateCheck(process.env, metricsDir) : null
-      emitJson(
-        "status",
-        statusJsonDoc(base, {
-          tokenUsage: null,
-          markerNearMisses: { total: 0, byDay: {} },
-          blockedReasons: [],
-          pluginLoad: null,
-          waiverCounts: null,
-          update,
-          advisory,
-          config: configBlock,
-          replayTruncated: false,
-        }),
-      )
-    } else {
-      let text = `No turnstile journal yet at ${journalPath} — nothing to report.\n`
-      if (flags.checkUpdates) text += `${await updateLine(metricsDir)}\n`
-      if (advisory) text += `${advisory}\n`
-      process.stdout.write(text)
-    }
+  if (entries.length === 0) {
+    await emitNoJournalStatus(flags, base, home, advisory, configBlock)
     return 0
   }
-
-  const {
-    sessions,
-    observe,
-    rekeys,
-    suppressedTotal,
-    markerNearMisses,
-    blockedReasons,
-    waiverCounts,
-  } = aggregate(lines)
-  for (const [id, a] of sessions) {
-    base.sessions[id] = a
-  }
-
-  const tokenRows = tokenRowsOf(lines)
-  const tokenUsage =
-    tokenRows.length > 0
-      ? withCacheHitRates(buildTokenUsage(tokenRows, agentBySessionOf(lines)))
-      : null
-
-  const update = flags.checkUpdates ? await resolveUpdateCheck(process.env, metricsDir) : null
-  const setupRow = newestSetupRow(lines)
-  const pluginLoad = pluginLoadDoc(setupRow)
-  if (flags.json) {
-    emitJson(
-      "status",
-      statusJsonDoc(base, {
-        tokenUsage,
-        markerNearMisses,
-        blockedReasons,
-        pluginLoad,
-        waiverCounts,
-        update,
-        advisory,
-        config: configBlock,
-        replayTruncated: truncated,
-      }),
-    )
-  } else {
-    let table = renderTable(
-      sessions,
-      journalPath,
-      observe,
-      observeSessions,
-      rekeys,
-      suppressedTotal,
-    )
-    if (blockedReasons.length) {
-      const reasons = blockedReasons.map(([reason, count]) => `${reason}=${count}`).join(", ")
-      table += `\nblocked events by reason: ${reasons}`
-    }
-    if (markerNearMisses.total) table += `\nmarker near misses: ${markerNearMisses.total}`
-    if (tokenUsage) table += `\n${renderTokenLines(tokenUsage)}`
-    if (waiverCounts) {
-      table += `\nwaiver events by gate: plan=${waiverCounts.plan}, reviewer=${waiverCounts.reviewer}`
-    }
-    if (truncated !== false) {
-      table += `\nreplay: tail truncated at ${truncated} lines; older gate passes exist but were not replayed`
-    }
-    const loaded = loadedPluginLine(setupRow)
-    if (loaded) table += `\n${loaded}`
-    if (update) {
-      const line = updateLineText(update)
-      if (line) table += `\n${line}`
-    }
-    if (advisory) table += `\n${advisory}`
-    process.stdout.write(`${table}\n`)
-  }
+  await emitStatus(flags, base, home, entries, truncated, advisory, configBlock, observeSessions)
   return 0
 }
 

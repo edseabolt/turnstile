@@ -14,25 +14,23 @@
 // never are), exercised by tests/cli/prov-views.test.ts via spawn rather than
 // imported.
 //
-// Sources: the same sink walk as `prov` — every per-session sink
-// `sessions/<sessionID>.jsonl` (+ rotated generations) plus the shared
-// `turnstile.jsonl` (+ generations); with an explicit sessionID the walk
-// covers that session's sink and the shared journal filtered to it.
+// Source: the same journal read as `prov`, the journal database queried
+// across every harness value; with an explicit sessionID the read selects
+// that session's rows, without one the per-family replay tail is folded.
 //
 //   opencode-turnstile prov-views [sessionID] [--json] [--tail <n>]
 //   opencode-turnstile prov-views --help   This usage. Unknown flags exit 2.
 
 import { createHash } from "node:crypto"
+import { loadConfigFile } from "./journal-read.mjs"
+import { entriesFromRows, openScriptsDatabase, readTailEntries } from "./db.mjs"
 import {
   clockOf,
-  loadConfigFile,
   parseTailValue,
   provEntriesOf,
-  readAllProvLines,
-  readSessionProvLines,
   requireSessionShape,
   resolveConfig,
-} from "./journal-read.mjs"
+} from "./journal-fold.mjs"
 import { emitJson, emitJsonError, runWithRuntimeGuard } from "./envelope.mjs"
 
 const USAGE = `Usage: opencode-turnstile prov-views [sessionID] [--json] [--tail <n>]
@@ -416,7 +414,7 @@ function emit(entries, rows, drift, producer, sessions, json) {
  *     entries, or the exit code when the session ID is malformed (2).
  */
 function resolveAndRead(args, json) {
-  const { metricsDir, tailLines } = resolveConfig(process.env, args.tail)
+  const { home, tailLines } = resolveConfig(process.env, args.tail)
   if (args.sessionID !== "") {
     let sessionID
     try {
@@ -427,11 +425,36 @@ function resolveAndRead(args, json) {
       process.stderr.write(`${msg}\n`)
       return 2
     }
-    const read = readSessionProvLines(metricsDir, sessionID, tailLines)
-    return { entries: provEntriesOf(read.lines, tailLines) }
+    return { entries: provEntriesOf(sessionEntries(home, sessionID), tailLines) }
   }
-  const read = readAllProvLines(metricsDir, tailLines)
-  return { entries: provEntriesOf(read.lines, tailLines) }
+  const db = openScriptsDatabase(process.env, home)
+  try {
+    const tail = readTailEntries(db.store, tailLines).entries
+    return { entries: provEntriesOf(tail, tailLines) }
+  } finally {
+    db.close()
+  }
+}
+
+/**
+ * Reads one session's entries across every harness value (the session filter
+ * selects the rows whichever family or harness they live in). Fail-open: an
+ * unreadable database contributes nothing.
+ * @param {string} home The turnstile home.
+ * @param {string} sessionID The requested session ID.
+ * @returns {Record<string, unknown>[]} The session's entries, row order.
+ */
+function sessionEntries(home, sessionID) {
+  try {
+    const db = openScriptsDatabase(process.env, home)
+    try {
+      return entriesFromRows(db.store.readEntries({ sessionID }))
+    } finally {
+      db.close()
+    }
+  } catch {
+    return [] // unreadable database: an empty ledger renders (fail-open)
+  }
 }
 
 /**

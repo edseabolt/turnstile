@@ -6,29 +6,32 @@
  *    matched per-item evidence, files touched (matched and unmatched), gate
  *    history with marker lines and verified/mode/overlap evidence, credited
  *    and uncredited reviewer verdicts, and recovery rows, plus the no-write
- *    assertion (the journal bytes are unchanged after the run);
+ *    assertion (the journal's rows are unchanged after the run);
  *  - degraded renders: `latest` with no session rows, no journal anywhere
  *    (both exit 0 with explicit "none" lines), and an explicit unknown
  *    session ID (exit 2);
- *  - rotation and gzip archives: rows spread across `.jsonl`, `.jsonl.1`,
- *    and an `archive/` generation all appear in the bundle window;
+ *  - the render window: rows seeded out of ts order render ts-ordered,
+ *    with the header's first-to-last row span;
  *  - the plan file absent: the honest unavailability line with the identity
  *    fields still rendered;
  *  - the CLI surface (--json, --tail valid/invalid, --help, unknown flag,
- *    malformed session ID, malformed journal lines skipped).
+ *    malformed session ID, corrupt rows skipped).
  *
- * All fixtures live in a temp dir under the OS temp dir, never the real
- * metrics directory, and the script is read-only.
+ * All fixtures live in a temp home under the OS temp dir, never the real
+ * turnstile home, and the script is read-only.
  */
 
 import { test } from "node:test"
 import assert from "node:assert/strict"
 import { spawnSync } from "node:child_process"
-import { mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs"
-import { gzipSync } from "node:zlib"
-import { tmpdir } from "node:os"
+import { mkdirSync, rmSync, writeFileSync } from "node:fs"
 import { dirname, join } from "node:path"
 import { fileURLToPath } from "node:url"
+import { DatabaseSync } from "node:sqlite"
+
+import { canonicalJson, recordHash } from "../../src/journal/chain.ts"
+import { closeDatabase, openDatabase } from "../../src/journal/db.ts"
+import { seedRawPayloads, SEED_TS, tmpDir } from "../support/helpers.ts"
 
 const repoRoot = join(dirname(fileURLToPath(import.meta.url)), "..", "..")
 const reviewScript = join(repoRoot, "scripts", "review.mjs")
@@ -36,16 +39,21 @@ const reviewScript = join(repoRoot, "scripts", "review.mjs")
 /** A journaled entry; fields are deliberately loose (typed `any`). */
 type Entry = Record<string, any>
 
-/** Creates a fresh temp metrics dir, returned so the test can remove it. */
+/** The session-ID shape the journaler's family rule uses (the scripts'
+ *  REPLAY_SESSION_RE; a shape-valid sessionID names the row's family). */
+const SESSION_RE = /^[A-Za-z0-9._-]{1,64}$/
+
+/**
+ * Creates a fresh temp turnstile home, returned so the test can remove it.
+ * @returns The temp home directory.
+ */
 function metricsDir(): string {
-  const dir = mkdtempSync(join(tmpdir(), "turnstile-review-test-"))
-  mkdirSync(join(dir, "opencode"), { recursive: true })
-  return dir
+  return tmpDir("turnstile-review-test-")
 }
 
 /**
- * Runs review.mjs against a temp metrics dir.
- * @param dir The temp metrics directory.
+ * Runs review.mjs against a temp turnstile home.
+ * @param dir The temp home directory.
  * @param args Arguments after the subcommand (e.g. `["--json"]`).
  * @param cwd The working directory (for the default plans dir).
  * @returns The spawn result with stdout coerced to string.
@@ -55,7 +63,6 @@ function runReview(dir: string, args: string[] = [], cwd?: string) {
     env: {
       ...process.env,
       TURNSTILE_HOME: dir,
-      XDG_DATA_HOME: join(dir, "xdg"),
     },
     encoding: "utf8",
     cwd,
@@ -72,46 +79,56 @@ function code(res: { status: number | null; exitCode?: number | null }): number 
 }
 
 /**
- * Writes a per-session journal file (current or a rotated generation).
- * @param dir The temp metrics directory.
- * @param sessionID The parent session ID.
- * @param lines The journal entries, oldest-first.
- * @param generation Omit for the current file; a number writes `.jsonl.<n>`.
+ * Seeds journal rows into a temp home's journal database through the
+ * storage port, one chained row per entry. Each entry keeps its own `ts`
+ * (the fixture timestamps drive the ts-ordered render assertions), and the
+ * family follows the journaler's rule: a shape-valid sessionID names the
+ * family, everything else lands in `shared`.
+ * @param home The turnstile home (the database is created inside it).
+ * @param entries The entries to journal, in append order.
  */
-function writeSessionJournal(dir: string, sessionID: string, lines: Entry[], generation?: number) {
-  mkdirSync(join(dir, "opencode", "sessions"), { recursive: true })
-  const name = generation === undefined ? `${sessionID}.jsonl` : `${sessionID}.jsonl.${generation}`
-  writeFileSync(
-    join(dir, "opencode", "sessions", name),
-    lines.map((l) => JSON.stringify(l)).join("\n") + "\n",
-  )
+function seedRows(home: string, entries: Entry[]): void {
+  const opened = openDatabase(join(home, "turnstile.db"))
+  try {
+    opened.store.withImmediateWrite((tx) => {
+      let prevHash = ""
+      for (const e of entries) {
+        const ts = typeof e.ts === "string" ? e.ts : SEED_TS
+        const data = { ...e, ts }
+        const hash = recordHash(prevHash, ts, data)
+        const sessionID =
+          typeof e.sessionID === "string" && SESSION_RE.test(e.sessionID) ? e.sessionID : null
+        tx.insertEntry({
+          harness: "opencode",
+          family: sessionID ?? "shared",
+          ts,
+          type: typeof e.type === "string" ? e.type : "",
+          sessionID,
+          payload: canonicalJson(data),
+          prevHash,
+          hash,
+        })
+        prevHash = hash
+      }
+    })
+  } finally {
+    closeDatabase(opened)
+  }
 }
 
 /**
- * Writes the shared journal file.
- * @param dir The temp metrics directory.
- * @param lines The journal entries, oldest-first.
+ * Snapshots the home's journal rows (id and chain hash per row), so a test
+ * can assert the review run wrote nothing.
+ * @param home The turnstile home.
+ * @returns The row list as one JSON string, id order.
  */
-function writeSharedJournal(dir: string, lines: Entry[]) {
-  writeFileSync(
-    join(dir, "opencode", "turnstile.jsonl"),
-    lines.map((l) => JSON.stringify(l)).join("\n") + "\n",
-  )
-}
-
-/**
- * Writes a gzip-archived generation for a journal family.
- * @param dir The temp metrics directory.
- * @param family The family root path (e.g. `<dir>/sessions/ses1.jsonl`).
- * @param name The archive file name (e.g. `ses1.jsonl.3.gz`).
- * @param lines The journal entries to compress.
- */
-function writeArchive(dir: string, family: string, name: string, lines: Entry[]) {
-  mkdirSync(join(family, "..", "archive"), { recursive: true })
-  writeFileSync(
-    join(family, "..", "archive", name),
-    gzipSync(lines.map((l) => JSON.stringify(l)).join("\n") + "\n"),
-  )
+function entriesSnapshot(home: string): string {
+  const db = new DatabaseSync(join(home, "turnstile.db"), { readOnly: true })
+  try {
+    return JSON.stringify(db.prepare("SELECT id, hash FROM entries ORDER BY id").all())
+  } finally {
+    db.close()
+  }
 }
 
 /**
@@ -232,8 +249,8 @@ test("renders the full bundle with per-item evidence and writes nothing", () => 
   const plansDir = join(dir, "plans")
   try {
     writePlan(plansDir, "feat.md")
-    writeSessionJournal(dir, "ses1", fullFixture())
-    const before = readFileSync(join(dir, "opencode", "sessions", "ses1.jsonl"), "utf8")
+    seedRows(dir, fullFixture())
+    const before = entriesSnapshot(dir)
     const r = runReview(dir, ["ses1", "--plans-dir", plansDir])
     assert.equal(code(r), 0)
     assert.match(r.stdout, /# turnstile review: ses1/)
@@ -261,8 +278,8 @@ test("renders the full bundle with per-item evidence and writes nothing", () => 
     )
     assert.match(r.stdout, /final credit: yes/)
     assert.match(r.stdout, /continuation recovery=true/)
-    // No-write assertion: the journal bytes are byte-identical after the run.
-    const after = readFileSync(join(dir, "opencode", "sessions", "ses1.jsonl"), "utf8")
+    // No-write assertion: the journal's rows are identical after the run.
+    const after = entriesSnapshot(dir)
     assert.equal(after, before)
   } finally {
     rmSync(dir, { recursive: true, force: true })
@@ -272,9 +289,7 @@ test("renders the full bundle with per-item evidence and writes nothing", () => 
 test("degraded latest with no session rows renders none lines and exits 0", () => {
   const dir = metricsDir()
   try {
-    writeSharedJournal(dir, [
-      { ts: "2026-01-01T10:00:00Z", type: "intent", sessionID: "ghost", kind: "x" },
-    ])
+    seedRows(dir, [{ ts: "2026-01-01T10:00:00Z", type: "intent", sessionID: "ghost", kind: "x" }])
     const r = runReview(dir, [])
     assert.equal(code(r), 0)
     assert.match(r.stdout, /# turnstile review: ghost/)
@@ -310,10 +325,10 @@ test("an explicit unknown session ID exits 2", () => {
   }
 })
 
-test("rows from rotated generations and gzip archives appear in the window", () => {
+test("rows seeded out of ts order render ts-ordered with the window span", () => {
   const dir = metricsDir()
   try {
-    writeSessionJournal(dir, "ses1", [
+    seedRows(dir, [
       {
         ts: "2026-01-01T10:00:20Z",
         type: "gate",
@@ -322,23 +337,14 @@ test("rows from rotated generations and gzip archives appear in the window", () 
         marker: "GATE: PASS tests=1 passed=1 failed=0",
         verified: true,
       },
-    ])
-    writeSessionJournal(
-      dir,
-      "ses1",
-      [
-        {
-          ts: "2026-01-01T10:00:10Z",
-          type: "gate",
-          sessionID: "ses1",
-          result: "FAIL",
-          marker: "GATE: FAIL tests=1 passed=0 failed=1",
-          verified: true,
-        },
-      ],
-      1,
-    )
-    writeArchive(dir, join(dir, "opencode", "sessions", "ses1.jsonl"), "ses1.jsonl.3.gz", [
+      {
+        ts: "2026-01-01T10:00:10Z",
+        type: "gate",
+        sessionID: "ses1",
+        result: "FAIL",
+        marker: "GATE: FAIL tests=1 passed=0 failed=1",
+        verified: true,
+      },
       {
         ts: "2026-01-01T10:00:00Z",
         type: "plan",
@@ -353,8 +359,8 @@ test("rows from rotated generations and gzip archives appear in the window", () 
     const fail = r.stdout.indexOf("GATE: FAIL")
     const pass = r.stdout.indexOf("GATE: PASS")
     assert.ok(plan !== -1 && fail !== -1 && pass !== -1, "all three rows render")
-    assert.ok(plan < fail && fail < pass, "rows render ts-ordered across generations")
-    assert.match(r.stdout, /files: ses1\.jsonl\.3\.gz.*ses1\.jsonl\.1, ses1\.jsonl/)
+    assert.ok(plan < fail && fail < pass, "rows render ts-ordered across the window")
+    assert.match(r.stdout, /_2026-01-01T10:00:00Z → 2026-01-01T10:00:20Z · 3 journal rows_/)
   } finally {
     rmSync(dir, { recursive: true, force: true })
   }
@@ -364,7 +370,7 @@ test("an absent plan file renders the honest unavailability line with identity f
   const dir = metricsDir()
   const plansDir = join(dir, "plans")
   try {
-    writeSessionJournal(dir, "ses1", [
+    seedRows(dir, [
       {
         ts: "2026-01-01T10:00:00Z",
         type: "plan",
@@ -386,7 +392,7 @@ test("an absent plan file renders the honest unavailability line with identity f
 test("an unbound plan row renders the same unavailability line", () => {
   const dir = metricsDir()
   try {
-    writeSessionJournal(dir, "ses1", [
+    seedRows(dir, [
       { ts: "2026-01-01T10:00:00Z", type: "plan", sessionID: "ses1", result: "STALE" },
     ])
     const r = runReview(dir, ["ses1"])
@@ -402,7 +408,7 @@ test("--json emits the machine-readable bundle with all sections", () => {
   const plansDir = join(dir, "plans")
   try {
     writePlan(plansDir, "feat.md")
-    writeSessionJournal(dir, "ses1", fullFixture())
+    seedRows(dir, fullFixture())
     const r = runReview(dir, ["ses1", "--plans-dir", plansDir, "--json"])
     assert.equal(code(r), 0)
     const doc = JSON.parse(r.stdout).data
@@ -417,6 +423,9 @@ test("--json emits the machine-readable bundle with all sections", () => {
     assert.equal(doc.verdicts.finalCredit, "yes")
     assert.equal(doc.recovery.length, 1)
     assert.equal(doc.window.rows, 10)
+    // The window carries the row span only: no file list (the journal is
+    // one database, so there are no per-file generations to name).
+    assert.deepEqual(Object.keys(doc.window).sort(), ["first", "last", "rows"])
   } finally {
     rmSync(dir, { recursive: true, force: true })
   }
@@ -425,7 +434,7 @@ test("--json emits the machine-readable bundle with all sections", () => {
 test("--tail bounds the shared-file side and rejects invalid values", () => {
   const dir = metricsDir()
   try {
-    writeSharedJournal(dir, [
+    seedRows(dir, [
       {
         ts: "2026-01-01T10:00:00Z",
         type: "plan",
@@ -455,7 +464,7 @@ test("--tail bounds the shared-file side and rejects invalid values", () => {
   }
 })
 
-test("CLI surface: --help, unknown flag, malformed session ID, malformed lines", () => {
+test("CLI surface: --help, unknown flag, malformed session ID, corrupt rows", () => {
   const dir = metricsDir()
   try {
     const help = runReview(dir, ["--help"])
@@ -470,19 +479,18 @@ test("CLI surface: --help, unknown flag, malformed session ID, malformed lines",
     assert.equal(code(malformed), 2)
     assert.match(malformed.stderr, /unknown or malformed session id "bad id!"/)
 
-    mkdirSync(join(dir, "opencode", "sessions"), { recursive: true })
-    writeFileSync(
-      join(dir, "opencode", "sessions", "ses1.jsonl"),
-      "{not json\n" +
-        JSON.stringify({
-          ts: "2026-01-01T10:00:00Z",
-          type: "gate",
-          sessionID: "ses1",
-          result: "PASS",
-          verified: true,
-        }) +
-        "\n",
-    )
+    // A corrupt payload row (a raw-database write) is skipped fail-open
+    // while the rest of the session's rows still render.
+    seedRawPayloads(dir, "ses1", ["{not json"])
+    seedRows(dir, [
+      {
+        ts: "2026-01-01T10:00:00Z",
+        type: "gate",
+        sessionID: "ses1",
+        result: "PASS",
+        verified: true,
+      },
+    ])
     const skipped = runReview(dir, ["ses1"])
     assert.equal(code(skipped), 0)
     assert.match(skipped.stdout, /PASS \(verified\)/)
@@ -495,7 +503,7 @@ test("CLI surface: --help, unknown flag, malformed session ID, malformed lines",
 test("latest resolves through child-edge rows to the parent session", () => {
   const dir = metricsDir()
   try {
-    writeSharedJournal(dir, [
+    seedRows(dir, [
       {
         ts: "2026-01-01T10:00:00Z",
         type: "child-edge",

@@ -8,39 +8,30 @@
  *  - per-parent grouping (a parent and its subagent children aggregate under
  *    one `parentID`; a row without a `parentID` groups under its own
  *    sessionID);
- *  - cross-sink dedup (an identical row in the shared file and a session sink
- *    counts once);
- *  - rotated generations and gzip-archived generations are read;
  *  - malformed token fields render as zeros (the row is not dropped);
  *  - mode behavior: the table gains `tokens:` lines and `--json` gains the
  *    `tokenUsage` key, both omitted entirely when the journal holds no
  *    token-usage rows.
  *
- * All fixtures live in a temp dir under the OS temp dir, never the real
- * metrics directory, and the script is read-only.
+ * Fixtures are seeded into a temp home's journal database through the real
+ * journaler before the spawn. All fixtures live in a temp dir under the OS
+ * temp dir, never the real metrics directory, and the script is read-only.
  */
 
 import { test } from "node:test"
 import assert from "node:assert/strict"
 import { spawnSync } from "node:child_process"
-import { gzipSync } from "node:zlib"
-import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from "node:fs"
-import { tmpdir } from "node:os"
+import { rmSync } from "node:fs"
 import { dirname, join } from "node:path"
 import { fileURLToPath } from "node:url"
+
+import { seedJournal, tmpDir } from "../support/helpers.ts"
 
 const repoRoot = join(dirname(fileURLToPath(import.meta.url)), "..", "..")
 const statusScript = join(repoRoot, "scripts", "status.mjs")
 
 /** A journaled entry; fields are deliberately loose (typed `any`). */
 type Entry = Record<string, any>
-
-/** Creates a fresh temp metrics dir, returned so the test can remove it. */
-function metricsDir(): string {
-  const dir = mkdtempSync(join(tmpdir(), "turnstile-status-tok-test-"))
-  mkdirSync(join(dir, "opencode"), { recursive: true })
-  return dir
-}
 
 /**
  * Runs status.mjs against a temp metrics dir.
@@ -53,7 +44,6 @@ function runStatus(dir: string, args: string[] = []) {
     env: {
       ...process.env,
       TURNSTILE_HOME: dir,
-      XDG_DATA_HOME: join(dir, "xdg"),
       // Pin the host-config probe off the real ~/.config/opencode/cli.json so
       // the autoaccept advisory never leaks into an assertion unexpectedly.
       TURNSTILE_CLI_CONFIG: join(dir, "absent-cli.json"),
@@ -70,11 +60,6 @@ function runStatus(dir: string, args: string[] = []) {
  */
 function code(res: { status: number | null; exitCode?: number | null }): number {
   return res.status ?? res.exitCode ?? -1
-}
-
-/** Writes a journal file (current or a rotated generation) from JSONL lines. */
-function writeJournal(dir: string, file: string, lines: Entry[]): void {
-  writeFileSync(join(dir, "opencode", file), lines.map((l) => JSON.stringify(l)).join("\n") + "\n")
 }
 
 /** The task-root parent session ID used across the fixtures. */
@@ -124,9 +109,9 @@ function rollupRow(sessionID: string, parentID: string, tokens: Entry, cost = 0.
 }
 
 test("prefers the session rollup over per-message rows for the same session", () => {
-  const dir = metricsDir()
+  const dir = tmpDir("turnstile-status-tok-test-")
   try {
-    writeJournal(dir, "turnstile.jsonl", [
+    seedJournal(dir, [
       msgRow(PARENT, PARENT, { input: 100 }, 0.05),
       rollupRow(PARENT, PARENT, { input: 250 }, 0.25),
     ])
@@ -142,9 +127,9 @@ test("prefers the session rollup over per-message rows for the same session", ()
 })
 
 test("sums per-message rows when a session has no rollup", () => {
-  const dir = metricsDir()
+  const dir = tmpDir("turnstile-status-tok-test-")
   try {
-    writeJournal(dir, "turnstile.jsonl", [
+    seedJournal(dir, [
       msgRow(PARENT, PARENT, { input: 100, output: 10 }, 0.01),
       msgRow(PARENT, PARENT, { input: 50, output: 5 }, 0.02),
     ])
@@ -160,9 +145,9 @@ test("sums per-message rows when a session has no rollup", () => {
 })
 
 test("aggregates a parent and its children under one parentID, in both modes", () => {
-  const dir = metricsDir()
+  const dir = tmpDir("turnstile-status-tok-test-")
   try {
-    writeJournal(dir, "turnstile.jsonl", [
+    seedJournal(dir, [
       rollupRow(PARENT, PARENT, { input: 250 }, 0.25),
       msgRow("seschild1", PARENT, { input: 100 }, 0.01),
       rollupRow("seschild2", PARENT, { input: 30 }, 0.003),
@@ -182,9 +167,9 @@ test("aggregates a parent and its children under one parentID, in both modes", (
 })
 
 test("groups a row without a parentID under its own sessionID", () => {
-  const dir = metricsDir()
+  const dir = tmpDir("turnstile-status-tok-test-")
   try {
-    writeJournal(dir, "turnstile.jsonl", [msgRow("sesown", "", { input: 7 })])
+    seedJournal(dir, [msgRow("sesown", "", { input: 7 })])
     const json = JSON.parse(runStatus(dir, ["--json"]).stdout).data
     assert.equal(json.tokenUsage.byParent.sesown.input, 7)
     assert.equal(json.tokenUsage.byParent.sesown.sessions, 1)
@@ -193,26 +178,10 @@ test("groups a row without a parentID under its own sessionID", () => {
   }
 })
 
-test("counts a cross-sink duplicate row once", () => {
-  const dir = metricsDir()
-  try {
-    mkdirSync(join(dir, "opencode", "sessions"))
-    const row = msgRow(PARENT, PARENT, { input: 42 })
-    // The identical JSON text in both sinks is one row written twice (routing
-    // changed mid-session); identity is the full line, so it counts once.
-    writeJournal(dir, "turnstile.jsonl", [row])
-    writeJournal(dir, join("sessions", `${PARENT}.jsonl`), [row])
-    const json = JSON.parse(runStatus(dir, ["--json"]).stdout).data
-    assert.equal(json.tokenUsage.total.input, 42)
-  } finally {
-    rmSync(dir, { recursive: true, force: true })
-  }
-})
-
 test("omits the rollup when the journal has no token rows", () => {
-  const dir = metricsDir()
+  const dir = tmpDir("turnstile-status-tok-test-")
   try {
-    writeJournal(dir, "turnstile.jsonl", [
+    seedJournal(dir, [
       {
         ts: "2026-01-01T10:00:00Z",
         type: "gate",
@@ -232,9 +201,9 @@ test("omits the rollup when the journal has no token rows", () => {
 })
 
 test("renders zeros for a token row with missing token fields", () => {
-  const dir = metricsDir()
+  const dir = tmpDir("turnstile-status-tok-test-")
   try {
-    writeJournal(dir, "turnstile.jsonl", [
+    seedJournal(dir, [
       {
         ts: "2026-01-01T10:00:00Z",
         type: "token-usage",
@@ -255,31 +224,6 @@ test("renders zeros for a token row with missing token fields", () => {
   }
 })
 
-test("reads rotated generations and gzip archives", () => {
-  const dir = metricsDir()
-  try {
-    mkdirSync(join(dir, "opencode", "archive"))
-    writeJournal(dir, "turnstile.jsonl", [
-      {
-        ts: "2026-01-01T10:00:00Z",
-        type: "gate",
-        sessionID: PARENT,
-        result: "PASS",
-        verified: true,
-      },
-    ])
-    writeJournal(dir, "turnstile.jsonl.1", [msgRow(PARENT, PARENT, { input: 10 })])
-    const archived = [rollupRow("sesold", PARENT, { input: 20 })]
-      .map((l) => JSON.stringify(l))
-      .join("\n")
-    writeFileSync(join(dir, "opencode", "archive", "turnstile.jsonl.gz"), gzipSync(archived))
-    const json = JSON.parse(runStatus(dir, ["--json"]).stdout).data
-    assert.equal(json.tokenUsage.total.input, 30)
-  } finally {
-    rmSync(dir, { recursive: true, force: true })
-  }
-})
-
 /** Builds a `child-edge` row naming the session's pipeline-stage agent. */
 function edgeRow(sessionID: string, agent: string): Entry {
   return {
@@ -292,9 +236,9 @@ function edgeRow(sessionID: string, agent: string): Entry {
 }
 
 test("attributes token totals per stage via child-edge agent, parent fallback", () => {
-  const dir = metricsDir()
+  const dir = tmpDir("turnstile-status-tok-test-")
   try {
-    writeJournal(dir, "turnstile.jsonl", [
+    seedJournal(dir, [
       edgeRow("seschild1", "executor"),
       msgRow("seschild1", PARENT, { input: 1200, output: 340 }, 0.045),
       msgRow(PARENT, PARENT, { input: 800, output: 120 }, 0.021),
@@ -319,9 +263,9 @@ test("attributes token totals per stage via child-edge agent, parent fallback", 
 })
 
 test("a session whose child-edge rotated out attributes to parent", () => {
-  const dir = metricsDir()
+  const dir = tmpDir("turnstile-status-tok-test-")
   try {
-    writeJournal(dir, "turnstile.jsonl", [msgRow("seslost", PARENT, { input: 5 })])
+    seedJournal(dir, [msgRow("seslost", PARENT, { input: 5 })])
     const json = JSON.parse(runStatus(dir, ["--json"]).stdout).data
     assert.equal(json.tokenUsage.byStage.parent.input, 5)
     assert.equal("executor" in json.tokenUsage.byStage, false)
@@ -331,11 +275,9 @@ test("a session whose child-edge rotated out attributes to parent", () => {
 })
 
 test("table and json surface the cache-hit rate", () => {
-  const dir = metricsDir()
+  const dir = tmpDir("turnstile-status-tok-test-")
   try {
-    writeJournal(dir, "turnstile.jsonl", [
-      msgRow(PARENT, PARENT, { input: 100, cacheRead: 420 }, 0.1),
-    ])
+    seedJournal(dir, [msgRow(PARENT, PARENT, { input: 100, cacheRead: 420 }, 0.1)])
     const table = runStatus(dir).stdout
     assert.match(
       table,
@@ -350,9 +292,9 @@ test("table and json surface the cache-hit rate", () => {
 })
 
 test("lines without cache activity omit the cache-hit segment and json rate is null", () => {
-  const dir = metricsDir()
+  const dir = tmpDir("turnstile-status-tok-test-")
   try {
-    writeJournal(dir, "turnstile.jsonl", [msgRow(PARENT, PARENT, { input: 100 }, 0.1)])
+    seedJournal(dir, [msgRow(PARENT, PARENT, { input: 100 }, 0.1)])
     const table = runStatus(dir).stdout
     assert.doesNotMatch(table, /cacheHit/)
     const json = JSON.parse(runStatus(dir, ["--json"]).stdout).data

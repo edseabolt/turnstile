@@ -38,7 +38,8 @@ each maps to a turnstile mechanism:
   of the journaled `blocked` entry.
 - **A decision journal.** OpenCode logs are diagnostics, not a
   structured decision record. `src/journal/journal.ts` appends every gate
-  transition, block, waiver, and dispatch to a replayable JSONL trail
+  transition, block, waiver, and dispatch to a replayable trail in the
+  journal database
   (`replayGatePasses`, `src/state/ledger.ts`), which is what makes gates
   reviewable after the fact and stateful across restarts.
 
@@ -74,7 +75,7 @@ are visible in this repo's tests:
 
 - Verifiable state. `GATE:` and `VERDICT:` markers are parsed from
   child session text (`src/markers/markers.ts`), stored per parent session
-  (`src/state/ledger.ts`), and replayed from the JSONL journal on restart, so
+  (`src/state/ledger.ts`), and replayed from the journal database on restart, so
   replayed gate state survives a restart and the next user prompt; then
   every later prompt starts a clean gate cycle rather than living in a
   prompt.
@@ -84,7 +85,7 @@ are visible in this repo's tests:
   enforcement plugin should degrade to prompt contracts, not break
   every session.
 - Auditability. Every dispatch, gate transition, verdict, and blocked
-  call is appended to `turnstile.jsonl` (bounded rotation, see
+  call is appended to the journal database (see
   SECURITY.md). The journal is the record of what was claimed, which is
   what makes the gates reviewable after the fact.
 

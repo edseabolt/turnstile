@@ -7,29 +7,29 @@
  *    tool/agent/plan subjects, plan, verdict, and the audit rows);
  *  - the summary line (blocks grouped by reason, dispatch/waiver counts
  *    including plan-gate waivers, credited approval folded the way replay
- *    does — task-result verdicts only (reviewer-agent attributed, shape-valid
- *    markers), last-wins ensemble refusal stamp with absent-field un-stamp
- *    and human-grant credit — and the final gate state with the replay flip
- *    rule);
- *  - session resolution (explicit positional, newest per-session sink,
- *    shared-file fallback, no journal anywhere);
- *  - the shared-file sessionID filter (pre-segmentation rows and
- *    child-keyed rows admitted via child-edge);
- *  - rotation (a `.jsonl.1` generation is included, ts-ordered);
+ *    does, and the final gate state with the replay flip rule);
+ *  - session resolution (explicit positional, the most recently journaled
+ *    row, no journal anywhere);
+ *  - the sessionID filter (child-keyed rows admitted via child-edge, rows
+ *    across families merged ts-ordered);
  *  - the CLI surface (--json, --tail valid/invalid, --help, unknown flag,
- *    malformed session ID, malformed lines skipped).
+ *    malformed session ID, malformed payload rows skipped).
  *
- * All fixtures live in a temp dir under the OS temp dir, never the real
- * metrics directory, and the script is read-only.
+ * Fixtures are seeded into a temp home's journal database, never the real
+ * metrics directory, and the script is read-only. Entries seed through the
+ * raw-payload path so each fixture keeps its written `ts` (the journaler
+ * stamps the seeding clock instead, and the rendered clock comes from the
+ * payload).
  */
 
 import { test } from "node:test"
 import assert from "node:assert/strict"
 import { spawnSync } from "node:child_process"
-import { mkdirSync, mkdtempSync, rmSync, utimesSync, writeFileSync } from "node:fs"
+import { mkdtempSync, rmSync } from "node:fs"
 import { tmpdir } from "node:os"
 import { dirname, join } from "node:path"
 import { fileURLToPath } from "node:url"
+import { seedRawPayloads } from "../support/helpers.ts"
 
 const repoRoot = join(dirname(fileURLToPath(import.meta.url)), "..", "..")
 const logScript = join(repoRoot, "scripts", "log.mjs")
@@ -37,26 +37,20 @@ const logScript = join(repoRoot, "scripts", "log.mjs")
 /** A journaled entry; fields are deliberately loose (typed `any`). */
 type Entry = Record<string, any>
 
-/** Creates a fresh temp metrics dir, returned so the test can remove it. */
+/** Creates a fresh temp turnstile home, returned so the test can remove it. */
 function metricsDir(): string {
-  const dir = mkdtempSync(join(tmpdir(), "turnstile-log-test-"))
-  mkdirSync(join(dir, "opencode"), { recursive: true })
-  return dir
+  return mkdtempSync(join(tmpdir(), "turnstile-log-test-"))
 }
 
 /**
- * Runs log.mjs against a temp metrics dir.
- * @param dir The temp metrics directory.
+ * Runs log.mjs against a temp turnstile home.
+ * @param dir The temp turnstile home.
  * @param args Arguments after the subcommand (e.g. `["--json"]`).
  * @returns The spawn result with stdout coerced to string.
  */
 function runLog(dir: string, args: string[] = []) {
   return spawnSync(process.execPath, [logScript, ...args], {
-    env: {
-      ...process.env,
-      TURNSTILE_HOME: dir,
-      XDG_DATA_HOME: join(dir, "xdg"),
-    },
+    env: { ...process.env, TURNSTILE_HOME: dir },
     encoding: "utf8",
   })
 }
@@ -72,37 +66,45 @@ function code(res: { status: number | null; exitCode?: number | null }): number 
 }
 
 /**
- * Writes a per-session journal file (current or a rotated generation).
- * @param dir The temp metrics directory.
- * @param sessionID The parent session ID.
- * @param lines The journal entries, oldest-first.
- * @param generation Omit for the current file; a number writes `.jsonl.<n>`.
+ * Seeds entries with their fixture timestamps preserved: the raw-payload
+ * path stores each payload verbatim, so the `ts` the assertions render comes
+ * from the fixture rather than the seeding clock. Rows group per session
+ * family (the journaler's routing: a sessionID-shaped key is its own family,
+ * anything else lands in "shared").
+ * @param dir The temp turnstile home.
+ * @param entries The journal entries, oldest-first.
  */
-function writeSessionJournal(dir: string, sessionID: string, lines: Entry[], generation?: number) {
-  const name = generation === undefined ? `${sessionID}.jsonl` : `${sessionID}.jsonl.${generation}`
-  writeFileSync(
-    join(dir, "opencode", "sessions", name),
-    lines.map((l) => JSON.stringify(l)).join("\n") + "\n",
-  )
+function seedRawEntries(dir: string, entries: Entry[]): void {
+  const byFamily = new Map<string, string[]>()
+  for (const e of entries) {
+    const family = typeof e.sessionID === "string" && e.sessionID !== "" ? e.sessionID : "shared"
+    const list = byFamily.get(family) ?? []
+    list.push(JSON.stringify(e))
+    byFamily.set(family, list)
+  }
+  for (const [family, payloads] of byFamily) seedRawPayloads(dir, family, payloads)
 }
 
 /**
- * Writes the shared journal file (current or a rotated generation).
- * @param dir The temp metrics directory.
- * @param lines The journal entries, oldest-first.
+ * Runs one scenario against its own fresh temp home: database seeding
+ * appends (a second seeding cannot overwrite the first), so a test that
+ * folds several fixture variants gives each variant its own directory.
+ * @param fn The scenario body.
+ * @returns What the body returns.
  */
-function writeSharedJournal(dir: string, lines: Entry[]) {
-  writeFileSync(
-    join(dir, "opencode", "turnstile.jsonl"),
-    lines.map((l) => JSON.stringify(l)).join("\n") + "\n",
-  )
+function scenario<T>(fn: (dir: string) => T): T {
+  const dir = metricsDir()
+  try {
+    return fn(dir)
+  } finally {
+    rmSync(dir, { recursive: true, force: true })
+  }
 }
 
 test("renders dispatch/gate/blocked timeline rows for a fixture journal", () => {
   const dir = metricsDir()
   try {
-    mkdirSync(join(dir, "opencode", "sessions"), { recursive: true })
-    writeSessionJournal(dir, "ses1", [
+    seedRawEntries(dir, [
       {
         ts: "2026-01-01T10:00:00Z",
         type: "dispatch",
@@ -140,8 +142,7 @@ test("renders dispatch/gate/blocked timeline rows for a fixture journal", () => 
 test("renders a blocked dispatch with its outcome and a second round ordinal", () => {
   const dir = metricsDir()
   try {
-    mkdirSync(join(dir, "opencode", "sessions"), { recursive: true })
-    writeSessionJournal(dir, "ses1", [
+    seedRawEntries(dir, [
       {
         ts: "2026-01-01T10:00:00Z",
         type: "dispatch",
@@ -169,8 +170,7 @@ test("renders a blocked dispatch with its outcome and a second round ordinal", (
 test("renders gate FAIL, unverified PASS, flag-mode PASS, and WAIVED rows", () => {
   const dir = metricsDir()
   try {
-    mkdirSync(join(dir, "opencode", "sessions"), { recursive: true })
-    writeSessionJournal(dir, "ses1", [
+    seedRawEntries(dir, [
       {
         ts: "2026-01-01T10:00:00Z",
         type: "gate",
@@ -216,8 +216,7 @@ test("renders gate FAIL, unverified PASS, flag-mode PASS, and WAIVED rows", () =
 test("renders blocked rows with agent subject and plan field", () => {
   const dir = metricsDir()
   try {
-    mkdirSync(join(dir, "opencode", "sessions"), { recursive: true })
-    writeSessionJournal(dir, "ses1", [
+    seedRawEntries(dir, [
       {
         ts: "2026-01-01T10:00:00Z",
         type: "blocked",
@@ -245,8 +244,7 @@ test("renders blocked rows with agent subject and plan field", () => {
 test("renders plan, verdict, and audit rows each on their own line", () => {
   const dir = metricsDir()
   try {
-    mkdirSync(join(dir, "opencode", "sessions"), { recursive: true })
-    writeSessionJournal(dir, "ses1", [
+    seedRawEntries(dir, [
       {
         ts: "2026-01-01T10:00:00Z",
         type: "plan",
@@ -315,8 +313,7 @@ test("renders plan, verdict, and audit rows each on their own line", () => {
 test("renders policy, tool, permission, and evidence rows with their real fields", () => {
   const dir = metricsDir()
   try {
-    mkdirSync(join(dir, "opencode", "sessions"), { recursive: true })
-    writeSessionJournal(dir, "ses1", [
+    seedRawEntries(dir, [
       {
         ts: "2026-01-01T10:00:00Z",
         type: "policy",
@@ -422,8 +419,7 @@ test("renders policy, tool, permission, and evidence rows with their real fields
 test("truncates an over-long tool command in the rendered row", () => {
   const dir = metricsDir()
   try {
-    mkdirSync(join(dir, "opencode", "sessions"), { recursive: true })
-    writeSessionJournal(dir, "ses1", [
+    seedRawEntries(dir, [
       {
         ts: "2026-01-01T10:00:00Z",
         type: "tool",
@@ -443,8 +439,7 @@ test("truncates an over-long tool command in the rendered row", () => {
 test("renders a verdict marker with leading newlines on one line", () => {
   const dir = metricsDir()
   try {
-    mkdirSync(join(dir, "opencode", "sessions"), { recursive: true })
-    writeSessionJournal(dir, "ses1", [
+    seedRawEntries(dir, [
       {
         ts: "2026-01-01T10:00:00Z",
         type: "verdict",
@@ -469,10 +464,7 @@ test("renders a verdict marker with leading newlines on one line", () => {
 test("renders an unknown entry type as unrecognized without crashing", () => {
   const dir = metricsDir()
   try {
-    mkdirSync(join(dir, "opencode", "sessions"), { recursive: true })
-    writeSessionJournal(dir, "ses1", [
-      { ts: "2026-01-01T10:00:00Z", type: "hologram", sessionID: "ses1", x: 1 },
-    ])
+    seedRawEntries(dir, [{ ts: "2026-01-01T10:00:00Z", type: "hologram", sessionID: "ses1", x: 1 }])
     const r = runLog(dir, ["ses1"])
     assert.equal(code(r), 0)
     assert.match(r.stdout, /hologram {2}\(unrecognized\)/)
@@ -484,8 +476,7 @@ test("renders an unknown entry type as unrecognized without crashing", () => {
 test("summary line groups blocks by reason and applies the gate flip rule", () => {
   const dir = metricsDir()
   try {
-    mkdirSync(join(dir, "opencode", "sessions"), { recursive: true })
-    writeSessionJournal(dir, "ses1", [
+    seedRawEntries(dir, [
       {
         ts: "2026-01-01T10:00:00Z",
         type: "blocked",
@@ -541,29 +532,22 @@ test("summary line groups blocks by reason and applies the gate flip rule", () =
 })
 
 test("summary reports credited approval yes unless a later ensemble refused it", () => {
-  const dir = metricsDir()
-  try {
-    mkdirSync(join(dir, "opencode", "sessions"), { recursive: true })
-    writeSessionJournal(dir, "ses1", [
-      {
-        ts: "2026-01-01T10:00:00Z",
-        type: "verdict",
-        sessionID: "ses1",
-        marker: "VERDICT: APPROVE crit=0",
-        source: "task-result",
-      },
-    ])
-    const yes = runLog(dir, ["ses1"])
-    assert.match(yes.stdout, /credited approval: yes/)
+  const approve = {
+    ts: "2026-01-01T10:00:00Z",
+    type: "verdict",
+    sessionID: "ses1",
+    marker: "VERDICT: APPROVE crit=0",
+    source: "task-result",
+  }
+  const yes = scenario((dir) => {
+    seedRawEntries(dir, [{ ...approve }])
+    return runLog(dir, ["ses1"])
+  })
+  assert.match(yes.stdout, /credited approval: yes/)
 
-    writeSessionJournal(dir, "ses1", [
-      {
-        ts: "2026-01-01T10:00:00Z",
-        type: "verdict",
-        sessionID: "ses1",
-        marker: "VERDICT: APPROVE crit=0",
-        source: "task-result",
-      },
+  const no = scenario((dir) => {
+    seedRawEntries(dir, [
+      { ...approve },
       {
         ts: "2026-01-01T10:00:05Z",
         type: "ensemble",
@@ -572,39 +556,30 @@ test("summary reports credited approval yes unless a later ensemble refused it",
         refusedApprove: true,
       },
     ])
-    const no = runLog(dir, ["ses1"])
-    assert.match(no.stdout, /credited approval: no/)
-  } finally {
-    rmSync(dir, { recursive: true, force: true })
-  }
+    return runLog(dir, ["ses1"])
+  })
+  assert.match(no.stdout, /credited approval: no/)
 })
 
 test("summary credits only task-result verdicts and honors the refusal stamp fold", () => {
-  const dir = metricsDir()
-  try {
-    mkdirSync(join(dir, "opencode", "sessions"), { recursive: true })
-    // A verdict not attributed to a task result is never credited.
-    writeSessionJournal(dir, "ses1", [
-      {
-        ts: "2026-01-01T10:00:00Z",
-        type: "verdict",
-        sessionID: "ses1",
-        marker: "VERDICT: APPROVE crit=0",
-        source: "child-text",
-      },
-    ])
-    const nonTask = runLog(dir, ["ses1"])
-    assert.match(nonTask.stdout, /credited approval: no/)
+  const approve = {
+    ts: "2026-01-01T10:00:00Z",
+    type: "verdict",
+    sessionID: "ses1",
+    marker: "VERDICT: APPROVE crit=0",
+    source: "task-result",
+  }
+  // A verdict not attributed to a task result is never credited.
+  const nonTask = scenario((dir) => {
+    seedRawEntries(dir, [{ ...approve, source: "child-text" }])
+    return runLog(dir, ["ses1"])
+  })
+  assert.match(nonTask.stdout, /credited approval: no/)
 
-    // A refusal cleared by a later human-grant ensemble entry is credited.
-    writeSessionJournal(dir, "ses1", [
-      {
-        ts: "2026-01-01T10:00:00Z",
-        type: "verdict",
-        sessionID: "ses1",
-        marker: "VERDICT: APPROVE crit=0",
-        source: "task-result",
-      },
+  // A refusal cleared by a later human-grant ensemble entry is credited.
+  const cleared = scenario((dir) => {
+    seedRawEntries(dir, [
+      { ...approve },
       {
         ts: "2026-01-01T10:00:05Z",
         type: "ensemble",
@@ -620,11 +595,13 @@ test("summary credits only task-result verdicts and honors the refusal stamp fol
         refusedApprove: false,
       },
     ])
-    const cleared = runLog(dir, ["ses1"])
-    assert.match(cleared.stdout, /credited approval: yes/)
+    return runLog(dir, ["ses1"])
+  })
+  assert.match(cleared.stdout, /credited approval: yes/)
 
-    // A verdict arriving after a refusal does not re-credit itself.
-    writeSessionJournal(dir, "ses1", [
+  // A verdict arriving after a refusal does not re-credit itself.
+  const afterRefusal = scenario((dir) => {
+    seedRawEntries(dir, [
       {
         ts: "2026-01-01T10:00:00Z",
         type: "ensemble",
@@ -632,26 +609,16 @@ test("summary credits only task-result verdicts and honors the refusal stamp fol
         count: 1,
         refusedApprove: true,
       },
-      {
-        ts: "2026-01-01T10:00:05Z",
-        type: "verdict",
-        sessionID: "ses1",
-        marker: "VERDICT: APPROVE crit=0",
-        source: "task-result",
-      },
+      { ...approve, ts: "2026-01-01T10:00:05Z" },
     ])
-    const afterRefusal = runLog(dir, ["ses1"])
-    assert.match(afterRefusal.stdout, /credited approval: no/)
+    return runLog(dir, ["ses1"])
+  })
+  assert.match(afterRefusal.stdout, /credited approval: no/)
 
-    // A trailing task-result BLOCK clears an earlier APPROVE.
-    writeSessionJournal(dir, "ses1", [
-      {
-        ts: "2026-01-01T10:00:00Z",
-        type: "verdict",
-        sessionID: "ses1",
-        marker: "VERDICT: APPROVE crit=0",
-        source: "task-result",
-      },
+  // A trailing task-result BLOCK clears an earlier APPROVE.
+  const blocked = scenario((dir) => {
+    seedRawEntries(dir, [
+      { ...approve },
       {
         ts: "2026-01-01T10:00:05Z",
         type: "verdict",
@@ -660,15 +627,12 @@ test("summary credits only task-result verdicts and honors the refusal stamp fol
         source: "task-result",
       },
     ])
-    const blocked = runLog(dir, ["ses1"])
-    assert.match(blocked.stdout, /credited approval: no/)
-  } finally {
-    rmSync(dir, { recursive: true, force: true })
-  }
+    return runLog(dir, ["ses1"])
+  })
+  assert.match(blocked.stdout, /credited approval: no/)
 })
 
 test("summary credit matches the replay refusal, grant, agent, and marker-shape fold", () => {
-  const dir = metricsDir()
   const approve = {
     ts: "2026-01-01T10:00:00Z",
     type: "verdict",
@@ -676,12 +640,10 @@ test("summary credit matches the replay refusal, grant, agent, and marker-shape 
     marker: "VERDICT: APPROVE crit=0",
     source: "task-result",
   }
-  try {
-    mkdirSync(join(dir, "opencode", "sessions"), { recursive: true })
-
-    // A refusal followed by an ordinary ensemble row (no refusedApprove
-    // field) un-stamps the refusal, so the earlier approval is credited.
-    writeSessionJournal(dir, "ses1", [
+  // A refusal followed by an ordinary ensemble row (no refusedApprove
+  // field) un-stamps the refusal, so the earlier approval is credited.
+  const unstamped = scenario((dir) => {
+    seedRawEntries(dir, [
       { ...approve },
       {
         ts: "2026-01-01T10:00:05Z",
@@ -692,22 +654,37 @@ test("summary credit matches the replay refusal, grant, agent, and marker-shape 
       },
       { ts: "2026-01-01T10:00:10Z", type: "ensemble", sessionID: "ses1", count: 2 },
     ])
-    const unstamped = runLog(dir, ["ses1"])
-    assert.match(unstamped.stdout, /credited approval: yes/)
+    return runLog(dir, ["ses1"])
+  })
+  assert.match(unstamped.stdout, /credited approval: yes/)
 
-    // A task-result APPROVE from an agent other than the configured reviewer
-    // never credits; the same verdict from the reviewer does.
-    writeSessionJournal(dir, "ses1", [{ ...approve, agent: "plan-reviewer" }])
-    const otherAgent = runLog(dir, ["ses1"])
-    assert.match(otherAgent.stdout, /credited approval: no/)
+  // A task-result APPROVE from an agent other than the configured reviewer
+  // never credits; the same verdict from the reviewer does.
+  const otherAgent = scenario((dir) => {
+    seedRawEntries(dir, [{ ...approve, agent: "plan-reviewer" }])
+    return runLog(dir, ["ses1"])
+  })
+  assert.match(otherAgent.stdout, /credited approval: no/)
 
-    writeSessionJournal(dir, "ses1", [{ ...approve, agent: "reviewer" }])
-    const reviewerAgent = runLog(dir, ["ses1"])
-    assert.match(reviewerAgent.stdout, /credited approval: yes/)
+  const reviewerAgent = scenario((dir) => {
+    seedRawEntries(dir, [{ ...approve, agent: "reviewer" }])
+    return runLog(dir, ["ses1"])
+  })
+  assert.match(reviewerAgent.stdout, /credited approval: yes/)
 
-    // A human-grant clear (refusedApprove:false) credits on its own, with no
-    // verdict at all.
-    writeSessionJournal(dir, "ses1", [
+  // A task-result APPROVE with no agent field credits: the documented
+  // unattributed-agent fallback (the replay fold requires the exact reviewer
+  // name; the log view keeps legacy unattributed rows visible as credited).
+  const unattributed = scenario((dir) => {
+    seedRawEntries(dir, [{ ...approve, agent: undefined }])
+    return runLog(dir, ["ses1"])
+  })
+  assert.match(unattributed.stdout, /credited approval: yes/)
+
+  // A human-grant clear (refusedApprove:false) credits on its own, with no
+  // verdict at all.
+  const humanGrant = scenario((dir) => {
+    seedRawEntries(dir, [
       {
         ts: "2026-01-01T10:00:00Z",
         type: "ensemble",
@@ -716,12 +693,14 @@ test("summary credit matches the replay refusal, grant, agent, and marker-shape 
         refusedApprove: false,
       },
     ])
-    const humanGrant = runLog(dir, ["ses1"])
-    assert.match(humanGrant.stdout, /credited approval: yes/)
+    return runLog(dir, ["ses1"])
+  })
+  assert.match(humanGrant.stdout, /credited approval: yes/)
 
-    // A shape-invalid marker (non-string) is dropped, not folded: the earlier
-    // APPROVE stays credited.
-    writeSessionJournal(dir, "ses1", [
+  // A shape-invalid marker (non-string) is dropped, not folded: the earlier
+  // APPROVE stays credited.
+  const shapeDrop = scenario((dir) => {
+    seedRawEntries(dir, [
       { ...approve },
       {
         ts: "2026-01-01T10:00:05Z",
@@ -731,18 +710,15 @@ test("summary credit matches the replay refusal, grant, agent, and marker-shape 
         source: "task-result",
       },
     ])
-    const shapeDrop = runLog(dir, ["ses1"])
-    assert.match(shapeDrop.stdout, /credited approval: yes/)
-  } finally {
-    rmSync(dir, { recursive: true, force: true })
-  }
+    return runLog(dir, ["ses1"])
+  })
+  assert.match(shapeDrop.stdout, /credited approval: yes/)
 })
 
 test("counts plan-gate waiver rows and renders their channel and waiver text", () => {
   const dir = metricsDir()
   try {
-    mkdirSync(join(dir, "opencode", "sessions"), { recursive: true })
-    writeSessionJournal(dir, "ses1", [
+    seedRawEntries(dir, [
       {
         ts: "2026-01-01T10:00:00Z",
         type: "plan",
@@ -762,34 +738,15 @@ test("counts plan-gate waiver rows and renders their channel and waiver text", (
   }
 })
 
-test("defaults to the newest per-session sink by mtime", () => {
+test("defaults to the session of the most recently journaled row", () => {
   const dir = metricsDir()
   try {
-    mkdirSync(join(dir, "opencode", "sessions"), { recursive: true })
-    writeSessionJournal(dir, "old", [
+    seedRawEntries(dir, [
       { ts: "2026-01-01T10:00:00Z", type: "intent", sessionID: "old", kind: "x" },
+      { ts: "2026-01-01T10:00:05Z", type: "intent", sessionID: "new", kind: "y" },
     ])
-    writeSessionJournal(dir, "new", [
-      { ts: "2026-01-01T10:00:00Z", type: "intent", sessionID: "new", kind: "y" },
-    ])
-    const past = new Date(Date.now() - 60_000)
-    utimesSync(join(dir, "opencode", "sessions", "old.jsonl"), past, past)
     const r = runLog(dir, [])
     assert.match(r.stdout, /turnstile log — new\b/)
-  } finally {
-    rmSync(dir, { recursive: true, force: true })
-  }
-})
-
-test("falls back to the last sessionID in the shared journal when no sinks exist", () => {
-  const dir = metricsDir()
-  try {
-    writeSharedJournal(dir, [
-      { ts: "2026-01-01T10:00:00Z", type: "intent", sessionID: "legacy1", kind: "x" },
-      { ts: "2026-01-01T10:00:05Z", type: "intent", sessionID: "legacy2", kind: "y" },
-    ])
-    const r = runLog(dir, [])
-    assert.match(r.stdout, /turnstile log — legacy2/)
   } finally {
     rmSync(dir, { recursive: true, force: true })
   }
@@ -806,11 +763,10 @@ test("prints the no-journal note and exits 0 when nothing is recorded", () => {
   }
 })
 
-test("filters the shared journal by sessionID and admits child-keyed rows via child-edge", () => {
+test("filters by sessionID and admits child-keyed rows via child-edge", () => {
   const dir = metricsDir()
   try {
-    mkdirSync(join(dir, "opencode", "sessions"), { recursive: true })
-    writeSharedJournal(dir, [
+    seedRawEntries(dir, [
       {
         ts: "2026-01-01T10:00:00Z",
         type: "gate",
@@ -852,69 +808,44 @@ test("filters the shared journal by sessionID and admits child-keyed rows via ch
   }
 })
 
-test("a row present in both the session sink and the shared journal renders once", () => {
+test("rows from different families merge ts-ordered", () => {
   const dir = metricsDir()
   try {
-    // A parent-keyed row can exist in both sinks (routing changed
-    // mid-session, or a legacy journalPerSession:false layout); the
-    // timeline must not double-count it.
-    const row = {
-      ts: "2026-01-01T10:00:00Z",
-      type: "gate",
-      sessionID: "ses1",
-      result: "PASS",
-      tests: 1,
-      verified: true,
-    }
-    mkdirSync(join(dir, "opencode", "sessions"), { recursive: true })
-    writeSessionJournal(dir, "ses1", [row])
-    writeSharedJournal(dir, [row])
-    const r = runLog(dir, ["ses1"])
-    const hits = r.stdout.split("\n").filter((line) => /gate {2}PASS\s+tests=1/.test(line))
-    assert.equal(hits.length, 1, `expected one rendered row, got: ${r.stdout}`)
-  } finally {
-    rmSync(dir, { recursive: true, force: true })
-  }
-})
-
-test("includes rotated generations ts-ordered with the current file", () => {
-  const dir = metricsDir()
-  try {
-    mkdirSync(join(dir, "opencode", "sessions"), { recursive: true })
-    writeSessionJournal(dir, "ses1", [
+    // The tail read walks every family and merges by ts; a session tree's
+    // rows live in more than one family (the parent's family beside each
+    // child's), and the timeline must interleave them by ts.
+    seedRawEntries(dir, [
+      { ts: "2026-01-01T10:00:00Z", type: "intent", sessionID: "child9", kind: "older" },
+      {
+        ts: "2026-01-01T10:00:05Z",
+        type: "child-edge",
+        sessionID: "child9",
+        parent: "ses1",
+        agent: "executor",
+      },
       { ts: "2026-01-01T10:00:10Z", type: "intent", sessionID: "ses1", kind: "newer" },
     ])
-    writeSessionJournal(
-      dir,
-      "ses1",
-      [{ ts: "2026-01-01T10:00:00Z", type: "intent", sessionID: "ses1", kind: "older" }],
-      1,
-    )
     const r = runLog(dir, ["ses1"])
     const older = r.stdout.indexOf("older")
     const newer = r.stdout.indexOf("newer")
-    assert.ok(older !== -1 && newer !== -1 && older < newer, "older generation renders first")
-    assert.match(r.stdout, /files: ses1\.jsonl\.1, ses1\.jsonl/)
+    assert.ok(older !== -1 && newer !== -1 && older < newer, "older family row renders first")
   } finally {
     rmSync(dir, { recursive: true, force: true })
   }
 })
 
-test("skips malformed journal lines silently", () => {
+test("skips malformed journal rows silently", () => {
   const dir = metricsDir()
   try {
-    mkdirSync(join(dir, "opencode", "sessions"), { recursive: true })
-    writeFileSync(
-      join(dir, "opencode", "sessions", "ses1.jsonl"),
-      "{not json\n" +
-        JSON.stringify({
-          ts: "2026-01-01T10:00:00Z",
-          type: "intent",
-          sessionID: "ses1",
-          kind: "ok",
-        }) +
-        "\n",
-    )
+    seedRawPayloads(dir, "ses1", [
+      "{not json",
+      JSON.stringify({
+        ts: "2026-01-01T10:00:00Z",
+        type: "intent",
+        sessionID: "ses1",
+        kind: "ok",
+      }),
+    ])
     const r = runLog(dir, ["ses1"])
     assert.equal(code(r), 0)
     assert.match(r.stdout, /intent {2}kind=ok/)
@@ -927,8 +858,7 @@ test("skips malformed journal lines silently", () => {
 test("--json emits machine-readable entries and summary for the same fixture", () => {
   const dir = metricsDir()
   try {
-    mkdirSync(join(dir, "opencode", "sessions"), { recursive: true })
-    writeSessionJournal(dir, "ses1", [
+    seedRawEntries(dir, [
       {
         ts: "2026-01-01T10:00:00Z",
         type: "dispatch",
@@ -961,6 +891,9 @@ test("--json emits machine-readable entries and summary for the same fixture", (
     assert.equal(doc.data.summary.dispatches, 1)
     assert.equal(doc.data.summary.finalGate, "PASS")
     assert.equal(doc.data.summary.creditedApproval, "no")
+    // The database read has no file list to report: the document carries
+    // only the session, its entries, and the summary.
+    assert.equal("files" in doc.data, false)
   } finally {
     rmSync(dir, { recursive: true, force: true })
   }
@@ -969,8 +902,7 @@ test("--json emits machine-readable entries and summary for the same fixture", (
 test("--tail bounds the rendered window", () => {
   const dir = metricsDir()
   try {
-    mkdirSync(join(dir, "opencode", "sessions"), { recursive: true })
-    writeSessionJournal(dir, "ses1", [
+    seedRawEntries(dir, [
       { ts: "2026-01-01T10:00:00Z", type: "intent", sessionID: "ses1", kind: "first" },
       { ts: "2026-01-01T10:00:05Z", type: "intent", sessionID: "ses1", kind: "second" },
     ])
@@ -978,6 +910,30 @@ test("--tail bounds the rendered window", () => {
     assert.match(r.stdout, /1 entries/)
     assert.doesNotMatch(r.stdout, /kind=first/)
     assert.match(r.stdout, /kind=second/)
+  } finally {
+    rmSync(dir, { recursive: true, force: true })
+  }
+})
+
+test("an explicit old session still renders when a hot newer session fills the tail", () => {
+  const dir = metricsDir()
+  try {
+    // A busy newer session owns the newest rows across families, so the
+    // global tail slice would evict the quiet session's rows entirely; an
+    // explicit session read must scope the tail bound to the session's own
+    // rows instead (the file readers' per-session behavior).
+    seedRawEntries(dir, [
+      { ts: "2026-01-01T10:00:00Z", type: "intent", sessionID: "old1", kind: "old-a" },
+      { ts: "2026-01-01T10:00:05Z", type: "intent", sessionID: "old1", kind: "old-b" },
+      { ts: "2026-01-01T10:05:00Z", type: "intent", sessionID: "hot2", kind: "hot-a" },
+      { ts: "2026-01-01T10:05:05Z", type: "intent", sessionID: "hot2", kind: "hot-b" },
+    ])
+    const r = runLog(dir, ["old1", "--tail", "2"])
+    assert.equal(code(r), 0)
+    assert.match(r.stdout, /2 entries/)
+    assert.match(r.stdout, /kind=old-a/)
+    assert.match(r.stdout, /kind=old-b/)
+    assert.doesNotMatch(r.stdout, /kind=hot/)
   } finally {
     rmSync(dir, { recursive: true, force: true })
   }
@@ -1032,8 +988,7 @@ test("--help prints usage and exits 0", () => {
 test("renders token-usage rows and a rollup-preferred totals summary line", () => {
   const dir = metricsDir()
   try {
-    mkdirSync(join(dir, "opencode", "sessions"), { recursive: true })
-    writeSessionJournal(dir, "ses1", [
+    seedRawEntries(dir, [
       {
         ts: "2026-01-01T10:00:00Z",
         type: "token-usage",
@@ -1066,7 +1021,7 @@ test("renders token-usage rows and a rollup-preferred totals summary line", () =
       /tokens {2}session rollup {2}in 30 out 8 reason 0 cacheR 0 cacheW 0 {2}\$0\.0300/,
     )
     // The session flushed a rollup, so the totals count from it (not the
-    // per-message rows) — the same no-double-count rule the status rollup uses.
+    // per-message rows): the same no-double-count rule the status rollup uses.
     assert.match(r.stdout, /tokens: in 30 out 8 reason 0 cacheR 0 cacheW 0 {2}\$0\.0300/)
   } finally {
     rmSync(dir, { recursive: true, force: true })
@@ -1076,8 +1031,7 @@ test("renders token-usage rows and a rollup-preferred totals summary line", () =
 test("omits the tokens summary line when the journal has no token rows", () => {
   const dir = metricsDir()
   try {
-    mkdirSync(join(dir, "opencode", "sessions"), { recursive: true })
-    writeSessionJournal(dir, "ses1", [
+    seedRawEntries(dir, [
       {
         ts: "2026-01-01T10:00:00Z",
         type: "gate",
@@ -1099,8 +1053,7 @@ test("omits the tokens summary line when the journal has no token rows", () => {
 test("--json passes token-usage rows through and adds tokens to the summary", () => {
   const dir = metricsDir()
   try {
-    mkdirSync(join(dir, "opencode", "sessions"), { recursive: true })
-    writeSessionJournal(dir, "ses1", [
+    seedRawEntries(dir, [
       {
         ts: "2026-01-01T10:00:00Z",
         type: "token-usage",
