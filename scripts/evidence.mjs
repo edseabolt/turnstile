@@ -1352,7 +1352,15 @@ async function main(argv) {
 async function emitTaskWindow(flags, db, home, taskSid, window, bar, epochEntries) {
   if (flags.out !== null) {
     if (flags.emitIfStale && badgeIsFresh(buildDoc(window, taskSid), process.cwd())) return 0
-    const harness = db === null ? null : harnessOfTask(db.store, taskSid)
+    let harness = null
+    if (db !== null) {
+      try {
+        harness = harnessOfTask(db.store, taskSid)
+      } catch {
+        // fail-open: an unreadable database is a harness-less emit, which
+        // journals and records nothing
+      }
+    }
     const mirrorDir = journalEmit(db, home, taskSid, epochEntries, harness)
     const reread = readTaskTree(db, taskSid)
     if (reread.entries.length > 0) window = taskWindow(reread, taskSid, bar)

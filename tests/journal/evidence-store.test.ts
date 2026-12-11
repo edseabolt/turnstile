@@ -132,7 +132,7 @@ test("a failed push stamp rolls the insert back with it", () => {
   }
 })
 
-test("a concurrent push from a second connection waits and lands collision-free", () => {
+test("a contended push never interleaves: it fails loudly on expiry and lands collision-free after release", () => {
   const dir = scratch()
   const file = path.join(dir, "t.db")
   const a = openDatabase(file, { busyTimeoutMs: BUSY_MS })
