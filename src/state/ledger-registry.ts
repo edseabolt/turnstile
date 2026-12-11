@@ -3,15 +3,15 @@
  * child→parent edge maps (with their journaling, re-seed, and child-release
  * concerns), the live-parent registry that protects `states` buckets from
  * LRU eviction, and the bucket-free credit-bearing reviewer APPROVE trace.
- * Extracted from `src/state/ledger.ts`'s `createLedger` factory; the shared LRU
+ * Extracted from `src/state/ledger.ts`'s ledger factory; the shared LRU
  * primitives (`promote`, `cap`) live here too so every ledger concern
  * composes the same eviction discipline. Pure in-memory maps plus fail-open
- * journal appends (`appendLine` never throws).
+ * journal appends (the journaler never throws).
  */
 
 import { evictTo } from "../util/bounded.ts"
+import type { Journaler } from "../journal/journal.ts"
 import type { ChildVerdict, GateState } from "../util/types.ts"
-import { appendLine, now } from "../journal/journal-fs.ts"
 import { clearMeteringCounters } from "./state.ts"
 
 /**
@@ -68,8 +68,8 @@ export interface LedgerRegistryDeps {
   maxSessions: number
   /** The live-parent registry bound (4× the states cap, floored at 256). */
   maxTrackedParents: number
-  /** The journal path the `child-edge` rows append to. */
-  journalPath: string
+  /** The journaler the `child-edge` rows append chained through. */
+  journaler: Pick<Journaler, "journal">
   /** The session bucket map, read by the child-release sweep. */
   states: Map<string, GateState>
   /** The child-verdict store, cleared by the child-release sweep. */
@@ -108,30 +108,27 @@ export interface LedgerRegistry {
  * Journals one `child-edge` row for a new-or-changed edge: the data the
  * setup re-seed replays after a plugin reload wipes the in-memory map. The
  * journaled agent feeds the post-reload emitter re-seed, so it must never be
- * frozen empty; an empty agent omits the field. Fail-open (`appendLine`
- * never throws).
- * @param journalPath The journal path to append to.
+ * frozen empty; an empty agent omits the field. The row appends chained
+ * through the journaler (an ordinary chained insert). Fail-open (the
+ * journaler never throws).
+ * @param journaler The journaler the row appends through.
  * @param sessionID The child session ID.
  * @param parentID The parent session ID.
  * @param agent The child's resolved emitter agent name, or "" when
  *     unresolved (the journaled row then omits the field).
  */
 function journalChildEdge(
-  journalPath: string,
+  journaler: Pick<Journaler, "journal">,
   sessionID: string,
   parentID: string,
   agent: string,
 ): void {
-  appendLine(
-    journalPath,
-    JSON.stringify({
-      ts: now(),
-      type: "child-edge",
-      sessionID,
-      parent: parentID,
-      ...(agent ? { agent } : {}),
-    }),
-  )
+  journaler.journal({
+    type: "child-edge",
+    sessionID,
+    parent: parentID,
+    ...(agent ? { agent } : {}),
+  })
 }
 
 /**
@@ -143,8 +140,8 @@ interface RegistryState {
   maxSessions: number
   /** The live-parent registry bound (4× the states cap, floored at 256). */
   maxTrackedParents: number
-  /** The journal path the `child-edge` rows append to. */
-  journalPath: string
+  /** The journaler the `child-edge` rows append chained through. */
+  journaler: Pick<Journaler, "journal">
   /** The session bucket map, read by the child-release sweep. */
   states: Map<string, GateState>
   /** The child-verdict store, cleared by the child-release sweep. */
@@ -230,7 +227,7 @@ function registryParentOf(st: RegistryState, sessionID: string | undefined): str
  * post-reload emitter re-seed, so it must never be frozen empty; an empty
  * agent never downgrades a journaled one. Both IDs and the optional agent
  * must already be validated by the caller; journaling is fail-open
- * (`appendLine` never throws).
+ * (the journaler never throws).
  * @param st The registry state.
  * @param sessionID The child session ID.
  * @param parentID The parent session ID.
@@ -257,7 +254,7 @@ function registrySetParent(
   cap(st.childToParent, st.maxSessions)
   if (changed) st.edgeAgents.set(sessionID, agent)
   cap(st.edgeAgents, st.maxSessions)
-  if (changed) journalChildEdge(st.journalPath, sessionID, parentID, agent)
+  if (changed) journalChildEdge(st.journaler, sessionID, parentID, agent)
   // Edge resolution marks the parent live: its `states` bucket
   // is now protected from eviction until an unrelated parent churn evicts
   // this registration from the registry.

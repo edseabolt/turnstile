@@ -17,13 +17,14 @@ import * as path from "node:path"
 import { turnstile } from "../../opencode/turnstile.ts"
 import { BlockError } from "../../src/gates/gates.ts"
 import { createHooksCore } from "../../src/hooks/hooks-core.ts"
-import { createLedger } from "../../src/state/ledger.ts"
 import {
   callTool,
   isolatedEnv,
   journalChainRows,
   journalEntries,
+  ledgerOverJournalerRows,
   makeFakeHost,
+  seedJournal,
   tmpDir,
   type FakeHost,
 } from "../support/helpers.ts"
@@ -104,16 +105,15 @@ async function bootImpact(
   }
   const metricsDir = tmpDir()
   if (opts.bindPlan) {
-    fs.writeFileSync(
-      path.join(metricsDir, "opencode", "turnstile.jsonl"),
-      JSON.stringify({
+    seedJournal(metricsDir, [
+      {
         ts: "t",
         type: "plan",
         sessionID: "p1",
         result: "APPROVE",
         plan: "plan.md",
-      }) + "\n",
-    )
+      },
+    ])
   }
   const h = makeFakeHost()
   const prev = process.cwd()
@@ -418,10 +418,8 @@ test("plan-impact: gate-tier bash classifies by command text, telemetry tier doe
  */
 test("plan-impact: replay folds the row inertly", () => {
   const metricsDir = tmpDir()
-  const journalPath = path.join(metricsDir, "opencode", "turnstile.jsonl")
-  fs.writeFileSync(
-    journalPath,
-    JSON.stringify({
+  seedJournal(metricsDir, [
+    {
       ts: "t",
       type: "plan-impact",
       sessionID: "p1",
@@ -429,18 +427,18 @@ test("plan-impact: replay folds the row inertly", () => {
       plan: "plan.md",
       impact: "advisory",
       path: "README.md",
-    }) + "\n",
-  )
-  const ledger = createLedger(journalPath, 64, 2000)
+    },
+  ])
+  const ledger = ledgerOverJournalerRows(metricsDir)
   // The inert fold must not create or mutate the session's gate state.
   assert.equal(ledger.peek("p1"), undefined, "the inert fold leaves no gate state")
   // No suppressed replay-drop telemetry was appended for the row.
-  const lines = fs.readFileSync(journalPath, "utf8").split("\n").filter(Boolean)
-  assert.equal(lines.length, 1, "no suppressed row appended")
+  const rows = journalEntries(metricsDir)
+  assert.equal(rows.filter((e) => e.type === "suppressed").length, 0, "no suppressed row appended")
   // The seeded row itself is the only plan-impact row (the replay fold
   // appends nothing).
-  const seeded = JSON.parse(lines[0]!) as Record<string, unknown>
-  assert.equal(seeded.type, "plan-impact")
+  const seeded = rows.filter((e) => e.type === "plan-impact")
+  assert.equal(seeded.length, 1, "the seeded plan-impact row is the only one")
 })
 
 /**
@@ -453,11 +451,9 @@ test("plan-impact: a throwing classification journals and proceeds to the hands-
   t.after(() => removeProject(project))
   fs.mkdirSync(path.join(project, ".opencode", "plans"), { recursive: true })
   fs.writeFileSync(path.join(project, ".opencode", "plans", "plan.md"), PLAN_BODY)
-  fs.writeFileSync(
-    path.join(metricsDir, "opencode", "turnstile.jsonl"),
-    JSON.stringify({ ts: "t", type: "plan", sessionID: "p1", result: "APPROVE", plan: "plan.md" }) +
-      "\n",
-  )
+  seedJournal(metricsDir, [
+    { ts: "t", type: "plan", sessionID: "p1", result: "APPROVE", plan: "plan.md" },
+  ])
   const ctx = createHooksCore({
     env: isolatedEnv(metricsDir),
     config: { home: metricsDir, alwaysEnforce: true },

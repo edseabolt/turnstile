@@ -553,6 +553,7 @@ export function createDbJournaler(options: DbJournalerOptions): Journaler {
   const anchors = createAnchorFanout(store, harness, options.tamper.enabled, degradation.recordDrop)
   const journaler: Journaler = {
     journalPath: options.dbPath,
+    harness,
     store,
     journal(entry: Record<string, unknown>): void {
       guardedWrite(degradation, () => {

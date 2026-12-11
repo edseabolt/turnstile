@@ -18,9 +18,10 @@ import * as path from "node:path"
 
 import { createGates } from "../../src/gates/gates.ts"
 import { defaultConfig } from "../../src/config/config.ts"
-import { createLedger } from "../../src/state/ledger.ts"
+import type { GateLedger } from "../../src/state/ledger.ts"
 import { turnstile } from "../../opencode/turnstile.ts"
 import {
+  ledgerOverJournalerRows,
   testJournaler,
   callSession,
   callTool,
@@ -38,10 +39,10 @@ const CONFIG = defaultConfig()
  *  trace off) for direct guard assertions against a crafted ledger bucket. */
 function bootGates(): {
   gates: ReturnType<typeof createGates>
-  ledger: ReturnType<typeof createLedger>
+  ledger: GateLedger
 } {
   const metricsDir = tmpDir()
-  const ledger = createLedger(path.join(metricsDir, "opencode", "turnstile.jsonl"), 64, 2000)
+  const ledger = ledgerOverJournalerRows(metricsDir)
   const journaler = testJournaler(metricsDir)
   return { gates: createGates(CONFIG, journaler), ledger }
 }

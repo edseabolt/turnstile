@@ -15,10 +15,11 @@ import * as path from "node:path"
 
 import { BlockError, createGates } from "../../src/gates/gates.ts"
 import { defaultConfig } from "../../src/config/config.ts"
-import { createLedger } from "../../src/state/ledger.ts"
+import type { GateLedger } from "../../src/state/ledger.ts"
 import { parseWaiverScope } from "../../src/markers/markers.ts"
 import { turnstile } from "../../opencode/turnstile.ts"
 import {
+  ledgerOverJournalerRows,
   testJournaler,
   callSession,
   callTool,
@@ -113,11 +114,11 @@ async function prompt(h: FakeHost, sessionID: string, text: string): Promise<voi
  *  trace off) for direct guard assertions against a crafted ledger bucket. */
 function bootGates(): {
   gates: ReturnType<typeof createGates>
-  ledger: ReturnType<typeof createLedger>
+  ledger: GateLedger
   metricsDir: string
 } {
   const metricsDir = tmpDir()
-  const ledger = createLedger(path.join(metricsDir, "opencode", "turnstile.jsonl"), 64, 2000)
+  const ledger = ledgerOverJournalerRows(metricsDir)
   const journaler = testJournaler(metricsDir)
   return { gates: createGates(defaultConfig(), journaler), ledger, metricsDir }
 }
@@ -451,7 +452,7 @@ test("the WAIVED journal entry carries scope only when the waiver is scoped", ()
  *  coverage test is an intersection over the whole set, not one name). */
 test("a primary-scoped waiver covers a second reviewer-set member's dispatch", () => {
   const metricsDir = tmpDir()
-  const ledger = createLedger(path.join(metricsDir, "opencode", "turnstile.jsonl"), 64, 2000)
+  const ledger = ledgerOverJournalerRows(metricsDir)
   const journaler = testJournaler(metricsDir)
   const config = defaultConfig()
   config.agents.reviewerSet = ["reviewer", "reviewer2"]

@@ -2,33 +2,35 @@
 
 ## Replay on restart
 
-On restart, `replayGatePasses` (`src/state/ledger.ts`) walks the shared journal
-generations newest-first (`turnstile.jsonl`, then `.1`, `.2`, … while the
-file exists), then every `sessions/` file family's generations the same
-way. The directory read is guarded: any failure replays the shared file
-only. Every directory entry maps to its family root (`p1.jsonl.2` roots at
-`p1.jsonl`), and the deduplicated root set is walked, so each generation is
-read exactly once, including a fully rotated family whose current file is
-absent.
+On restart, `replayGatePasses` (`src/state/ledger.ts`) reads the replay
+window from the journal database through the journaler's storage port: one
+`readEntries` query with a per-family tail (`tailPerFamily`), scoped to the
+journaler's harness. A family is the shared journal or one session key (the
+database analog of the per-session sink files), so the tail bound applies
+per family: the last `replayTailLines` rows (default 2000) of every family
+the harness wrote.
 
-The collected lines merge ordered by their `ts` field (missing/unparseable
-sorts oldest) and the walk keeps the last `replayTailLines` lines (default 2000) globally. Last-wins folds are per-sessionID, and each sessionID's
-rows live in exactly one file, so cross-file ordering cannot change any
-per-session fold; the global `ts` sort only preserves the observe-mode
-global totals' last-wins behavior.
+The per-family bound is an inclusion bound only. The collected rows merge
+ordered by their `ts` field (stable, so rows sharing a timestamp keep their
+append order) before the last-wins folds run. Last-wins folds are
+per-sessionID, and the stable ts-ordered merge makes them
+family-independent: a session's rows fold in append order whichever families
+they were read from (a migrated home can split a session's rows across
+families, legacy shared-file rows carrying sessionIDs into family
+"shared"). The `ts` merge only preserves the observe-mode global totals'
+last-wins behavior.
 
-The global slice is also an inclusion bound. Each session-sink family is
-read with the full `replayTailLines` window, but the slice keeps the last
-window overall: with a hot shared journal plus many session sinks, a quiet
-session's entire contribution can fall outside the kept tail, so its boot
-gate restore silently fails toward strict (the same eviction spirit as
-journal rotation).
-
-That eviction is observable. When a line a tail bound skipped (at the
-per-family slice or the global slice) carried a gate PASS or a task-result
-verdict APPROVE, the ledger sets `replayTruncated` on `GateLedger` and
-journals exactly one `{ts, type:"replay-truncated", tailLines}` row on the
-shared journal, where `tailLines` is the walked bound. The row is
+That eviction is observable. When a family's tail bound skipped a row that
+carried a gate PASS or a task-result verdict APPROVE, the ledger sets
+`replayTruncated` on `GateLedger` and journals exactly one
+`{type:"replay-truncated", tailLines}` row through the journaler, where
+`tailLines` is the per-family bound. The probe reads the family's rows
+(transient: the rows are classified and discarded, never folded) and checks
+the ones strictly below the window's first sequence number: the per-family
+`seq` is the true append order, so the filter is sequence-based, not
+timestamp-based (a cross-writer clock skew that puts a skipped row's `ts`
+inside the window must not hide it). A family whose whole history fits the
+window skips the read entirely; the read is fail-open (see below). The row is
 replay-inert and status-inert by construction (an unknown type folds
 nothing); `opencode-turnstile status` self-detects the same eviction during
 its own walk and prints `replay: tail truncated at <N> lines; older gate
@@ -39,20 +41,18 @@ skipped row's reviewer attribution and refusal stamps are not re-checked,
 because the flag is observability, not enforcement, and over-reporting a
 skipped non-counted approval is benign (its history aged out either way).
 
-The merge also bounds boot memory, not just boot I/O:
-all read lines are held at once, O((1 + number of session-sink families) ×
-`replayTailLines`) lines in the worst case (a bound, not a steady-state
-cost). Per-file reads stay tail-capped with an early stop: the walk ends
-inside the newest generation that alone satisfies the tail bound, so boot
-I/O stays bounded by the retained-generation sizes, never the full
-5-generation × 5 MB envelope (the file count grows
-with live sessions; see [the retention note](rotation.md)). Archived
-generations (5 archived per family) sit outside this
-envelope and are not read by replay (replay needs only `replayTailLines`)
-but are read by verify and the CLI surfaces. The evidence and review
-surfaces walk both harnesses' sink trees and both Claude Code roots (the
-resolved and the legacy default), so a task's rows are found wherever the
-adapter wrote them.
+The boot replay is fail-open. A throwing storage-port read (an I/O error,
+corruption past the open-time version check) never fails plugin setup: the
+tail read journals one message-free `{type:"replay", error:true}` row and
+folds nothing (an empty window), and the truncation probe's read journals
+the same row and reports no truncation while the family's already-read tail
+rows still fold. The plugin's only fail-closed paths remain the two startup
+guards (see [migration](migration.md)).
+
+The per-family bound caps the fold's memory, not the database size: the
+fold holds at most (number of families) × `replayTailLines` rows. The
+database's size control is retention (see
+[the retention note](rotation.md)).
 
 The journal is treated as untrusted data on the read side. A line folds
 into the last-wins maps only if its `sessionID` passes the replay ID-shape
@@ -72,33 +72,31 @@ overlap computation shows `executed:0` and the overlap rule skips as
 `no-test-files` rather than violating. Other `evidence` events and non-zero
 exits are fold-inert.
 
-An unreadable generation file (a directory in its place, a
-permission failure) folds nothing from its lines: it journals one
-message-free `{ts, type:"replay", error:true}` entry on the shared
-`turnstile.jsonl` (bounded by the generation count) and the walk continues
-with the next-older generation. A journaler-backed ledger appends that
-entry chained through the journaler; the legacy shape appends it unchained
+A row whose stored payload does not parse (a raw-database write only)
+folds nothing: the family breaks at that row like any broken chain (see
+below), and the verdict is journaled through the journaler
 ([entry-type catalog](entry-types.md)).
 
 ## Chain verification at replay
 
 With `tamperEvidence.enabled` true, replay is chain-verified: before the
-cross-sink merge, each file family's collected lines fold through
-`verifyReplayFamily` (`src/state/replay-verify.ts`), which runs the same
-hash-chain fold verify uses ([chain.md](chain.md)) with the family's first
-chained row as a trust root (the oldest retained generation may be preceded
-by pruned generations). Only chain-verified lines proceed to the merge and
-the last-wins folds; everything else is excluded:
+merge, each family's collected tail rows fold through `verifyReplayRows`
+(`src/state/replay-verify.ts`), which runs the same hash-chain fold verify
+uses ([chain.md](chain.md)) with the tail's first row as a trust root (the
+tail window may start below the family's oldest surviving row). Only
+chain-verified rows proceed to the merge and the last-wins folds;
+everything else is excluded:
 
 - a row whose hash does not verify, and every row after it in its family
   (the first broken link cuts the tail);
-- a row without a `hash` field, including legacy pre-chain rows.
+- a row whose stored payload does not parse (a raw-database write only).
 
 Excluded rows surface as `unverified` replay drops (the same `suppressed`
 telemetry as the shape drops above), and each broken family journals one
-`{type:"replay", error:true, detail}` entry whose detail names the family
-file and the fold's broken-link reason. This is deliberate enforcement, not
-a fail-open path: a broken chain never fails open into trusting its tail.
+`{type:"replay", error:true, detail}` entry whose detail names the composite
+`<harness>/<family>` label and the fold's broken-link reason. This is
+deliberate enforcement, not a fail-open path: a broken chain never fails
+open into trusting its tail.
 
 With `tamperEvidence.enabled` false (the default), replay is unverified and
 byte-identical to the pre-chain behavior: every well-shaped line folds.

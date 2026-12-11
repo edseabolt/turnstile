@@ -22,7 +22,7 @@ import {
 } from "./delivery.ts"
 import { decisionEntry, reviewerEnsembleEntry } from "../gates/gates-common.ts"
 import { isReviewerAgent } from "../config/reviewers.ts"
-import { readJournalEntries } from "../journal/journal.ts"
+import { entriesForSession } from "../journal/db-read.ts"
 import { verifyJournalChain } from "../journal/verify.ts"
 import { provDeniedEntry, type ProvDeniedKind } from "../journal/decision-ledger.ts"
 import type { TurnstileContext } from "./hooks-core.ts"
@@ -870,8 +870,8 @@ async function handleExecutionEnded(
  * Reads the session's activity and token totals from one journal read and
  * composes the recap: the all-green line for zero-activity sessions (under
  * "on"), else the recap line with the token rollup appended when the journal
- * holds token-usage rows. The journal read targets the same sink the write
- * path routes this session's rows to (see `summarySinkPath`). Journals the
+ * holds token-usage rows. The read selects the session's rows from the
+ * journal database through the storage port. Journals the
  * delivery-proof entry and returns the line, or `null` when quiet-inactive
  * (no row). Fully synchronous so the proof row survives headless process
  * exit; must run after the rollup flush so summary-mode totals include the
@@ -881,11 +881,11 @@ async function handleExecutionEnded(
  * @returns The composed summary line, or `null` when no row was journaled.
  */
 function composeSessionSummary(ctx: TurnstileContext, sid: string): string | null {
-  // The DB journaler keeps `journalPath` as the database file path; the
-  // legacy JSONL read fail-opens to [] until the read surface is rewritten,
-  // so the summary composes from an empty activity set in the interim.
+  // The read targets the session's rows in the journal database through the
+  // storage port; the summary line names the database file (the display
+  // path the journaler carries).
   const sink = ctx.journaler.journalPath
-  const entries = readJournalEntries(sink)
+  const entries = entriesForSession(ctx.journaler.store, ctx.journaler.harness, sid)
   const counts = countSessionActivity(entries, sid)
   const tokens = sessionTokenTotals(entries, sid)
   const inactive = isInactive(counts)

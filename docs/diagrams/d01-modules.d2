@@ -53,8 +53,9 @@ core: "src/ — one concern per boundary" {
   loopguard: "loop-guard.ts\nloop-guard boundary: per-kind cycle\ncounting (tool/test/review) over hashed\ntargets, snapshot semantics, LRU bound"
   fingerprint: "fingerprint.ts\nworktree fingerprint, continuation-carry predicate"
   bounded: "bounded.ts\nbounded-map FIFO eviction"
-  journal: "journal.ts\nJournaler seam + createJournalerForConfig\n(home resolvers, DB open) + legacy\nJSONL reader (readJournalEntries)"
+  journal: "journal.ts\nJournaler seam + createJournalerForConfig\n(home resolvers, DB open)"
   summary: "summary.ts\nsession-end summary counting + one-line\nformatting over parsed entries (pure)"
+  dbread: "db-read.ts\nread surface over the storage port:\nentriesForSession shapes stored rows\ninto the parsed entries consumers\nread (fail-open)"
   policy: "policy.ts\norchestratorPolicyFor prose\nbuilt from resolved config"
   scratch: "scratch.ts\nisScratchTarget: temp-dir write/edit\nexemption predicate (zero-governance)"
   intent: "intent.ts\nclassifyIntent: implementation-intent\nsignals vs deliberate non-intent"
@@ -204,7 +205,7 @@ core.hookscore -> core.loopguard
 core.journal -> core.dbjournaler: "builds over the port"
 core.dbjournaler -> core.storeport: "implements"
 core.dbjournaler -> core.journalfs: "now, session-key rule"
-core.ledger -> core.journalfs: "appendLine, sidecar lock"
+core.ledger -> core.journalfs: "now, REPLAY_SESSION_RE"
 core.toolpolicy -> core.toolpolicyguards
 core.toolpolicyguards -> core.commitargs
 core.bashwrite -> core.shellparse
@@ -237,6 +238,9 @@ core.hookstool -> core.childreg
 core.hookscore -> core.delivery
 core.hookscore -> core.bounded
 core.hooksevents -> core.summary
+core.eventstreamhandlers -> core.dbread
+core.dbread -> core.storeport: "type-only"
+core.dbread -> core.journal: "type-only"
 core.summary -> core.journal: "type-only"
 core.hookssession -> core.hookscore: "type-only"
 core.hookspermission -> core.hookscore: "type-only"

@@ -16,9 +16,9 @@ import * as fs from "node:fs"
 import * as os from "node:os"
 import * as path from "node:path"
 
-import { createLedger } from "../../src/state/ledger.ts"
 import { turnstile } from "../../opencode/turnstile.ts"
 import {
+  ledgerOverJournalerRows,
   callSession,
   callTool,
   isolatedEnv,
@@ -110,7 +110,7 @@ const delta = (h: FakeHost, sessionID: string, chunk: string): Promise<void> =>
  *  again. Establishes the cap's protect-predicate behavior in isolation. */
 test("a registered parent bucket survives unrelated churn and un-registering restores eviction", async () => {
   // maxSessions=8 keeps the run tiny; maxTrackedParents = max(256, 8*4)=256.
-  const ledger = createLedger(path.join(tmpDir(), "unused.jsonl"), 8, 2000)
+  const ledger = ledgerOverJournalerRows(tmpDir(), { maxSessions: 8 })
 
   // Register p as a live parent, then mint + flag its bucket.
   ledger.markParent("p")

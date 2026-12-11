@@ -30,6 +30,7 @@ import {
   isolatedEnv,
   journalEntries,
   makeFakeHost,
+  testJournaler,
   tmpDir,
   waitUntil,
 } from "../support/helpers.ts"
@@ -486,35 +487,28 @@ test("a throwing sink at task retire journals anchor-publish and the pipeline co
   assert.ok(errors.some((r) => String(r.error).startsWith("anchor-publish:")))
 })
 
-test("a journaler-backed boot replay over a broken file journal journals the fold detail", async () => {
+test("a journaler-backed boot replay over a broken family journals the fold detail", async () => {
   const home = tmpDir()
-  // The boot replay still walks the frozen last-file journal (the DB replay
-  // fold lands with the ledger rewrite), so a tampered file row folds
-  // broken at boot and the verdict is journaled through the journaler.
-  const shared = path.join(home, "opencode", "turnstile.jsonl")
-  fs.mkdirSync(path.dirname(shared), { recursive: true })
-  const state = { prevHash: "" }
-  const append = (entry: Record<string, unknown>): void => {
-    const data = { ...entry, ts: TS }
-    const hash = recordHash(state.prevHash, TS, data)
-    fs.appendFileSync(
-      shared,
-      JSON.stringify({
-        ...data,
-        seq: state.prevHash === "" ? 1 : 2,
-        prevHash: state.prevHash,
-        hash,
-      }) + "\n",
-    )
-    state.prevHash = hash
-  }
-  append({ type: "gate", sessionID: "p1", result: "PASS" })
-  append({ type: "gate", sessionID: "p2", result: "PASS" })
-  const lines = fs.readFileSync(shared, "utf8").trim().split("\n")
-  const first = JSON.parse(lines[0]!) as Record<string, unknown>
-  first.type = "edited"
-  lines[0] = JSON.stringify(first)
-  fs.writeFileSync(shared, lines.join("\n") + "\n")
+  // The boot replay chain-verifies each family's tail rows, so a row whose
+  // declared hash covers a different payload folds broken at boot and the
+  // verdict is journaled through the journaler.
+  const journaler = testJournaler(home)
+  journaler.journal({ type: "gate", sessionID: "p1", result: "PASS" })
+  // A chained-looking row whose declared hash covers nothing: the fold
+  // breaks exactly there.
+  journaler.store.withImmediateWrite((tx) => {
+    const data = { type: "gate", sessionID: "p2", result: "PASS", ts: TS }
+    tx.insertEntry({
+      harness: "opencode",
+      family: "shared",
+      ts: TS,
+      type: "gate",
+      sessionID: "p2",
+      payload: JSON.stringify(data),
+      prevHash: "0".repeat(64),
+      hash: "1".repeat(64),
+    })
+  })
   const h = makeFakeHost()
   const setup = turnstileSetup(h.host, {
     env: isolatedEnv(home),

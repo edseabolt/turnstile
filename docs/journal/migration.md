@@ -101,9 +101,20 @@ honestly.
 The migration is idempotent through `meta` rows keyed `migration:<root>`
 (and one for the config file): a source recorded there is skipped on a
 re-run, and the stamp lands after each source so an interrupted run re-runs
-only the unrecorded ones. The `--dry-run` listing consults the same meta
-stamps and, when the database already exists, opens it read-only (never
-created, never written) to seed the dedup set from the rows it holds, so
+only the unrecorded ones. The approvals sidecar is the one exception: a
+recorded approvals source re-runs on every migration, because its
+per-record dedup (an identical stored record counts as a duplicate, the
+upsert would be a silent no-op) makes the conversion idempotent, and
+skipping it would strand records the sidecar gained after its home's
+migration run. That window is real: a ledger version that still wrote the
+sidecar while entries lived in the database leaves approvals there that no
+later run would otherwise convert, and the plan gate would re-block those
+plans as never approved. The cost of the re-run is one sidecar re-read;
+records already stored count as duplicates in the report, never as new
+rows. The `--dry-run` listing consults the same meta
+stamps (the approvals sidecar likewise excepted) and, when the database
+already exists, opens it read-only (never created, never written) to seed
+the dedup set from the rows it holds, so
 an already-migrated home's dry run reports `already` and the dedup counts
 the live run would produce. The report ends with a per-family verify fold
 of the converted database, checked the way the verify surface checks it: a

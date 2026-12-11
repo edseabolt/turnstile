@@ -12,7 +12,7 @@ import * as path from "node:path"
 import * as zlib from "node:zlib"
 import { test } from "node:test"
 
-import { repairTornTail, rotateIfLarge } from "../../src/journal/journal-fs.ts"
+import { appendLine, repairTornTail, rotateIfLarge } from "../../src/journal/journal-fs.ts"
 
 /** Creates an isolated temp directory for one test's fixtures. */
 function scratch(): string {
@@ -135,6 +135,21 @@ test("the torn-tail repair separates a torn last line and no-ops otherwise", () 
     assert.equal(fs.readFileSync(file, "utf8"), "")
     repairTornTail(path.join(dir, "missing.jsonl"))
     assert.equal(fs.existsSync(path.join(dir, "missing.jsonl")), false)
+  } finally {
+    fs.rmSync(dir, { recursive: true, force: true })
+  }
+})
+
+test("appendLine drops the row when the target is a symlink", () => {
+  const dir = scratch()
+  try {
+    const target = path.join(dir, "outside.jsonl")
+    fs.writeFileSync(target, "kept\n")
+    const link = path.join(dir, "j.jsonl")
+    fs.symlinkSync(target, link)
+    appendLine(link, "hello")
+    assert.equal(fs.readFileSync(target, "utf8"), "kept\n", "the symlink target is untouched")
+    assert.equal(fs.existsSync(link), true, "the link itself is untouched")
   } finally {
     fs.rmSync(dir, { recursive: true, force: true })
   }

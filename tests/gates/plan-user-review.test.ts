@@ -16,19 +16,19 @@ import * as path from "node:path"
 
 import { BlockError } from "../../src/gates/gates.ts"
 import { createHooksCore, type TurnstileContext } from "../../src/hooks/hooks-core.ts"
-import { createLedger } from "../../src/state/ledger.ts"
 import { defaultConfig, mergeConfig } from "../../src/config/config.ts"
 import { orchestratorPolicyFor } from "../../src/policy/policy.ts"
 import type { TurnstileConfig } from "../../src/util/types.ts"
 import { turnstile } from "../../opencode/turnstile.ts"
 import {
-  syncDbRowsToFrozenJournal,
+  ledgerOverJournalerRows,
   callSession,
   callTool,
   expectedPolicy,
   isolatedEnv,
   journalEntries,
   makeFakeHost,
+  seedJournal,
   tmpDir,
   type FakeHost,
 } from "../support/helpers.ts"
@@ -363,40 +363,28 @@ test("planUserReview: an internal gate-read error journals and the dispatch proc
 // ── Replay ───────────────────────────────────────────────────────────────────
 
 /**
- * Writes the given raw lines as the journal of a fresh temp metrics dir.
- * @param metricsDir The temp metrics dir.
- * @param lines Raw journal lines.
- * @returns The journal path.
- */
-function writeJournal(metricsDir: string, lines: string[]): string {
-  const journalPath = path.join(metricsDir, "opencode", "turnstile.jsonl")
-  fs.writeFileSync(journalPath, lines.join("\n") + "\n")
-  return journalPath
-}
-
-/**
- * A `plan-review` journal line for a session.
+ * A `plan-review` journal entry for a session.
  * @param sessionID The session ID.
  * @param action The lifecycle action (`pause`/`accept`/`reject`).
- * @returns The raw JSONL line.
+ * @returns The entry object (the journaler stamps the row `ts`).
  */
-function planReviewLine(sessionID: string, action: string): string {
-  return JSON.stringify({ ts: "t", type: "plan-review", sessionID, action })
+function planReviewEntry(sessionID: string, action: string): Record<string, unknown> {
+  return { type: "plan-review", sessionID, action }
 }
 
 test("replay: the plan-review fold restores pending last-wins per action", () => {
   const metricsDir = tmpDir()
-  const journalPath = writeJournal(metricsDir, [
-    planReviewLine("p1", "pause"),
-    planReviewLine("p2", "pause"),
-    planReviewLine("p2", "accept"),
-    planReviewLine("p3", "accept"),
-    planReviewLine("p3", "pause"),
-    planReviewLine("p4", "pause"),
-    planReviewLine("p4", "reject"),
-    JSON.stringify({ ts: "t", type: "plan-review", sessionID: "p5", action: "hostile" }),
+  seedJournal(metricsDir, [
+    planReviewEntry("p1", "pause"),
+    planReviewEntry("p2", "pause"),
+    planReviewEntry("p2", "accept"),
+    planReviewEntry("p3", "accept"),
+    planReviewEntry("p3", "pause"),
+    planReviewEntry("p4", "pause"),
+    planReviewEntry("p4", "reject"),
+    planReviewEntry("p5", "hostile"),
   ])
-  const ledger = createLedger(journalPath, 64, 2000)
+  const ledger = ledgerOverJournalerRows(metricsDir)
   assert.equal(ledger.peek("p1")?.planReviewPending, true, "a pause restores pending")
   assert.equal(ledger.peek("p2")?.planReviewPending, false, "a later accept clears")
   assert.equal(ledger.peek("p3")?.planReviewPending, true, "a later pause re-arms")
@@ -406,12 +394,12 @@ test("replay: the plan-review fold restores pending last-wins per action", () =>
 
 test("replay: a reject row plus task-complete restores a retired, unpaused bucket", () => {
   const metricsDir = tmpDir()
-  const journalPath = writeJournal(metricsDir, [
-    planReviewLine("p1", "pause"),
-    planReviewLine("p1", "reject"),
-    JSON.stringify({ ts: "t", type: "task-complete", sessionID: "p1" }),
+  seedJournal(metricsDir, [
+    planReviewEntry("p1", "pause"),
+    planReviewEntry("p1", "reject"),
+    { type: "task-complete", sessionID: "p1" },
   ])
-  const ledger = createLedger(journalPath, 64, 2000)
+  const ledger = ledgerOverJournalerRows(metricsDir)
   const s = ledger.peek("p1")
   assert.ok(s, "the bucket is restored")
   assert.equal(s!.planReviewPending, false, "the reject clears the pause")
@@ -441,8 +429,7 @@ test("planUserReview: a pending pause survives a restart; the accept then unbloc
       input: { agent: "planner", prompt: "plan it" },
     })
     dispose1()
-    syncDbRowsToFrozenJournal(metricsDir)
-    // Simulated restart: a fresh plugin over the same journal.
+    // Simulated restart: a fresh plugin over the same journal database.
     const dispose2 = (await setup(h.host)) as () => void
     try {
       await assert.rejects(

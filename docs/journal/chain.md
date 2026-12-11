@@ -102,9 +102,10 @@ broken. The append path closes that window at the database layer
   so the next successful append continues from the committed head instead
   of forking.
 - **Surviving file locks.** The `withFileLock` primitive remains only where
-  a file channel survives: the durable approved-plan sidecar (until its
-  table lands) and the Claude Code adapter's per-session sinks (until they
-  move to the database). The journal append path itself holds no file lock.
+  a file channel survives: the Claude Code adapter's per-session sinks
+  (until they move to the database). The journal append path itself holds
+  no file lock, and the durable approved-plan store lives in the database's
+  serialized write units.
 
 Unchained rows (tamper evidence off, the default) are not locked: the
 defect is chain forking, which only exists under tamper evidence.

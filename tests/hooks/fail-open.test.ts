@@ -1,7 +1,7 @@
 /**
  * @fileoverview Fail-open and error-path tests: every uncovered defensive
  * branch in the plugin (hook-registration failures, hostile hook payloads,
- * unreadable plans dirs and journals, broken telemetry sinks, bounds
+ * unreadable plans dirs, broken telemetry sinks, bounds
  * eviction, and the legacy module shim) is driven here and must journal or
  * stay silent instead of throwing, per the fail-open contract.
  */
@@ -20,7 +20,7 @@ import { appendLine } from "../../src/journal/journal-fs.ts"
 import { migrateHome } from "../../src/journal/migrate.ts"
 import { parseGateMarkers, agentFromTaskInput } from "../../src/markers/markers.ts"
 import { newState } from "../../src/state/state.ts"
-import { createLedger } from "../../src/state/ledger.ts"
+import { createLedgerForConfig } from "../../src/state/ledger.ts"
 import { createEvidenceTracker } from "../../src/policy/evidence.ts"
 import { createToolPolicy } from "../../src/tool-policy/tool-policy.ts"
 import type { Host, StreamEvent } from "../../src/util/types.ts"
@@ -30,7 +30,10 @@ import {
   callTool,
   isolatedEnv,
   journalEntries,
+  ledgerOverJournalerRows,
   makeFakeHost,
+  parseSeedLines,
+  seedJournal as seedJournalEntries,
   tmpDir,
   waitUntil,
   type FakeHost,
@@ -63,6 +66,16 @@ async function boot(
   })
   const dispose = (await setup(host)) as () => void
   return { dispose, metricsDir }
+}
+
+/**
+ * Seeds raw journal lines as rows in the metrics home's journal database
+ * through the shared seeder, so a later boot's replay folds them.
+ * @param metricsDir The metrics home whose database to seed.
+ * @param lines Raw journal lines (one JSON entry per line).
+ */
+function seedJournal(metricsDir: string, lines: string[]): void {
+  seedJournalEntries(metricsDir, parseSeedLines(lines))
 }
 
 /**
@@ -116,6 +129,69 @@ test("appendLine never throws when the parent path is a file", () => {
   assert.equal(fs.existsSync(path.join(blocker, "child.jsonl")), false)
 })
 
+/**
+ * Boots a ledger over a metrics home whose storage port is patched before
+ * the boot, so the boot replay's reads hit the patched port.
+ * @param metricsDir The metrics home to boot over.
+ * @param journaler The journaler whose store carries the patch.
+ * @returns The booted ledger.
+ */
+function bootLedgerOver(metricsDir: string, journaler: ReturnType<typeof testJournaler>) {
+  return createLedgerForConfig({ ...defaultConfig(), home: metricsDir }, journaler, {
+    replayTailLines: 10,
+  })
+}
+
+/** The journaled `replay` error rows of a metrics home. */
+function replayErrors(metricsDir: string): Array<Record<string, any>> {
+  return journalEntries(metricsDir).filter((e) => e.type === "replay" && e.error === true)
+}
+
+/**
+ * The boot replay fails open when the journal database's tail read throws:
+ * the ledger still boots with an empty replay window (the failed read folds
+ * nothing) and one message-free `replay` error row lands in the journal,
+ * matching the old file-walk's per-generation fail-open shape. The two
+ * fail-closed startup guards stay the plugin's only fail-closed paths.
+ */
+test("boot replay fails open when the journal database read throws", () => {
+  const metricsDir = tmpDir()
+  const journaler = testJournaler(metricsDir)
+  journaler.journal({ type: "gate", sessionID: "p1", raw: "c1", result: "PASS" })
+  const realRead = journaler.store.readEntries.bind(journaler.store)
+  ;(journaler.store as { readEntries: unknown }).readEntries = () => {
+    throw new Error("disk gone")
+  }
+  const ledger = bootLedgerOver(metricsDir, journaler)
+  ;(journaler.store as { readEntries: unknown }).readEntries = realRead
+  assert.equal(ledger.state("p1").hasGatePass, false, "the failed read folds nothing")
+  const errors = replayErrors(metricsDir)
+  assert.equal(errors.length, 1, "one replay error row is journaled")
+  assert.equal(errors[0]!.detail, undefined, "the read-failure row is message-free")
+})
+
+/**
+ * The truncation probe fails open the same way: a throwing probe read
+ * journals one message-free `replay` error row and reports no truncation,
+ * while the family's already-read tail rows still fold (the probe is
+ * transient; its failure must not sink the replay of the rows in hand).
+ */
+test("the truncation probe fails open when its read throws", () => {
+  const metricsDir = tmpDir()
+  const journaler = testJournaler(metricsDir)
+  for (let i = 0; i < 20; i++) {
+    journaler.journal({ type: "gate", sessionID: "p1", raw: `c${i}`, result: "PASS" })
+  }
+  const realCount = journaler.store.countEntries.bind(journaler.store)
+  ;(journaler.store as { countEntries: unknown }).countEntries = () => {
+    throw new Error("disk gone")
+  }
+  const ledger = bootLedgerOver(metricsDir, journaler)
+  ;(journaler.store as { countEntries: unknown }).countEntries = realCount
+  assert.equal(ledger.state("p1").hasGatePass, true, "the tail rows still fold")
+  assert.equal(replayErrors(metricsDir).length, 1, "one replay error row is journaled")
+})
+
 /** pathsSignature fails open (null) when the plans dir is unreadable. */
 test("plansSignature fails open on an unreadable plans dir", () => {
   const project = tmpDir()
@@ -131,15 +207,6 @@ test("plansSignature fails open on an unreadable plans dir", () => {
   }
   const errors = journalEntries(metricsDir).filter((e) => e.type === "error")
   assert.ok(errors.some((e) => String(e.error).includes("plans dir unreadable")))
-})
-
-/** Journal replay fails open when the journal path is a directory. */
-test("createLedger fails open when the journal path is unreadable", () => {
-  const dir = tmpDir()
-  const ledger = createLedger(dir, 64, 2000)
-  const s = ledger.state("p1")
-  assert.equal(s.hasGatePass, false)
-  assert.equal(s.reads, 0)
 })
 
 /** A telemetry sink that throws on a block never breaks the guards. */
@@ -697,9 +764,8 @@ test("dispose failures are inert", async () => {
 
 /** The states cap tolerates over-cap when every entry is a protected parent. */
 test("ledger keeps protected parents over the session cap", () => {
-  const dir = tmpDir()
-  fs.writeFileSync(path.join(dir, "opencode", "turnstile.jsonl"), "")
-  const ledger = createLedger(path.join(dir, "opencode", "turnstile.jsonl"), 1, 2000)
+  const metricsDir = tmpDir()
+  const ledger = ledgerOverJournalerRows(metricsDir, { maxSessions: 1 })
   ledger.markParent("a")
   ledger.markParent("b")
   ledger.state("a")
@@ -714,7 +780,7 @@ test("ledger keeps protected parents over the session cap", () => {
 
 /** parentOf maps nullish input to "" and unknown sessions to themselves. */
 test("ledger.parentOf handles nullish and unknown ids", () => {
-  const ledger = createLedger(path.join(tmpDir(), "j.jsonl"), 64, 2000)
+  const ledger = ledgerOverJournalerRows(tmpDir())
   assert.equal(ledger.parentOf(undefined as unknown as string), "")
   assert.equal(ledger.parentOf(""), "")
   assert.equal(ledger.parentOf("solo"), "solo")
@@ -1145,20 +1211,18 @@ test("bash/shell and write/edit payloads resolve through alternate keys", async 
 })
 
 test("journal replay skips non-restore plan results", () => {
-  const dir = tmpDir()
-  const journal = path.join(dir, "turnstile.jsonl")
-  const lines = [
+  const metricsDir = tmpDir()
+  seedJournal(metricsDir, [
     JSON.stringify({ type: "plan", sessionID: "p1", result: "WAIVED" }),
     JSON.stringify({ type: "plan", sessionID: "p2", result: "BLOCK" }),
-  ]
-  fs.writeFileSync(journal, lines.join("\n") + "\n")
-  const ledger = createLedger(journal, 64, 2000)
+  ])
+  const ledger = ledgerOverJournalerRows(metricsDir)
   assert.equal(ledger.peek("p1"), undefined)
   assert.equal(ledger.peek("p2"), undefined)
 })
 
 test("ledger.markParent no-ops on an empty id", () => {
-  const ledger = createLedger(path.join(tmpDir(), "j.jsonl"), 64, 2000)
+  const ledger = ledgerOverJournalerRows(tmpDir())
   ledger.markParent("")
   assert.equal(ledger.isParent(""), false)
 })

@@ -39,6 +39,7 @@ function captureJournaler(metricsDir: string): { journaler: Journaler; entries: 
     anchor() {},
     async anchorAsync() {},
     store: stubStore(),
+    harness: "opencode",
     journalPath: path.join(metricsDir, JOURNAL),
     journal(entry) {
       entries.push({ ...entry })
@@ -337,6 +338,7 @@ test("journal guard fails open when the journal sink rejects the block row", () 
     anchor() {},
     async anchorAsync() {},
     store: stubStore(),
+    harness: "opencode",
     journalPath: path.join(metricsDir, JOURNAL),
     journal(entry) {
       if (entry.reason === "journal-guard") throw new Error("sink down")

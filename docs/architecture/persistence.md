@@ -8,8 +8,10 @@ absolute-only `TURNSTILE_HOME`; the OpenCode family under
 `opencode/`). The store is the one SQLite database per home
 (`<home>/turnstile.db`): rows are keyed by the harness data key and routed
 to the `shared` family or a per-session family (the session-key shape
-rule). The `approved-plans.jsonl` sidecar sits beside the database, and
-the session-state anchor store is the database's `anchors` table. Size
+rule). Bound plan approvals live in the database's `approvals` table,
+written and read through the storage port (`upsertApproval` /
+`getApproval`), and the session-state anchor store is the database's
+`anchors` table. Size
 control for the journal arrives with the retention feature
 (`journal.retention.maxRows` / `maxAgeDays`); the retired file-rotation
 machinery no longer sets any bound. `replayTailLines` (default 2000)
@@ -19,8 +21,10 @@ artifact write appends one unchained `event:"emit"` row and mirrors the
 artifact to `sessions/<parentID>/evidence.json` beside the session's sink
 (best-effort, fail-open).
 
-On restart, `replayGatePasses` (`src/state/ledger.ts`) walks the generations
-newest-first. It merges by `ts` and folds last-wins per session. It
+On restart, `replayGatePasses` (`src/state/ledger.ts`) reads each
+family's tail through the storage port (`readEntries` with
+`tailPerFamily`, bounded by `replayTailLines`). It merges by `ts` and
+folds last-wins per session. It
 restores gate flags, verdicts, ensemble counts, the ensemble identity
 lists (the `ensemble-identity` rows written at reviewer result delivery
 under an active `reviewEnsembleDiversity` mode, folded newest-clamped to
@@ -30,8 +34,8 @@ the suspension map. The `prov:stated` / `prov:denied` / `prov:waiver` /
 `prov:override` decision-ledger rows ride the same journal. Every read
 error is fail-open: the journaler records it and never throws.
 
-With `tamperEvidence.enabled` true, replay is chain-verified: each file
-family's lines fold through `verifyReplayFamily`
+With `tamperEvidence.enabled` true, replay is chain-verified: each
+family's stored rows fold through `verifyReplayRows`
 (`src/state/replay-verify.ts`) before the merge, and only chain-verified
 rows restore state. A forged unchained row, a hash-mismatch row and its
 family tail, and legacy pre-chain rows are excluded as `unverified`
@@ -46,11 +50,11 @@ detectable only against the epoch anchors.
 Concurrent writers serialize at the database level: the chained journal
 append is composed inside one `BEGIN IMMEDIATE` write unit
 (`withImmediateWrite` on the storage port), so no file-lock machinery
-guards the journal rows. The approval sidecar still writes inside the
-cross-process mkdir mutex (`withFileLock` in `src/journal/journal-fs.ts`)
-with the sidecar re-read inside the critical section; contention past
-the retry bound degrades to an unlocked write with a journaled
-`journal-lock:` row, never a blocked or dropped row. See
+guards the journal rows. The durable approval records need no lock
+either: `upsertApproval` writes one `approvals` table row through the
+port (a single atomic upsert statement), and the probe reads it back
+with `getApproval`; there is no sidecar file and no cross-process file
+lock on the approval path. See
 [journal/chain.md](../journal/chain.md) for the locking contract.
 
 Session start is guarded once per process by two deliberate fail-closed

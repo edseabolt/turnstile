@@ -21,7 +21,7 @@ import { turnstile } from "../../opencode/turnstile.ts"
 import { createHooksCore } from "../../src/hooks/hooks-core.ts"
 import { BlockError, createGates } from "../../src/gates/gates.ts"
 import { defaultConfig } from "../../src/config/config.ts"
-import { createLedger } from "../../src/state/ledger.ts"
+import type { GateLedger } from "../../src/state/ledger.ts"
 import { LANDING_REQUIREMENT } from "../../src/tool-policy/tool-policy.ts"
 import { HANDSON_ASK_MESSAGE_PREFIX } from "../../src/hooks/delivery.ts"
 import { PLAN_ASK_MESSAGE_PREFIX } from "../../src/hooks/delivery.ts"
@@ -33,6 +33,7 @@ import {
   frozenClock,
   isolatedEnv,
   journalEntries,
+  ledgerOverJournalerRows,
   makeFakeHost,
   tmpDir,
   waitUntil,
@@ -146,10 +147,10 @@ async function bootLanding(
  */
 function makeGates(metricsDir: string): {
   gates: ReturnType<typeof createGates>
-  ledger: ReturnType<typeof createLedger>
+  ledger: GateLedger
 } {
   const journaler = testJournaler(metricsDir)
-  const ledger = createLedger(journaler.journalPath, 64, 2000)
+  const ledger = ledgerOverJournalerRows(metricsDir)
   return { gates: createGates(defaultConfig(), journaler), ledger }
 }
 
@@ -1085,18 +1086,14 @@ test("replay: a session-prompt PLAN APPROVE restores across restart with grace",
   fs.mkdirSync(path.join(project, ".opencode", "plans"), { recursive: true })
   fs.writeFileSync(path.join(project, ".opencode", "plans", "plan.md"), "# P\n")
   const metricsDir = tmpDir()
-  const journalPath = path.join(metricsDir, "opencode", "turnstile.jsonl")
-  fs.writeFileSync(
-    journalPath,
-    `${JSON.stringify({
-      ts: "t",
-      type: "plan",
-      sessionID: "p1",
-      result: "APPROVE",
-      source: "session-prompt",
-      marker: APPROVAL,
-    })}\n`,
-  )
+  testJournaler(metricsDir).journal({
+    ts: "t",
+    type: "plan",
+    sessionID: "p1",
+    result: "APPROVE",
+    source: "session-prompt",
+    marker: APPROVAL,
+  })
   const h = makeFakeHost()
   const prev = process.cwd()
   process.chdir(project)

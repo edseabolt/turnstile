@@ -36,6 +36,7 @@ function captureJournaler(): { journaler: Journaler; entries: any[]; traces: str
     anchor() {},
     async anchorAsync() {},
     store: stubStore(),
+    harness: "opencode",
     journalPath: "",
     journal(entry) {
       entries.push({ ...entry })

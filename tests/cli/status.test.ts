@@ -3,8 +3,9 @@
  * driven by spawning the script the same way bin/cli.mjs does. It covers:
  *
  *  - gate/plan flag restoration parity with the real replay in
- *    src/ledger.ts (last PASS/FAIL wins; trailing FAIL keeps the gate red;
- *    enforce-mode `verified:false` never flips) via `createLedger().peek()`;
+ *    src/state/ledger.ts (last PASS/FAIL wins; trailing FAIL keeps the gate red;
+ *    enforce-mode `verified:false` never flips) via the ledger's `peek()`
+ *    over the journal database;
  *  - the replay window across all retained journal generations (a newest-first
  *    walk that stops once the tail bound is met);
  *  - per-session counts (dispatch/block/permission asks+decisions);
@@ -24,12 +25,20 @@
 import { test } from "node:test"
 import assert from "node:assert/strict"
 import { spawnSync } from "node:child_process"
-import { mkdirSync, mkdtempSync, rmSync, readFileSync, writeFileSync, existsSync } from "node:fs"
+import {
+  mkdirSync,
+  mkdtempSync,
+  rmSync,
+  readFileSync,
+  writeFileSync,
+  existsSync,
+  readdirSync,
+} from "node:fs"
 import { tmpdir } from "node:os"
 import { dirname, join } from "node:path"
 import { fileURLToPath } from "node:url"
 
-import { createLedger } from "../../src/state/ledger.ts"
+import { ledgerOverJournalerRows, testJournaler } from "../support/helpers.ts"
 import { openWritableConfigStore, writeUserConfigRow } from "../../src/journal/config-store.ts"
 
 const repoRoot = join(dirname(fileURLToPath(import.meta.url)), "..", "..")
@@ -176,14 +185,72 @@ const KEYS: Array<keyof StatusSession> = [
 ]
 
 /**
+ * Collects the JSONL journal fixture files under the metrics home's OpenCode
+ * family root: the shared journal plus its rotated generations (oldest
+ * generation first, current file last) and the per-session files.
+ * @param metricsDir The temp metrics directory.
+ * @returns The fixture file paths in read order.
+ */
+function fixtureFiles(metricsDir: string): string[] {
+  const root = join(metricsDir, "opencode")
+  const rank = (n: string): number =>
+    n === "turnstile.jsonl" ? Infinity : -Number(n.slice("turnstile.jsonl.".length))
+  const files = readdirSync(root)
+    .filter((n) => /^turnstile\.jsonl(\.\d+)?$/.test(n))
+    .sort((a, b) => rank(a) - rank(b))
+    .map((n) => join(root, n))
+  try {
+    const sessions = join(root, "sessions")
+    files.push(
+      ...readdirSync(sessions)
+        .filter((n) => /\.jsonl(\.\d+)?$/.test(n))
+        .sort()
+        .map((n) => join(sessions, n)),
+    )
+  } catch {
+    // No sessions directory in this fixture.
+  }
+  return files
+}
+
+/**
+ * Seeds the metrics home's journal database from the JSONL fixture files the
+ * status script reads, so the ground-truth ledger replays the same entries
+ * the script's file walk does. Unparseable or non-object lines are skipped:
+ * the replay drops them the same way.
+ * @param metricsDir The temp metrics directory.
+ */
+function seedDatabaseFromFixtures(metricsDir: string): void {
+  const journaler = testJournaler(metricsDir)
+  for (const file of fixtureFiles(metricsDir)) {
+    for (const text of readFileSync(file, "utf8").split("\n")) {
+      if (text.trim() === "") continue
+      try {
+        const parsed: unknown = JSON.parse(text)
+        if (typeof parsed === "object" && parsed !== null && !Array.isArray(parsed)) {
+          journaler.journal(parsed as Record<string, unknown>)
+        }
+      } catch {
+        // Malformed fixture line: the replay skips it too.
+      }
+    }
+  }
+}
+
+/**
  * Confirms every session's restored flags in the status `--json` output match
- * the ground truth from `createLedger().peek()`, and that the shape carries the
- * expected keys.
+ * the ground truth from the ledger's replay over the journal database, and
+ * that the shape carries the expected keys. The journal path argument only
+ * locates the metrics home: the ledger replays the database, so the fixture
+ * files the status script read are seeded into it first.
  * @param obj The parsed status document.
- * @param journalPath The journal path used to build the ground-truth ledger.
+ * @param journalPath The journal path the status run reported (under the
+ *     metrics home's OpenCode family root).
  */
 function assertReplayParity(obj: StatusJSON, journalPath: string): void {
-  const ledger = createLedger(journalPath, 64, 2000)
+  const metricsDir = dirname(dirname(journalPath))
+  seedDatabaseFromFixtures(metricsDir)
+  const ledger = ledgerOverJournalerRows(metricsDir)
   for (const [id, sess] of Object.entries(obj.sessions)) {
     const peek = ledger.peek(id)
     // Ground truth: a session replayed green iff peek exposes the restored flag.

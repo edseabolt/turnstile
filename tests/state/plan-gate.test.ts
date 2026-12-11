@@ -18,17 +18,19 @@ import { createHash } from "node:crypto"
 import { turnstile } from "../../opencode/turnstile.ts"
 import { createGates, type Gates } from "../../src/gates/gates.ts"
 import { defaultConfig } from "../../src/config/config.ts"
-import { createLedger, type GateLedger } from "../../src/state/ledger.ts"
+import type { GateLedger } from "../../src/state/ledger.ts"
 import { planSpecRegion } from "../../src/gates/plan-region.ts"
 import {
-  syncDbRowsToFrozenJournal,
   testJournaler,
+  ledgerOverJournalerRows,
   callPermission,
   callSession,
   callTool,
   isolatedEnv,
   journalEntries,
   makeFakeHost,
+  parseSeedLines,
+  seedJournal as seedJournalEntries,
   tmpDir,
   waitUntil,
   type FakeHost,
@@ -43,6 +45,84 @@ const BLOCK = "VERDICT: BLOCK crit=1 high=0 med=0 low=0"
  * Event-stream drains use the awaited push boundary instead.
  */
 const settle = (): Promise<void> => new Promise((resolve) => setTimeout(resolve, 30))
+
+/**
+ * Seeds journal entries through the shared seeder so the boot replay folds
+ * them (the replay reads the journal database). Accepts entry objects or a
+ * pre-serialized JSONL text (each non-empty line must parse to an object),
+ * the shape the converted file fixtures were written in.
+ * @param metricsDir The temp metrics dir.
+ * @param entries The entries to seed.
+ */
+function seedJournal(metricsDir: string, entries: Record<string, unknown>[] | string): void {
+  seedJournalEntries(metricsDir, typeof entries === "string" ? parseSeedLines(entries) : entries)
+}
+
+/**
+ * Reads one stored approval record through the port (null when absent).
+ * @param metricsDir The temp metrics dir.
+ * @param project The project scope token.
+ * @param key The content key.
+ * @returns The stored record JSON string, or null.
+ */
+function storedRecord(metricsDir: string, project: string, key: string): string | null {
+  return testJournaler(metricsDir).store.getApproval("opencode", project, key)?.record ?? null
+}
+
+/**
+ * The two content keys a plan body verifies under: the spec-region key (the
+ * current scheme) and the whole-file key (the legacy scheme).
+ * @param body The plan file body.
+ * @returns Both keys.
+ */
+function planKeys(body: string): { specKey: string; wholeKey: string } {
+  return {
+    specKey: createHash("sha256")
+      .update(planSpecRegion(Buffer.from(body)))
+      .digest("hex"),
+    wholeKey: createHash("sha256").update(body).digest("hex"),
+  }
+}
+
+/**
+ * The project scope token the durable store derives for a project directory
+ * (the same 16-hex sha256 truncation the ledger's project identity uses; the
+ * table is keyed by it, so the tests need it for direct row seeding).
+ * @param projectDir The project directory.
+ * @returns The 16-hex-char scope token.
+ */
+function scopeOf(projectDir: string): string {
+  // The runtime records the scope of the directory it resolved (the chdir'd
+  // cwd, a realpath); the mirror resolves symlinks the same way.
+  return createHash("sha256")
+    .update(fs.realpathSync(path.resolve(projectDir)))
+    .digest("hex")
+    .slice(0, 16)
+}
+
+/**
+ * The project scope token for a project directory passed to the ledger
+ * directly (a unit-level call): no cwd resolution, the same path.resolve the
+ * ledger's project identity applies.
+ * @param projectDir The project directory.
+ * @returns The 16-hex-char scope token.
+ */
+function scopeOfRaw(projectDir: string): string {
+  return createHash("sha256").update(path.resolve(projectDir)).digest("hex").slice(0, 16)
+}
+
+/**
+ * Ages the journaled plan approval out of the replay tail: seeds inert
+ * filler rows for the session so the APPROVE row sits beyond the default
+ * per-family tail bound (the durable approval does not depend on this; the
+ * point is that the replay restores nothing).
+ * @param metricsDir The temp metrics dir.
+ * @param sessionID The session whose family gains the filler rows.
+ */
+function ageOutReplay(metricsDir: string, sessionID: string): void {
+  const journaler = testJournaler(metricsDir)
+  for (let i = 0; i < 2100; i++) journaler.journal({ type: "continuation", sessionID })
+}
 
 /**
  * Boots in a temp project dir containing a plan file.
@@ -65,15 +145,21 @@ async function bootWithPlan(
   const project = tmpDir()
   fs.mkdirSync(path.join(project, ".opencode", "plans"), { recursive: true })
   fs.writeFileSync(path.join(project, ".opencode", "plans", planName), planBody)
-  const metricsDir = tmpDir()
+  // A caller-supplied metricsDir names the boot's metrics home (the durable
+  // approval store lives in its database); the key is not a config key, so it
+  // never reaches the config merge.
+  const metricsDir: string = typeof extra.metricsDir === "string" ? extra.metricsDir : tmpDir()
   const h = makeFakeHost()
   const prev = process.cwd()
   process.chdir(project)
-  const { approvalLedgerPath, ...configExtra } = extra
+  const {
+    approvalLedgerPath: _ignoredApprovalLedgerPath,
+    metricsDir: _ignoredMetricsDir,
+    ...configExtra
+  } = extra
   const setup = turnstile(h.host, {
     env: isolatedEnv(metricsDir),
     config: { home: metricsDir, alwaysEnforce: true, ...configExtra },
-    approvalLedgerPath,
   })
   const dispose = (await setup(h.host)) as () => void
   return {
@@ -345,9 +431,8 @@ test("plan gate: journal replay restores plan approval", async () => {
   fs.mkdirSync(path.join(project, ".opencode", "plans"), { recursive: true })
   fs.writeFileSync(path.join(project, ".opencode", "plans", "plan.md"), "# P\n")
   const metricsDir = tmpDir()
-  const journalPath = path.join(metricsDir, "opencode", "turnstile.jsonl")
-  fs.writeFileSync(
-    journalPath,
+  seedJournal(
+    metricsDir,
     JSON.stringify({ ts: "t", type: "plan", sessionID: "p1", result: "APPROVE", marker: APPROVE }) +
       "\n",
   )
@@ -894,9 +979,8 @@ test("plan gate: replayed approval stamps then invalidates on edit", async () =>
   fs.mkdirSync(path.join(project, ".opencode", "plans"), { recursive: true })
   fs.writeFileSync(path.join(project, ".opencode", "plans", "plan.md"), "# P\n")
   const metricsDir = tmpDir()
-  const journalPath = path.join(metricsDir, "opencode", "turnstile.jsonl")
-  fs.writeFileSync(
-    journalPath,
+  seedJournal(
+    metricsDir,
     JSON.stringify({ ts: "t", type: "plan", sessionID: "p1", result: "APPROVE", marker: APPROVE }) +
       "\n",
   )
@@ -1064,8 +1148,8 @@ test("plan gate: an offline plan edit invalidates the replayed approval", async 
   const preSig = dirSignature(project)
   assert.notEqual(preSig, "", "the pre-edit signature is a real dir key")
   const metricsDir = tmpDir()
-  fs.writeFileSync(
-    path.join(metricsDir, "opencode", "turnstile.jsonl"),
+  seedJournal(
+    metricsDir,
     JSON.stringify({
       ts: "t",
       type: "plan",
@@ -1113,8 +1197,8 @@ test("plan gate: a matching replayed signature passes and re-stamps idempotently
   const sig = dirSignature(project)
   assert.notEqual(sig, "", "the signature is a real dir key")
   const metricsDir = tmpDir()
-  fs.writeFileSync(
-    path.join(metricsDir, "opencode", "turnstile.jsonl"),
+  seedJournal(
+    metricsDir,
     JSON.stringify({
       ts: "t",
       type: "plan",
@@ -1162,8 +1246,8 @@ test("plan gate: a replayed stamp mismatches when the dir changes shape", async 
   const plansDir = path.join(project, ".opencode", "plans")
   fs.mkdirSync(plansDir, { recursive: true })
   const metricsDir = tmpDir()
-  fs.writeFileSync(
-    path.join(metricsDir, "opencode", "turnstile.jsonl"),
+  seedJournal(
+    metricsDir,
     JSON.stringify({
       ts: "t",
       type: "plan",
@@ -1198,8 +1282,8 @@ test("plan gate: a replayed stamp mismatches when the dir changes shape", async 
   fs.writeFileSync(path.join(plansDir2, "plan.md"), "# P\n")
   const sig = dirSignature(project2)
   const metricsDir2 = tmpDir()
-  fs.writeFileSync(
-    path.join(metricsDir2, "opencode", "turnstile.jsonl"),
+  seedJournal(
+    metricsDir2,
     JSON.stringify({
       ts: "t",
       type: "plan",
@@ -1272,7 +1356,6 @@ test("plan gate: an offline plan edit invalidates the replayed prompt approval",
   )
   assert.ok(stamped?.plansSig, "the live approval journaled a stamp")
   restore() // dispose + restore cwd
-  syncDbRowsToFrozenJournal(metricsDir)
   // The offline edit: the plan changes while the process is down.
   fs.writeFileSync(path.join(project, ".opencode", "plans", "plan.md"), "# P revised\n")
   const h2 = makeFakeHost()
@@ -1309,8 +1392,8 @@ test("plan gate: a field-less replayed prompt approval stays accept-once after a
   const planPath = path.join(project, ".opencode", "plans", "plan.md")
   fs.writeFileSync(planPath, "# P\n")
   const metricsDir = tmpDir()
-  fs.writeFileSync(
-    path.join(metricsDir, "opencode", "turnstile.jsonl"),
+  seedJournal(
+    metricsDir,
     JSON.stringify({
       ts: "t",
       type: "plan",
@@ -1492,7 +1575,7 @@ test("plan gate: plansSignature is a content signature (name:sha256hex)", async 
   const config = { ...defaultConfig(process.env), metricsDir }
   const journaler = testJournaler(metricsDir)
   const gates = createGates(config, journaler)
-  const ledger = createLedger(path.join(metricsDir, "state.jsonl"), 64, 2000)
+  const ledger = ledgerOverJournalerRows(metricsDir)
   // Empty dir ⇒ the path-free empty sentinel, never "": an approval stamped on
   // an empty dir must mismatch once a plan file appears. No stat/mtime term.
   assert.equal(gates.plansSignature(project), "empty")
@@ -1777,17 +1860,10 @@ test("plan gate: a content change after a move invalidates loudly with STALE", a
     // A STALE entry is replay-inert: a journal carrying only it must not restore
     // the plan-approval gate.
     const replayDir = tmpDir()
-    const replayJournal = path.join(replayDir, "turnstile.jsonl")
-    fs.writeFileSync(
-      replayJournal,
-      JSON.stringify({
-        type: "plan",
-        sessionID: "p1",
-        result: "STALE",
-        reason: "signature-mismatch",
-      }) + "\n",
-    )
-    assert.equal(createLedger(replayJournal, 64, 2000).peek("p1"), undefined)
+    seedJournal(replayDir, [
+      { type: "plan", sessionID: "p1", result: "STALE", reason: "signature-mismatch" },
+    ])
+    assert.equal(ledgerOverJournalerRows(replayDir).peek("p1"), undefined)
   } finally {
     restore()
   }
@@ -1817,7 +1893,7 @@ function bootUnitPlans(planFiles: Record<string, string>): {
   const metricsDir = tmpDir()
   const journaler = testJournaler(metricsDir)
   const gates = createGates({ ...defaultConfig(process.env), home: metricsDir }, journaler)
-  const ledger = createLedger(path.join(metricsDir, "state.jsonl"), 64, 2000)
+  const ledger = ledgerOverJournalerRows(metricsDir)
   return { project, plansDir, gates, ledger, metricsDir }
 }
 
@@ -2274,11 +2350,10 @@ async function bootWithPlans(
   const h = makeFakeHost()
   const prev = process.cwd()
   process.chdir(project)
-  const { approvalLedgerPath, ...configOverrides } = config
+  const { approvalLedgerPath: _ignoredApprovalLedgerPath, ...configOverrides } = config
   const setup = turnstile(h.host, {
     env: isolatedEnv(metricsDir),
     config: { home: metricsDir, alwaysEnforce: true, ...configOverrides },
-    approvalLedgerPath,
   })
   const dispose = (await setup(h.host)) as () => void
   return {
@@ -2542,8 +2617,8 @@ test("multi-plan: journal replay restores the bound identity; a legacy line rest
   fs.writeFileSync(workPath, "# Z\n## Decomposition\n\n- chunk-1\n")
   const planKey = createHash("sha256").update(fs.readFileSync(workPath)).digest("hex")
   const metricsDir = tmpDir()
-  fs.writeFileSync(
-    path.join(metricsDir, "opencode", "turnstile.jsonl"),
+  seedJournal(
+    metricsDir,
     JSON.stringify({
       ts: "t",
       type: "plan",
@@ -2576,8 +2651,8 @@ test("multi-plan: journal replay restores the bound identity; a legacy line rest
   fs.mkdirSync(plansDir2, { recursive: true })
   fs.writeFileSync(path.join(plansDir2, "z-work.md"), "# Z\nplain\n")
   const metricsDir2 = tmpDir()
-  fs.writeFileSync(
-    path.join(metricsDir2, "opencode", "turnstile.jsonl"),
+  seedJournal(
+    metricsDir2,
     JSON.stringify({ ts: "t", type: "plan", sessionID: "p1", result: "APPROVE" }) + "\n",
   )
   const h2 = makeFakeHost()
@@ -2733,7 +2808,6 @@ async function restartOver(
     const setup = turnstile(h.host, {
       env: isolatedEnv(metricsDir),
       config: { home: metricsDir, alwaysEnforce: true },
-      approvalLedgerPath: sidecar,
     })
     const dispose = (await setup(h.host)) as () => void
     await fn(h)
@@ -2745,34 +2819,70 @@ async function restartOver(
 
 /**
  * A durable approval outlives the journal replay window: a bound reviewer
- * APPROVE records the plan identity in the sidecar, the journal is then
- * dropped (the replay-aging extreme — no APPROVE line left to restore), and
- * a fresh process still admits an executor dispatch naming the unchanged
- * plan — the exemption is re-derived from the sidecar, not the session
- * bucket.
+ * APPROVE records the plan identity in the approvals table, the journaled
+ * APPROVE row then ages out of the replay tail (the replay-aging extreme:
+ * no APPROVE row left to restore), and a fresh process still admits an
+ * executor dispatch naming the unchanged plan; the exemption is re-derived
+ * from the durable record, not the session bucket.
  */
-test("plan gate: a durable approval survives replay aging with an empty journal", async () => {
+test("plan gate: a durable approval survives replay aging with an aged-out journal", async () => {
   const metricsDir = tmpDir()
-  const sidecar = path.join(tmpDir(), "approved-plans.jsonl")
-  const { h, restore, project } = await bootWithPlan("# P\n", "plan.md", {
-    metricsDir,
-    approvalLedgerPath: sidecar,
-  })
+  const body = "# P\n"
+  const { h, restore, project } = await bootWithPlan(body, "plan.md", { metricsDir })
   try {
     await reviewRound(h, "p1", "c1", `review plan.md`, APPROVE)
-    assert.ok(fs.existsSync(sidecar), "the bound approval recorded a durable sidecar record")
-    assert.ok(
-      fs.readFileSync(sidecar, "utf8").includes('"name":"plan.md"'),
-      "the sidecar record carries the plan name",
-    )
+    const { specKey } = planKeys(body)
+    // The durable record lands asynchronously behind the verdict delivery.
+    await waitUntil(() => storedRecord(metricsDir, scopeOf(project), specKey) !== null)
+    const record = storedRecord(metricsDir, scopeOf(project), specKey)
+    assert.ok(record, "the bound approval recorded a durable record")
+    assert.ok(record!.includes('"name":"plan.md"'), "the durable record carries the plan name")
   } finally {
     restore()
   }
-  // The journal no longer carries the APPROVE line: replay restores nothing.
-  fs.rmSync(path.join(metricsDir, "opencode", "turnstile.jsonl"), { force: true })
-  await restartOver(metricsDir, project, sidecar, async (h2) => {
+  // The journaled APPROVE row ages out of the replay tail: replay restores
+  // nothing (the durable record is outside the replay entirely).
+  ageOutReplay(metricsDir, "p1")
+  await restartOver(metricsDir, project, "", async (h2) => {
     await execDispatch(h2, "p1", "implement plan.md")
   })
+})
+
+/**
+ * The restart-side pending-cause classification: across a restart the probe
+ * cache is empty (the stale-key detection is in-process memory), so an edited
+ * plan whose durable record no longer matches classifies as `never-approved`
+ * (the `no-plan-verdict` block reason and the no-approval message), not as
+ * the `durable-key-stale` recovery path the recording process reports.
+ */
+test("plan gate: a restart classifies an edited approved plan as never-approved", async () => {
+  const metricsDir = tmpDir()
+  const body = "# P\n"
+  const { h, restore, project } = await bootWithPlan(body, "plan.md", { metricsDir })
+  try {
+    await reviewRound(h, "p1", "c1", `review plan.md`, APPROVE)
+    const { specKey } = planKeys(body)
+    // The durable record lands asynchronously behind the verdict delivery.
+    await waitUntil(() => storedRecord(metricsDir, scopeOf(project), specKey) !== null)
+  } finally {
+    restore()
+  }
+  // The journaled APPROVE ages out of the replay tail, so the durable record
+  // is the only approval fact the restart sees.
+  ageOutReplay(metricsDir, "p1")
+  // The plan is edited after the approval, before the restart.
+  fs.appendFileSync(path.join(project, ".opencode", "plans", "plan.md"), "edit\n")
+  await restartOver(metricsDir, project, "", async (h2) => {
+    await assert.rejects(
+      () => execDispatch(h2, "p1", "implement plan.md"),
+      /no plan approval for "plan\.md"/,
+    )
+  })
+  const blocked = journalEntries(metricsDir).filter(
+    (e) => e.type === "blocked" && e.plan === "plan.md",
+  )
+  assert.equal(blocked.length, 1)
+  assert.equal(blocked[0]!.reason, "no-plan-verdict")
 })
 
 /**
@@ -2784,18 +2894,21 @@ test("plan gate: a durable approval survives replay aging with an empty journal"
  */
 test("plan gate: a durable approval survives a new-prompt reset", async () => {
   const metricsDir = tmpDir()
-  const sidecar = path.join(tmpDir(), "approved-plans.jsonl")
-  const { h, restore } = await bootWithPlan("# P\n", "plan.md", {
-    metricsDir,
-    approvalLedgerPath: sidecar,
-  })
+  const body = "# P\n"
+  const { h, restore, project } = await bootWithPlan(body, "plan.md", { metricsDir })
   try {
     await reviewRound(h, "p1", "c1", `review plan.md`, APPROVE)
     // The fresh prompt wipes the bucket (verdict, binding, stamp).
     await callSession(h, "prompt", { sessionID: "p1", text: "start a new task" })
-    // The dispatch names the unchanged plan: the sidecar still covers it.
+    // The dispatch names the unchanged plan: the durable record still covers it.
     await execDispatch(h, "p1", "implement plan.md")
-    assert.ok(fs.existsSync(sidecar), "the bound approval recorded a durable sidecar record")
+    const { specKey } = planKeys(body)
+    // The durable record lands asynchronously behind the verdict delivery.
+    await waitUntil(() => storedRecord(metricsDir, scopeOf(project), specKey) !== null)
+    assert.ok(
+      storedRecord(metricsDir, scopeOf(project), specKey),
+      "the bound approval recorded a durable record",
+    )
   } finally {
     restore()
   }
@@ -2855,19 +2968,17 @@ test("plan gate: a dispatch naming its durably-approved plan is exempt from unre
 
 /**
  * Editing the plan invalidates its durable approval: the approval recorded
- * under the original bytes, the journal dropped (replay-aging), and the plan
- * bytes changed while "down" — the fresh process sees a pending plan whose
- * record matches neither key scheme and blocks the dispatch naming it with
- * the durable-key-stale recovery message (the content wall survives
- * durability, and the cause is distinguishable from never-approved).
+ * under the original bytes, the journaled APPROVE aged out of the replay
+ * tail, and the plan bytes changed while "down": the fresh process probes
+ * the durable store by the plan's current content keys, finds nothing (the
+ * record is keyed by the old content), and blocks the dispatch naming it.
+ * The content wall survives durability; the stale-key diagnostic is an
+ * in-process refinement (the probe cache), so a fresh process classifies the
+ * cause as never-approved with the same enforcement strength.
  */
 test("plan gate: an edited plan is pending despite its durable record", async () => {
   const metricsDir = tmpDir()
-  const sidecar = path.join(tmpDir(), "approved-plans.jsonl")
-  const { h, restore, project } = await bootWithPlan("# P\n", "plan.md", {
-    metricsDir,
-    approvalLedgerPath: sidecar,
-  })
+  const { h, restore, project } = await bootWithPlan("# P\n", "plan.md", { metricsDir })
   try {
     await reviewRound(h, "p1", "c1", `review plan.md`, APPROVE)
   } finally {
@@ -2875,19 +2986,18 @@ test("plan gate: an edited plan is pending despite its durable record", async ()
   }
   // The offline edit + the aged-out journal: only the stale record remains.
   fs.writeFileSync(path.join(project, ".opencode", "plans", "plan.md"), "# P revised\n")
-  fs.rmSync(path.join(metricsDir, "opencode", "turnstile.jsonl"), { force: true })
-  await restartOver(metricsDir, project, sidecar, async (h2) => {
+  ageOutReplay(metricsDir, "p1")
+  await restartOver(metricsDir, project, "", async (h2) => {
     await assert.rejects(
       () => execDispatch(h2, "p1", "implement plan.md"),
       (e: Error) =>
-        /durable plan approval for "plan\.md" no longer covers the plan's current content/.test(
-          e.message,
-        ) && e.message.includes("One plan-reviewer re-approval re-keys it"),
+        /no plan approval for "plan\.md"/.test(e.message) &&
+        e.message.includes("Dispatch the plan-reviewer subagent first"),
     )
   })
   const blocked = journalEntries(metricsDir).filter((e) => e.type === "blocked")
   assert.equal(blocked.length, 1, "one blocked row")
-  assert.equal(blocked[0]!.reason, "durable-key-stale", "the row names the stale-key cause")
+  assert.equal(blocked[0]!.reason, "no-plan-verdict", "the row names the never-approved cause")
   assert.equal(blocked[0]!.plan, "plan.md")
 })
 
@@ -2899,42 +3009,33 @@ test("plan gate: an edited plan is pending despite its durable record", async ()
  * is journaled.
  */
 test("plan gate: a legacy whole-file-keyed record covers an unchanged plan and is re-keyed", () => {
-  const { project, plansDir, gates, ledger, metricsDir } = bootUnitPlans({
+  const { project, plansDir, gates, metricsDir } = bootUnitPlans({
     "plan.md": "# Progress\n\n- done\n\n# Objective\n\nSpec.\n",
   })
   const planPath = path.join(plansDir, "plan.md")
   const wholeKey = createHash("sha256").update(fs.readFileSync(planPath)).digest("hex")
   const specKey = gates.planApprovalBinding(project, ["plan.md"])!.key
   assert.notEqual(specKey, wholeKey, "the plan's Progress section separates the two schemes")
-  // Record the spec approval through the first ledger, then rewind the
-  // sidecar record to the pre-3.5 shape: the whole-file key, untagged.
-  ledger.recordPlanApprovalDurable("plan.md", specKey, project)
-  const legacySidecar = path.join(metricsDir, "approved-plans.jsonl")
-  const scope = (JSON.parse(fs.readFileSync(legacySidecar, "utf8").trim()) as { project: string })
-    .project
-  const sidecar = path.join(metricsDir, "opencode", "approved-plans.jsonl")
-  fs.writeFileSync(
-    sidecar,
-    `${JSON.stringify({ name: "plan.md", key: wholeKey, project: scope })}\n`,
-  )
+  // Seed the durable record at the pre-3.5 shape: the whole-file key,
+  // untagged, keyed in the table under the whole-file content key. The unit
+  // probe passes the project path directly, so the scope mirror skips the
+  // cwd resolution.
+  const scope = scopeOfRaw(project)
+  testJournaler(metricsDir).store.upsertApproval({
+    harness: "opencode",
+    project: scope,
+    key: wholeKey,
+    record: JSON.stringify({ name: "plan.md", key: wholeKey, project: scope }),
+    updatedAt: "2026-01-01T00:00:00.000Z",
+  })
   // A fresh ledger over the same metrics dir (the production wiring: the
-  // ledger's journal is the journaler's turnstile.jsonl).
-  const ledger2 = createLedger(
-    path.join(metricsDir, "opencode", "turnstile.jsonl"),
-    64,
-    2000,
-    undefined,
-    0,
-    "reviewer",
-    undefined,
-    testJournaler(metricsDir),
-  )
+  // ledger reads the journaler's database).
+  const ledger2 = ledgerOverJournalerRows(metricsDir)
   assert.deepEqual(gates.planGateStatus(project, ledger2, "p1", "implement plan.md"), {
     red: false,
   })
-  const lines = fs.readFileSync(sidecar, "utf8").split("\n").filter(Boolean)
   assert.deepEqual(
-    JSON.parse(lines[lines.length - 1]!),
+    JSON.parse(storedRecord(metricsDir, scope, specKey)!),
     { name: "plan.md", key: specKey, project: scope, scheme: "spec" },
     "the record was re-keyed to the tagged spec shape",
   )
@@ -2953,39 +3054,37 @@ test("plan gate: a legacy whole-file-keyed record covers an unchanged plan and i
  * the unchanged plan — no plan-review round — and the record leaves the scan
  * re-keyed to the tagged spec shape.
  */
-test("plan gate: a legacy sidecar record admits an unchanged plan after a restart", async () => {
+test("plan gate: a legacy durable record admits an unchanged plan after a restart", async () => {
   const metricsDir = tmpDir()
-  const sidecar = path.join(tmpDir(), "approved-plans.jsonl")
-  const { h, restore, project } = await bootWithPlan(
-    "# Progress\n\n- started\n\n# P\n",
-    "plan.md",
-    { metricsDir, approvalLedgerPath: sidecar },
-  )
+  const body = "# Progress\n\n- started\n\n# P\n"
+  const { h, restore, project } = await bootWithPlan(body, "plan.md", { metricsDir })
   try {
     await reviewRound(h, "p1", "c1", `review plan.md`, APPROVE)
   } finally {
     restore()
   }
-  // Rewind the record to the pre-3.5 shape and age the journal out: only the
-  // legacy sidecar line remains.
-  const planPath = path.join(project, ".opencode", "plans", "plan.md")
-  const wholeKey = createHash("sha256").update(fs.readFileSync(planPath)).digest("hex")
-  const specKey = createHash("sha256")
-    .update(planSpecRegion(fs.readFileSync(planPath)))
-    .digest("hex")
-  const scope = (JSON.parse(fs.readFileSync(sidecar, "utf8").trim()) as { project: string }).project
-  fs.writeFileSync(
-    sidecar,
-    `${JSON.stringify({ name: "plan.md", key: wholeKey, project: scope })}\n`,
-  )
-  fs.rmSync(path.join(metricsDir, "opencode", "turnstile.jsonl"), { force: true })
-  await restartOver(metricsDir, project, sidecar, async (h2) => {
+  // Rewind the durable record to the pre-3.5 shape (the whole-file key,
+  // untagged): the spec-keyed record the review round recorded is deleted,
+  // so only the legacy durable record remains, and the journaled APPROVE
+  // ages out of the replay tail.
+  const { specKey, wholeKey } = planKeys(body)
+  const scope = scopeOf(project)
+  const journaler = testJournaler(metricsDir)
+  journaler.store.deleteApproval("opencode", scope, specKey)
+  journaler.store.upsertApproval({
+    harness: "opencode",
+    project: scope,
+    key: wholeKey,
+    record: JSON.stringify({ name: "plan.md", key: wholeKey, project: scope }),
+    updatedAt: "2026-01-01T00:00:00.000Z",
+  })
+  ageOutReplay(metricsDir, "p1")
+  await restartOver(metricsDir, project, "", async (h2) => {
     // No review round: the legacy record's whole-file match admits the dispatch.
     await execDispatch(h2, "p1", "implement plan.md")
   })
-  const lines = fs.readFileSync(sidecar, "utf8").split("\n").filter(Boolean)
   assert.deepEqual(
-    JSON.parse(lines[lines.length - 1]!),
+    JSON.parse(storedRecord(metricsDir, scope, specKey)!),
     { name: "plan.md", key: specKey, project: scope, scheme: "spec" },
     "the record was re-keyed to the tagged spec shape",
   )
@@ -3104,7 +3203,7 @@ test("plan gate: a deleted-and-replaced plan is pending under its replacement", 
   const plansDir = path.join(project, ".opencode", "plans")
   fs.rmSync(path.join(plansDir, "plan.md"))
   fs.writeFileSync(path.join(plansDir, "new-plan.md"), "# N\nreplacement body\n")
-  fs.rmSync(path.join(metricsDir, "opencode", "turnstile.jsonl"), { force: true })
+  ageOutReplay(metricsDir, "p1")
   await restartOver(metricsDir, project, sidecar, async (h2) => {
     await assert.rejects(
       () => execDispatch(h2, "p1", "do the work"),
@@ -3135,7 +3234,7 @@ test("plan gate: a human PLAN APPROVED approval is not durable across an aged-ou
     restore()
   }
   // The approval ages out: the journal no longer carries the APPROVE line.
-  fs.rmSync(path.join(metricsDir, "opencode", "turnstile.jsonl"), { force: true })
+  ageOutReplay(metricsDir, "p1")
   await restartOver(metricsDir, project, sidecar, async (h2) => {
     await assert.rejects(
       () => execDispatch(h2, "p1", "implement plan.md"),

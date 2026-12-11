@@ -27,6 +27,7 @@ import {
   isolatedEnv,
   journalEntries,
   makeFakeHost,
+  seedJournal,
   tmpDir,
   type FakeHost,
 } from "../support/helpers.ts"
@@ -231,28 +232,23 @@ test("interrupted-review recovery is untouched when no post-retire dispatch fire
   try {
     // A journaled interrupted review: bound plan approval, green gate carrying
     // the worktree fingerprint, one counted dispatch, then the retire.
-    fs.writeFileSync(
-      path.join(metricsDir, "opencode", "turnstile.jsonl"),
-      [
-        JSON.stringify({
-          ts: "t",
-          type: "plan",
-          sessionID: "p1",
-          result: "APPROVE",
-          plan: "plan.md",
-        }),
-        JSON.stringify({
-          ts: "t",
-          type: "gate",
-          sessionID: "p1",
-          result: "PASS",
-          verified: true,
-          fp: worktreeFingerprint(process.cwd()),
-        }),
-        JSON.stringify({ ts: "t", type: "ensemble", sessionID: "p1", agent: "reviewer", count: 1 }),
-        JSON.stringify({ ts: "t", type: "task-complete", sessionID: "p1", plan: "plan.md" }),
-      ].join("\n") + "\n",
-    )
+    seedJournal(metricsDir, [
+      {
+        type: "plan",
+        sessionID: "p1",
+        result: "APPROVE",
+        plan: "plan.md",
+      },
+      {
+        type: "gate",
+        sessionID: "p1",
+        result: "PASS",
+        verified: true,
+        fp: worktreeFingerprint(process.cwd()),
+      },
+      { type: "ensemble", sessionID: "p1", agent: "reviewer", count: 1 },
+      { type: "task-complete", sessionID: "p1", plan: "plan.md" },
+    ])
     const h = makeFakeHost()
     const setup = turnstile(h.host, {
       env: isolatedEnv(metricsDir),

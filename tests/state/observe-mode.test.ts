@@ -14,9 +14,9 @@ import * as fs from "node:fs"
 import * as path from "node:path"
 
 import { BlockError } from "../../src/gates/gates.ts"
-import { formatObserveSummary } from "../../src/config/config.ts"
+import { defaultConfig, formatObserveSummary } from "../../src/config/config.ts"
 import { createHooksCore, type TurnstileContext } from "../../src/hooks/hooks-core.ts"
-import { createLedger } from "../../src/state/ledger.ts"
+import { createLedgerForConfig, type GateLedger } from "../../src/state/ledger.ts"
 import { observeEntry, observeSummaryEntry } from "../../src/gates/gates-common.ts"
 import type { TurnstileConfig } from "../../src/util/types.ts"
 import { turnstile } from "../../opencode/turnstile.ts"
@@ -26,20 +26,35 @@ import {
   isolatedEnv,
   journalEntries,
   makeFakeHost,
+  parseSeedLines,
+  seedJournal as seedJournalEntries,
+  testJournaler,
   tmpDir,
   type FakeHost,
 } from "../support/helpers.ts"
 
 /**
- * Writes the given raw lines as the journal of a fresh temp metrics dir.
+ * Seeds the given raw journal lines through the shared seeder so the boot
+ * replay folds them (the replay reads the journal database, not a file).
  * @param metricsDir The temp metrics dir.
  * @param lines Raw journal lines.
- * @returns The journal path.
  */
-function writeJournal(metricsDir: string, lines: string[]): string {
-  const journalPath = path.join(metricsDir, "opencode", "turnstile.jsonl")
-  fs.writeFileSync(journalPath, lines.join("\n") + "\n")
-  return journalPath
+function seedJournal(metricsDir: string, lines: string[]): void {
+  seedJournalEntries(metricsDir, parseSeedLines(lines))
+}
+
+/**
+ * Boots a ledger with the given observe period over a temp metrics dir's
+ * journal database (the production wiring shape).
+ * @param metricsDir The temp metrics dir.
+ * @param observeSessions The observe period (0 = off).
+ * @returns The booted ledger.
+ */
+function ledgerWithObserve(metricsDir: string, observeSessions: number): GateLedger {
+  const base = defaultConfig({})
+  return createLedgerForConfig({ ...base, home: metricsDir }, testJournaler(metricsDir), {
+    observeSessions,
+  })
 }
 
 /** An `observe` admission-stamp entry line for a session.
@@ -107,13 +122,7 @@ test("observeSummaryEntry builds the end-of-period marker shape", () => {
  *  admission — the `observed` total increments exactly once per session. */
 test("observePhase stamps observe then enforce and never re-counts a stamped session", () => {
   const metricsDir = tmpDir()
-  const ledger = createLedger(
-    path.join(metricsDir, "opencode", "turnstile.jsonl"),
-    64,
-    2000,
-    undefined,
-    2,
-  )
+  const ledger = ledgerWithObserve(metricsDir, 2)
   assert.deepEqual(
     ledger.observePhase("s1"),
     { phase: "observe", isNew: true, completed: false },
@@ -145,13 +154,7 @@ test("observePhase stamps observe then enforce and never re-counts a stamped ses
  *  reports `off` and stamps nothing (the default path stays byte-identical). */
 test("observePhase reports off for a zero period and an empty session ID", () => {
   const metricsDir = tmpDir()
-  const disabled = createLedger(
-    path.join(metricsDir, "opencode", "turnstile.jsonl"),
-    64,
-    2000,
-    undefined,
-    0,
-  )
+  const disabled = ledgerWithObserve(metricsDir, 0)
   assert.deepEqual(
     disabled.observePhase("s1"),
     { phase: "off", isNew: false, completed: false },
@@ -162,13 +165,7 @@ test("observePhase reports off for a zero period and an empty session ID", () =>
     { observed: 0, wouldBlocks: 0, pendingSummary: false },
     "an off period stamps no totals",
   )
-  const enabled = createLedger(
-    path.join(metricsDir, "opencode", "turnstile.jsonl"),
-    64,
-    2000,
-    undefined,
-    2,
-  )
+  const enabled = ledgerWithObserve(metricsDir, 2)
   assert.deepEqual(
     enabled.observePhase(""),
     { phase: "off", isNew: false, completed: false },
@@ -181,13 +178,7 @@ test("observePhase reports off for a zero period and an empty session ID", () =>
  *  set for an empty session ID. */
 test("noteWouldBlock increments the total and re-records the session", () => {
   const metricsDir = tmpDir()
-  const ledger = createLedger(
-    path.join(metricsDir, "opencode", "turnstile.jsonl"),
-    64,
-    2000,
-    undefined,
-    2,
-  )
+  const ledger = ledgerWithObserve(metricsDir, 2)
   ledger.observePhase("s1")
   assert.deepEqual(
     ledger.noteWouldBlock("s1"),
@@ -217,13 +208,7 @@ test("noteWouldBlock increments the total and re-records the session", () => {
  *  false, and a completed ledger is true. */
 test("observeCounts pendingSummary tracks the period boundary", () => {
   const metricsDir = tmpDir()
-  const ledger = createLedger(
-    path.join(metricsDir, "opencode", "turnstile.jsonl"),
-    64,
-    2000,
-    undefined,
-    2,
-  )
+  const ledger = ledgerWithObserve(metricsDir, 2)
   assert.equal(
     ledger.observeCounts().pendingSummary,
     false,
@@ -246,13 +231,13 @@ test("observeCounts pendingSummary tracks the period boundary", () => {
  *  is idempotent and journals no drop over a well-shaped tail). */
 test("replay restores the observe period exactly across a restart", () => {
   const metricsDir = tmpDir()
-  const journalPath = writeJournal(metricsDir, [
+  seedJournal(metricsDir, [
     observeLine("s1", "observe", 1, 0),
     wouldBlockLine("s1", 1, 1),
     observeLine("s2", "observe", 2, 1),
     observeLine("s3", "enforce", 3, 1),
   ])
-  const first = createLedger(journalPath, 64, 2000, undefined, 2)
+  const first = ledgerWithObserve(metricsDir, 2)
   const firstSnapshot = {
     counts: first.observeCounts(),
     s1: first.observePhase("s1"),
@@ -265,7 +250,7 @@ test("replay restores the observe period exactly across a restart", () => {
     "the first boot restores the totals and the pending probe",
   )
   assert.equal(replayDrops(metricsDir).length, 0, "a well-shaped tail journals no drop")
-  const second = createLedger(journalPath, 64, 2000, undefined, 2)
+  const second = ledgerWithObserve(metricsDir, 2)
   assert.deepEqual(
     {
       counts: second.observeCounts(),
@@ -284,11 +269,8 @@ test("replay restores the observe period exactly across a restart", () => {
  *  surviving phase stamp after a restart and is not re-incremented. */
 test("replay does not re-count a zero-would-block observe session after a restart", () => {
   const metricsDir = tmpDir()
-  const journalPath = writeJournal(metricsDir, [
-    observeLine("s1", "observe", 1, 0),
-    observeLine("s2", "observe", 2, 0),
-  ])
-  const ledger = createLedger(journalPath, 64, 2000, undefined, 2)
+  seedJournal(metricsDir, [observeLine("s1", "observe", 1, 0), observeLine("s2", "observe", 2, 0)])
+  const ledger = ledgerWithObserve(metricsDir, 2)
   assert.deepEqual(
     ledger.observePhase("s1"),
     { phase: "observe", isNew: false, completed: false },
@@ -307,11 +289,8 @@ test("replay does not re-count a zero-would-block observe session after a restar
  *  re-incrementing the observed total. */
 test("replay restores an admitted session lacking a phase stamp without re-counting", () => {
   const metricsDir = tmpDir()
-  const journalPath = writeJournal(metricsDir, [
-    wouldBlockLine("s1", 2, 1),
-    observeLine("s2", "observe", 2, 1),
-  ])
-  const ledger = createLedger(journalPath, 64, 2000, undefined, 2)
+  seedJournal(metricsDir, [wouldBlockLine("s1", 2, 1), observeLine("s2", "observe", 2, 1)])
+  const ledger = ledgerWithObserve(metricsDir, 2)
   assert.deepEqual(
     ledger.observePhase("s1"),
     { phase: "observe", isNew: false, completed: false },
@@ -329,13 +308,13 @@ test("replay restores an admitted session lacking a phase stamp without re-count
  *  whose summary already surfaced is not pending after a restart. */
 test("replay marks a journaled summary marker and clears pendingSummary", () => {
   const metricsDir = tmpDir()
-  const journalPath = writeJournal(metricsDir, [
+  seedJournal(metricsDir, [
     observeLine("s1", "observe", 1, 0),
     observeLine("s2", "observe", 2, 0),
     observeLine("s3", "enforce", 3, 1),
     JSON.stringify(observeSummaryEntry("s3", 3, 1)),
   ])
-  const ledger = createLedger(journalPath, 64, 2000, undefined, 2)
+  const ledger = ledgerWithObserve(metricsDir, 2)
   assert.deepEqual(
     ledger.observeCounts(),
     { observed: 3, wouldBlocks: 1, pendingSummary: false },
@@ -348,12 +327,12 @@ test("replay marks a journaled summary marker and clears pendingSummary", () => 
  *  after a restart: the probe is true until the summary is journaled. */
 test("replay keeps pendingSummary true when no summary marker is journaled", () => {
   const metricsDir = tmpDir()
-  const journalPath = writeJournal(metricsDir, [
+  seedJournal(metricsDir, [
     observeLine("s1", "observe", 1, 0),
     observeLine("s2", "observe", 2, 0),
     observeLine("s3", "enforce", 3, 1),
   ])
-  const ledger = createLedger(journalPath, 64, 2000, undefined, 2)
+  const ledger = ledgerWithObserve(metricsDir, 2)
   assert.deepEqual(
     ledger.observeCounts(),
     { observed: 3, wouldBlocks: 1, pendingSummary: true },
@@ -879,7 +858,7 @@ test("a throwing observe-summary mutation fails open and keeps the summary pendi
  *  untouched. */
 test("a restart re-arms a completed period lacking its journaled summary marker", () => {
   const metricsDir = tmpDir()
-  writeJournal(metricsDir, [
+  seedJournal(metricsDir, [
     observeLine("s1", "observe", 1, 0),
     observeLine("s2", "observe", 2, 0),
     observeLine("s3", "enforce", 3, 1),
@@ -914,7 +893,7 @@ test("a restart re-arms a completed period lacking its journaled summary marker"
  *  untouched and journals no second marker. */
 test("a restart does not re-arm a completed period whose summary already surfaced", () => {
   const metricsDir = tmpDir()
-  writeJournal(metricsDir, [
+  seedJournal(metricsDir, [
     observeLine("s1", "observe", 1, 0),
     observeLine("s2", "observe", 2, 0),
     observeLine("s3", "enforce", 3, 1),
@@ -924,17 +903,8 @@ test("a restart does not re-arm a completed period whose summary already surface
   const event = { tool: "read", sessionID: "s4", result: { output: "body" } }
   ctx.surfaceObserveSummary(event)
   assert.equal(String(event.result.output), "body", "no re-surfacing after restart")
-  const frozen = fs.readFileSync(path.join(metricsDir, "opencode", "turnstile.jsonl"), "utf8")
-  assert.equal(
-    frozen
-      .split("\n")
-      .filter(Boolean)
-      .filter(
-        (line) =>
-          (JSON.parse(line) as Record<string, any>).type === "observe" &&
-          (JSON.parse(line) as Record<string, any>).kind === "summary",
-      ).length,
-    1,
-    "the pre-existing marker is the only one",
+  const summaries = journalEntries(metricsDir).filter(
+    (e) => e.type === "observe" && e.kind === "summary",
   )
+  assert.equal(summaries.length, 1, "the pre-existing marker is the only one")
 })

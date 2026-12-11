@@ -1,72 +1,48 @@
 /**
  * @fileoverview Replay-tail eviction observability tests: when the boot
- * replay's tail bound (`replayTailLines`) evicts a line that carried a gate
- * PASS or a task-result verdict APPROVE, the ledger sets `replayTruncated`
- * and journals exactly one `replay-truncated` audit row carrying the walked
- * bound; filler-only eviction leaves the flag false and journals nothing;
- * the journaled row is replay-inert on the next boot; and a journaler-backed
- * ledger appends the row chained through the journaler.
+ * replay's per-family tail bound (`replayTailLines`) evicts a row that
+ * carried a gate PASS or a task-result verdict APPROVE, the ledger sets
+ * `replayTruncated` and journals exactly one `replay-truncated` audit row
+ * carrying the walked bound; filler-only and malformed-row eviction leave
+ * the flag false and journal nothing; the journaled row is replay-inert on
+ * the next boot; and the row appends chained through the boot journaler.
  */
 
 import { test } from "node:test"
 import assert from "node:assert/strict"
-import * as fs from "node:fs"
-import * as path from "node:path"
 
-import { createLedger, type GateLedger } from "../../src/state/ledger.ts"
-import { journalChainRows, testJournaler, tmpDir } from "../support/helpers.ts"
-import type { Journaler } from "../../src/journal/journal.ts"
-
-/** The shared journal file name inside a metrics dir. */
-const JOURNAL = path.join("opencode", "turnstile.jsonl")
+import { type GateLedger } from "../../src/state/ledger.ts"
+import type { EntryRow } from "../../src/journal/store.ts"
+import { ledgerOverJournalerRows, seedJournal, testJournaler, tmpDir } from "../support/helpers.ts"
 
 /**
- * Writes lines to a file inside the metrics dir, creating parents.
- * @param metricsDir The temp metrics dir.
- * @param name The file name relative to the metrics dir.
- * @param lines Raw JSONL lines (joined with newlines).
- */
-function writeLines(metricsDir: string, name: string, lines: string[]): void {
-  const p = path.join(metricsDir, name)
-  fs.mkdirSync(path.dirname(p), { recursive: true })
-  fs.writeFileSync(p, lines.join("\n") + "\n")
-}
-
-/**
- * Reads every raw line of a file inside the metrics dir.
- * @param metricsDir The temp metrics dir.
- * @param name The file name relative to the metrics dir.
- * @returns The raw JSONL lines, in file order.
- */
-function readLines(metricsDir: string, name: string): string[] {
-  return fs.readFileSync(path.join(metricsDir, name), "utf8").split("\n").filter(Boolean)
-}
-
-/**
- * A well-shaped gate PASS line with optional enforce-unverified flavor
+ * A well-shaped gate PASS entry with optional enforce-unverified flavor
  * fields.
  * @param sessionID The session ID to journal.
- * @param flavor Optional `verified`/`mode` fields appended to the row.
- * @returns The raw JSONL line.
+ * @param flavor Optional `verified`/`mode` fields appended to the entry.
+ * @returns The journal entry.
  */
-function gateLine(sessionID: string, flavor?: { verified?: boolean; mode?: string }): string {
-  return JSON.stringify({
+function gateEntry(
+  sessionID: string,
+  flavor?: { verified?: boolean; mode?: string },
+): Record<string, unknown> {
+  return {
     ts: "t",
     type: "gate",
     sessionID,
     raw: "c1",
     result: "PASS",
     ...flavor,
-  })
+  }
 }
 
 /**
- * A reviewer-attributed task-result verdict APPROVE line.
+ * A reviewer-attributed task-result verdict APPROVE entry.
  * @param sessionID The session ID to journal.
- * @returns The raw JSONL line.
+ * @returns The journal entry.
  */
-function verdictLine(sessionID: string): string {
-  return JSON.stringify({
+function verdictEntry(sessionID: string): Record<string, unknown> {
+  return {
     ts: "t",
     type: "verdict",
     sessionID,
@@ -74,127 +50,157 @@ function verdictLine(sessionID: string): string {
     agent: "reviewer",
     marker: "VERDICT: APPROVE crit=0 high=0 med=0 low=0",
     source: "task-result",
-  })
+  }
 }
 
 /**
- * An observe-mode stamp line with an explicit timestamp (filler that never
+ * An observe-mode stamp entry with an explicit timestamp (filler that never
  * carries approval state).
- * @param ts The ISO timestamp controlling cross-sink fold order.
+ * @param ts The timestamp controlling fold order.
  * @param sessionID The session ID to journal.
- * @returns The raw JSONL line.
+ * @returns The journal entry.
  */
-function observeLine(ts: string, sessionID: string): string {
-  return JSON.stringify({
+function observeEntry(ts: string, sessionID: string): Record<string, unknown> {
+  return {
     ts,
     type: "observe",
     sessionID,
     phase: "observe",
     observed: 1,
     wouldBlocks: 0,
-  })
+  }
 }
 
 /**
- * Boots a ledger over a seeded shared journal with a tight tail.
+ * Seeds one raw stored row with an unparseable payload, for fixtures the
+ * journaler cannot produce (a malformed or non-object payload the replay
+ * must drop). The row is appended unchained, which the non-verifying boot
+ * replay tolerates.
+ * @param metricsDir The temp metrics dir whose database the row lands in.
+ * @param family The family key the row is stored under.
+ * @param payload The raw payload text.
+ */
+function seedRawRow(metricsDir: string, family: string, payload: string): void {
+  const journaler = testJournaler(metricsDir)
+  journaler.store.withImmediateWrite((tx) =>
+    tx.insertEntry({
+      harness: "opencode",
+      family,
+      ts: "2026-01-01T00:00:00.000Z",
+      type: "",
+      payload,
+      prevHash: "",
+      hash: "0".repeat(64),
+    }),
+  )
+}
+
+/**
+ * Boots a ledger over a seeded database with a tight per-family tail.
  * @param metricsDir The temp metrics dir.
- * @param tailLines The replay tail bound.
- * @param seed The lines written to the shared journal before the boot.
+ * @param tailLines The per-family replay tail bound.
+ * @param seed The entries journaled before the boot.
  * @returns The booted ledger.
  */
-function bootSeeded(metricsDir: string, tailLines: number, seed: string[]): GateLedger {
-  writeLines(metricsDir, JOURNAL, seed)
-  return createLedger(path.join(metricsDir, JOURNAL), 64, tailLines)
+function bootSeeded(
+  metricsDir: string,
+  tailLines: number,
+  seed: Record<string, unknown>[],
+): GateLedger {
+  seedJournal(metricsDir, seed)
+  return ledgerOverJournalerRows(metricsDir, { replayTailLines: tailLines })
 }
 
 /**
- * Reads the parsed rows of the shared journal.
- * @param metricsDir The metrics dir holding `turnstile.jsonl`.
- * @returns The parsed rows, in file order.
+ * Reads the journal database's stored `replay-truncated` rows. The read goes
+ * through the storage port (not the parsed-entry helpers) because this suite
+ * also stores deliberately malformed payloads those helpers cannot parse.
+ * @param metricsDir The metrics dir holding the journal database.
+ * @returns The matching stored rows, oldest-first.
  */
-function sharedRows(metricsDir: string): Array<Record<string, any>> {
-  return readLines(metricsDir, JOURNAL).map((l) => JSON.parse(l))
+function truncatedRows(metricsDir: string): EntryRow[] {
+  return testJournaler(metricsDir)
+    .store.readEntries({})
+    .filter((r) => r.type === "replay-truncated")
 }
 
 /**
  * Asserts exactly one `replay-truncated` row exists and carries the walked
  * bound.
- * @param metricsDir The metrics dir holding `turnstile.jsonl`.
+ * @param metricsDir The metrics dir holding the journal database.
  * @param tailLines The expected walked bound.
  */
 function assertTruncatedRow(metricsDir: string, tailLines: number): void {
-  const rows = sharedRows(metricsDir).filter((r) => r.type === "replay-truncated")
+  const rows = truncatedRows(metricsDir)
   assert.equal(rows.length, 1, "exactly one replay-truncated row")
-  assert.equal(rows[0]!.tailLines, tailLines, "the row carries the walked bound")
+  const entry = JSON.parse(rows[0]!.payload) as Record<string, unknown>
+  assert.equal(entry.tailLines, tailLines, "the row carries the walked bound")
   assert.equal(typeof rows[0]!.ts, "string", "the row carries a ts")
+}
+
+/**
+ * Asserts no `replay-truncated` row was journaled.
+ * @param metricsDir The metrics dir holding the journal database.
+ */
+function assertNoTruncatedRow(metricsDir: string): void {
+  assert.equal(truncatedRows(metricsDir).length, 0, "no replay-truncated row")
 }
 
 test("a gate PASS evicted by the tail sets replayTruncated and journals the row", () => {
   const metricsDir = tmpDir()
   const ledger = bootSeeded(metricsDir, 1, [
-    gateLine("p1"),
-    observeLine("t", "p1"),
-    observeLine("t", "p1"),
+    gateEntry("p1"),
+    observeEntry("t", "p1"),
+    observeEntry("t", "p1"),
   ])
   assert.equal(ledger.replayTruncated(), true)
   assertTruncatedRow(metricsDir, 1)
 })
 
-test("a verdict APPROVE skipped only by the global slice sets the flag and journals the row", () => {
+test("a verdict APPROVE skipped by its family's tail bound sets the flag and journals the row", () => {
   const metricsDir = tmpDir()
-  writeLines(metricsDir, JOURNAL, [verdictLine("p1")])
-  writeLines(metricsDir, path.join("opencode", "sessions", "p2.jsonl"), [observeLine("u", "p2")])
-  const ledger = createLedger(path.join(metricsDir, JOURNAL), 64, 1)
-  assert.equal(ledger.replayTruncated(), true, "the global slice evicted the APPROVE")
+  const ledger = bootSeeded(metricsDir, 1, [verdictEntry("p1"), observeEntry("t", "p1")])
+  assert.equal(ledger.replayTruncated(), true, "the family tail evicted the APPROVE")
   assertTruncatedRow(metricsDir, 1)
 })
 
-test("malformed and non-object skipped lines classify as false", () => {
+test("malformed and non-object skipped rows classify as false", () => {
   const metricsDir = tmpDir()
-  const ledger = bootSeeded(metricsDir, 1, [
-    "{not json",
-    "[1, 2]",
-    observeLine("t", "p1"),
-    observeLine("t", "p1"),
-  ])
+  seedRawRow(metricsDir, "p1", "{not json")
+  seedRawRow(metricsDir, "p1", "[1, 2]")
+  const ledger = bootSeeded(metricsDir, 1, [observeEntry("t", "p1"), observeEntry("t", "p1")])
   assert.equal(ledger.replayTruncated(), false)
-  assert.ok(
-    !readLines(metricsDir, JOURNAL).some((l) => l.includes("replay-truncated")),
-    "no replay-truncated row",
-  )
+  assertNoTruncatedRow(metricsDir)
 })
 
 test("filler-only eviction leaves the flag false and journals nothing", () => {
   const metricsDir = tmpDir()
   const ledger = bootSeeded(metricsDir, 1, [
-    observeLine("t", "p1"),
-    observeLine("t", "p1"),
-    observeLine("t", "p1"),
+    observeEntry("t", "p1"),
+    observeEntry("t", "p1"),
+    observeEntry("t", "p1"),
   ])
   assert.equal(ledger.replayTruncated(), false)
-  assert.ok(
-    !sharedRows(metricsDir).some((r) => r.type === "replay-truncated"),
-    "no replay-truncated row",
-  )
+  assertNoTruncatedRow(metricsDir)
 })
 
 test("an enforce-unverified PASS skipped by the tail leaves the flag false", () => {
   const metricsDir = tmpDir()
   const ledger = bootSeeded(metricsDir, 1, [
-    gateLine("p1", { verified: false }),
-    observeLine("t", "p1"),
-    observeLine("t", "p1"),
+    gateEntry("p1", { verified: false }),
+    observeEntry("t", "p1"),
+    observeEntry("t", "p1"),
   ])
   assert.equal(ledger.replayTruncated(), false)
-  assert.ok(!sharedRows(metricsDir).some((r) => r.type === "replay-truncated"))
+  assertNoTruncatedRow(metricsDir)
 })
 
 test("a flag-mode unverified PASS skipped by the tail sets the flag", () => {
   const metricsDir = tmpDir()
   const ledger = bootSeeded(metricsDir, 1, [
-    gateLine("p1", { verified: false, mode: "flag" }),
-    observeLine("t", "p1"),
-    observeLine("t", "p1"),
+    gateEntry("p1", { verified: false, mode: "flag" }),
+    observeEntry("t", "p1"),
+    observeEntry("t", "p1"),
   ])
   assert.equal(ledger.replayTruncated(), true)
   assertTruncatedRow(metricsDir, 1)
@@ -202,40 +208,32 @@ test("a flag-mode unverified PASS skipped by the tail sets the flag", () => {
 
 test("no truncation leaves the flag false and journals no row", () => {
   const metricsDir = tmpDir()
-  const ledger = bootSeeded(metricsDir, 2000, [gateLine("p1"), verdictLine("p1")])
+  const ledger = bootSeeded(metricsDir, 2000, [gateEntry("p1"), verdictEntry("p1")])
   assert.equal(ledger.replayTruncated(), false)
-  assert.ok(!sharedRows(metricsDir).some((r) => r.type === "replay-truncated"))
+  assertNoTruncatedRow(metricsDir)
 })
 
 test("the journaled row is replay-inert: a second boot folds nothing from it", () => {
   const metricsDir = tmpDir()
-  bootSeeded(metricsDir, 1, [gateLine("p1"), observeLine("t", "p1"), observeLine("t", "p1")])
+  bootSeeded(metricsDir, 1, [gateEntry("p1"), observeEntry("t", "p1"), observeEntry("t", "p1")])
   // Second boot with a wide tail: the replay-truncated row is in-tail but
   // folds nothing, and this walk truncated nothing.
-  const second = createLedger(path.join(metricsDir, JOURNAL), 64, 2000)
+  const second = ledgerOverJournalerRows(metricsDir)
   assert.equal(second.replayTruncated(), false, "the second walk truncated nothing")
   const s = second.peek("p1")
   assert.ok(s, "the gate PASS still restores")
   assert.equal(s.hasGatePass, true, "the gate PASS folds despite the inert row")
 })
 
-test("the replay-truncated row appends chained through the journaler when supplied", () => {
+test("the replay-truncated row appends chained through the journaler", () => {
   const metricsDir = tmpDir()
-  const journaler: Journaler = testJournaler(metricsDir, { epochEntries: 8 })
-  writeLines(metricsDir, JOURNAL, [gateLine("p1"), observeLine("t", "p1"), observeLine("t", "p1")])
-  const ledger = createLedger(
-    // The replay walk reads the frozen last-file journal at its legacy path.
-    path.join(metricsDir, JOURNAL),
-    64,
-    1,
-    undefined,
-    0,
-    "reviewer",
-    path.join(metricsDir, "opencode", "sessions"),
-    journaler,
-  )
+  const ledger = bootSeeded(metricsDir, 1, [
+    gateEntry("p1"),
+    observeEntry("t", "p1"),
+    observeEntry("t", "p1"),
+  ])
   assert.equal(ledger.replayTruncated(), true)
-  const row = journalChainRows(metricsDir).find((r) => r.type === "replay-truncated")
+  const row = truncatedRows(metricsDir)[0]
   assert.ok(row, "the row landed in the journal database")
   assert.equal(typeof row!.seq, "number", "chained: numeric seq")
   assert.equal(typeof row!.prevHash, "string", "chained: string prevHash")

@@ -1790,6 +1790,47 @@ test("approval conversion keeps same-key records apart per project, last-wins wi
   }
 })
 
+test("a re-run converts approval records the sidecar gained after its meta stamp", async () => {
+  const { home, env } = fixtureEnv()
+  const key = "k".repeat(64)
+  writeLegacy(home, "opencode/approved-plans.jsonl", [
+    JSON.stringify({ name: "plan.md", key, project: "0".repeat(16) }),
+  ])
+  const first = await migrateHome({ env })
+  const approvals = first.sources.find((s) => s.kind === "approvals")!
+  assert.equal(approvals.rows, 1)
+  // The sidecar gains a record after the migration ran: a ledger version
+  // that still wrote the sidecar while entries lived in the database leaves
+  // exactly this window, so the meta-recorded source must not be skipped on
+  // a re-run (the per-record dedup keeps the conversion idempotent).
+  const sidecar = path.join(home, "opencode/approved-plans.jsonl")
+  fs.appendFileSync(
+    sidecar,
+    JSON.stringify({ name: "later.md", key: "a".repeat(64), project: "0".repeat(16) }) + "\n",
+  )
+  const rerun = await migrateHome({ env })
+  const rerunApprovals = rerun.sources.find((s) => s.kind === "approvals")!
+  assert.equal(rerunApprovals.already, false, "the approvals sidecar re-runs")
+  assert.equal(rerunApprovals.rows, 1, "the new record converts")
+  assert.equal(rerunApprovals.duplicates, 1, "the already-stored record dedups")
+  const db = openMigrated(home)
+  try {
+    assert.notEqual(
+      db.store.getApproval("opencode", "0".repeat(16), "a".repeat(64)),
+      null,
+      "the post-migration record is readable",
+    )
+    assert.notEqual(db.store.getApproval("opencode", "0".repeat(16), key), null)
+  } finally {
+    closeDatabase(db)
+  }
+  // The dry run lists the same shape read-only.
+  const dry = await migrateHome({ env, dryRun: true })
+  const dryApprovals = dry.sources.find((s) => s.kind === "approvals")!
+  assert.equal(dryApprovals.rows, 0)
+  assert.equal(dryApprovals.duplicates, 2)
+})
+
 test("a meta array with non-string entries records only the string paths", async () => {
   const { home, env } = fixtureEnv()
   writeLegacy(home, "opencode/turnstile.jsonl", [

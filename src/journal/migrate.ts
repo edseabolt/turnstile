@@ -1984,12 +1984,30 @@ function completedSourcesCached(
 }
 
 /**
+ * Whether a meta-recorded source is skipped on a re-run: every kind but
+ * approvals. The approvals sidecar re-runs because its per-record dedup (an
+ * identical stored record counts as a duplicate, see
+ * {@link approvalRecordStored}) makes the conversion idempotent, and skipping
+ * it would strand records the sidecar gained after its home's migration run
+ * (a ledger version that still wrote the sidecar while entries lived in the
+ * database leaves exactly that window): the meta stamp would hide them from
+ * every later run and the plan gate would re-block them as never approved.
+ * @param source The candidate source.
+ * @param completed The root's recorded source paths.
+ * @returns True when the source is recorded and its kind skips on a re-run.
+ */
+function recordedAndSkippable(source: LegacySource, completed: Set<string>): boolean {
+  return source.kind !== "approvals" && completed.has(source.path)
+}
+
+/**
  * Converts every unrecorded source in the given list, preserving its order:
  * the list arrives entries-first ordered (see {@link orderForConversion}),
  * and no per-root regrouping may re-interleave it, or an anchor would
  * convert before a family that sits under a different legacy root and keep
  * a stale legacy root the verify fold then reports as reforged. A source
- * recorded in its root's `meta` row is skipped, and the meta stamp lands
+ * recorded in its root's `meta` row is skipped (the approvals sidecar
+ * excepted, see {@link recordedAndSkippable}), and the meta stamp lands
  * after each source so a run interrupted between sources re-runs only the
  * unrecorded ones.
  * @param store The storage port to write through.
@@ -2003,7 +2021,7 @@ function migrateAllRoots(store: JournalStore, sources: LegacySource[]): SourceRe
   const reports: SourceReport[] = []
   for (const source of sources) {
     const completed = completedSourcesCached(store, completedByRoot, source.root)
-    if (completed.has(source.path)) {
+    if (recordedAndSkippable(source, completed)) {
       reports.push({ ...emptyReport(source), already: true })
       continue
     }
@@ -2094,11 +2112,13 @@ function dryRunReport(
 
 /**
  * Builds the dry-run report against an optional read-only store: sources
- * recorded as migrated report `already` with zero counts, and the sources
- * seed the dedup set from the rows the database already holds, exactly as
- * the live run's conversions mark them. The listing follows the same
- * entries-first order the live run converts in (no per-root regrouping), so
- * an anchor's listing reflects its family's conversion either way.
+ * recorded as migrated report `already` with zero counts (the approvals
+ * sidecar excepted, see {@link recordedAndSkippable}: it re-runs and its
+ * already-stored records count as duplicates), and the sources seed the
+ * dedup set from the rows the database already holds, exactly as the live
+ * run's conversions mark them. The listing follows the same entries-first
+ * order the live run converts in (no per-root regrouping), so an anchor's
+ * listing reflects its family's conversion either way.
  * @param sources The discovered sources, entries-first ordered.
  * @param configPath The config file path, or null when absent.
  * @param env Environment for the config read.
@@ -2120,7 +2140,7 @@ function dryRunAgainst(
       store === null
         ? new Set<string>()
         : completedSourcesCached(store, completedByRoot, source.root)
-    if (completed.has(source.path)) {
+    if (recordedAndSkippable(source, completed)) {
       reports.push({ ...emptyReport(source), already: true })
       continue
     }

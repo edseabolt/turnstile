@@ -59,6 +59,7 @@ function fakeJournaler(): Journaler & { entries: Array<Record<string, unknown>> 
   const entries: Array<Record<string, unknown>> = []
   return {
     entries,
+    harness: "opencode",
     journalPath: "/metrics/turnstile.jsonl",
     store: stubStore(),
     journal: (entry) => {
@@ -220,6 +221,7 @@ test("a throwing suspension read degrades to not suspended and still renders", a
   const entries: Array<Record<string, unknown>> = []
   const st = {
     journaler: {
+      harness: "opencode",
       journalPath: "",
       store: stubStore(),
       journal: (e: Record<string, unknown>) => {

@@ -34,6 +34,7 @@ function captureJournaler(): { journaler: Journaler; entries: any[] } {
     anchor() {},
     async anchorAsync() {},
     store: stubStore(),
+    harness: "opencode",
     journalPath: "",
     journal(entry) {
       entries.push({ ...entry })
@@ -225,6 +226,7 @@ test("observeScratchWrite: a journal failure fails open", () => {
     anchor() {},
     async anchorAsync() {},
     store: stubStore(),
+    harness: "opencode",
     journalPath: "",
     journal(entry) {
       entries.push({ ...entry })

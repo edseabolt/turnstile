@@ -87,6 +87,7 @@ export function wrapJournalerForPosture(
 ): Journaler {
   return {
     journalPath: journaler.journalPath,
+    harness: journaler.harness,
     store: journaler.store,
     journal: (entry) => {
       journaler.journal(entry)

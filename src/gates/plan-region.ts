@@ -5,7 +5,7 @@
  * progress-only edit keeps a bound plan approval live, while any edit to the
  * spec region (`# Objective` onward) invalidates it. One function, consumed
  * by the plan-gate's per-file hashing so capture, reconcile, and the durable
- * approval sidecar all compare the same key.
+ * approval store all compare the same key.
  */
 
 /** The exact top-level header that opens a plan's progress section. */

@@ -79,7 +79,7 @@ function freshReleaseFlags(): Pick<
     // task. Never carried through mergeAfterReplay.
     taskComplete: false,
     // A freshly-built bucket has no outstanding replay grace; only a journal
-    // replay (createLedger) grants it, and only for one prompt.
+    // replay (the ledger factory) grants it, and only for one prompt.
     replayGrace: false,
     // Dormant-until-engaged: a fresh bucket never enforces until engagement
     // capture (or a planner dispatch) arms it. Restart-sticky through

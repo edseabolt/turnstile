@@ -10,22 +10,42 @@
 
 import { test } from "node:test"
 import assert from "node:assert/strict"
-import * as fs from "node:fs"
-import * as path from "node:path"
 
 import { createHooksCore } from "../../src/hooks/hooks-core.ts"
-import { isolatedEnv, tmpDir } from "../support/helpers.ts"
+import { isolatedEnv, SEED_TS, testJournaler, tmpDir } from "../support/helpers.ts"
+import { canonicalJson, recordHash } from "../../src/journal/chain.ts"
 
 /**
- * Writes rows to the shared journal file of a temp metrics dir (the boot
- * replay's primary input).
+ * Seeds rows as chained database rows through the port, preserving each
+ * row's own `ts` in the payload: the evidence fold reads the journaled
+ * timestamp, so the timestamp-sanitization scenarios need controlled values
+ * the journaler's own stamping would overwrite.
  * @param metricsDir The temp metrics dir.
- * @param rows The row objects to append, oldest-first.
+ * @param rows The row objects to seed, oldest-first.
  */
-function seedJournal(metricsDir: string, rows: Array<Record<string, unknown>>): void {
-  const file = path.join(metricsDir, "opencode", "turnstile.jsonl")
-  fs.mkdirSync(path.dirname(file), { recursive: true })
-  fs.writeFileSync(file, rows.map((r) => JSON.stringify(r)).join("\n") + "\n")
+function seedChainedRows(metricsDir: string, rows: Array<Record<string, unknown>>): void {
+  const journaler = testJournaler(metricsDir)
+  let prevHash = ""
+  for (const raw of rows) {
+    // The JSON round trip matches what a journal line could hold (a NaN ts
+    // serializes to null), so the hostile-shape rows seed byte-faithfully.
+    const r = JSON.parse(JSON.stringify(raw)) as Record<string, unknown>
+    journaler.store.withImmediateWrite((tx) => {
+      const ts = typeof r.ts === "string" && r.ts !== "" ? r.ts : SEED_TS
+      const hash = recordHash(prevHash, ts, r)
+      tx.insertEntry({
+        harness: "opencode",
+        family: "shared",
+        ts,
+        type: typeof r.type === "string" ? r.type : "",
+        sessionID: typeof r.sessionID === "string" ? r.sessionID : null,
+        payload: canonicalJson(r),
+        prevHash,
+        hash,
+      })
+      prevHash = hash
+    })
+  }
 }
 
 /**
@@ -43,7 +63,7 @@ function bootSeeded(metricsDir: string): ReturnType<typeof createHooksCore> {
 
 test("replay of an evidence observed row restores the hit after restart", () => {
   const metricsDir = tmpDir()
-  seedJournal(metricsDir, [
+  seedChainedRows(metricsDir, [
     { ts: "2026-01-01T00:00:00.000Z", type: "child-edge", sessionID: "c1", parent: "p1" },
     {
       ts: "2026-01-01T00:00:01.000Z",
@@ -63,7 +83,7 @@ test("replay of an evidence observed row restores the hit after restart", () => 
 
 test("replay ignores evidence rows with a non-zero exit or another event", () => {
   const metricsDir = tmpDir()
-  seedJournal(metricsDir, [
+  seedChainedRows(metricsDir, [
     { ts: "t1", type: "evidence", sessionID: "c1", event: "observed", exit: 1 },
     { ts: "t2", type: "evidence", sessionID: "c1", event: "emit", exit: 0 },
     { ts: "t3", type: "evidence", sessionID: "c1", event: "observed" },
@@ -74,7 +94,7 @@ test("replay ignores evidence rows with a non-zero exit or another event", () =>
 
 test("replay folds evidence rows last-wins per session", () => {
   const metricsDir = tmpDir()
-  seedJournal(metricsDir, [
+  seedChainedRows(metricsDir, [
     {
       ts: "2026-01-01T00:00:01.000Z",
       type: "evidence",
@@ -98,7 +118,7 @@ test("replay folds evidence rows last-wins per session", () => {
 
 test("a hostile evidence timestamp degrades to 0 without dropping the hit", () => {
   const metricsDir = tmpDir()
-  seedJournal(metricsDir, [
+  seedChainedRows(metricsDir, [
     {
       ts: "not-a-timestamp-but-fairly-long-hostile-payload-padding-padding",
       type: "evidence",
@@ -114,7 +134,7 @@ test("a hostile evidence timestamp degrades to 0 without dropping the hit", () =
 
 test("a numeric evidence timestamp restores as-is (floored)", () => {
   const metricsDir = tmpDir()
-  seedJournal(metricsDir, [
+  seedChainedRows(metricsDir, [
     { ts: 1700000000000.7, type: "evidence", sessionID: "c1", event: "observed", exit: 0 },
   ])
   const ctx = bootSeeded(metricsDir)
@@ -123,7 +143,7 @@ test("a numeric evidence timestamp restores as-is (floored)", () => {
 
 test("hostile evidence timestamps of every shape degrade to 0 without dropping the hit", () => {
   const metricsDir = tmpDir()
-  seedJournal(metricsDir, [
+  seedChainedRows(metricsDir, [
     {
       ts: "x".repeat(65),
       type: "evidence",

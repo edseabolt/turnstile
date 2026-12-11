@@ -25,6 +25,7 @@ import {
   callSession,
   callTool,
   isolatedEnv,
+  testJournaler,
   journalEntries,
   makeFakeHost,
   tmpDir,
@@ -892,12 +893,14 @@ test("a replayed approval stays independent from a self-keyed fix for a new pare
   fs.mkdirSync(path.join(project, ".opencode", "plans"), { recursive: true })
   fs.writeFileSync(path.join(project, ".opencode", "plans", "plan.md"), "# P\n")
   const metricsDir = tmpDir()
-  // Seed a journal-replayed plan approval for an OLD parent (p1).
-  fs.writeFileSync(
-    path.join(metricsDir, "opencode", "turnstile.jsonl"),
-    JSON.stringify({ ts: "t", type: "plan", sessionID: "p1", result: "APPROVE", marker: APPROVE }) +
-      "\n",
-  )
+  // Seed a journal-replayed plan approval for an OLD parent (p1): the row
+  // goes through the journaler so the boot replay folds it.
+  testJournaler(metricsDir).journal({
+    type: "plan",
+    sessionID: "p1",
+    result: "APPROVE",
+    marker: APPROVE,
+  })
   const h = makeFakeHost({ throwingGet: true })
   const prev = process.cwd()
   process.chdir(project)

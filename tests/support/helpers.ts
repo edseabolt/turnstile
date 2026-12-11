@@ -11,7 +11,7 @@ import * as path from "node:path"
 import type { TestContext } from "node:test"
 import { defaultConfig, mergeConfig } from "../../src/config/config.ts"
 import { orchestratorPolicyFor } from "../../src/policy/policy.ts"
-import { createLedger, type GateLedger } from "../../src/state/ledger.ts"
+import { createLedgerForConfig, type GateLedger } from "../../src/state/ledger.ts"
 import { createJournalerForConfig, type Journaler } from "../../src/journal/journal.ts"
 import { closeDatabase, openDatabase } from "../../src/journal/db.ts"
 import type { JournalStore } from "../../src/journal/store.ts"
@@ -550,20 +550,14 @@ export function journalChainRows(
 
 /**
  * Builds a ledger whose boot replay folds the rows the journaler wrote to
- * the metrics home's journal database. The interim bridge for the
- * restart-restoration scenarios: the production replay still walks the
- * frozen last-file journal until the ledger is rewritten over the database,
- * so tests materialize the journaler's rows into a throwaway JSONL file and
- * boot the production ledger over it — the same rows through the same fold.
- * Two bounds to respect until the database replay fold lands: the
- * materialized file merges every family into one chain, which is safe only
- * while the boot-2 tests run with tamper evidence disabled (a verifyReplay
- * fold over the merged chain would report it broken); and the copy appends,
- * so syncing the same home twice duplicates rows.
+ * the metrics home's journal database: the DB-backed boot for the
+ * restart-restoration scenarios. The replay reads the database through the
+ * journaler's storage port, so the seeded rows are the whole story (no file
+ * channel to sync). The ledger and the seeding journaler share the database
+ * file, not the handle: the boot opens its own journaler over the same home.
  * @param metricsDir The metrics home (the config `home` value).
- * @param opts Optional ledger arguments: `maxSessions` (default 64),
- *     `replayTailLines` (default 2000), `verifyReplay` (default false),
- *     `sessionsDir`, and `approvalLedgerPath`.
+ * @param opts Optional ledger overrides: `maxSessions` (default 64),
+ *     `replayTailLines` (default 2000), and `verifyReplay` (default false).
  * @returns The booted ledger.
  */
 export function ledgerOverJournalerRows(
@@ -572,62 +566,19 @@ export function ledgerOverJournalerRows(
     maxSessions?: number
     replayTailLines?: number
     verifyReplay?: boolean
-    sessionsDir?: string
-    approvalLedgerPath?: string
   },
 ): GateLedger {
-  const rows = journalChainRows(metricsDir)
-  // The frozen last-file journal's rows precede the database's: a test that
-  // seeds a legacy file and boots the plugin replays both channels.
-  const frozen: string[] = []
-  try {
-    frozen.push(
-      ...fs
-        .readFileSync(path.join(metricsDir, "opencode", "turnstile.jsonl"), "utf8")
-        .split("\n")
-        .filter(Boolean),
-    )
-  } catch {
-    // no frozen file: the database holds everything
-  }
-  const dir = fs.mkdtempSync(path.join(os.tmpdir(), "turnstile-replay-"))
-  try {
-    const file = path.join(dir, "opencode", "turnstile.jsonl")
-    fs.mkdirSync(path.dirname(file), { recursive: true })
-    fs.writeFileSync(file, [...frozen, ...rows.map((r) => JSON.stringify(r))].join("\n") + "\n")
-    return createLedger(
-      file,
-      opts?.maxSessions ?? 64,
-      opts?.replayTailLines ?? 2000,
-      opts?.approvalLedgerPath,
-      0,
-      "reviewer",
-      opts?.sessionsDir,
-      undefined,
-      opts?.verifyReplay,
-    )
-  } finally {
-    fs.rmSync(dir, { recursive: true, force: true })
-  }
-}
-
-/**
- * Copies the journaler's database rows into the frozen last-file journal at
- * the metrics home's legacy path, so a subsequent plugin boot's replay (which
- * walks the frozen file until the ledger is rewritten over the database)
- * restores what the previous boot wrote. The interim stand-in for the DB
- * replay fold; deleted with the file channel. The copy appends rather than
- * rewrites: syncing the same home twice duplicates the rows.
- * @param metricsDir The metrics home (the config `home` value).
- */
-export function syncDbRowsToFrozenJournal(metricsDir: string): void {
-  const rows = journalChainRows(metricsDir)
-  const file = path.join(metricsDir, "opencode", "turnstile.jsonl")
-  fs.mkdirSync(path.dirname(file), { recursive: true })
-  fs.appendFileSync(
-    file,
-    rows.map((r) => JSON.stringify(r)).join("\n") + (rows.length > 0 ? "\n" : ""),
+  const base = defaultConfig({})
+  const journaler = createJournalerForConfig(
+    { ...base, home: metricsDir, trace: false },
+    {},
+    "opencode",
   )
+  return createLedgerForConfig({ ...base, home: metricsDir }, journaler, {
+    maxSessions: opts?.maxSessions,
+    replayTailLines: opts?.replayTailLines,
+    verifyReplay: opts?.verifyReplay,
+  })
 }
 
 /**
@@ -658,6 +609,33 @@ export function testJournaler(
     {},
     "opencode",
   )
+}
+
+/**
+ * Seeds journal entries into a temp home's journal database through a fresh
+ * journaler, so a later boot's replay folds them (the restart-restoration
+ * fixtures). The caller owns the home directory's lifetime; the seeding
+ * journaler shares the database file, not a handle, with any later boot.
+ * @param metricsDir The metrics home (the config `home` value).
+ * @param entries The entries to journal, in append order.
+ */
+export function seedJournal(metricsDir: string, entries: Array<Record<string, unknown>>): void {
+  const journaler = testJournaler(metricsDir)
+  for (const e of entries) journaler.journal(e)
+}
+
+/**
+ * Parses raw journal seed lines into entry objects: a multi-line JSONL
+ * string splits on newlines (a string array is already one line per
+ * element), blank lines drop, and each remaining line parses as one JSON
+ * entry. The shared shape the suite-local seed wrappers delegate to, so
+ * the file-fixture seeding convention (raw JSONL text) has one parser.
+ * @param lines Raw journal lines, as one JSONL text or one line per element.
+ * @returns The parsed entries, in line order.
+ */
+export function parseSeedLines(lines: string | string[]): Array<Record<string, unknown>> {
+  const raw = typeof lines === "string" ? lines.split("\n") : lines
+  return raw.filter((l) => l.trim() !== "").map((l) => JSON.parse(l) as Record<string, unknown>)
 }
 
 /**

@@ -9,17 +9,16 @@
 
 import { test } from "node:test"
 import assert from "node:assert/strict"
-import * as fs from "node:fs"
-import * as path from "node:path"
 
 import { turnstile } from "../../opencode/turnstile.ts"
-import { createLedger } from "../../src/state/ledger.ts"
 import { sha256Hex16 } from "../../src/journal/chain.ts"
 import {
   callTool,
   isolatedEnv,
   journalEntries,
+  ledgerOverJournalerRows,
   makeFakeHost,
+  seedJournal,
   tmpDir,
   type FakeHost,
 } from "../support/helpers.ts"
@@ -184,18 +183,16 @@ test("concurrent dispatches match each delivery against its own prompt", async (
  *  without a drop, a crash, or any gate-state change. */
 test("dispatch-tamper is replay-tolerant", () => {
   const metricsDir = tmpDir()
-  const journalPath = path.join(metricsDir, "opencode", "turnstile.jsonl")
-  fs.writeFileSync(
-    journalPath,
-    JSON.stringify({
+  seedJournal(metricsDir, [
+    {
       ts: "t",
       type: "dispatch-tamper",
       sessionID: "c1",
       expected: "a".repeat(16),
       actual: "b".repeat(16),
-    }) + "\n",
-  )
-  const ledger = createLedger(journalPath, 64, 2000)
+    },
+  ])
+  const ledger = ledgerOverJournalerRows(metricsDir)
   assert.equal(ledger.peek("c1"), undefined, "the audit row mints no gate bucket")
   const drops = journalEntries(metricsDir).filter((l) => l.type === "suppressed")
   assert.equal(drops.length, 0, "the inert row journals no replay drop")

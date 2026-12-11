@@ -6,7 +6,7 @@
  * phases plus the running would-block totals) survives the same way, the
  * session-level gate suspension map (prompt-marker suspend/resume, last-wins
  * replay) survives the same way, and a
- * bounded durable approved-plan sidecar so a bound plan approval survives
+ * bounded durable approved-plan store so a bound plan approval survives
  * replay-aging, a process restart, and a new-task-scope reset. Sidecar
  * records carry a key-scheme tag: a legacy whole-file-keyed record whose
  * bytes still match is honored and transparently re-keyed to the current
@@ -17,15 +17,13 @@
  */
 
 import { createHash } from "node:crypto"
-import * as fs from "node:fs"
 import * as path from "node:path"
 
 import { evictTo } from "../util/bounded.ts"
-import { CANONICAL_REVIEWER_AGENT } from "../config/config.ts"
+import type { TurnstileConfig } from "../util/types.ts"
 import type { ChildVerdict, GateState } from "../util/types.ts"
-import { appendLine, now, REPLAY_SESSION_RE } from "../journal/journal-fs.ts"
+import { now, REPLAY_SESSION_RE } from "../journal/journal-fs.ts"
 import type { Journaler } from "../journal/journal.ts"
-import { withFileLock } from "../journal/journal-fs.ts"
 import { verdictResultOf } from "../markers/markers.ts"
 import { REVIEW_ENSEMBLE_SIZE, mergeAfterReplay, newState } from "./state.ts"
 import {
@@ -37,15 +35,17 @@ import {
   type LedgerRegistry,
 } from "./ledger-registry.ts"
 import type { StickyReleaseKind } from "../gates/gates-common.ts"
-import { verifyReplayFamily } from "./replay-verify.ts"
+import type { ApprovalRow, EntryRow, JournalStore } from "../journal/store.ts"
+import { verifyReplayRows } from "./replay-verify.ts"
 
 /**
  * The slice of the journaler the ledger needs: the chained `journal` append
- * (chained under tamper evidence, rotation-ticked). Declared here so the
- * ledger depends on the journal boundary's type without importing its
- * factory.
+ * (chained under tamper evidence), the storage port its reads go through
+ * (the boot replay and the durable approval store), and the harness data key
+ * scoping those reads. Declared here so the ledger depends on the journal
+ * boundary's type without importing its factory.
  */
-type LedgerJournaler = Pick<Journaler, "journal">
+type LedgerJournaler = Pick<Journaler, "journal" | "store" | "harness">
 
 /**
  * The observe-mode admission phase of a session: `observe` (gate decisions
@@ -261,8 +261,8 @@ export interface GateLedger {
    * spec-region key (the current scheme) or its whole-file key (the legacy
    * scheme: a whole-file match proves the approved bytes are byte-identical,
    * so honoring it widens nothing); the first such match transparently
-   * re-keys the record to the current scheme (in-memory, sidecar append, and
-   * one replay-inert `plan-rekey` journal row). A record matching neither key
+   * re-keys the record to the current scheme (in-memory, an approvals-table
+   * upsert, and one replay-inert `plan-rekey` journal row). A record matching neither key
    * is `stale-key`: the plan was edited after approval, or the record cannot
    * prove the spec region unchanged; one cheap re-approval re-keys it. A
    * durable approval is a fact about a plan file's bytes (recorded when a
@@ -289,13 +289,13 @@ export interface GateLedger {
   ): DurablePlanApprovalState
   /**
    * Records a durable approval for a plan identity under a project: the bound
-   * identity (name + content key) plus the project scope, persisted to the
-   * bounded sidecar beside the journal. A re-record refreshes the entry's
-   * recency; over the cap the oldest entry is evicted and the file is
-   * rewritten compacted (bounded growth). All file access fails open: an
-   * unwritable sidecar journals one error and leaves the in-memory store
-   * without the record (the non-durable wall keeps applying), and never
-   * throws; a bad-shaped argument is dropped without any write.
+   * identity (name + content key) plus the project scope, persisted as one
+   * row in the database `approvals` table through the storage port
+   * (`upsertApproval`); a re-record overwrites the row in place, and the
+   * in-memory probe cache, not the table, is what is bounded. All access
+   * fails open: a failed write journals one error and leaves the in-memory
+   * store without the record (the non-durable wall keeps applying), and
+   * never throws; a bad-shaped argument is dropped without any write.
    * @param name The plan file name (path-free).
    * @param key The plan file's sha256 content key.
    * @param projectDir The project directory the approval was recorded under.
@@ -411,19 +411,12 @@ const PLAN_NAME_RE = /^[A-Za-z0-9._-]+$/
  *  journaled as one summary entry instead (bounded writes, like
  *  maxTrackedNearMiss elsewhere in the codebase). */
 const MAX_REPLAY_TELEMETRY = 16
-/** Sidecar file name beside the journal: the durable approved-plan store. */
-const APPROVAL_LEDGER_FILE = "approved-plans.jsonl"
-/** Cap on durable approval records; over-cap, the oldest record is evicted
- *  and the sidecar is rewritten compacted (bounded growth, like the journal). */
+/** Cap on durable approval records remembered in the probe cache; over the
+ *  cap the oldest entry is evicted (bounded memory, like the session maps).
+ *  The durable records themselves live in the `approvals` table, which needs
+ *  no cap here: an eviction only forgets the stale-key cache entry, never a
+ *  durable record. */
 const MAX_APPROVAL_RECORDS = 256
-/** The sidecar append lock's staleness bound: the critical section spans
- *  one sidecar read plus one append or rewrite, far shorter than this. */
-const APPROVAL_LOCK_STALE_MS = 10_000
-/** Cap on the remembered evicted-record keys (the rewrite fold skips
- *  sidecar records this process deliberately evicted, so they never
- *  resurrect); beyond the cap the oldest memories are dropped: a record
- *  evicted this long ago cannot be on disk anyway (it was rewritten out). */
-const MAX_EVICTED_KEYS = 512
 /** Upper bound on a replayed emitter agent name (a real agent name fits
  *  well under this; anything longer is hostile padding). */
 const MAX_REPLAY_AGENT_LEN = 128
@@ -570,8 +563,9 @@ function newObservePeriod(): ObservePeriod {
   return { phases: new Map(), admitted: new Set(), observed: 0, wouldBlocks: 0, summary: false }
 }
 
-/** One durable approved-plan record (one sidecar line, JSONL): the bound
- *  plan identity plus the project scope it was recorded under. */
+/** One durable approved-plan record (one `approvals` table row's `record`
+ *  JSON): the bound plan identity plus the project scope it was recorded
+ *  under. */
 interface ApprovalRecord {
   /** The plan file name (path-free, sanitized). */
   name: string
@@ -587,9 +581,9 @@ interface ApprovalRecord {
 /**
  * Whether a plan identity is covered by a durable approval: `live` (a record
  * matches the spec key or the legacy whole-file key, content-verified),
- * `stale-key` (a record exists but matches neither key: the plan was edited
- * after approval, or the record cannot prove the spec region unchanged), or
- * `absent` (no usable record).
+ * `stale-key` (this process remembers a record for the plan's name that
+ * matches neither key: the plan was edited after its in-process approval),
+ * or `absent` (no usable record).
  */
 export type DurablePlanApprovalState = "live" | "stale-key" | "absent"
 
@@ -617,124 +611,39 @@ function newReplayMaps(): ReplayMaps {
 }
 
 /**
- * Journals one `replay` error telemetry row for an unreadable journal
- * generation or a broken replay chain. When a journaler is supplied the row
- * appends through it (chained under tamper evidence, rotation-ticked; the
- * journaler routes the sessionID-less row to the shared journal itself);
- * otherwise the legacy unchained append to `errorSink` is kept. Fail-open
- * either way.
- * @param journaler The journaler when the ledger is journaler-backed;
- *     undefined keeps the legacy unchained append.
- * @param errorSink Absolute path of the legacy fallback append target (the
- *     shared journal).
- * @param detail Optional detail (the family label and fold detail for a
- *     broken chain); omitted for the message-free unreadable-generation row.
+ * Journals one `replay` error telemetry row for a broken replay chain or an
+ * unreadable replay read. The row appends through the journaler, chained
+ * under tamper evidence; the journaler routes the sessionID-less row to the
+ * shared journal itself. Fail-open.
+ * @param journaler The ledger's journaler.
+ * @param detail The family label and fold detail for a broken chain; omitted
+ *     for the message-free unreadable-read row.
  */
-function journalReplayError(
-  journaler: LedgerJournaler | undefined,
-  errorSink: string,
-  detail?: string,
-): void {
-  if (journaler) {
-    journaler.journal(
-      detail === undefined
-        ? { type: "replay", error: true }
-        : { type: "replay", error: true, detail },
-    )
-    return
-  }
-  const entry: Record<string, unknown> = { ts: now(), type: "replay", error: true }
-  if (detail !== undefined) entry.detail = detail
-  appendLine(errorSink, JSON.stringify(entry))
+function journalReplayError(journaler: LedgerJournaler, detail?: string): void {
+  journaler.journal(
+    detail === undefined
+      ? { type: "replay", error: true }
+      : { type: "replay", error: true, detail },
+  )
 }
 
 /**
- * Journals one `replay-truncated` audit row for a boot replay whose tail
- * bound evicted a line that carried gate-pass or task-result approval state
- * (see {@link skippedCarriesApproval}). Exactly one row per boot. When a
- * journaler is supplied the row appends through it (chained under tamper
- * evidence, rotation-ticked); otherwise the legacy unchained append to the
- * shared journal is kept. Fail-open either way. The row is replay-inert and
- * status-inert by construction: `parseReplayLine` returns `null` for unknown
- * types, so it folds nothing on the next boot.
- * @param journaler The journaler when the ledger is journaler-backed;
- *     undefined keeps the legacy unchained append.
- * @param journalPath Absolute path of the shared journal (the legacy append
- *     target).
- * @param tailLines The walked tail bound the row records.
+ * Journals one `replay-truncated` audit row for a boot replay whose per-family
+ * tail bound skipped a row that carried gate-pass or task-result approval
+ * state (see {@link rowCarriesApproval}). Exactly one row per boot. The row
+ * appends through the journaler, chained under tamper evidence. Fail-open.
+ * The row is replay-inert and status-inert by construction:
+ * `parseReplayEntry` returns `null` for unknown types, so it folds nothing on
+ * the next boot.
+ * @param journaler The ledger's journaler.
+ * @param tailLines The per-family tail bound the row records.
  */
-function journalReplayTruncated(
-  journaler: LedgerJournaler | undefined,
-  journalPath: string,
-  tailLines: number,
-): void {
-  if (journaler) {
-    journaler.journal({ type: "replay-truncated", tailLines })
-    return
-  }
-  appendLine(journalPath, JSON.stringify({ ts: now(), type: "replay-truncated", tailLines }))
+function journalReplayTruncated(journaler: LedgerJournaler, tailLines: number): void {
+  journaler.journal({ type: "replay-truncated", tailLines })
 }
 
 /**
- * Reads the retained journal lines of one file family (the current file plus
- * its rotated generations), oldest-first, up to `remaining` lines.
- * Walks generations newest-first (`file`, then `${file}.1`, `.2`, …, stopping
- * at the first missing generation (a missing current file is the
- * post-rotation state, so the walk starts at `.1`) and stops as soon as the
- * collected lines alone satisfy the bound. An unreadable generation (a
- * directory in its place, a permission failure) folds nothing from its file:
- * one message-free `replay` error entry is journaled (the walk is bounded by
- * the generation count, so the entries are bounded too) and the walk
- * continues with the next-older generation.
- * @param file Absolute path of the current journal file.
- * @param remaining The per-file tail bound in lines (the caller guarantees a
- *     positive bound).
- * @param errorSink Absolute path of the file that receives the `replay`
- *     error telemetry row when a generation is unreadable (the shared
- *     journal, never the file being read) on the legacy fallback path.
- * @param journaler When supplied, the error row appends through the
- *     journaler (chained under tamper evidence, rotation-ticked) instead of
- *     the legacy unchained append to `errorSink`.
- * @param trunc The mutable truncation accumulator: set to `hit: true` when
- *     the per-family bound skipped a line that carried approval state (see
- *     {@link skippedCarriesApproval}).
- * @returns The file's tail-window lines, oldest-first (empty when nothing is
- *     read).
- */
-function readReplayFileLines(
-  file: string,
-  remaining: number,
-  errorSink: string,
-  journaler: LedgerJournaler | undefined,
-  trunc: { hit: boolean },
-): string[] {
-  const blocks: string[][] = []
-  let generation = fs.existsSync(file) ? 0 : 1
-  for (;;) {
-    const gen = generation === 0 ? file : `${file}.${generation}`
-    if (!fs.existsSync(gen)) break
-    let block: string[]
-    try {
-      block = fs.readFileSync(gen, "utf8").split("\n").filter(Boolean)
-    } catch {
-      // One unreadable generation must not sink the replay of the rest:
-      // journal a message-free error entry on the shared sink, fold
-      // nothing, keep walking.
-      journalReplayError(journaler, errorSink)
-      block = []
-    }
-    blocks.unshift(block)
-    if (blocks.reduce((total, chunk) => total + chunk.length, 0) >= remaining) break
-    generation++
-  }
-  const all = blocks.flat()
-  const skipped = all.length > remaining ? all.slice(0, -remaining) : []
-  if (skippedCarriesApproval(skipped)) trunc.hit = true
-  return all.slice(-remaining)
-}
-
-/**
- * Classifies one skipped replay line: does it carry gate-pass or task-result
+ * Classifies one parsed replay row: does it carry gate-pass or task-result
  * verdict approval state? A `type:"gate"` row whose result is `PASS` and
  * whose enforce-unverified flavor did not flip at runtime (`verified ===
  * false` with `mode !== "flag"` never flipped) carries a pass; a
@@ -742,23 +651,15 @@ function readReplayFileLines(
  * carries an approval. Attribution and refusal stamps are deliberately not
  * re-checked: the truncation flag is observability, not enforcement, and
  * over-reporting a skipped non-counted approval is benign (its history aged
- * out either way). Malformed lines classify as false.
+ * out either way).
  *
  * Parity counterpart: `skippedCarriesApproval` in `scripts/journal-read.mjs`
  * (the CLI surfaces mirror this predicate by the documented
  * parity-duplication precedent).
- * @param line The raw skipped journal line.
- * @returns True when the line carried restorable approval state.
+ * @param entry The parsed payload of the candidate row.
+ * @returns True when the row carried restorable approval state.
  */
-function skippedLineCarriesApproval(line: string): boolean {
-  let entry: Record<string, unknown>
-  try {
-    const parsed: unknown = JSON.parse(line)
-    if (typeof parsed !== "object" || parsed === null || Array.isArray(parsed)) return false
-    entry = parsed as Record<string, unknown>
-  } catch {
-    return false
-  }
+function rowCarriesApproval(entry: Record<string, unknown>): boolean {
   if (entry.type === "gate") {
     return entry.result === "PASS" && !(entry.verified === false && entry.mode !== "flag")
   }
@@ -769,176 +670,173 @@ function skippedLineCarriesApproval(line: string): boolean {
 }
 
 /**
- * Returns whether any of the skipped replay lines carried gate-pass or
- * task-result verdict approval state (see
- * {@link skippedLineCarriesApproval} for the per-line predicate and the
- * deliberate superset rationale).
- * @param skipped The lines dropped by a replay tail bound, oldest-first.
- * @returns True when any skipped line carried restorable approval state.
+ * Parses one stored row's payload and classifies it through
+ * {@link rowCarriesApproval}. A corrupt payload (a raw-database write)
+ * classifies as not approval-carrying.
+ * @param row The stored row older than a family's tail window.
+ * @returns True when the row carried restorable approval state.
  */
-function skippedCarriesApproval(skipped: string[]): boolean {
-  return skipped.some(skippedLineCarriesApproval)
-}
-
-/**
- * Sorts one replay line by its `ts` field for the cross-sink merge. An
- * ISO-8601 `ts` is lexicographically sortable; a missing or unparseable `ts`
- * sorts oldest (it never wins a last-wins fold against a parseable row).
- * @param line The raw journal line.
- * @returns The sort key (empty string sorts first).
- */
-function replayTsKey(line: string): string {
+function skippedRowCarriesApproval(row: EntryRow): boolean {
   try {
-    const ts = (JSON.parse(line) as { ts?: unknown }).ts
-    return typeof ts === "string" && !Number.isNaN(Date.parse(ts)) ? ts : ""
+    const parsed: unknown = JSON.parse(row.payload)
+    if (typeof parsed !== "object" || parsed === null || Array.isArray(parsed)) return false
+    return rowCarriesApproval(parsed as Record<string, unknown>)
   } catch {
-    return ""
+    return false
   }
 }
 
 /**
- * Reads the retained journal lines covering the replay window across all
- * sinks, oldest-first by timestamp. Walks the shared file's generations,
- * then every `sessions/` file family's generations the same way (a guarded
- * directory read: any failure yields no session sinks; every entry maps to
- * its family root (`p1.jsonl.2` roots at `p1.jsonl`), and the set of roots
- * is deduplicated, so each generation is visited exactly once by its own
- * family's walk, including a fully rotated family whose current file is
- * absent), merges all collected lines, orders them by the `ts` field
- * (missing/unparseable sorts oldest), and slices the global tail. Last-wins
- * folds are per-sessionID and each sessionID's rows live in exactly one
- * file, so cross-file ordering cannot change any per-session fold; the
- * global `ts` sort only preserves the observe-mode global totals' last-wins
- * behavior.
- * @param journalPath Absolute path of the current shared journal file.
- * @param sessionsDir Absolute path of the per-session journal directory.
- * @param tailLines The tail bound in lines (non-positive reads nothing).
- * @param journaler When supplied, replay-error rows append through the
- *     journaler (chained) instead of the legacy unchained append.
- * @param verifyReplay When true, each family's lines are chain-verified
- *     first (see {@link verifyReplayFamily}) and only verified lines proceed
- *     to the merge; excluded rows are pushed into `drops` as `unverified`
- *     and each broken family journals one `replay` error row with the fold
- *     detail. When false, the read is unverified (today's behavior).
+ * Returns whether one family's tail bound skipped a row that carried
+ * gate-pass or task-result approval state. The tail read keeps only the last
+ * `tailLines` rows per family, so the skipped rows are invisible to the fold;
+ * this probe reads the family's rows (transient: they are classified and
+ * discarded, never folded) and checks the ones strictly below the window's
+ * first sequence number. The per-family `seq` is the true append order, so
+ * the filter is sequence-based, not timestamp-based: a cross-writer clock
+ * skew that puts a skipped row's `ts` inside the window must not hide it. The
+ * count guard skips the read entirely for a family whose whole history fits
+ * the window, which bounds the probe's cost the same way the tail read is
+ * bounded. Fail-open: a throwing probe read (an I/O error, corruption past
+ * the open-time version check) journals one message-free `replay` error row
+ * and reports no truncation instead of failing the boot; the family's
+ * already-read tail rows still fold.
+ * @param store The storage port to read through.
+ * @param harness The harness data key.
+ * @param family The family key.
+ * @param familyRows The family's tail-window rows, oldest-first (non-empty).
+ * @param journaler The ledger's journaler (the read-failure `replay` error
+ *     row appends through it, chained).
+ * @returns True when a skipped row carried restorable approval state.
+ */
+function familySkipsApproval(
+  store: JournalStore,
+  harness: string,
+  family: string,
+  familyRows: EntryRow[],
+  journaler: LedgerJournaler,
+): boolean {
+  const boundary = familyRows[0]!
+  try {
+    if (store.countEntries({ harness, family }) <= familyRows.length) return false
+    const older = store.readEntries({ harness, family })
+    return older.some((r) => r.seq < boundary.seq && skippedRowCarriesApproval(r))
+  } catch {
+    journalReplayError(journaler)
+    return false
+  }
+}
+
+/**
+ * Groups stored rows by family, keeping each family's rows oldest-first and
+ * the families in first-seen (global id) order.
+ * @param rows The stored rows, oldest-first.
+ * @returns One row list per family, in first-seen order.
+ */
+function groupByFamily(rows: EntryRow[]): Map<string, EntryRow[]> {
+  const byFamily = new Map<string, EntryRow[]>()
+  for (const row of rows) {
+    const list = byFamily.get(row.family)
+    if (list === undefined) byFamily.set(row.family, [row])
+    else list.push(row)
+  }
+  return byFamily
+}
+
+/**
+ * Merges stored rows ts-ordered for the cross-family fold. An ISO-8601 `ts`
+ * is lexicographically sortable; the sort is stable, so rows sharing a
+ * timestamp keep their append (global id) order. That stable ts-ordered merge
+ * is what makes the per-sessionID last-wins folds family-independent: a
+ * session's rows fold in append order whichever families they were read from
+ * (a migrated home can split a session's rows across families, legacy
+ * shared-file rows carrying sessionIDs into family "shared"). The `ts` merge
+ * only preserves the observe-mode global totals' last-wins behavior.
+ * @param rows The collected rows, family by family.
+ * @returns The merged rows, oldest-first by timestamp.
+ */
+function mergeTsOrdered(rows: EntryRow[]): EntryRow[] {
+  return [...rows].sort((a, b) => (a.ts < b.ts ? -1 : a.ts > b.ts ? 1 : 0))
+}
+
+/**
+ * Reads the replay window: the last `tailLines` rows of every family the
+ * harness wrote, through the storage port's per-family tail. Each family's
+ * tail is probed for skipped approval-carrying rows (the truncation flag),
+ * optionally chain-verified before it joins the merge, and the collected
+ * rows are merged ts-ordered.
+ * @param store The storage port to read through.
+ * @param harness The harness data key scoping the read.
+ * @param tailLines The per-family tail bound in rows (non-positive reads
+ *     nothing).
+ * @param journaler The ledger's journaler (the `replay` error rows append
+ *     through it, chained).
+ * @param verifyReplay When true, each family's tail is chain-verified and
+ *     only verified rows are collected; each broken family journals one
+ *     `replay` error row with the fold detail and its excluded rows are
+ *     pushed into `drops` as `unverified`. When false, every row folds.
  * @param drops The accumulator the `unverified` drops are pushed to
  *     (verification mode only).
  * @param trunc The mutable truncation accumulator: set to `hit: true` when
- *     any tail bound (per-family or global) skipped a line that carried
- *     approval state (see {@link skippedCarriesApproval}).
- * @returns The tail-window lines, oldest-first (empty when nothing is read).
+ *     any per-family bound skipped a row that carried approval state (see
+ *     {@link familySkipsApproval}).
+ * @returns The tail-window rows, oldest-first by timestamp (empty when
+ *     nothing is read). Fail-open: a throwing tail read journals one
+ *     message-free `replay` error row and returns an empty window instead of
+ *     failing the boot (the two fail-closed startup guards are the only
+ *     fail-closed paths).
  */
-function readReplayLines(
-  journalPath: string,
-  sessionsDir: string,
+function readReplayRows(
+  store: JournalStore,
+  harness: string,
   tailLines: number,
-  journaler: LedgerJournaler | undefined,
+  journaler: LedgerJournaler,
   verifyReplay: boolean,
   drops: ReplayDrop[],
   trunc: { hit: boolean },
-): string[] {
+): EntryRow[] {
   if (tailLines <= 0) return []
-  const lines = collectReplayFamilies(
-    journalPath,
-    sessionFamilyRoots(sessionsDir),
-    tailLines,
-    journaler,
-    verifyReplay,
-    drops,
-    trunc,
-  )
-  const sorted = lines
-    .map((line, i) => ({ line, key: replayTsKey(line), i }))
-    .sort((a, b) => (a.key === b.key ? a.i - b.i : a.key < b.key ? -1 : 1))
-    .map(({ line }) => line)
-  const skipped = sorted.length > tailLines ? sorted.slice(0, -tailLines) : []
-  if (skippedCarriesApproval(skipped)) trunc.hit = true
-  return sorted.slice(-tailLines)
-}
-
-/**
- * Lists the per-session sink file-family roots in the sessions directory: a
- * guarded directory read (any failure yields none, so replay falls back to
- * the shared file only), every entry mapped to its family root
- * (`p1.jsonl.2` roots at `p1.jsonl`), deduplicated so each generation is
- * visited exactly once by its own family's walk.
- * @param sessionsDir Absolute path of the per-session journal directory.
- * @returns The family roots (current-file paths), unordered.
- */
-function sessionFamilyRoots(sessionsDir: string): string[] {
+  let byFamily: Map<string, EntryRow[]>
   try {
-    return [
-      ...new Set(
-        fs
-          .readdirSync(sessionsDir)
-          .filter((name) => /\.jsonl(\.\d+)?$/.test(name))
-          .map((name) => path.join(sessionsDir, name.replace(/(\.\d+)+$/, ""))),
-      ),
-    ]
+    byFamily = groupByFamily(store.readEntries({ harness, tailPerFamily: tailLines }))
   } catch {
-    // No sessions dir (legacy layout) or unreadable: replay the shared file only.
+    journalReplayError(journaler)
     return []
   }
-}
-
-/**
- * Reads every replay family (the shared file plus each per-session sink),
- * optionally chain-verifying each family's lines before they join the merge,
- * and concatenates the collected lines.
- * @param journalPath Absolute path of the current shared journal file.
- * @param sessionFiles The per-session sink family roots.
- * @param tailLines The per-family tail bound in lines.
- * @param journaler When supplied, replay-error rows append through the
- *     journaler instead of the legacy unchained append.
- * @param verifyReplay When true, each family's lines are chain-verified and
- *     only verified lines are collected; each broken family journals one
- *     `replay` error row with the fold detail and its excluded rows are
- *     pushed into `drops` as `unverified`.
- * @param drops The accumulator the `unverified` drops are pushed to.
- * @param trunc The mutable truncation accumulator threaded to each family's
- *     walk (see {@link readReplayFileLines}).
- * @returns The collected lines, family by family (pre-merge order).
- */
-function collectReplayFamilies(
-  journalPath: string,
-  sessionFiles: string[],
-  tailLines: number,
-  journaler: LedgerJournaler | undefined,
-  verifyReplay: boolean,
-  drops: ReplayDrop[],
-  trunc: { hit: boolean },
-): string[] {
-  const lines: string[] = []
-  for (const file of [journalPath, ...sessionFiles]) {
-    const familyLines = readReplayFileLines(file, tailLines, journalPath, journaler, trunc)
+  const collected: EntryRow[] = []
+  for (const [family, familyRows] of byFamily) {
+    if (familySkipsApproval(store, harness, family, familyRows, journaler)) trunc.hit = true
     if (!verifyReplay) {
-      lines.push(...familyLines)
+      collected.push(...familyRows)
       continue
     }
-    const verdict = verifyReplayFamily(familyLines, file)
-    lines.push(...verdict.verified)
-    if (verdict.broken) journalReplayError(journaler, journalPath, `${file}: ${verdict.detail}`)
+    const verdict = verifyReplayRows(familyRows, `${harness}/${family}`)
+    collected.push(...verdict.verified)
+    // The verdict's detail already names the composite family label; the
+    // row carries it unprefixed to avoid a doubled `<harness>/<family>:`.
+    if (verdict.broken) journalReplayError(journaler, verdict.detail)
     for (let i = 0; i < verdict.dropped; i++) drops.push({ reason: "unverified" })
   }
-  return lines
+  return mergeTsOrdered(collected)
 }
 
 /**
- * Parses one journal line for the boot replay.
- * @param line The raw journal line.
- * @returns The parsed record when `line` is a JSON object of a replay-typed
+ * Parses one stored row's payload for the boot replay.
+ * @param payload The row's stored payload JSON (the entry's data fields).
+ * @returns The parsed record when `payload` is a JSON object of a replay-typed
  *     kind (`gate`, `plan`, `verdict`, `ensemble`, `observe`,
  *     `would-block`, `suspended`, `child-edge`, `evidence`, `permission`); `"malformed"` when
- *     the line does not parse to an object record (a JSON error, a
+ *     the payload does not parse to an object record (a JSON error, a
  *     non-object, or an array); and `null` for every other, replay-inert
- *     line (any other entry type): inert lines stay inert without
+ *     row (any other entry type): inert rows stay inert without
  *     telemetry, exactly as before. `permission` rows are admitted for the
  *     sticky-decision fold only (see {@link foldStickyDecision}); ask rows,
  *     forced-ask consumes, and other `permission` audit flavors fold inert.
  */
-function parseReplayLine(line: string): Record<string, unknown> | "malformed" | null {
+function parseReplayEntry(payload: string): Record<string, unknown> | "malformed" | null {
   let parsed: unknown
   try {
-    parsed = JSON.parse(line)
+    parsed = JSON.parse(payload)
   } catch {
     return "malformed"
   }
@@ -1681,40 +1579,34 @@ function foldReplayLine(
 }
 
 /**
- * Journals one `suppressed`-style telemetry entry per dropped replay line,
- * capped at `MAX_REPLAY_TELEMETRY` per-line entries plus a single summary
+ * Journals one `suppressed`-style telemetry entry per dropped replay row,
+ * capped at `MAX_REPLAY_TELEMETRY` per-row entries plus a single summary
  * entry naming the suppressed remainder when the cap is exceeded (bounded
  * writes: a hostile journal cannot force unbounded appends per boot). The
  * entries are replay-inert and status-inert by construction: neither the
- * boot replay nor the status chain reads a `kind:"replay"` line.
- * `appendLine` is fail-open by contract; this never throws.
- * @param journalPath Absolute path of the journal to append to.
- * @param drops The dropped lines, oldest-first.
+ * boot replay nor the status chain reads a `kind:"replay"` row. The rows
+ * append through the journaler (chained under tamper evidence); the
+ * journaler is fail-open by contract, so this never throws.
+ * @param journaler The ledger's journaler.
+ * @param drops The dropped rows, oldest-first.
  */
-function journalReplayDrops(journalPath: string, drops: ReplayDrop[]): void {
+function journalReplayDrops(journaler: LedgerJournaler, drops: ReplayDrop[]): void {
   if (drops.length === 0) return
-  const ts = now()
   for (const drop of drops.slice(0, MAX_REPLAY_TELEMETRY)) {
-    const entry: Record<string, unknown> = {
-      ts,
+    journaler.journal({
       type: "suppressed",
       kind: "replay",
       reason: drop.reason,
-    }
-    if (drop.sessionID !== undefined) entry.sessionID = drop.sessionID
-    appendLine(journalPath, JSON.stringify(entry))
+      ...(drop.sessionID !== undefined ? { sessionID: drop.sessionID } : {}),
+    })
   }
   if (drops.length > MAX_REPLAY_TELEMETRY) {
-    appendLine(
-      journalPath,
-      JSON.stringify({
-        ts,
-        type: "suppressed",
-        kind: "replay",
-        event: "summary",
-        dropped: drops.length,
-      }),
-    )
+    journaler.journal({
+      type: "suppressed",
+      kind: "replay",
+      event: "summary",
+      dropped: drops.length,
+    })
   }
 }
 
@@ -2062,37 +1954,23 @@ function sanitizePlansSig(sig: unknown): string {
 }
 
 /**
- * Journals one `approval ledger:` error entry for a failed sidecar operation
- * (one per failed operation, bounded). The entries are replay-inert and
- * status-inert by construction: neither the boot replay nor the status chain
- * reads them for state. When a journaler is supplied the row appends through
- * it (chained under tamper evidence, rotation-ticked); otherwise the legacy
- * unchained append to `journalPath` is kept.
- * @param journaler The journaler when the ledger is journaler-backed;
- *     undefined keeps the legacy unchained append.
- * @param journalPath Absolute path of the legacy fallback append target.
+ * Journals one `approval ledger:` error entry for a failed durable-approval
+ * operation (one per failed operation, bounded). The entries are replay-inert
+ * and status-inert by construction: neither the boot replay nor the status
+ * chain reads them for state. The row appends through the journaler, chained
+ * under tamper evidence. Fail-open.
+ * @param journaler The ledger's journaler.
  * @param detail The failure detail (no plan content, no prompt text).
  */
-function journalApprovalLedgerError(
-  journaler: LedgerJournaler | undefined,
-  journalPath: string,
-  detail: string,
-): void {
-  if (journaler) {
-    journaler.journal({ type: "error", error: `approval ledger: ${detail}` })
-    return
-  }
-  appendLine(
-    journalPath,
-    JSON.stringify({ ts: now(), type: "error", error: `approval ledger: ${detail}` }),
-  )
+function journalApprovalLedgerError(journaler: LedgerJournaler, detail: string): void {
+  journaler.journal({ type: "error", error: `approval ledger: ${detail}` })
 }
 
 /**
  * The durable store's project identity: a stable short hash of the resolved
  * project directory. A byte-identical plan approved in one project must not
- * exempt a same-named, same-content plan in another (the sidecar lives beside
- * the shared journal, outside any single checkout).
+ * exempt a same-named, same-content plan in another (the record lives in the
+ * shared journal database, outside any single checkout).
  * @param projectDir The project directory to scope under.
  * @returns The 16-hex-char scope token.
  */
@@ -2101,22 +1979,24 @@ function projectScope(projectDir: string): string {
 }
 
 /**
- * Parses one sidecar line into a durable approval record, or null when the
- * line is not a well-shaped record (bad JSON, a non-object, or a field that
- * fails its shape check: the path-free plan-name alphabet, the sha256-hex
- * key, the 16-hex-char project scope). A `scheme` field of exactly `"spec"`
- * tags the record as spec-region-keyed; any other value (including unknown
- * strings) degrades to absent (the legacy whole-file scheme), so the
+ * Parses one stored approval record's JSON into a durable approval record, or
+ * null when it is not a well-shaped record (bad JSON, a non-object, or a
+ * field that fails its shape check: the path-free plan-name alphabet, the
+ * sha256-hex key, the 16-hex-char project scope). A `scheme` field of exactly
+ * `"spec"` tags the record as spec-region-keyed; any other value (including
+ * unknown strings) degrades to absent (the legacy whole-file scheme), so the
  * dual-key match still applies and nothing is dropped that could legitimately
- * match. The sidecar is untrusted input: a torn or hostile line sanitizes
- * away rather than throwing.
- * @param line The raw sidecar line.
+ * match. The stored record is untrusted input: a torn or hostile row
+ * sanitizes away rather than throwing.
+ * @param raw The stored record JSON.
+ * @param expectedKey The content key the row is identified under; a record
+ *     whose own key disagrees is rejected.
  * @returns The parsed record, or null when malformed.
  */
-function parseApprovalLine(line: string): ApprovalRecord | null {
+function parseApprovalRecord(raw: string, expectedKey: string): ApprovalRecord | null {
   let parsed: unknown
   try {
-    parsed = JSON.parse(line)
+    parsed = JSON.parse(raw)
   } catch {
     return null
   }
@@ -2126,113 +2006,20 @@ function parseApprovalLine(line: string): ApprovalRecord | null {
   const key = sanitizePlanKey(entry.key)
   const project =
     typeof entry.project === "string" && PROJECT_SCOPE_RE.test(entry.project) ? entry.project : ""
-  if (name === "" || key === "" || project === "") return null
+  if (name === "" || key === "" || project === "" || key !== expectedKey) return null
   return entry.scheme === "spec" ? { name, key, project, scheme: "spec" } : { name, key, project }
 }
 
 /**
- * Evicts entries from the oldest-inserted end of the map until it is within
- * `cap`, remembering every evicted key in `evicted` (bounded): the sidecar
- * rewrite fold skips records the store deliberately evicted, so a rewrite
- * never resurrects them from disk.
- * @param map The record map to trim (mutated in place).
- * @param cap The maximum number of records to retain.
- * @param evicted The evicted-key memory (appended to, bounded).
- */
-function evictTracked(map: Map<string, ApprovalRecord>, cap: number, evicted: Set<string>): void {
-  if (map.size <= cap) return
-  for (const k of map.keys()) {
-    if (map.size <= cap) break
-    evicted.add(k)
-    map.delete(k)
-  }
-  evictTo(evicted, MAX_EVICTED_KEYS)
-}
-
-/**
- * Parses raw sidecar lines into the record map (untrusted input: a torn or
- * hostile line sanitizes away). Last-wins per (project, name); insertion
- * order is the eviction order. No capping here: the callers cap according
- * to their own eviction tracking.
- * @param raw The raw sidecar text.
- * @returns The parsed record map.
- */
-function parseSidecarLines(raw: string): Map<string, ApprovalRecord> {
-  const map = new Map<string, ApprovalRecord>()
-  for (const line of raw.split("\n")) {
-    if (line === "") continue
-    const record = parseApprovalLine(line)
-    if (record !== null) map.set(`${record.project}:${record.name}`, record)
-  }
-  return map
-}
-
-/**
- * Reads the sidecar's records silently (no journaling): the in-lock fold
- * uses it, where a read failure must not add a spurious boot-style error
- * row to the persist's own failure reporting.
- * @param sidecarPath Absolute path of the sidecar file.
- * @returns The parsed record map (empty when the file is missing or
- *     unreadable).
- */
-function readSidecarRecords(sidecarPath: string): Map<string, ApprovalRecord> {
-  let raw: string
-  try {
-    raw = fs.readFileSync(sidecarPath, "utf8")
-  } catch {
-    // missing or unreadable sidecar: fold nothing
-    return new Map()
-  }
-  return parseSidecarLines(raw)
-}
-
-/**
- * Loads the durable approved-plan sidecar into the in-memory store at boot.
- * A missing file is the fresh state (empty store, nothing journaled); any
- * other read failure journals one error and leaves the store empty (the
- * non-durable wall then applies). Lines are untrusted input: a torn or
- * hostile line sanitizes away (see `parseApprovalLine`). Last-wins per
- * (project, name); insertion order is the eviction order. An over-cap file
- * (a torn tail or concurrent appends) still bounds the memory store; the
- * evicted keys are remembered so a later rewrite fold never resurrects
- * them, and the file recompacts on the next eviction-triggered rewrite.
- * @param sidecarPath Absolute path of the sidecar file.
- * @param journalPath Absolute path of the journal a read failure journals into.
- * @param evicted The evicted-key memory (appended to, bounded).
- * @param journaler When supplied, the read-failed error row appends through
- *     the journaler (chained) instead of the legacy unchained append.
- * @returns The loaded store (empty when nothing valid was read).
- */
-function loadApprovedPlans(
-  sidecarPath: string,
-  journalPath: string,
-  evicted: Set<string>,
-  journaler: LedgerJournaler | undefined,
-): Map<string, ApprovalRecord> {
-  let raw: string
-  try {
-    raw = fs.readFileSync(sidecarPath, "utf8")
-  } catch (e) {
-    // ENOENT is the fresh-install state: nothing to journal.
-    if ((e as NodeJS.ErrnoException).code !== "ENOENT") {
-      journalApprovalLedgerError(journaler, journalPath, `read failed: ${e}`)
-    }
-    return new Map()
-  }
-  const map = parseSidecarLines(raw)
-  evictTracked(map, MAX_APPROVAL_RECORDS, evicted)
-  return map
-}
-
-/**
  * Replays the journal's tail so completed `GATE: PASS` entries restore
- * gate state after a restart. Reads the last `tailLines` lines across all
- * retained generations; drops malformed lines. Only the *last flipping*
+ * gate state after a restart. Reads each family's last `tailLines` rows
+ * through the storage port (`readEntries` with `tailPerFamily`), merged
+ * ts-ordered; drops malformed rows. Only the *last flipping*
  * gate result per session decides the restored state, mirroring the runtime
  * latest-wins rule (a trailing `GATE: FAIL` keeps the gate red). Fail-open
- * by construction: each generation read is guarded per file (an unreadable
- * file journals a `replay` error entry and is excluded (see
- * `readReplayLines`), and the folds and the telemetry appends never throw.
+ * by construction: each family read is guarded (an unreadable family read
+ * journals a `replay` error entry and is excluded, see `readReplayRows`),
+ * and the folds and the telemetry appends never throw.
  *
  * Replay treats the journal as untrusted input: a sessionID must match the
  * host shape or its line is dropped (never echoed back into the journal), a
@@ -2311,18 +2098,11 @@ function loadApprovedPlans(
  * `replayGrace`, while an ensemble-only count line restores the bare count with
  * no grace and no one-prompt carry.
  * @param states The session→state map to populate.
- * @param journalPath Absolute path of the JSONL journal to replay. The scan
- *     walks the retained generations newest-first (`journalPath`, then
- *     `${journalPath}.1`, `.2`, …, stopping at the first missing generation:
- *     a missing current file is the post-rotation state, so the walk starts
- *     at `.1`), and stops as soon as the collected lines alone satisfy the
- *     tail bound: the walk stops within the newest generation that alone
- *     satisfies the tail bound; worst case bounded by retained-generation
- *     sizes, never the full `journalMaxGenerations × journalMaxBytes`
- *     envelope. An unreadable generation journals one message-free
- *     `replay` error entry, folds nothing from it, and the walk continues.
- * @param tailLines Maximum number of combined journal lines replayed; older
- *     lines are dropped.
+ * @param journaler The ledger's journaler: the replay reads the journal
+ *     database through its storage port (scoped to its harness) and the
+ *     replay telemetry rows append chained through it.
+ * @param tailLines Maximum number of rows per family replayed; older rows in
+ *     each family are skipped.
  * @param creditedApprovals The bucket-free credit trace to stamp with each
  *     restored, non-refused credit (threaded to the restore loops).
  * @param reviewerAgent The configured reviewer agent name a restored
@@ -2331,7 +2111,7 @@ function loadApprovedPlans(
  * @param observePeriod The observe-mode period state to fill: the per-session
  *     admission phases, the admitted-session dedup set, the running totals
  *     (last-wins), and the summary-marker probe fold in directly, online, as
- *     the lines are read.
+ *     the rows are read.
  * @param childEdges The map the restored `child-edge` records (last-wins per
  *     child) are parked into for the setup re-seed; filled at the end of the
  *     walk, never applied here.
@@ -2339,19 +2119,16 @@ function loadApprovedPlans(
  *     journaled timestamp per session) are parked into for the wiring layer's
  *     restore into the evidence tracker; filled at the end of the walk, never
  *     applied here.
- * @param journaler When supplied, replay-error rows append through the
- *     journaler (chained) instead of the legacy unchained append.
  * @param verifyReplay When true, replay folds only chain-verified rows (see
- *     {@link readReplayLines}); when false, replay is unverified.
- * @returns True when the walk's tail bound skipped a line that carried
+ *     {@link readReplayRows}); when false, replay is unverified.
+ * @returns True when a family's tail bound skipped a row that carried
  *     gate-pass or task-result approval state (see
- *     {@link skippedCarriesApproval}); one `replay-truncated` audit row is
+ *     {@link familySkipsApproval}); one `replay-truncated` audit row is
  *     journaled when so.
  */
 function replayGatePasses(
   states: Map<string, GateState>,
-  journalPath: string,
-  sessionsDir: string,
+  journaler: LedgerJournaler,
   tailLines: number,
   creditedApprovals: Map<string, number>,
   reviewerAgent: string,
@@ -2359,7 +2136,6 @@ function replayGatePasses(
   suspended: Map<string, true>,
   childEdges: Map<string, { parent: string; agent: string }>,
   evidenceHits: Map<string, number>,
-  journaler: LedgerJournaler | undefined,
   verifyReplay: boolean,
 ): boolean {
   const maps = newReplayMaps()
@@ -2367,13 +2143,11 @@ function replayGatePasses(
   const trunc = { hit: false }
   replayJournalTail(
     maps,
-    journalPath,
-    sessionsDir,
+    journaler,
     tailLines,
     observePeriod,
     suspended,
     drops,
-    journaler,
     verifyReplay,
     reviewerAgent,
     trunc,
@@ -2381,56 +2155,53 @@ function replayGatePasses(
   restoreBuckets(states, maps, reviewerAgent, creditedApprovals)
   for (const [child, edge] of maps.childEdges) childEdges.set(child, edge)
   for (const [session, ts] of maps.lastEvidence) evidenceHits.set(session, ts)
-  journalReplayDrops(journalPath, drops)
-  if (trunc.hit) journalReplayTruncated(journaler, journalPath, tailLines)
+  journalReplayDrops(journaler, drops)
+  if (trunc.hit) journalReplayTruncated(journaler, tailLines)
   return trunc.hit
 }
 
 /**
- * Walks the replay tail (journal + per-session sinks) and folds every
- * well-formed entry into the replay maps; malformed lines and entries with
- * unusable session IDs are collected as replay drops for the caller to
- * journal.
+ * Walks the replay tail (the last `tailLines` rows of every family the
+ * harness wrote) and folds every well-formed entry into the replay maps;
+ * malformed payloads and entries with unusable session IDs are collected as
+ * replay drops for the caller to journal.
  * @param maps The replay maps the entries fold into.
- * @param journalPath The main journal path.
- * @param sessionsDir The per-session sink directory.
- * @param tailLines How many newest lines to walk.
+ * @param journaler The ledger's journaler (the read goes through its storage
+ *     port, scoped to its harness).
+ * @param tailLines How many newest rows per family to walk.
  * @param observePeriod The observe-mode period state.
  * @param suspended The suspension map (fold target).
- * @param drops The accumulator the dropped lines are pushed to.
- * @param journaler When supplied, replay-error rows append through the
- *     journaler (chained) instead of the legacy unchained append.
- * @param verifyReplay When true, each family's lines are chain-verified
- *     before the merge and only verified lines fold (see
- *     {@link readReplayLines}); when false, every well-shaped line folds.
+ * @param drops The accumulator the dropped rows are pushed to.
+ * @param verifyReplay When true, each family's rows are chain-verified
+ *     before the merge and only verified rows fold (see
+ *     {@link readReplayRows}); when false, every well-shaped row folds.
  * @param reviewerAgent The configured reviewer agent name, threaded to the
  *     `task-complete` fold's interrupted-review predicate.
  * @param trunc The mutable truncation accumulator threaded to the read (see
- *     {@link readReplayLines}).
+ *     {@link readReplayRows}).
  */
 function replayJournalTail(
   maps: ReturnType<typeof newReplayMaps>,
-  journalPath: string,
-  sessionsDir: string,
+  journaler: LedgerJournaler,
   tailLines: number,
   observePeriod: ObservePeriod,
   suspended: Map<string, true>,
   drops: ReplayDrop[],
-  journaler: LedgerJournaler | undefined,
   verifyReplay: boolean,
   reviewerAgent: string,
   trunc: { hit: boolean },
 ): void {
-  for (const line of readReplayLines(
-    journalPath,
-    sessionsDir,
+  const rows = readReplayRows(
+    journaler.store,
+    journaler.harness,
     tailLines,
     journaler,
     verifyReplay,
     drops,
     trunc,
-  )) {
-    const entry = parseReplayLine(line)
+  )
+  for (const row of rows) {
+    const entry = parseReplayEntry(row.payload)
     if (entry === null) continue
     if (entry === "malformed") {
       drops.push({ reason: "malformed" })
@@ -2449,19 +2220,15 @@ function replayJournalTail(
 /**
  * The maps and per-instance state one ledger owns: the session buckets, the
  * child-verdict store, the observe-mode period, the suspension map, and the
- * durable approved-plan sidecar (path + loaded store). The edge maps and the
+ * durable approved-plan probe cache. The edge maps and the
  * live-parent registry live in the registry (`src/state/ledger-registry.ts`); the
  * credit trace map in its own creator.
  */
 interface LedgerMaps {
-  /** The journal path (the edge rows' and persist errors' append target). */
-  journalPath: string
-  /**
-   * The journaler when the ledger is journaler-backed: telemetry rows
-   * (replay error, approval-ledger error, approval-lock error, plan-rekey)
-   * append chained through it; undefined keeps the legacy unchained append.
-   */
-  journaler: LedgerJournaler | undefined
+  /** The ledger's journaler: the chained telemetry appends, the storage port
+   *  the replay and the durable approval store read through, and the harness
+   *  scoping those reads. */
+  journaler: LedgerJournaler
   /** Session buckets, LRU-capped at `maxSessions`. */
   states: Map<string, GateState>
   /** Latest VERDICT marker observation per child session. */
@@ -2470,34 +2237,24 @@ interface LedgerMaps {
   observePeriod: ObservePeriod
   /** Sessions whose gate enforcement is suspended (parent → true). */
   suspended: Map<string, true>
-  /** The durable approved-plan sidecar path. */
-  sidecarPath: string
-  /** The durable approved-plan store loaded from the sidecar at boot. */
+  /** The durable approved-plan probe cache (`project:name` → record): the
+   *  stale-key detection's in-process memory. The durable records live in
+   *  the `approvals` table; this cache starts empty per boot and fills as
+   *  the probe and the record path touch names. */
   approvedPlans: Map<string, ApprovalRecord>
-  /** Keys of records evicted at boot (bounded; see `evictTracked`). */
-  evictedKeys: Set<string>
   /** Evidence hits restored by the boot replay's `evidence` fold (last-wins
    *  journaled timestamp per session), exposed by `reseedEvidence`. */
   evidenceHits: Map<string, number>
 }
 
 /**
- * Creates the maps and per-instance state one ledger owns. The sidecar path
- * defaults beside the journal; the boot load is fail-open (a missing file is
- * the fresh state; an unreadable one journals one error).
- * @param journalPath The journal path (the sidecar's default sibling).
- * @param approvalLedgerPath Optional explicit sidecar path override.
- * @param journaler When supplied, the ledger's telemetry rows (replay error,
- *     approval-ledger error, approval-lock error, plan-rekey) append through
- *     the journaler (chained under tamper evidence, rotation-ticked) instead
- *     of the legacy unchained append.
- * @returns The ledger's maps and sidecar state (see {@link LedgerMaps}).
+ * Creates the maps and per-instance state one ledger owns. The durable
+ * approved-plan store lives in the `approvals` table (read through the
+ * journaler's storage port); the probe cache starts empty per boot.
+ * @param journaler The ledger's journaler (see {@link LedgerMaps}).
+ * @returns The ledger's maps (see {@link LedgerMaps}).
  */
-function createLedgerMaps(
-  journalPath: string,
-  approvalLedgerPath?: string,
-  journaler?: LedgerJournaler,
-): LedgerMaps {
+function createLedgerMaps(journaler: LedgerJournaler): LedgerMaps {
   const states = new Map<string, GateState>()
   // Latest VERDICT marker observation per child session (rationale at
   // recordChildVerdict); the observe period and suspension map are restored
@@ -2505,24 +2262,13 @@ function createLedgerMaps(
   const childVerdicts = new Map<string, ChildVerdict>()
   const observePeriod = newObservePeriod()
   const suspended = new Map<string, true>()
-  // Durable approved-plan sidecar: a bounded store of bound plan approvals
-  // (name + content key + project scope) beside the journal, outside the
-  // session bucket and the replay window. The boot load is fail-open (a
-  // missing file is the fresh state; an unreadable one journals one error).
-  const sidecarPath =
-    approvalLedgerPath ?? path.join(path.dirname(journalPath), APPROVAL_LEDGER_FILE)
-  const evictedKeys = new Set<string>()
-  const approvedPlans = loadApprovedPlans(sidecarPath, journalPath, evictedKeys, journaler)
   return {
-    journalPath,
     journaler,
     states,
     childVerdicts,
     observePeriod,
     suspended,
-    sidecarPath,
-    approvedPlans,
-    evictedKeys,
+    approvedPlans: new Map(),
     evidenceHits: new Map(),
   }
 }
@@ -2894,135 +2640,110 @@ function createVerdictStore(
 }
 
 /**
- * The state the durable approval store reads and mutates: the sidecar path,
- * the journal path (persist-error provenance), and the loaded store.
+ * The state the durable approval store reads and mutates: the journaler (the
+ * storage port the `approvals` table is read and written through, plus the
+ * error and plan-rekey telemetry appends) and the probe cache.
  */
 interface ApprovalStoreState {
-  /** The durable approved-plan sidecar path. */
-  sidecarPath: string
-  /** The journal path the persist-error row appends to. */
-  journalPath: string
-  /**
-   * The journaler when the ledger is journaler-backed: error and plan-rekey
-   * rows append chained through it; undefined keeps the legacy unchained
-   * append.
-   */
-  journaler: LedgerJournaler | undefined
-  /** The durable approved-plan store (project:name → record). */
+  /** The ledger's journaler (see {@link LedgerMaps}). */
+  journaler: LedgerJournaler
+  /** The durable approved-plan probe cache (`project:name` → record). */
   approvedPlans: Map<string, ApprovalRecord>
-  /** Keys of records this process evicted (bounded): the rewrite fold
-   *  skips these on disk so an eviction is never undone by a fold. */
-  evictedKeys: Set<string>
 }
 
 /**
- * Folds the sidecar's on-disk records into the in-memory store inside the
- * persist lock: a concurrent host's appends land in memory instead of being
- * lost to a rewrite or ignored by later lookups. Records this process
- * deliberately evicted are skipped (an eviction is never undone by a fold);
- * the merged store is re-capped with eviction tracking.
- * @param st The approval-store state (mutated in place).
- */
-function foldSidecarInto(st: ApprovalStoreState): void {
-  for (const [k, v] of readSidecarRecords(st.sidecarPath)) {
-    if (!st.approvedPlans.has(k) && !st.evictedKeys.has(k)) st.approvedPlans.set(k, v)
-  }
-  evictTracked(st.approvedPlans, MAX_APPROVAL_RECORDS, st.evictedKeys)
-}
-
-/**
- * Writes the sidecar inside the persist lock: the in-lock fold first, then
- * either the compacted rewrite (the file holds exactly the bounded store)
- * or the one-record append.
+ * Reads one durable approval row through the port, validating its stored
+ * record. Fail-open: a database read failure journals one `approval ledger:`
+ * error and reads as absent (the non-durable wall then applies), and a
+ * corrupt or shape-invalid record reads as absent.
  * @param st The approval-store state.
- * @param record The just-recorded entry (the append payload).
- * @param rewrite True when an eviction just happened (the file is rewritten).
+ * @param project The record's project scope.
+ * @param key The content key to look up.
+ * @returns The validated record, or null when absent, corrupt, or unreadable.
  */
-function writeSidecar(st: ApprovalStoreState, record: ApprovalRecord, rewrite: boolean): void {
-  foldSidecarInto(st)
-  if (rewrite) {
-    const lines = [...st.approvedPlans.values()].map((r) => JSON.stringify(r))
-    fs.writeFileSync(st.sidecarPath, `${lines.join("\n")}\n`)
-  } else {
-    fs.appendFileSync(st.sidecarPath, `${JSON.stringify(record)}\n`)
+function readApprovalRecord(
+  st: ApprovalStoreState,
+  project: string,
+  key: string,
+): ApprovalRecord | null {
+  let row: ApprovalRow | null
+  try {
+    row = st.journaler.store.getApproval(st.journaler.harness, project, key)
+  } catch (e) {
+    journalApprovalLedgerError(st.journaler, `probe failed: ${e}`)
+    return null
   }
+  if (row === null) return null
+  return parseApprovalRecord(row.record, row.key)
 }
 
 /**
- * Journals one `journal-lock:` row for a degraded (unlocked) sidecar write.
- * The sidecar is audit state, not enforcement: the write proceeds unlocked
- * and the degradation is made visible instead of blocking. When a journaler
- * is supplied the row appends through it (chained under tamper evidence,
- * rotation-ticked); the `journal-lock:` payload prefix does not make it a
- * sanctioned unchained row; it is written from the ledger, not from inside
- * the chained path. Otherwise the legacy unchained append is kept.
- * @param journaler The journaler when the ledger is journaler-backed;
- *     undefined keeps the legacy unchained append.
- * @param journalPath The journal path the row appends to.
- * @param sidecarPath The sidecar whose lock was unavailable.
- */
-function journalApprovalLockError(
-  journaler: LedgerJournaler | undefined,
-  journalPath: string,
-  sidecarPath: string,
-): void {
-  const error = `journal-lock: approval lock unavailable: ${sidecarPath}`
-  if (journaler) {
-    journaler.journal({ type: "error", error })
-    return
-  }
-  appendLine(journalPath, JSON.stringify({ ts: now(), type: "error", error }))
-}
-
-/**
- * Persists the sidecar after a record: a plain append (the appended line is
- * the store's most-recent entry) or, when an eviction just happened, a full
- * compacted rewrite so the file holds exactly the bounded store. Both
- * shapes run inside a `<sidecar>.lock` critical section with an in-lock
- * re-read, so a concurrent host's records are folded in, never lost to a
- * rewrite or clobbered by one. Creates the parent directory. Fail-open:
- * when the lock cannot be acquired within the retry bound the write
- * degrades to the unlocked sequence with a journaled `journal-lock:` row;
- * any fs failure journals one `approval ledger:` error and reports false —
- * the record rolls its in-memory entry back (an unpersisted approval must
- * not exempt in-process).
+ * Upserts one durable approval row through the port. Fail-open: a database
+ * write failure journals one `approval ledger:` error and reports false (the
+ * caller fails toward the non-durable wall).
  * @param st The approval-store state.
- * @param record The just-recorded entry (the append payload).
- * @param rewrite True when an eviction just happened (the file is rewritten).
+ * @param record The record to persist.
  * @returns True when the write landed.
  */
-function persistApprovalStore(
-  st: ApprovalStoreState,
-  record: ApprovalRecord,
-  rewrite: boolean,
-): boolean {
+function upsertApprovalRecord(st: ApprovalStoreState, record: ApprovalRecord): boolean {
   try {
-    fs.mkdirSync(path.dirname(st.sidecarPath), { recursive: true })
-    const result = withFileLock(st.sidecarPath, { staleMs: APPROVAL_LOCK_STALE_MS }, () =>
-      writeSidecar(st, record, rewrite),
-    )
-    if (!result.held) {
-      journalApprovalLockError(st.journaler, st.journalPath, st.sidecarPath)
-      writeSidecar(st, record, rewrite)
-    }
+    st.journaler.store.upsertApproval({
+      harness: st.journaler.harness,
+      project: record.project,
+      key: record.key,
+      record: JSON.stringify(record),
+      updatedAt: now(),
+    })
     return true
   } catch (e) {
-    journalApprovalLedgerError(st.journaler, st.journalPath, `persist failed: ${e}`)
+    journalApprovalLedgerError(st.journaler, `persist failed: ${e}`)
     return false
   }
 }
 
 /**
+ * Deletes one durable approval row through the port (the re-key's removal of
+ * the superseded legacy row). Fail-open: a failure journals one `approval
+ * ledger:` error and leaves the row in place; the spec-keyed row is
+ * authoritative, so a lingering legacy row only costs a later re-key probe.
+ * @param st The approval-store state.
+ * @param project The record's project scope.
+ * @param key The content key of the row to delete.
+ */
+function deleteApprovalRecord(st: ApprovalStoreState, project: string, key: string): void {
+  try {
+    st.journaler.store.deleteApproval(st.journaler.harness, project, key)
+  } catch (e) {
+    journalApprovalLedgerError(st.journaler, `delete failed: ${e}`)
+  }
+}
+
+/**
+ * Remembers a record in the probe cache under its (project, name) identity:
+ * delete+set keeps the entry most-recent, and the cache is trimmed to
+ * `MAX_APPROVAL_RECORDS` (bounded memory, like the session maps). An
+ * eviction only forgets a stale-key detection memory, never a durable
+ * record (those live in the `approvals` table).
+ * @param st The approval-store state (cache mutated in place).
+ * @param record The record to remember.
+ */
+function rememberApprovalRecord(st: ApprovalStoreState, record: ApprovalRecord): void {
+  const mapKey = `${record.project}:${record.name}`
+  st.approvedPlans.delete(mapKey)
+  st.approvedPlans.set(mapKey, record)
+  evictTo(st.approvedPlans, MAX_APPROVAL_RECORDS)
+}
+
+/**
  * Re-keys a content-verified legacy (or untagged) approval record to the
- * current spec scheme: replaces the in-memory entry (delete+set keeps the
- * entry most-recent, like `recordPlanApprovalDurable`), appends the
- * re-keyed record to the sidecar (the last-wins loader collapses the
- * superseded line; the next eviction rewrite compacts), and journals one
- * replay-inert `plan-rekey` row. A no-op when the record already carries
- * the current scheme's key. Fail-open: a persist failure rolls the
- * in-memory entry back to the legacy record (the content match was real,
- * so the verdict stays live), and the next scan retries; the persist error
- * itself is journaled by `persistApprovalStore`.
+ * current spec scheme: upserts the re-keyed row (the table's identity is the
+ * content key, so this is a new row, or the same row rewritten when the
+ * record was untagged under the spec key), deletes the superseded legacy row
+ * when it sits under a different key, refreshes the probe cache, and
+ * journals one replay-inert `plan-rekey` row. Fail-open: a persist failure
+ * leaves the legacy row in place (the content match was real, so the verdict
+ * stays live), and the next scan retries; the error itself is journaled by
+ * `upsertApprovalRecord`.
  * @param st The approval-store state.
  * @param record The matched record (legacy whole-file or untagged).
  * @param key The plan's current spec-region sha256 key.
@@ -3035,31 +2756,27 @@ function rekeyApprovalRecord(
   key: string,
   sessionID?: string,
 ): void {
-  if (record.key === key && record.scheme === "spec") return
-  const mapKey = `${record.project}:${record.name}`
   const updated: ApprovalRecord = {
     name: record.name,
     key,
     project: record.project,
     scheme: "spec",
   }
-  st.approvedPlans.delete(mapKey)
-  st.approvedPlans.set(mapKey, updated)
-  if (!persistApprovalStore(st, updated, false)) {
-    st.approvedPlans.set(mapKey, record)
-    return
-  }
+  if (!upsertApprovalRecord(st, updated)) return
+  // A same-key re-key (an untagged record normalized to the tagged shape)
+  // overwrote its own row; only a genuinely different key leaves a
+  // superseded row to delete.
+  if (record.key !== key) deleteApprovalRecord(st, record.project, record.key)
+  rememberApprovalRecord(st, updated)
   journalPlanRekey(st, record, key, sessionID)
 }
 
 /**
- * Appends the `plan-rekey` journal row for a transparently re-keyed durable
+ * Journals the `plan-rekey` row for a transparently re-keyed durable
  * approval record; the row's `sessionID` is omitted when the caller's
- * provenance ID is missing or fails the replay ID shape. When the store's
- * journaler is supplied the row appends through it (chained under tamper
- * evidence, rotation-ticked; under per-session segmentation it routes to the
- * owning session's sink); otherwise the legacy unchained append to the
- * shared journal is kept.
+ * provenance ID is missing or fails the replay ID shape. The row appends
+ * through the journaler (chained under tamper evidence; under per-session
+ * routing it lands in the owning session's family).
  * @param st The approval-store state.
  * @param record The original (pre-rekey) record.
  * @param key The plan's current spec-region sha256 key.
@@ -3074,28 +2791,27 @@ function journalPlanRekey(
 ): void {
   const sid =
     typeof sessionID === "string" && REPLAY_SESSION_RE.test(sessionID) ? sessionID : undefined
-  const payload = {
+  st.journaler.journal({
     type: "plan-rekey",
     ...(sid !== undefined ? { sessionID: sid } : {}),
     plan: record.name,
     reason: "durable-key-scheme",
     from: record.key,
     to: key,
-  }
-  if (st.journaler) {
-    st.journaler.journal(payload)
-    return
-  }
-  appendLine(st.journalPath, JSON.stringify({ ts: now(), ...payload }))
+  })
 }
 
 /**
- * Probes the durable approval store for a plan: `absent` when the name
- * or key is unusable or no record covers the project-scoped name,
- * `stale-key` when a record exists but matches neither the spec-region
- * key nor the legacy whole-file key, `live` otherwise, and a live
- * legacy (or untagged) record is transparently re-keyed to the current
- * scheme (see `rekeyApprovalRecord`).
+ * Probes the durable approval store for a plan: the `approvals` table is
+ * read through the port under the plan's two candidate content keys (the
+ * spec-region key first, then the legacy whole-file key), so a record is
+ * found by what it verifies, not by the plan's name. `live` when either key
+ * matches (a live legacy record is transparently re-keyed to the current
+ * scheme, see `rekeyApprovalRecord`); `stale-key` when the probe found
+ * nothing but this process still remembers a record for the plan's name
+ * (the plan was edited after its in-process approval; across a restart the
+ * cache is empty and the verdict degrades to `absent`, with enforcement
+ * identical and only the diagnostic cause differing); `absent` otherwise.
  * @param st The approval-store state.
  * @param name The plan file name.
  * @param key The plan's current spec-region sha256 key.
@@ -3115,24 +2831,33 @@ function planApprovalStateOf(
   const n = sanitizePlanName(name)
   const k = sanitizePlanKey(key)
   if (n === "" || k === "") return "absent"
-  const record = st.approvedPlans.get(`${projectScope(projectDir)}:${n}`)
-  if (record === undefined) return "absent"
+  const project = projectScope(projectDir)
+  const spec = readApprovalRecord(st, project, k)
+  if (spec !== null) {
+    if (spec.scheme === "spec") {
+      rememberApprovalRecord(st, spec)
+      return "live"
+    }
+    // An untagged record under the spec key normalizes to the tagged shape.
+    rekeyApprovalRecord(st, spec, k, sessionID)
+    return "live"
+  }
   const whole = sanitizePlanKey(wholeKey)
-  if (record.key !== k && !(whole !== "" && record.key === whole)) return "stale-key"
-  rekeyApprovalRecord(st, record, k, sessionID)
-  return "live"
+  if (whole !== "") {
+    const legacy = readApprovalRecord(st, project, whole)
+    if (legacy !== null) {
+      rekeyApprovalRecord(st, legacy, k, sessionID)
+      return "live"
+    }
+  }
+  return st.approvedPlans.has(`${project}:${n}`) ? "stale-key" : "absent"
 }
 
 /**
- * Records a durable, project-scoped plan approval in the sidecar store.
- * delete+set keeps a re-record most-recent (a plain set would age the
- * entry out on its first-insertion slot); an eviction triggers the
- * compacted rewrite. Re-approving an identity this process previously
- * evicted also clears its eviction memory, so a concurrent host's record
- * for the same identity folds in on the next persist instead of being
- * skipped as evicted. An unpersisted record must not exempt in-process
- * (fail toward the non-durable wall): the entry rolls back when the
- * write failed.
+ * Records a durable, project-scoped plan approval in the `approvals` table.
+ * The probe cache is refreshed only after the write lands: an unpersisted
+ * record must not exempt in-process (fail toward the non-durable wall), and
+ * a stale cache entry keeps the stale-key detection honest.
  * @param st The approval-store state.
  * @param name The plan file name.
  * @param key The plan's spec-region sha256 key.
@@ -3147,23 +2872,21 @@ function recordPlanApprovalDurableIn(
   const n = sanitizePlanName(name)
   const k = sanitizePlanKey(key)
   if (n === "" || k === "") return
-  const record = { name: n, key: k, project: projectScope(projectDir), scheme: "spec" as const }
-  const mapKey = `${record.project}:${record.name}`
-  st.approvedPlans.delete(mapKey)
-  st.approvedPlans.set(mapKey, record)
-  // A fresh approval of a formerly evicted identity supersedes the eviction:
-  // forget it so the next fold no longer skips the identity's sidecar rows.
-  st.evictedKeys.delete(mapKey)
-  const overCap = st.approvedPlans.size > MAX_APPROVAL_RECORDS
-  if (overCap) evictTracked(st.approvedPlans, MAX_APPROVAL_RECORDS, st.evictedKeys)
-  if (!persistApprovalStore(st, record, overCap)) st.approvedPlans.delete(mapKey)
+  const record: ApprovalRecord = {
+    name: n,
+    key: k,
+    project: projectScope(projectDir),
+    scheme: "spec",
+  }
+  if (!upsertApprovalRecord(st, record)) return
+  rememberApprovalRecord(st, record)
 }
 
 /**
  * Creates the durable approved-plan store: the project-scoped, content-
  * verified probe (with transparent legacy re-keying) and the durable record.
  * The bodies live at module level; the factory only builds the state object.
- * @param deps The sidecar path, journal path, and loaded store.
+ * @param deps The journaler and the probe cache.
  * @returns The `planApprovalState` and `recordPlanApprovalDurable` methods.
  */
 function createApprovalStore(
@@ -3186,22 +2909,18 @@ function createApprovalStore(
  * The observe period folds in online during the replay (see
  * `replayGatePasses`), and the suspension map folds the same way (last-wins
  * `action:"off"|"on"`).
- * @param maps The ledger's maps and sidecar state.
+ * @param maps The ledger's maps.
  * @param creditedApprovals The credit trace's provenance map.
  * @param isParent The registry's live-parent predicate (eviction protection).
  * @param reseededEdges The registry's replay-restored edge map (fold target).
  * @param evidenceHits The replay-restored evidence-hit map (fold target; the
  *     wiring layer restores it into the evidence tracker).
- * @param journalPath The journal path the replay tail reads.
  * @param maxSessions The LRU cap for the session-keyed maps.
- * @param replayTailLines How many tail lines of each generation the replay walks.
+ * @param replayTailLines How many tail rows of each family the replay walks.
  * @param reviewerAgent The canonical reviewer agent name for replay folds.
- * @param sessionsDir The per-session journal sink directory.
- * @param journaler When supplied, replay-error rows append through the
- *     journaler (chained) instead of the legacy unchained append.
  * @param verifyReplay When true, replay folds only chain-verified rows (see
- *     {@link createLedger}); when false, replay is unverified.
- * @returns True when the replay's tail bound skipped a line that carried
+ *     {@link createLedgerForConfig}); when false, replay is unverified.
+ * @returns True when a family's tail bound skipped a row that carried
  *     gate-pass or task-result approval state (see {@link replayGatePasses}).
  */
 function replayLedgerMaps(
@@ -3210,18 +2929,14 @@ function replayLedgerMaps(
   isParent: (sessionID: string) => boolean,
   reseededEdges: Map<string, { parent: string; agent: string }>,
   evidenceHits: Map<string, number>,
-  journalPath: string,
   maxSessions: number,
   replayTailLines: number,
   reviewerAgent: string,
-  sessionsDir: string,
-  journaler: LedgerJournaler | undefined,
   verifyReplay: boolean,
 ): boolean {
   const truncated = replayGatePasses(
     maps.states,
-    journalPath,
-    sessionsDir,
+    maps.journaler,
     replayTailLines,
     creditedApprovals,
     reviewerAgent,
@@ -3229,7 +2944,6 @@ function replayLedgerMaps(
     maps.suspended,
     reseededEdges,
     evidenceHits,
-    journaler,
     verifyReplay,
   )
   cap(maps.states, maxSessions, isParent)
@@ -3243,20 +2957,16 @@ function replayLedgerMaps(
  * states cap, floored at 256 so a small cap still tracks an active fleet of
  * registered parents.
  * @param maps The ledger's maps (the registry shares the bucket and verdict
- *     maps for the child-release sweep).
- * @param journalPath The journal path the `child-edge` rows append to.
+ *     maps for the child-release sweep, and its journaler carries the
+ *     `child-edge` rows).
  * @param maxSessions The LRU cap for the session-keyed maps.
  * @returns The registry capability (see {@link LedgerRegistry}).
  */
-function bootLedgerRegistry(
-  maps: LedgerMaps,
-  journalPath: string,
-  maxSessions: number,
-): LedgerRegistry {
+function bootLedgerRegistry(maps: LedgerMaps, maxSessions: number): LedgerRegistry {
   return createLedgerRegistry({
     maxSessions,
     maxTrackedParents: Math.max(256, maxSessions * 4),
-    journalPath,
+    journaler: maps.journaler,
     states: maps.states,
     childVerdicts: maps.childVerdicts,
   })
@@ -3272,50 +2982,6 @@ function bootLedgerRegistry(
 function ledgerEvidenceView(evidenceHits: Map<string, number>): Pick<GateLedger, "reseedEvidence"> {
   return {
     reseedEvidence: () => [...evidenceHits].map(([session, ts]) => ({ session, ts })),
-  }
-}
-
-/**
- * Composes the live ledger object from the concern stores: the registry's
- * edge surface, the bucket store, the verdict store, the durable approval
- * store, the credit trace, and the observe/suspension concerns. Pure
- * assembly: every method's behavior lives in its concern creator.
- * @param maps The ledger's maps and sidecar state.
- * @param registry The parent-edge registry capability.
- * @param credit The credit-trace capability.
- * @param maxSessions The LRU cap for the session-keyed maps.
- * @param observeSessions The observe-mode admission period (0 disables).
- * @returns The live gate ledger (see {@link GateLedger}).
- */
-function composeLedger(
-  maps: LedgerMaps,
-  registry: LedgerRegistry,
-  credit: CreditTrace,
-  maxSessions: number,
-  observeSessions: number,
-  replayTruncated: boolean,
-): GateLedger {
-  return {
-    ...ledgerEdgeViews(registry),
-    ...ledgerEvidenceView(maps.evidenceHits),
-    ...createBucketStore({
-      states: maps.states,
-      maxSessions,
-      isParent: registry.isParent,
-      releaseChildren: registry.releaseChildren,
-    }),
-    ...createVerdictStore(maxSessions, maps.childVerdicts),
-    ...createApprovalStore({
-      sidecarPath: maps.sidecarPath,
-      journalPath: maps.journalPath,
-      journaler: maps.journaler,
-      approvedPlans: maps.approvedPlans,
-      evictedKeys: maps.evictedKeys,
-    }),
-    ...credit,
-    ...createObserveCap(observeSessions, maps.observePeriod),
-    ...createSuspension(maxSessions, maps.suspended),
-    replayTruncated: () => replayTruncated,
   }
 }
 
@@ -3343,55 +3009,113 @@ function ledgerEdgeViews(
 }
 
 /**
- * Creates the live gate ledger: the session buckets, the parent-edge
- * registry, the credit trace, and the observe/suspension/verdict/approval
- * concern stores, restored from the journal replay before the LRU caps are
- * applied. Both session maps are LRU-capped at `maxSessions`
- * (promote-on-touch); beyond the cap the least-recently-used entry is
- * evicted. A replayed bucket evicted before its grace prompt loses the
- * one-prompt survival (fail-toward-strict); without the tag the next prompt
- * is an ordinary full reset. Live parents register via `markParent` (per
- * prompt, guarded dispatch, task delivery, edge resolution, and
- * root-session event); a registered parent is never evicted from `states`
- * while it stays in the bounded registry: leaked child buckets only evict
- * each other. Protection never creates a bucket (minting is unchanged) and
- * boot replay stays strict (the registry is empty at replay, so the
- * `replayGrace` loss behavior is unchanged).
- * @param journalPath The journal path the replay tail and the edge rows read
- *     and append.
+ * Composes the live ledger object from the concern stores: the registry's
+ * edge surface, the bucket store, the verdict store, the durable approval
+ * store, the credit trace, and the observe/suspension concerns. Pure
+ * assembly: every method's behavior lives in its concern creator.
+ * @param maps The ledger's maps.
+ * @param registry The parent-edge registry capability.
+ * @param credit The credit-trace capability.
  * @param maxSessions The LRU cap for the session-keyed maps.
- * @param replayTailLines How many tail lines of each journal generation the
- *     boot replay walks.
- * @param approvalLedgerPath Optional explicit sidecar path override.
  * @param observeSessions The observe-mode admission period (0 disables).
- * @param reviewerAgent The canonical reviewer agent name for replay folds.
- * @param sessionsDir The per-session journal sink directory.
- * @param journaler Optional journaler: when supplied, the ledger's telemetry
- *     rows (replay error, approval-ledger error, approval-lock error,
- *     plan-rekey) append through it, chained under tamper evidence and
- *     rotation-ticked like every other row. When omitted, the legacy
- *     unchained append shape is kept.
- * @param verifyReplay When true (tamper evidence enabled), the boot replay
- *     chain-verifies each journal family and folds only verified rows; a
- *     broken family excludes its broken row and tail, journals one `replay`
- *     error with the fold detail, and its excluded rows surface as
- *     `unverified` replay drops. When false, replay is unverified (the
- *     legacy behavior).
  * @returns The live gate ledger (see {@link GateLedger}).
  */
-export function createLedger(
-  journalPath: string,
+function composeLedger(
+  maps: LedgerMaps,
+  registry: LedgerRegistry,
+  credit: CreditTrace,
   maxSessions: number,
-  replayTailLines: number,
-  approvalLedgerPath?: string,
-  observeSessions = 0,
-  reviewerAgent: string = CANONICAL_REVIEWER_AGENT,
-  sessionsDir: string = path.join(path.dirname(journalPath), "sessions"),
-  journaler?: LedgerJournaler,
-  verifyReplay = false,
+  observeSessions: number,
+  replayTruncated: boolean,
 ): GateLedger {
-  const maps = createLedgerMaps(journalPath, approvalLedgerPath, journaler)
-  const registry = bootLedgerRegistry(maps, journalPath, maxSessions)
+  return {
+    ...ledgerEdgeViews(registry),
+    ...ledgerEvidenceView(maps.evidenceHits),
+    ...createBucketStore({
+      states: maps.states,
+      maxSessions,
+      isParent: registry.isParent,
+      releaseChildren: registry.releaseChildren,
+    }),
+    ...createVerdictStore(maxSessions, maps.childVerdicts),
+    ...createApprovalStore({
+      journaler: maps.journaler,
+      approvedPlans: maps.approvedPlans,
+    }),
+    ...credit,
+    ...createObserveCap(observeSessions, maps.observePeriod),
+    ...createSuspension(maxSessions, maps.suspended),
+    replayTruncated: () => replayTruncated,
+  }
+}
+
+/**
+ * The per-test knobs that override the factory's config-derived defaults.
+ * Each field is optional and wins over its config default; the fields the
+ * positional signature carried that have no DB meaning (`sessionsDir`,
+ * `approvalLedgerPath`) are gone: per-session families are database rows and
+ * durable approvals are `approvals` table rows seeded through the port's
+ * `upsertApproval`.
+ */
+export interface LedgerOverrides {
+  /** The LRU cap for the session-keyed maps (config `maxSessions`). */
+  maxSessions?: number
+  /** The per-family replay tail bound (config `replayTailLines`). */
+  replayTailLines?: number
+  /** Whether the boot replay folds only chain-verified rows (config
+   *  `tamperEvidence.enabled`, the value the production site passes). */
+  verifyReplay?: boolean
+  /** The observe-mode admission period (config `observeSessions`). */
+  observeSessions?: number
+  /** The canonical reviewer agent name for replay folds (config
+   *  `agents.reviewer`). */
+  reviewerAgent?: string
+}
+
+/**
+ * Creates the live gate ledger from the resolved config and the journaler:
+ * the session buckets, the parent-edge registry, the credit trace, and the
+ * observe/suspension/verdict/approval concern stores, restored from the
+ * journal database's replay before the LRU caps are applied. Both session
+ * maps are LRU-capped at `maxSessions` (promote-on-touch); beyond the cap
+ * the least-recently-used entry is evicted. A replayed bucket evicted before
+ * its grace prompt loses the one-prompt survival (fail-toward-strict);
+ * without the tag the next prompt is an ordinary full reset. Live parents
+ * register via `markParent` (per prompt, guarded dispatch, task delivery,
+ * edge resolution, and root-session event); a registered parent is never
+ * evicted from `states` while it stays in the bounded registry: leaked child
+ * buckets only evict each other. Protection never creates a bucket (minting
+ * is unchanged) and boot replay stays strict (the registry is empty at
+ * replay, so the `replayGrace` loss behavior is unchanged).
+ *
+ * The scalar knobs derive from the resolved config (each overridable through
+ * `overrides`, each override winning over its config default): `maxSessions`
+ * from `config.maxSessions`, `replayTailLines` from `config.replayTailLines`,
+ * `observeSessions` from `config.observeSessions`, `reviewerAgent` from
+ * `config.agents.reviewer`, and `verifyReplay` from
+ * `config.tamperEvidence.enabled` (the value the production site passes).
+ * The journaler carries both the chained telemetry appends and the reads:
+ * the boot replay and the durable approval store read through its storage
+ * port, scoped to its harness.
+ * @param config The resolved plugin configuration.
+ * @param journaler The journaler the ledger appends through and reads
+ *     through.
+ * @param overrides Optional per-test knobs overriding the config defaults
+ *     (see {@link LedgerOverrides}).
+ * @returns The live gate ledger (see {@link GateLedger}).
+ */
+export function createLedgerForConfig(
+  config: TurnstileConfig,
+  journaler: LedgerJournaler,
+  overrides?: LedgerOverrides,
+): GateLedger {
+  const maxSessions = overrides?.maxSessions ?? config.maxSessions
+  const replayTailLines = overrides?.replayTailLines ?? config.replayTailLines
+  const verifyReplay = overrides?.verifyReplay ?? config.tamperEvidence.enabled
+  const observeSessions = overrides?.observeSessions ?? config.observeSessions
+  const reviewerAgent = overrides?.reviewerAgent ?? config.agents.reviewer
+  const maps = createLedgerMaps(journaler)
+  const registry = bootLedgerRegistry(maps, maxSessions)
   const credit = createCreditTrace({ maxSessions })
   const truncated = replayLedgerMaps(
     maps,
@@ -3399,12 +3123,9 @@ export function createLedger(
     registry.isParent,
     registry.reseededEdges,
     maps.evidenceHits,
-    journalPath,
     maxSessions,
     replayTailLines,
     reviewerAgent,
-    sessionsDir,
-    journaler,
     verifyReplay,
   )
   return composeLedger(maps, registry, credit, maxSessions, observeSessions, truncated)

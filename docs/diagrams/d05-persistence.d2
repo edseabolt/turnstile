@@ -4,13 +4,10 @@ writers: "Writers" {
   hooks: "hooks & gates"
 }
 
-db: "turnstile.db\none SQLite database per home\nentries keyed (harness, family):\n'shared' or the session key\n+ chain_heads, trace_events\n+ anchors (see below)" {
+db: "turnstile.db\none SQLite database per home\nentries keyed (harness, family):\n'shared' or the session key\n+ chain_heads, trace_events\n+ approvals (bound plan approvals)\n+ anchors (see below)" {
   shape: cylinder
 }
-jsonl: "LEGACY channel\nturnstile.jsonl +\nsessions/<parentID>.jsonl\n(nothing journals to them\nsince the DB journaler, but\nthey are not read-only:\nreplay-drop telemetry and\npre-journaler config errors\nstill append; the boot replay\nwalk, readJournalEntries, and\nthe CLI surfaces still read\nthem until the ledger,\nsummary, and script rewrites)" {
-  shape: cylinder
-}
-approval: "approved-plans.jsonl\nbound plan approvals\nname + content key + project scope\nscheme tag (spec; untagged = legacy)\n256 cap, rewrite on eviction" {
+jsonl: "LEGACY channel\nturnstile.jsonl +\nsessions/<parentID>.jsonl\n(nothing journals to them\nsince the DB journaler, but\nthey are not read-only:\npre-journaler config errors\nstill append, and the CLI\nand script surfaces still\nread them until the script\nrewrites)" {
   shape: cylinder
 }
 
@@ -26,14 +23,13 @@ anchors: "anchors table\n(in turnstile.db)\npublished epoch refs\n(session-state
 sinks: "anchor sinks\nsession-state (host)\ngit-note / commit-trailer (repo)\n{plugin} (external)"
 verify: "verifyJournalChain\nsession-end (verifyOnSessionEnd)\n+ prov --verify (offline)\n+ prov --verify --session <id>\n  (scoped, per-row Merkle\n  inclusion proofs)"
 
-writers.hooks -> db: "every decision,\n51 entry types\n(incl. maintenance / observe /\nwould-block / suspended / session-summary /\ngenerate-draft / marker-retry /\ndispatch-tamper /\nchain-epoch / chain-verify)\nno/unknown sessionID → shared\ntrace:true: trace_events rows"
-writers.hooks -> approval: "bound APPROVE credits\n(fail-open; unbound records nothing)"
-approval -> ledger: "at ledger creation:\nload, last-wins per (project, plan),\nevict to cap"
-jsonl -> replay: "at ledger creation:\nreplayTailLines (2000) newest,\nwalking all retained\ngenerations, early stop\nonce the bound is met;\ntamperEvidence.enabled:\nper-family chain verify\n(verifyReplayFamily),\nonly verified rows fold"
+writers.hooks -> db: "every decision,\n51 entry types\n(incl. maintenance / observe /\nwould-block / suspended / session-summary /\ngenerate-draft / marker-retry /\ndispatch-tamper /\nchain-epoch / chain-verify)\nno/unknown sessionID → shared\ntrace:true: trace_events rows\nbound APPROVE credits:\none approvals-table upsert\n(upsertApproval; fail-open;\nunbound records nothing)"
+db -> replay: "at ledger creation:\nper-family tail reads through\nthe storage port (readEntries,\ntailPerFamily = replayTailLines,\n2000);\ntamperEvidence.enabled:\nper-family chain verify\n(verifyReplayRows),\nonly verified rows fold"
+db -> ledger: "durable approvals:\nthe probe reads getApproval\n(last-wins per (project, plan)\nby the upsert conflict key);\nthe probe cache starts empty\nper boot and evicts to cap"
 replay -> ledger
 ledger -> enforce
 jsonl -> cli
-jsonl -> summary: "readJournalEntries\n(current file only — rotation\nstraddles undercount visibly)"
+db -> summary: "entriesForSession\n(src/journal/db-read.ts,\nthrough the storage port)"
 migrate: "opencode-turnstile migrate\nconvert-not-move through the\nstorage port: manifest discovery\n(fixed legacy-root order),\nre-chained rows with the original\nts/payload, trust_root stamp on\neach family's first converted row,\nepoch rows re-rooted, anchors\nre-pointed, migrate-skip carriers,\nmeta migration:<root> idempotency\nrefuses while a legacy pidfile/\nlock is live"
 guards: "startup guards (once per process,\nsrc/journal/startup-guards.ts):\nmigration guard (legacy files +\nempty DB → block with the\nmigrate message) + writability\nprobe (unopenable DB → block\nnaming path + errno); dropped-\nwrites counter read then reset\nat each start (window notice)\nTURNSTILE_SKIP_STARTUP_GUARDS=1\nbypasses both"
 jsonl -> migrate: "legacy manifest files\n(archives and generations\noldest-first)"

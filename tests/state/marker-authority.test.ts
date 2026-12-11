@@ -19,12 +19,13 @@ import * as path from "node:path"
 
 import { turnstile } from "../../opencode/turnstile.ts"
 import { newState } from "../../src/state/state.ts"
-import { createLedger } from "../../src/state/ledger.ts"
 import { GATE_RE, VERDICT_RE, parseGateMarkers } from "../../src/markers/markers.ts"
 import {
   journalEntries,
+  ledgerOverJournalerRows,
   makeFakeHost,
   isolatedEnv,
+  seedJournal,
   tmpDir,
   waitUntil,
   callTool,
@@ -478,10 +479,9 @@ test("wiring: the example's empty bareOutput derives, so a test-runner GATE: PAS
 /** Inertness: replay over a journal carrying only suppressed entries restores
  *  no gate state (the replay filter only reads gate/plan entries). */
 test("inertness: replay over suppressed-only journal restores nothing", () => {
-  const journalPath = path.join(tmpDir(), "journal.jsonl")
-  fs.writeFileSync(
-    journalPath,
-    JSON.stringify({
+  const metricsDir = tmpDir()
+  seedJournal(metricsDir, [
+    {
       type: "suppressed",
       sessionID: "p1",
       raw: "p1",
@@ -489,9 +489,9 @@ test("inertness: replay over suppressed-only journal restores nothing", () => {
       kind: "gate",
       marker: GATE_PASS,
       source: "child-text",
-    }) + "\n",
-  )
-  const ledger = createLedger(journalPath, 8, 2000)
+    },
+  ])
+  const ledger = ledgerOverJournalerRows(metricsDir, { maxSessions: 8 })
   const s = ledger.state("p1")
   assert.equal(s.hasGatePass, false, "a suppressed-only journal restores no gate")
 })
@@ -630,11 +630,7 @@ test("wiring: a gate marker inside a user prompt mints nothing", async () => {
       0,
       "no suppressed row either: the channel is never scanned, not denied",
     )
-    const restored = createLedger(
-      path.join(metricsDir, "opencode", "turnstile.jsonl"),
-      64,
-      2000,
-    ).state("p1")
+    const restored = ledgerOverJournalerRows(metricsDir).state("p1")
     assert.equal(restored.hasGatePass, false, "the gate stays red")
   } finally {
     dispose()

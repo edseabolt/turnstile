@@ -35,13 +35,12 @@ Code, old explicit flat.
 ## OpenCode family layout (`<home>/opencode/`)
 
 - **`turnstile.jsonl`** (legacy channel): the pre-database shared journal.
-  Nothing journals to it since the DB journaler, but it is not read-only:
-  replay-drop telemetry (`journalReplayDrops`) and pre-journaler config
-  errors (`journalConfigError`) still append, and the boot replay walk and
-  the CLI surfaces still read it until the ledger and script rewrites. The
-  migration converts it into the database (see
-  [migration](migration.md)); the startup guard blocks a session start
-  while it sits unmigrated beside an empty database.
+  Nothing journals to it since the DB journaler; pre-journaler config
+  errors (`journalConfigError`) still append, and the CLI surfaces still
+  read it until the script rewrites. The boot replay reads the database
+  (see [replay](replay.md)). The migration converts the file into the
+  database (see [migration](migration.md)); the startup guard blocks a
+  session start while it sits unmigrated beside an empty database.
 - **`sessions/<parentID>.jsonl`** (legacy channel): the pre-database
   per-session sinks, same append and read status as the shared file.
 - **`sessions/<parentID>/evidence.json`**: the local evidence mirror written
@@ -55,14 +54,14 @@ Code, old explicit flat.
 - **`gate-events.log`** (retired machinery): the pre-database trace file.
   Trace rows land in the database's `trace_events` table now; the legacy
   file is only read back by the not-yet-ported surfaces.
-- **`<file>.lock`**: transient lock directories (never data): one per
-  guarded file (the sidecar's `.lock`), the atomic mkdir mutex of the
-  cross-process sidecar append. A lock older than its staleness bound
-  (10 s) is stolen once as a crashed holder's; the steal is journaled.
-  Released (rmdir) when the guarded write returns; a lock left behind means
-  a crashed process and disappears on the next contended write past the
-  bound. (The journal-append and rotation locks are retired with the file
-  journaler.)
+- **`<file>.lock`** (retired machinery): transient lock directories
+  (never data), the atomic mkdir mutex of the file-era guarded appends. The
+  durable approved-plan store's lock is retired with the sidecar (the
+  database serializes its writes); the CC adapter's locks remain until its
+  database port. A lock older than its staleness bound (10 s) is stolen
+  once as a crashed holder's; the steal is journaled. Released (rmdir) when
+  the guarded write returns; a lock left behind means a crashed process and
+  disappears on the next contended write past the bound.
 - **`turnstile.db`**: the journal database (the one SQLite database per
   turnstile home, at the home root; see [the chain doc](chain.md)). The
   session-state anchor store lives here as the `anchors` table, written
@@ -74,13 +73,14 @@ Code, old explicit flat.
   anchor store. Nothing writes it anymore; the migration converts it into
   the database's `anchors` table (see [migration](migration.md)), and the
   CLI mirror still reads it until the scripts port to the database.
-- **`approved-plans.jsonl`**: the durable approved-plan store (beside the
-  journal by default; the factory's injected option redirects it). Each line
-  is one record: a plan file name, its content key, and the project scope
-  the approval was recorded under (derived from the resolved project
-  directory). Writes run inside an advisory `<file>.lock` mutex with an
-  in-lock re-read (see [the chain doc](chain.md)); lock contention degrades
-  to an unchained write with a journaled `journal-lock:` row.
+- **the `approvals` table** (inside `turnstile.db`): the durable
+  approved-plan store. One row per record, keyed `(harness, project, key)`:
+  the plan's content key, the project scope the approval was recorded under
+  (derived from the resolved project directory), and the record JSON (the
+  plan file name, its content key, and a `scheme` tag). Two same-project
+  records whose plan content shares one content key intentionally collapse,
+  last write wins: the read path verifies a plan by its content key, so a
+  name-keyed identity would split records the read path cannot tell apart.
 
   New records carry a `scheme: "spec"` tag; the key is the plan's
   spec-region sha256. A record without the tag was written under the legacy
@@ -94,30 +94,40 @@ Code, old explicit flat.
   current spec key.
 
   The first legacy match is transparently re-keyed to the current scheme:
-  in-memory, sidecar append, and one replay-inert `plan-rekey` journal row
-  with `reason: "durable-key-scheme"` (chained through the journaler on a
-  journaler-backed ledger; under per-session segmentation it routes to the
-  owning session's sink). A record matching neither key leaves
-  the plan pending with cause `durable-key-stale`: the enforcing dispatch
-  journals the blocked row with that reason and a recovery message (one
-  re-approval re-keys it) instead of the `no-plan-verdict` never-approved
-  message.
-
-  At boot the ledger loads the store. A missing file is a silent empty;
-  another read error is journaled once and degrades to empty. The in-memory
-  map is last-wins per (project, plan), capped at 256 records, and rewritten
-  on eviction.
+  the re-keyed row is upserted under the spec key, the superseded legacy
+  row is deleted, and one replay-inert `plan-rekey` journal row with
+  `reason: "durable-key-scheme"` is journaled (chained through the
+  journaler; under per-session routing it lands in the owning session's
+  family). The probe reads the table under the plan's two candidate content
+  keys (spec key first, then whole-file key), so a record is found by what
+  it verifies, not by the plan's name. A record matching neither key leaves
+  the plan pending with cause `never-approved` at the table probe; the
+  `durable-key-stale` cause (the enforcing dispatch's distinct reason and
+  recovery message) applies within the process that recorded the approval,
+  whose probe cache still remembers the record the edited plan no longer
+  matches.
 
   A record is written when a _bound_ plan-reviewer APPROVE credits the gate.
   An unbound approval records nothing: human releases, prompts naming no
   single plan, a reviewer approval whose dispatch named no resolvable plan.
 
-  A plan whose name and content key still match a record under the current
+  Upgrade note: the legacy `approved-plans.jsonl` sidecar converts once per
+  migration run, but the migration never treats the sidecar as finished
+  (see [migration](migration.md)): every run re-reads it, and records the
+  database does not hold yet still convert. A home that migrated while a
+  ledger version still wrote the sidecar keeps working: the approvals the
+  sidecar gained between that migration and this upgrade convert on the
+  next migration run instead of being stranded behind the meta stamp (the
+  plan gate would otherwise re-block them as never approved). Records
+  already stored count as duplicates in the report, so re-approval of an
+  unchanged plan costs nothing.
+
+  A plan whose content key still matches a record under the current
   project is not _pending_: the plan gate stays green for it even after the
-  journal's APPROVE line has aged out of the replay window and across prompt
-  resets. The exemption is re-derived from the sidecar, not the session
-  bucket. A dispatch whose resolved plan is not pending is exempt even while
-  unrelated plans stay pending.
+  journal's APPROVE row has aged out of the replay window and across prompt
+  resets. The exemption is re-derived from the durable record, not the
+  session bucket. A dispatch whose resolved plan is not pending is exempt
+  even while unrelated plans stay pending.
 
   A record restores no session bucket itself (`hasPlanVerdict` and kin
   remain replay-only). An edited or replaced plan (content-key mismatch) or

@@ -11,13 +11,7 @@
 
 import { evictTo } from "../util/bounded.ts"
 import * as os from "node:os"
-import * as path from "node:path"
-import {
-  loadConfig,
-  defaultConfig,
-  journalConfigError,
-  opencodeMetricsDir,
-} from "../config/config.ts"
+import { loadConfig, defaultConfig, journalConfigError } from "../config/config.ts"
 import { openConfigStore } from "../journal/config-store.ts"
 import type { OpenedDatabase } from "../journal/db.ts"
 import { sha256Hex16 } from "../journal/chain.ts"
@@ -50,7 +44,7 @@ import { formatPipelineStatus } from "../state/state.ts"
 import { classifyIntent, INTENT_KINDS, type IntentKind } from "../dispatch/intent.ts"
 import { engagementEntry, shouldEngage, type EngagementReason } from "../dispatch/engagement.ts"
 import { intentNudge, orchestratorPolicyFor } from "../policy/policy.ts"
-import { createLedger, type GateLedger } from "../state/ledger.ts"
+import { createLedgerForConfig, type GateLedger } from "../state/ledger.ts"
 import {
   correlateReviewCredit,
   type ReviewCreditDecision,
@@ -2010,29 +2004,8 @@ function buildCoreFlags(st: CoreState): void {
   st.flags = st.surfaceFlags
 }
 
-function buildCoreLedger(opts: TurnstileOptions, st: CoreState): void {
-  st.ledger = createLedger(
-    // The replay walk reads the frozen last-file journal at its legacy path
-    // (rows now land in the database; the DB replay fold lands with the
-    // ledger rewrite), so a restart still folds what earlier file-journaler
-    // versions wrote.
-    path.join(opencodeMetricsDir(st.config), "turnstile.jsonl"),
-    st.config.maxSessions,
-    st.config.replayTailLines,
-    opts.approvalLedgerPath,
-    st.config.observeSessions,
-    st.config.agents.reviewer,
-    // The per-session family root inside the OpenCode home: the same
-    // one-line join `opencodeMetricsDir` applies (the journaler no longer
-    // carries a sessionsDir; the file-walk replay reads this tree until it
-    // is rewritten over the DB).
-    path.join(opencodeMetricsDir(st.config), "sessions"),
-    st.journaler,
-    // One switch, one meaning: tamper evidence on chains every row at
-    // append time and chain-verifies the replay; off keeps the legacy
-    // unverified replay (and is the recovery valve for a broken chain).
-    st.config.tamperEvidence.enabled,
-  )
+function buildCoreLedger(st: CoreState): void {
+  st.ledger = createLedgerForConfig(st.config, st.journaler)
 
   // Evidence tracker: correlates a GATE: PASS against journaled exit-0
   // bash/shell test executions attributed to the parent. Owns only the
@@ -2967,7 +2940,7 @@ function createCoreState(opts: TurnstileOptions): CoreState {
   buildCoreRegexes(st)
   buildCoreServices(st)
   buildCoreFlags(st)
-  buildCoreLedger(opts, st)
+  buildCoreLedger(st)
   buildCoreMaps(st)
   bindCoreHelpers(st)
   wireConcerns(st)

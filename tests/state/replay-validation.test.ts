@@ -1,19 +1,21 @@
 /**
- * @fileoverview Boot-replay validation tests: a journal line must pass shape
+ * @fileoverview Boot-replay validation tests: a journal row must pass shape
  * validation (host session-ID alphabet, replay-typed entry, marker and
- * plan-identity bounds, integer ensemble counts) before replay folds it,
- * each dropped line journals a bounded replay-inert telemetry entry, and the
- * tail window walks all retained generations newest-first with an early stop.
+ * plan-identity bounds, integer ensemble counts) before replay folds it, and
+ * each dropped row journals a bounded replay-inert telemetry entry.
  */
 
 import { test } from "node:test"
 import assert from "node:assert/strict"
-import * as fs from "node:fs"
-import * as path from "node:path"
 
-import { createLedger, sanitizeFingerprint } from "../../src/state/ledger.ts"
+import {
+  createLedgerForConfig,
+  sanitizeFingerprint,
+  type GateLedger,
+} from "../../src/state/ledger.ts"
 import { REVIEW_ENSEMBLE_SIZE } from "../../src/state/state.ts"
-import { tmpDir } from "../support/helpers.ts"
+import { defaultConfig } from "../../src/config/config.ts"
+import { ledgerOverJournalerRows, testJournaler, tmpDir } from "../support/helpers.ts"
 
 /**
  * Writes the given raw lines as the journal of a fresh temp metrics dir.
@@ -21,10 +23,65 @@ import { tmpDir } from "../support/helpers.ts"
  * @param lines Raw journal lines.
  * @returns The journal path.
  */
-function writeJournal(metricsDir: string, lines: string[]): string {
-  const journalPath = path.join(metricsDir, "opencode", "turnstile.jsonl")
-  fs.writeFileSync(journalPath, lines.join("\n") + "\n")
-  return journalPath
+function bootWithReviewer(metricsDir: string, reviewerAgent: string): GateLedger {
+  return createLedgerForConfig(
+    { ...defaultConfig({}), home: metricsDir },
+    testJournaler(metricsDir),
+    {
+      reviewerAgent,
+    },
+  )
+}
+
+/**
+ * Boots a ledger with the observe-mode admission period overridden.
+ * @param metricsDir The temp metrics dir.
+ * @param observeSessions The admission period.
+ * @returns The booted ledger.
+ */
+function bootWithObserve(metricsDir: string, observeSessions: number): GateLedger {
+  return createLedgerForConfig(
+    { ...defaultConfig({}), home: metricsDir },
+    testJournaler(metricsDir),
+    {
+      observeSessions,
+    },
+  )
+}
+
+/**
+ * Seeds raw journal lines through the journaler so the boot replay folds
+ * them. A line that parses to a JSON object journals through the journaler
+ * (the replay reads the database); every other line (malformed JSON, a
+ * non-object) seeds as a raw row payload so the replay sees it and drops it.
+ * @param metricsDir The temp metrics dir.
+ * @param lines The raw JSONL lines.
+ */
+function writeJournal(metricsDir: string, lines: string[]): void {
+  const journaler = testJournaler(metricsDir)
+  for (const line of lines) {
+    let parsed: unknown
+    try {
+      parsed = JSON.parse(line)
+    } catch {
+      parsed = undefined
+    }
+    if (parsed !== null && typeof parsed === "object" && !Array.isArray(parsed)) {
+      journaler.journal(parsed as Record<string, unknown>)
+    } else {
+      journaler.store.withImmediateWrite((tx) =>
+        tx.insertEntry({
+          harness: "opencode",
+          family: "shared",
+          ts: "2026-01-01T00:00:00.000Z",
+          type: "",
+          payload: line,
+          prevHash: "",
+          hash: "0".repeat(64),
+        }),
+      )
+    }
+  }
 }
 
 /**
@@ -126,15 +183,11 @@ function wouldBlockLine(sessionID: string, observed: unknown, wouldBlocks: unkno
  * @returns The `suppressed` entries with `kind:"replay"`.
  */
 function replayDrops(metricsDir: string): Array<Record<string, any>> {
-  const p = path.join(metricsDir, "opencode", "turnstile.jsonl")
-  if (!fs.existsSync(p)) return []
-  return fs
-    .readFileSync(p, "utf8")
-    .split("\n")
-    .filter(Boolean)
-    .map((line) => {
+  return testJournaler(metricsDir)
+    .store.readEntries({})
+    .map((row) => {
       try {
-        return JSON.parse(line) as Record<string, any>
+        return JSON.parse(row.payload) as Record<string, any>
       } catch {
         return null
       }
@@ -148,13 +201,13 @@ function replayDrops(metricsDir: string): Array<Record<string, any>> {
  *  line) without journaling any drop. */
 test("replay restores well-shaped replay-typed entries without telemetry", () => {
   const metricsDir = tmpDir()
-  const journalPath = writeJournal(metricsDir, [
+  writeJournal(metricsDir, [
     gateLine("p1"),
     gateLine("ses_x1"),
     verdictLine("p1", "VERDICT: APPROVE crit=0 high=0 med=0 low=0", "reviewer"),
     JSON.stringify({ ts: "t", type: "error", error: "unrelated note" }),
   ])
-  const ledger = createLedger(journalPath, 64, 2000)
+  const ledger = ledgerOverJournalerRows(metricsDir)
   const s1 = ledger.peek("p1")
   assert.equal(s1?.hasGatePass, true, "a field-less legacy PASS restores the gate")
   assert.equal(s1?.hasReviewApprove, true, "a task-result APPROVE restores the review flag")
@@ -167,7 +220,7 @@ test("replay restores well-shaped replay-typed entries without telemetry", () =>
  *  replay type folds nothing, mints no bucket, and journals no drop. */
 test("replay treats a session-summary entry as inert without telemetry", () => {
   const metricsDir = tmpDir()
-  const journalPath = writeJournal(metricsDir, [
+  writeJournal(metricsDir, [
     JSON.stringify({
       ts: "t",
       type: "session-summary",
@@ -179,7 +232,7 @@ test("replay treats a session-summary entry as inert without telemetry", () => {
     }),
     gateLine("p1"),
   ])
-  const ledger = createLedger(journalPath, 64, 2000)
+  const ledger = ledgerOverJournalerRows(metricsDir)
   assert.equal(ledger.peek("p1")?.hasGatePass, true, "the gate entry beside the summary restores")
   assert.equal(replayDrops(metricsDir).length, 0, "an inert entry journals no drop")
 })
@@ -192,8 +245,8 @@ test("replay drops hostile session IDs without minting buckets or echoing them",
   const lines = hostile.map((id) =>
     JSON.stringify({ ts: "t", type: "gate", sessionID: id, raw: "c1", result: "PASS" }),
   )
-  const journalPath = writeJournal(metricsDir, lines)
-  const ledger = createLedger(journalPath, 64, 2000)
+  writeJournal(metricsDir, lines)
+  const ledger = ledgerOverJournalerRows(metricsDir)
   for (const id of hostile.filter((v): v is string => typeof v === "string")) {
     assert.equal(ledger.peek(id), undefined, `no bucket is minted for ${JSON.stringify(id)}`)
   }
@@ -209,7 +262,7 @@ test("replay drops hostile session IDs without minting buckets or echoing them",
  *  entry; the valid lines around them still restore. */
 test("replay journals malformed telemetry and still restores the valid lines", () => {
   const metricsDir = tmpDir()
-  const journalPath = writeJournal(metricsDir, [
+  writeJournal(metricsDir, [
     gateLine("p1"),
     '{"ts":"t","type":"gate","sessionID":"p2","result":"PAS',
     "null",
@@ -218,7 +271,7 @@ test("replay journals malformed telemetry and still restores the valid lines", (
     "42",
     gateLine("p3"),
   ])
-  const ledger = createLedger(journalPath, 64, 2000)
+  const ledger = ledgerOverJournalerRows(metricsDir)
   assert.equal(ledger.peek("p1")?.hasGatePass, true, "a valid line before the drops restores")
   assert.equal(ledger.peek("p3")?.hasGatePass, true, "a valid line after the drops restores")
   assert.equal(ledger.peek("p2"), undefined, "a truncated line never mints a bucket")
@@ -232,13 +285,13 @@ test("replay journals malformed telemetry and still restores the valid lines", (
  *  validated session ID. */
 test("replay clamps oversized ensemble counts and drops invalid ones", () => {
   const metricsDir = tmpDir()
-  const journalPath = writeJournal(metricsDir, [
+  writeJournal(metricsDir, [
     ensembleLine("p1", 1e9),
     ensembleLine("p1", -1),
     ensembleLine("p1", 2.5),
     ensembleLine("p2", 3),
   ])
-  const ledger = createLedger(journalPath, 64, 2000)
+  const ledger = ledgerOverJournalerRows(metricsDir)
   assert.equal(
     ledger.peek("p1")?.reviewerDispatches,
     REVIEW_ENSEMBLE_SIZE,
@@ -261,7 +314,7 @@ test("replay clamps oversized ensemble counts and drops invalid ones", () => {
  *  dropped with its own reason; well-shaped rows around them restore. */
 test("replay drops an ensemble-identity row with a non-string identity field", () => {
   const metricsDir = tmpDir()
-  const journalPath = writeJournal(metricsDir, [
+  writeJournal(metricsDir, [
     JSON.stringify({ ts: "t", type: "ensemble-identity", sessionID: "p1", agent: 7 }),
     JSON.stringify({ ts: "t", type: "ensemble-identity", sessionID: "p2", model: {} }),
     JSON.stringify({
@@ -273,7 +326,7 @@ test("replay drops an ensemble-identity row with a non-string identity field", (
     }),
     ensembleLine("p3", 1),
   ])
-  const ledger = createLedger(journalPath, 64, 2000)
+  const ledger = ledgerOverJournalerRows(metricsDir)
   assert.equal(ledger.peek("p1"), undefined, "a non-string agent never mints a bucket")
   assert.equal(ledger.peek("p2"), undefined, "a non-string model never mints a bucket")
   assert.deepEqual(
@@ -297,13 +350,13 @@ test("replay drops an ensemble-identity row with a non-string identity field", (
 test("replay drops a task-result verdict whose marker fails its shape", () => {
   const metricsDir = tmpDir()
   const boundary = "VERDICT: APPROVE" + "A".repeat(512 - "VERDICT: APPROVE".length)
-  const journalPath = writeJournal(metricsDir, [
+  writeJournal(metricsDir, [
     verdictLine("p1", "A".repeat(513), "reviewer"),
     verdictLine("p2", 42, "reviewer"),
     verdictLine("p3", "VERDICT: APPROVE crit=0 high=0 med=0 low=0", "reviewer"),
     verdictLine("p4", boundary, "reviewer"),
   ])
-  const ledger = createLedger(journalPath, 64, 2000)
+  const ledger = ledgerOverJournalerRows(metricsDir)
   assert.equal(ledger.peek("p1"), undefined, "an oversized marker never mints a bucket")
   assert.equal(ledger.peek("p2"), undefined, "a non-string marker never mints a bucket")
   assert.equal(ledger.peek("p3")?.hasReviewApprove, true, "a well-shaped marker restores the flag")
@@ -325,14 +378,14 @@ test("replay drops a task-result verdict whose marker fails its shape", () => {
 test("replay degrades hostile plan identity fields to the unbound values", () => {
   const wellKey = "8ca9e20c4ddaf0c04dacd88a658c355434a2a575fc47adcfb636aa221cbda256"
   const metricsDir = tmpDir()
-  const journalPath = writeJournal(metricsDir, [
+  writeJournal(metricsDir, [
     planLine("p1", { plan: "../../etc/passwd", planKey: "z", plansSig: "x".repeat(4097) }),
     planLine("p2", { plan: "a".repeat(200) }),
     planLine("p3", { plan: "" }),
     planLine("p4", { plan: 42 }),
     planLine("p5", { plan: "z-work.md", planKey: wellKey, plansSig: "plan.md:abc" }),
   ])
-  const ledger = createLedger(journalPath, 64, 2000)
+  const ledger = ledgerOverJournalerRows(metricsDir)
   for (const id of ["p1", "p2", "p3", "p4"]) {
     const s = ledger.peek(id)
     assert.equal(s?.hasPlanVerdict, true, `${id}: a shape-degraded APPROVE still restores`)
@@ -347,102 +400,52 @@ test("replay degrades hostile plan identity fields to the unbound values", () =>
   assert.equal(replayDrops(metricsDir).length, 0, "identity degradation is silent, not a drop")
 })
 
-/** A PASS that lives only in the `.2` generation restores: the scan walks
- *  every retained generation, not just the current file and `.1`. */
-test("replay restores an entry from a deeper retained generation", () => {
+/** The per-family tail bound keeps each family's last N rows: a session with
+ *  more rows than the bound restores only its newest rows, while a
+ *  single-row family survives untouched. */
+test("replay keeps each family's last rows within the tail bound", () => {
   const metricsDir = tmpDir()
-  const filler = [gateLine("pFiller"), gateLine("pFiller")]
-  fs.writeFileSync(path.join(metricsDir, "opencode", "turnstile.jsonl"), filler.join("\n") + "\n")
-  fs.writeFileSync(path.join(metricsDir, "opencode", "turnstile.jsonl.1"), filler.join("\n") + "\n")
-  fs.writeFileSync(path.join(metricsDir, "opencode", "turnstile.jsonl.2"), `${gateLine("pDeep")}\n`)
-  const ledger = createLedger(path.join(metricsDir, "opencode", "turnstile.jsonl"), 64, 2000)
-  assert.equal(ledger.peek("pDeep")?.hasGatePass, true, "a PASS in the .2 generation restores")
-  assert.equal(ledger.peek("pFiller")?.hasGatePass, true, "newer generations still restore")
-})
-
-/** The walk stops as soon as the collected lines satisfy the tail bound, so
- *  a decoy buried in an unread generation never restores. */
-test("replay stops walking generations once the tail bound is satisfied", () => {
-  const metricsDir = tmpDir()
-  const filler = [
+  writeJournal(metricsDir, [
     gateLine("pFiller"),
     gateLine("pFiller"),
     gateLine("pFiller"),
     gateLine("pFiller"),
-  ]
-  fs.writeFileSync(path.join(metricsDir, "opencode", "turnstile.jsonl"), filler.join("\n") + "\n")
-  fs.writeFileSync(
-    path.join(metricsDir, "opencode", "turnstile.jsonl.1"),
-    `${gateLine("pDecoy")}\n`,
-  )
-  const ledger = createLedger(path.join(metricsDir, "opencode", "turnstile.jsonl"), 64, 3)
-  assert.equal(ledger.peek("pDecoy"), undefined, "a decoy in an unread generation never restores")
-  assert.equal(ledger.peek("pFiller")?.hasGatePass, true, "the current generation still restores")
-})
-
-/** The tail bound applies to the combined generation tail, oldest-first: an
- *  entry that survives the generation walk but sits before the last
- *  `tailLines` lines does not restore. */
-test("replay truncates the combined tail across generations", () => {
-  const metricsDir = tmpDir()
-  fs.writeFileSync(path.join(metricsDir, "opencode", "turnstile.jsonl"), `${gateLine("pFiller")}\n`)
-  fs.writeFileSync(
-    path.join(metricsDir, "opencode", "turnstile.jsonl.1"),
-    [gateLine("pOld"), gateLine("pFiller")].join("\n") + "\n",
-  )
-  const ledger = createLedger(path.join(metricsDir, "opencode", "turnstile.jsonl"), 64, 2)
-  assert.equal(ledger.peek("pOld"), undefined, "an entry beyond the tail bound does not restore")
-  assert.equal(ledger.peek("pFiller")?.hasGatePass, true, "entries within the tail bound restore")
-})
-
-/** An unreadable generation (a directory squatting on the `.1` path) is
- *  excluded from the fold without sinking the replay: the walk journals one
- *  message-free `replay` error entry, keeps walking, and still restores from
- *  the current file and the deeper `.2` generation. */
-test("replay isolates an unreadable generation and journals one replay error", () => {
-  const metricsDir = tmpDir()
-  const journalPath = writeJournal(metricsDir, [gateLine("pCurrent")])
-  fs.writeFileSync(path.join(metricsDir, "opencode", "turnstile.jsonl.2"), `${gateLine("pDeep")}\n`)
-  fs.mkdirSync(path.join(metricsDir, "opencode", "turnstile.jsonl.1"))
-  const ledger = createLedger(journalPath, 64, 2000)
-  assert.equal(ledger.peek("pCurrent")?.hasGatePass, true, "the current file still restores")
+    gateLine("pDecoy"),
+  ])
+  const ledger = ledgerOverJournalerRows(metricsDir, { replayTailLines: 3 })
   assert.equal(
-    ledger.peek("pDeep")?.hasGatePass,
+    ledger.peek("pFiller")?.hasGatePass,
     true,
-    "the walk continues past the unreadable generation",
+    "the family's newest rows restore within the bound",
   )
-  assert.equal(replayDrops(metricsDir).length, 0, "a file-level error is not a line drop")
-  const entries = fs
-    .readFileSync(journalPath, "utf8")
-    .split("\n")
-    .filter(Boolean)
-    .map((line) => JSON.parse(line) as Record<string, unknown>)
-  const errors = entries.filter((e) => e.type === "replay")
-  assert.equal(errors.length, 1, "one replay error entry is journaled")
-  const error = errors[0]!
-  assert.equal(error.error, true, "the entry carries the error flag")
-  assert.match(
-    String(error.ts),
-    /^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}\.\d{3}Z$/,
-    "the entry is stamped",
-  )
-  assert.deepEqual(
-    Object.keys(error).sort(),
-    ["error", "ts", "type"],
-    "the entry carries no message or other fields",
+  assert.equal(
+    ledger.peek("pDecoy")?.hasGatePass,
+    true,
+    "a single-row family survives the bound untouched",
   )
 })
 
-/** An unreadable current file (a directory in its place) does not abort the
- *  walk: replay starts at the first generation and still restores from it,
- *  and the error-entry append fails open (the path is a directory). */
-test("replay walks from the first generation when the current file is unreadable", () => {
+/** The per-family tail bound truncates oldest-first within the family: a row
+ *  that sits before the family's last `tailLines` rows does not restore. */
+test("replay truncates a family's rows beyond the tail bound", () => {
   const metricsDir = tmpDir()
-  const journalPath = path.join(metricsDir, "opencode", "turnstile.jsonl")
-  fs.mkdirSync(journalPath)
-  fs.writeFileSync(path.join(metricsDir, "opencode", "turnstile.jsonl.1"), `${gateLine("pGen1")}\n`)
-  const ledger = createLedger(journalPath, 64, 2000)
-  assert.equal(ledger.peek("pGen1")?.hasGatePass, true, "the .1 generation still restores")
+  writeJournal(metricsDir, [
+    gateLine("p1"),
+    gateLine("p2", "PASS"),
+    gateLine("p2", "FAIL"),
+    gateLine("p2", "FAIL"),
+  ])
+  const ledger = ledgerOverJournalerRows(metricsDir, { replayTailLines: 2 })
+  assert.equal(
+    ledger.peek("p1")?.hasGatePass,
+    true,
+    "a single-row family survives the bound untouched",
+  )
+  assert.equal(
+    ledger.peek("p2"),
+    undefined,
+    "the family's oldest PASS is truncated away; the trailing FAILs keep the gate red",
+  )
 })
 
 /** Drops beyond the per-boot cap journal one summary entry naming the total
@@ -450,11 +453,11 @@ test("replay walks from the first generation when the current file is unreadable
 test("replay caps drop telemetry per boot with a summary overflow", () => {
   const metricsDir = tmpDir()
   const broken = '{"ts":"t","type":"gate","sessionID":"p1","result":"PAS'
-  const journalPath = writeJournal(
+  writeJournal(
     metricsDir,
     Array.from({ length: 18 }, () => broken),
   )
-  createLedger(journalPath, 64, 2000)
+  ledgerOverJournalerRows(metricsDir)
   const drops = replayDrops(metricsDir)
   assert.equal(drops.length, 17, "16 per-line entries plus one summary")
   assert.equal(drops.filter((d) => d.reason === "malformed").length, 16)
@@ -474,13 +477,13 @@ test("replay telemetry is inert on the next boot", () => {
     raw: "c1",
     result: "PASS",
   })
-  const journalPath = writeJournal(
+  writeJournal(
     metricsDir,
     Array.from({ length: 18 }, () => hostile),
   )
-  createLedger(journalPath, 64, 2000)
+  ledgerOverJournalerRows(metricsDir)
   assert.equal(fileRowCount(metricsDir), 35, "18 hostile lines plus 17 telemetry entries")
-  const secondBoot = createLedger(journalPath, 64, 2000)
+  const secondBoot = ledgerOverJournalerRows(metricsDir)
   assert.equal(secondBoot.peek("p1"), undefined, "hostile and telemetry lines never mint a bucket")
   const entries = replayDrops(metricsDir)
   assert.equal(
@@ -501,19 +504,17 @@ test("replay telemetry is inert on the next boot", () => {
  * @returns The raw line count (0 when the file is absent).
  */
 function fileRowCount(metricsDir: string): number {
-  const p = path.join(metricsDir, "opencode", "turnstile.jsonl")
-  if (!fs.existsSync(p)) return 0
-  return fs.readFileSync(p, "utf8").split("\n").filter(Boolean).length
+  return testJournaler(metricsDir).store.countEntries({})
 }
 
 /** Replay stamps its own telemetry with the current ISO timestamp rather
  *  than reusing a journaled field. */
 test("replay telemetry entries are stamped with an ISO timestamp", () => {
   const metricsDir = tmpDir()
-  const journalPath = writeJournal(metricsDir, [
+  writeJournal(metricsDir, [
     JSON.stringify({ ts: "t", type: "gate", sessionID: "p 1", raw: "c1", result: "PASS" }),
   ])
-  createLedger(journalPath, 64, 2000)
+  ledgerOverJournalerRows(metricsDir)
   const drops = replayDrops(metricsDir)
   assert.equal(drops.length, 1)
   assert.match(
@@ -523,24 +524,12 @@ test("replay telemetry entries are stamped with an ISO timestamp", () => {
   )
 })
 
-/** A journal path whose parent is a file is unreadable and uncreatable:
- *  replay fails open, restores nothing, and mints no telemetry file. */
-test("replay fails open when the journal sits under an uncreatable parent", () => {
-  const dir = tmpDir()
-  const blocker = path.join(dir, "notadir")
-  fs.writeFileSync(blocker, "x")
-  const journalPath = path.join(blocker, "child.jsonl")
-  const ledger = createLedger(journalPath, 64, 2000)
-  assert.equal(ledger.peek("p1"), undefined, "nothing restores from a missing journal")
-  assert.equal(fs.existsSync(journalPath), false, "no telemetry file is minted")
-})
-
 /** A non-positive tail bound reads nothing: even a well-shaped PASS does not
  *  restore. */
 test("replay reads nothing for a non-positive tail bound", () => {
   const metricsDir = tmpDir()
-  const journalPath = writeJournal(metricsDir, [gateLine("p1")])
-  const ledger = createLedger(journalPath, 64, 0)
+  writeJournal(metricsDir, [gateLine("p1")])
+  const ledger = ledgerOverJournalerRows(metricsDir, { replayTailLines: 0 })
   assert.equal(ledger.peek("p1"), undefined, "a zero tail restores nothing")
 })
 
@@ -549,8 +538,8 @@ test("replay reads nothing for a non-positive tail bound", () => {
  *  mints no bucket at all (a trailing FAIL keeps the gate red). */
 test("replay restores duplicate-keyed gate entries last-wins", () => {
   const greenDir = tmpDir()
-  const greenPath = writeJournal(greenDir, [gateLine("p1", "FAIL"), gateLine("p1")])
-  const green = createLedger(greenPath, 64, 2000)
+  writeJournal(greenDir, [gateLine("p1", "FAIL"), gateLine("p1")])
+  const green = ledgerOverJournalerRows(greenDir)
   assert.equal(
     green.peek("p1")?.hasGatePass,
     true,
@@ -558,8 +547,8 @@ test("replay restores duplicate-keyed gate entries last-wins", () => {
   )
   assert.equal(replayDrops(greenDir).length, 0, "well-shaped duplicates journal no drop")
   const redDir = tmpDir()
-  const redPath = writeJournal(redDir, [gateLine("p1"), gateLine("p1", "FAIL")])
-  const red = createLedger(redPath, 64, 2000)
+  writeJournal(redDir, [gateLine("p1"), gateLine("p1", "FAIL")])
+  const red = ledgerOverJournalerRows(redDir)
   assert.equal(red.peek("p1"), undefined, "a trailing FAIL keeps the gate red (no bucket)")
   assert.equal(replayDrops(redDir).length, 0, "a trailing FAIL is a fold, not a drop")
 })
@@ -590,14 +579,14 @@ test("sanitizeFingerprint passes bounded strings and degrades everything else", 
  *  value degrades to the empty fingerprint — inert, never a drop. */
 test("replay restores a stamped gate fingerprint and degrades hostile ones", () => {
   const metricsDir = tmpDir()
-  const journalPath = writeJournal(metricsDir, [
+  writeJournal(metricsDir, [
     gateLine("p1", "PASS", "wt\u0000dev"),
     gateLine("p2"), // legacy row: no fp field
     gateLine("p3", "PASS", ""), // empty value
     gateLine("p4", "PASS", "a".repeat(1025)), // over-length
     gateLine("p5", "PASS", 42), // non-string
   ])
-  const ledger = createLedger(journalPath, 64, 2000)
+  const ledger = ledgerOverJournalerRows(metricsDir)
   assert.equal(
     ledger.peek("p1")?.taskFingerprint,
     "wt\u0000dev",
@@ -619,12 +608,12 @@ test("replay restores a stamped gate fingerprint and degrades hostile ones", () 
  *  untouched), while the gate itself restores green per the result map. */
 test("replay folds the gate fingerprint last-wins across PASS and FAIL rows", () => {
   const metricsDir = tmpDir()
-  const journalPath = writeJournal(metricsDir, [
+  writeJournal(metricsDir, [
     gateLine("p1", "PASS", "fp-a"),
     gateLine("p1", "FAIL", "fp-b"),
     gateLine("p1"), // legacy PASS: no fp, leaves the FAIL's fingerprint standing
   ])
-  const ledger = createLedger(journalPath, 64, 2000)
+  const ledger = ledgerOverJournalerRows(metricsDir)
   const bucket = ledger.peek("p1")
   assert.equal(bucket?.hasGatePass, true, "the trailing PASS restores green")
   assert.equal(
@@ -640,11 +629,8 @@ test("replay folds the gate fingerprint last-wins across PASS and FAIL rows", ()
  *  restore), and the fold is not a drop. */
 test("replay mints no bucket for a trailing FAIL with a folded fingerprint", () => {
   const metricsDir = tmpDir()
-  const journalPath = writeJournal(metricsDir, [
-    gateLine("p1", "PASS", "fp-a"),
-    gateLine("p1", "FAIL", "fp-b"),
-  ])
-  const ledger = createLedger(journalPath, 64, 2000)
+  writeJournal(metricsDir, [gateLine("p1", "PASS", "fp-a"), gateLine("p1", "FAIL", "fp-b")])
+  const ledger = ledgerOverJournalerRows(metricsDir)
   assert.equal(ledger.peek("p1"), undefined, "a trailing FAIL keeps the gate red (no bucket)")
   assert.equal(replayDrops(metricsDir).length, 0, "a folding FAIL is not a drop")
 })
@@ -656,8 +642,8 @@ test("replay mints no bucket for a trailing FAIL with a folded fingerprint", () 
 test("replay stores no raw bytes for a regex-metacharacter verdict marker", () => {
   const hostile = "VERDICT: APPROVE (.*+)["
   const metricsDir = tmpDir()
-  const journalPath = writeJournal(metricsDir, [verdictLine("p1", hostile, "reviewer")])
-  const ledger = createLedger(journalPath, 64, 2000)
+  writeJournal(metricsDir, [verdictLine("p1", hostile, "reviewer")])
+  const ledger = ledgerOverJournalerRows(metricsDir)
   const bucket = ledger.peek("p1")
   assert.ok(bucket, "a within-bound marker restores a bucket")
   assert.equal(bucket.hasReviewApprove, true, "the derived APPROVE restores per the existing fold")
@@ -665,7 +651,7 @@ test("replay stores no raw bytes for a regex-metacharacter verdict marker", () =
   const serialized = JSON.stringify(bucket)
   assert.ok(!serialized.includes(hostile), "no bucket field echoes the raw marker")
   assert.ok(!serialized.includes(".*+"), "no bucket field echoes the metacharacters")
-  const secondBoot = createLedger(journalPath, 64, 2000)
+  const secondBoot = ledgerOverJournalerRows(metricsDir)
   assert.deepEqual(secondBoot.peek("p1"), bucket, "a second boot re-folds identically")
 })
 
@@ -676,14 +662,14 @@ test("replay stores no raw bytes for a regex-metacharacter verdict marker", () =
  *  none of them is a drop. */
 test("replay credits only reviewer-attributed verdict approvals", () => {
   const metricsDir = tmpDir()
-  const journalPath = writeJournal(metricsDir, [
+  writeJournal(metricsDir, [
     verdictLine("pReviewer", "VERDICT: APPROVE crit=0 high=0 med=0 low=0", "reviewer"),
     verdictLine("pPlanReviewer", "VERDICT: APPROVE crit=0 high=0 med=0 low=0", "plan-reviewer"),
     verdictLine("pLegacy", "VERDICT: APPROVE crit=0 high=0 med=0 low=0"),
     verdictLine("pHostile", "VERDICT: APPROVE crit=0 high=0 med=0 low=0", 42),
     verdictLine("pOverLength", "VERDICT: APPROVE crit=0 high=0 med=0 low=0", "a".repeat(129)),
   ])
-  const ledger = createLedger(journalPath, 64, 2000)
+  const ledger = ledgerOverJournalerRows(metricsDir)
   assert.equal(
     ledger.peek("pReviewer")?.hasReviewApprove,
     true,
@@ -704,11 +690,11 @@ test("replay credits only reviewer-attributed verdict approvals", () => {
  *  default credits only the canonical one. */
 test("replay honors the configured reviewer agent name for verdict credit", () => {
   const metricsDir = tmpDir()
-  const journalPath = writeJournal(metricsDir, [
+  writeJournal(metricsDir, [
     verdictLine("pAuditor", "VERDICT: APPROVE crit=0 high=0 med=0 low=0", "auditor"),
     verdictLine("pCanonical", "VERDICT: APPROVE crit=0 high=0 med=0 low=0", "reviewer"),
   ])
-  const renamed = createLedger(journalPath, 64, 2000, undefined, 0, "auditor")
+  const renamed = bootWithReviewer(metricsDir, "auditor")
   assert.equal(
     renamed.peek("pAuditor")?.hasReviewApprove,
     true,
@@ -719,7 +705,7 @@ test("replay honors the configured reviewer agent name for verdict credit", () =
     false,
     "a verdict attributed to another agent never restores the flag",
   )
-  const canonical = createLedger(journalPath, 64, 2000)
+  const canonical = ledgerOverJournalerRows(metricsDir)
   assert.equal(
     canonical.peek("pCanonical")?.hasReviewApprove,
     true,
@@ -738,13 +724,13 @@ test("replay honors the configured reviewer agent name for verdict credit", () =
  *  stays true once the period is complete). */
 test("replay folds well-shaped observe stamps and would-blocks last-wins", () => {
   const metricsDir = tmpDir()
-  const journalPath = writeJournal(metricsDir, [
+  writeJournal(metricsDir, [
     observeLine("p1", "observe", 1, 0),
     observeLine("p2", "observe", 2, 0),
     wouldBlockLine("p2", 2, 1),
     observeLine("p3", "enforce", 3, 1),
   ])
-  const ledger = createLedger(journalPath, 64, 2000, undefined, 2)
+  const ledger = bootWithObserve(metricsDir, 2)
   assert.deepEqual(
     ledger.observeCounts(),
     { observed: 3, wouldBlocks: 1, pendingSummary: true },
@@ -768,8 +754,8 @@ test("replay folds well-shaped observe stamps and would-blocks last-wins", () =>
  *  state (the session is not admitted, so a later stamp re-counts it). */
 test("replay drops an observe stamp with a bad phase", () => {
   const metricsDir = tmpDir()
-  const journalPath = writeJournal(metricsDir, [observeLine("p1", "bogus", 1, 0)])
-  const ledger = createLedger(journalPath, 64, 2000, undefined, 2)
+  writeJournal(metricsDir, [observeLine("p1", "bogus", 1, 0)])
+  const ledger = bootWithObserve(metricsDir, 2)
   const drops = replayDrops(metricsDir)
   assert.equal(drops.length, 1, "one shape drop for the bad phase")
   assert.equal(drops[0]!.reason, "entry-shape")
@@ -787,7 +773,7 @@ test("replay drops an observe stamp with a bad phase", () => {
  *  and none of them fold into the period state. */
 test("replay drops observe and would-block lines with invalid counters", () => {
   const metricsDir = tmpDir()
-  const journalPath = writeJournal(metricsDir, [
+  writeJournal(metricsDir, [
     observeLine("p1", "observe", -1, 0), // observed negative
     observeLine("p2", "observe", 1, 2.5), // wouldBlocks fractional
     observeLine("p3", "observe", 1e9, 0), // observed out of bound
@@ -797,7 +783,7 @@ test("replay drops observe and would-block lines with invalid counters", () => {
     wouldBlockLine("p7", 1, "x"), // wouldBlocks non-number
     wouldBlockLine("p8", 1, 1e9), // wouldBlocks out of bound
   ])
-  const ledger = createLedger(journalPath, 64, 2000, undefined, 2)
+  const ledger = bootWithObserve(metricsDir, 2)
   const drops = replayDrops(metricsDir)
   assert.equal(drops.length, 8, "each invalid-counter line journals one entry")
   for (const d of drops) assert.equal(d.reason, "count-invalid")
@@ -818,11 +804,11 @@ test("replay drops observe and would-block lines with invalid counters", () => {
  *  replay-typed kinds: the shape check runs before any per-kind fold. */
 test("replay drops hostile observe and would-block session IDs", () => {
   const metricsDir = tmpDir()
-  const journalPath = writeJournal(metricsDir, [
+  writeJournal(metricsDir, [
     observeLine("p 1", "observe", 1, 0),
     wouldBlockLine("p1\ninjected", 1, 0),
   ])
-  createLedger(journalPath, 64, 2000, undefined, 2)
+  bootWithObserve(metricsDir, 2)
   const drops = replayDrops(metricsDir)
   assert.equal(drops.length, 2, "one telemetry entry per dropped line")
   for (const d of drops) {

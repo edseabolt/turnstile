@@ -3,18 +3,14 @@
  * counts from this session's journal entries only (wrong-session entries and
  * the promoted-PASS duplicate are excluded), `formatSessionSummary`
  * singularizes 1-counts and names the journal, `formatAllGreenLine` renders
- * the zero-activity line, `isInactive` gates the quiet-silent condition, and
- * `readJournalEntries` fails open on a missing/unreadable file and skips
- * malformed lines. Pure layer — no host, no wiring.
+ * the zero-activity line, and `isInactive` gates the quiet-silent condition.
+ * Pure layer plus the idle-event wiring.
  */
 
 import { test } from "node:test"
 import assert from "node:assert/strict"
-import * as fs from "node:fs"
-import * as path from "node:path"
 
 import { turnstile } from "../../opencode/turnstile.ts"
-import { readJournalEntries } from "../../src/journal/journal.ts"
 import type { Host } from "../../src/util/types.ts"
 import {
   countSessionActivity,
@@ -31,6 +27,7 @@ import {
   isolatedEnv,
   journalEntries,
   makeFakeHost,
+  seedJournal,
   tmpDir,
   waitUntil,
   type FakeHost,
@@ -341,37 +338,6 @@ test("formatAllGreenLine names the journal and the green state", () => {
   )
 })
 
-/** Fail-open read: a missing file yields []. */
-test("readJournalEntries returns [] for a missing file", () => {
-  assert.deepEqual(readJournalEntries(path.join(tmpDir(), "no-such.jsonl")), [])
-})
-
-/** A directory in place of the file (unreadable) also fails open. */
-test("readJournalEntries fails open when the path is a directory", () => {
-  assert.deepEqual(readJournalEntries(tmpDir()), [])
-})
-
-/** Malformed lines are skipped; valid object lines around them still parse. */
-test("readJournalEntries skips malformed lines and keeps the rest", () => {
-  const dir = tmpDir()
-  const p = path.join(dir, "turnstile.jsonl")
-  fs.writeFileSync(
-    p,
-    [
-      JSON.stringify({ type: "gate", sessionID: "p1", result: "PASS" }),
-      "not json at all",
-      JSON.stringify([1, 2]),
-      "42",
-      JSON.stringify({ type: "dispatch", sessionID: "p1", blocked: true }),
-      "",
-    ].join("\n"),
-  )
-  const entries = readJournalEntries(p)
-  assert.equal(entries.length, 2)
-  assert.equal(entries[0]!.type, "gate")
-  assert.equal(entries[1]!.type, "dispatch")
-})
-
 // ── wiring: the session.idle event handler (fail-open, once per session) ──
 
 /**
@@ -391,18 +357,6 @@ async function bootIdle(
   })
   const dispose = (await setup(host)) as () => void
   return { dispose, metricsDir, fake: host as FakeHost }
-}
-
-/**
- * Appends raw journal lines to the booted metrics dir's journal.
- * @param metricsDir The metrics dir whose journal to seed.
- * @param entries Entry objects to append (one JSONL line each).
- */
-function seedJournal(metricsDir: string, entries: Array<Record<string, unknown>>): void {
-  fs.appendFileSync(
-    path.join(metricsDir, "opencode", "turnstile.jsonl"),
-    entries.map((e) => JSON.stringify(e)).join("\n") + "\n",
-  )
 }
 
 /** An active-session fixture seeded before the idle event. */
@@ -536,23 +490,16 @@ test("session.idle without a sessionID is inert", async () => {
   dispose()
 })
 
-/** The summary's journal read targets the journaler's `journalPath`; the
- *  interim bridge points it at a seeded JSONL fixture so the active-session
- *  recap branch (the DB read surface replaces this in the ledger chunk)
- *  stays covered end to end. */
-test("session.idle recaps an active session read through the journal path", async () => {
+/** The active-session recap reads the session's rows from the journal
+ *  database through the storage port, so entries seeded through a journaler
+ *  over the same home surface in the recap end to end. */
+test("session.idle recaps an active session read from the journal database", async () => {
   const metricsDir = tmpDir()
   const ctx = createHooksCore({
     env: isolatedEnv(metricsDir),
     config: { home: metricsDir, sessionSummary: "on" },
   })
   seedJournal(metricsDir, [...activeEntries("p1"), pass("p1")])
-  // Point the summary read at the seeded fixture file; the proof row still
-  // journals through the real (database) journaler.
-  ctx.journaler = {
-    ...ctx.journaler,
-    journalPath: path.join(metricsDir, "opencode", "turnstile.jsonl"),
-  }
   const handlers = createEventHandlers(ctx)
   await handlers["session.idle"]!({ sessionID: "p1" })
   const entries = summaryEntries(metricsDir)
