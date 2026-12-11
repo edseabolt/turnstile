@@ -189,7 +189,7 @@
   <g filter="url(#cardshadow)">
     <rect x="470" y="210" width="340" height="40" rx="20" fill="#11111B" stroke="url(#acc-journal)" stroke-opacity="0.7" stroke-width="1.4"/>
   </g>
-  <text x="640" y="236" text-anchor="middle" font-family="ui-monospace, SFMono-Regular, Menlo, monospace" font-size="15" fill="#CBA6F7">every decision → turnstile.jsonl</text>
+  <text x="640" y="236" text-anchor="middle" font-family="ui-monospace, SFMono-Regular, Menlo, monospace" font-size="15" fill="#CBA6F7">every decision → turnstile.db</text>
 
   <!-- decision-ledger chip, top right of band -->
   <g filter="url(#cardshadow)">

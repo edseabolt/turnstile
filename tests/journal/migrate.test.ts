@@ -25,11 +25,15 @@ import { promisify } from "node:util"
 import { openDatabase, closeDatabase } from "../../src/journal/db.ts"
 import {
   discoverLegacySources,
+  isAliveErrno,
   migrateHome,
   formatMigrateReport,
+  pidIsAlive,
+  readHolderPid,
   runMigrateCli,
   thrownReason,
 } from "../../src/journal/migrate.ts"
+import { loadCcState } from "../../src/adapter/claude-code/state-cycle.ts"
 import { runStartupGuards } from "../../src/journal/startup-guards.ts"
 import { defaultConfig, CONFIG_PATH } from "../../src/config/config.ts"
 import { foldAllFamilies } from "../../src/journal/verify.ts"
@@ -566,6 +570,74 @@ test("a claude-code session sink's snapshot header converts as the family's synt
     assert.equal(payload.snapshot.journalByteOffset, 128)
     assert.equal(entries[1]!.type, "gate")
     assert.ok(foldAllFamilies(db.store).every((f) => f.verdict.status === "ok"))
+  } finally {
+    closeDatabase(db)
+  }
+})
+
+test("a migrated CC family replays through the live state cycle identically", async () => {
+  // docstring: the migration's synthetic cc-snapshot row and the re-chained
+  // data rows must seed the live fold exactly as the legacy sink's header
+  // and rows did: the four enforcement fields carry over and the replayed
+  // row set matches, across two generations.
+  const { home, env } = fixtureEnv()
+  const header = {
+    sessionKey: "cc2",
+    epoch: 4,
+    transcriptFingerprint: "fp-legacy",
+    lastAppliedEventId: "cc2:3",
+    lastSequence: 3,
+    journalByteOffset: 100,
+    capabilitiesDigest: "cap-legacy",
+  }
+  // Two generations: the older one holds the header and the first rows, the
+  // current one the newest row (the file walk reads both, oldest last).
+  writeLegacy(home, "claude-code/sessions/cc2.jsonl.1", [
+    JSON.stringify(header),
+    row("2026-01-01T12:00:00.000Z", { type: "gate", sessionID: "cc2", eventId: "cc2:2" }),
+    row("2026-01-01T12:01:00.000Z", { type: "gate", sessionID: "cc2", eventId: "cc2:3" }),
+  ])
+  writeLegacy(home, "claude-code/sessions/cc2.jsonl", [
+    row("2026-01-01T12:02:00.000Z", {
+      type: "verdict",
+      sessionID: "cc2",
+      marker: "VERDICT: APPROVE crit=0 high=0 med=0 low=0",
+    }),
+  ])
+  const report = await migrateHome({ env })
+  assert.equal(report.verify?.ok, true)
+  const db = openMigrated(home)
+  try {
+    const loaded = loadCcState(db.store, "cc2")
+    // The snapshot seed is the legacy header's four enforcement fields.
+    assert.deepEqual(
+      loaded.snapshot && {
+        epoch: loaded.snapshot.epoch,
+        transcriptFingerprint: loaded.snapshot.transcriptFingerprint,
+        lastAppliedEventId: loaded.snapshot.lastAppliedEventId,
+        capabilitiesDigest: loaded.snapshot.capabilitiesDigest,
+      },
+      {
+        epoch: 4,
+        transcriptFingerprint: "fp-legacy",
+        lastAppliedEventId: "cc2:3",
+        capabilitiesDigest: "cap-legacy",
+      },
+    )
+    // The replayed rows are the legacy replay set: every data row of the
+    // family, chronological, with the volatile stamps dropped.
+    assert.deepEqual(
+      loaded.rows.map(({ ts: _t, ...rest }) => rest),
+      [
+        { eventId: "cc2:2", type: "gate", sessionID: "cc2" },
+        { eventId: "cc2:3", type: "gate", sessionID: "cc2" },
+        {
+          type: "verdict",
+          sessionID: "cc2",
+          marker: "VERDICT: APPROVE crit=0 high=0 med=0 low=0",
+        },
+      ],
+    )
   } finally {
     closeDatabase(db)
   }
@@ -1909,4 +1981,29 @@ test("the report renders already-migrated sources, config lines, and broken veri
   raw.close()
   const tampered = await migrateHome({ env })
   assert.match(formatMigrateReport(tampered), /verify: not ok: opencode\/shared/)
+})
+
+test("the legacy pidfile probe parses only a positive integer holder pid", () => {
+  assert.equal(readHolderPid(JSON.stringify({ pid: 5 })), 5)
+  assert.equal(readHolderPid(JSON.stringify({ pid: 0 })), null)
+  assert.equal(readHolderPid(JSON.stringify({ pid: -3 })), null)
+  assert.equal(readHolderPid(JSON.stringify({ pid: "5" })), null)
+  assert.equal(readHolderPid(JSON.stringify({ pid: 1.5 })), null)
+  assert.equal(readHolderPid(JSON.stringify({})), null)
+  assert.equal(readHolderPid("null"), null)
+  assert.equal(readHolderPid("[1]"), null)
+  assert.equal(readHolderPid("not json"), null)
+  assert.equal(readHolderPid(null), null)
+})
+
+test("the legacy liveness probe reports this process alive and a dead pid gone", () => {
+  assert.equal(pidIsAlive(process.pid), true)
+  const dead = spawnSync(process.execPath, ["-e", ""])
+  assert.equal(pidIsAlive(dead.pid ?? 999_999_999), false)
+})
+
+test("an EPERM kill failure still implies a live process", () => {
+  assert.equal(isAliveErrno({ code: "EPERM" }), true)
+  assert.equal(isAliveErrno({ code: "ESRCH" }), false)
+  assert.equal(isAliveErrno({}), false)
 })

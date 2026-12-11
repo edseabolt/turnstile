@@ -4,9 +4,10 @@
 
 The metrics home is a parent directory shared by both harnesses. The
 default is `~/.turnstile` (`TURNSTILE_HOME` when that env var is set to an
-absolute path). The OpenCode journals nest under
-`<home>/opencode/` and the Claude Code adapter's journals under
-`<home>/claude-code/`, flat inside each. An explicit
+absolute path). The OpenCode legacy journals nest under `<home>/opencode/`
+and the Claude Code legacy journals under `<home>/claude-code/`, flat
+inside each; both trees are migration sources only (the live journal for
+both harnesses is the database at the home root). An explicit
 config `home` value is the same parent
 home and nests identically; a relative value is ignored and the default
 applies.
@@ -45,9 +46,9 @@ describe what the migration engine converts (see
   converts the file, and no surface reads it anymore.
 - **`<file>.lock`** (retired machinery): transient lock directories
   (never data), the atomic mkdir mutex of the file-era guarded appends. The
-  durable approved-plan store's lock is retired with the sidecar (the
-  database serializes its writes); the CC adapter's locks remain until its
-  database port. A lock older than its staleness bound (10 s) is stolen
+  durable approved-plan store's lock is retired with the sidecar, and the
+  Claude Code adapter's pidfile locks are retired with its file sinks (the
+  database serializes both). A lock older than its staleness bound (10 s) is stolen
   once as a crashed holder's; the steal is journaled. Released (rmdir) when
   the guarded write returns; a lock left behind means a crashed process and
   disappears on the next contended write past the bound.

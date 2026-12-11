@@ -167,6 +167,20 @@ export interface Journaler {
   anchorAsync(trigger: "task-complete" | "session-end", _sessionID?: string): Promise<void>
 }
 
+/** Options for {@link createJournalerForConfig}. */
+export interface JournalerOptions {
+  /** Overrides the database's `busy_timeout` pragma (milliseconds); the
+   * schema default is 5000. A caller with its own wall-clock budget for
+   * journal writes passes it here so a contended database gives up within
+   * the budget instead of the default. */
+  busyTimeoutMs?: number
+  /** Overrides the epoch-close cadence (data rows per Merkle epoch); the
+   * config's `tamperEvidence.epochEntries` applies when unset. A caller
+   * whose harness cannot publish epoch refs passes a never-closing cadence
+   * so its families never commit an unanchorable epoch. */
+  epochEntries?: number
+}
+
 /**
  * Creates the journaler from the resolved config: resolves the turnstile
  * home (an absolute `config.home` wins; anything else falls back to the
@@ -180,20 +194,25 @@ export interface Journaler {
  * @param env Environment consulted when `config.home` is not absolute.
  * @param harness The harness data key naming the calling adapter's family
  *     root ('opencode' or 'claude-code'); defaults to the OpenCode side.
+ * @param options Open options (the busy-timeout override).
  * @returns The DB-backed journaler.
  */
 export function createJournalerForConfig(
   config: TurnstileConfig,
   env: Record<string, string | undefined> = process.env,
   harness = "opencode",
+  options: JournalerOptions = {},
 ): Journaler {
   const dbPath = path.join(resolveDbHome(config, env), DATABASE_FILE_NAME)
-  const opened = openDatabase(dbPath)
+  const opened = openDatabase(dbPath, { busyTimeoutMs: options.busyTimeoutMs })
   return createDbJournaler({
     store: opened.store,
     dbPath,
     harness,
     trace: config.trace,
-    tamper: config.tamperEvidence,
+    tamper: {
+      ...config.tamperEvidence,
+      epochEntries: options.epochEntries ?? config.tamperEvidence.epochEntries,
+    },
   })
 }

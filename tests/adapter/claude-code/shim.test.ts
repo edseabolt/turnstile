@@ -1,13 +1,14 @@
 /**
  * @fileoverview Tests for the Claude Code shim: the `agent_type`
- * short-circuit (telemetry row, no lock, no state), payload translation for
- * each hook surface, the fail-open tail, and the CLI plumbing (budget
- * override, stdin/stdout IO, direct-invocation guard).
+ * short-circuit (telemetry row, no state load), payload translation for
+ * each hook surface, the fail-open tail, the CLI plumbing (budget override,
+ * stdin/stdout IO, direct-invocation guard), the journaler-backed telemetry
+ * seam, and the startup hard stops mapping to the block verdict.
  */
 
 import assert from "node:assert/strict"
 import { PassThrough, Readable, Writable } from "node:stream"
-import { mkdtempSync, readFileSync, rmSync, symlinkSync, writeFileSync } from "node:fs"
+import { mkdirSync, mkdtempSync, rmSync, symlinkSync, writeFileSync } from "node:fs"
 import { tmpdir } from "node:os"
 import { join, resolve } from "node:path"
 import { dirname } from "node:path"
@@ -27,29 +28,24 @@ import type {
   ShimTelemetryRow,
 } from "../../../src/adapter/claude-code/shim.ts"
 import { defaultConfig } from "../../../src/config/config.ts"
+import { openDatabase } from "../../../src/journal/db.ts"
 import {
   SHIM_BUDGET_MS,
-  appendTelemetryRow,
-  ccMetricsRoot,
   defaultDeps,
   hookVerdict,
   isDirectInvocation,
   main,
   readStdin,
   resolveShimBudgetMs,
+  runCliLive,
+  startupBlockExit,
   writeStdout,
 } from "../../../claude-code/bin/turnstile-hook.ts"
 
 /** Records every shim interaction so tests assert exact side effects. */
-function makeFakeDeps(): ShimDeps & {
-  rows: ShimTelemetryRow[]
-  lockAttempts: number
-  stateLoads: number
-} {
+function makeFakeDeps(): ShimDeps & { rows: ShimTelemetryRow[] } {
   return {
     rows: [],
-    lockAttempts: 0,
-    stateLoads: 0,
     journalTelemetry(row: ShimTelemetryRow): void {
       this.rows.push(row)
     },
@@ -61,6 +57,11 @@ function makeTempDir(): string {
   return mkdtempSync(join(tmpdir(), "turnstile-cc-shim-"))
 }
 
+const tempDirs: string[] = []
+after(() => {
+  for (const dir of tempDirs) rmSync(dir, { recursive: true, force: true })
+})
+
 /**
  * Restores one environment variable after a test mutated it.
  * @param key The env var name.
@@ -71,21 +72,34 @@ function restoreEnv(key: string, prev: string | undefined): void {
   else process.env[key] = prev
 }
 
-const tempDirs: string[] = []
-after(() => {
-  for (const dir of tempDirs) rmSync(dir, { recursive: true, force: true })
-})
+/**
+ * Isolates one test's environment: a temp turnstile home and the startup
+ * guards bypassed.
+ * @param home The temp turnstile home.
+ * @returns The prior values to restore, keyed by env name.
+ */
+function isolateEnv(home: string): Map<string, string | undefined> {
+  const keys = ["TURNSTILE_HOME", "TURNSTILE_SKIP_STARTUP_GUARDS", "TURNSTILE_CONFIG"]
+  const prev = new Map(keys.map((k) => [k, process.env[k]]))
+  process.env.TURNSTILE_HOME = home
+  process.env.TURNSTILE_SKIP_STARTUP_GUARDS = "1"
+  delete process.env.TURNSTILE_CONFIG
+  return prev
+}
+
+/** Restores an environment snapshot taken by {@link isolateEnv}. */
+function restoreIsolatedEnv(prev: Map<string, string | undefined>): void {
+  for (const [key, value] of prev) restoreEnv(key, value)
+}
 
 describe("agent_type short-circuit", () => {
-  test("unmatched agent_type journals telemetry and never takes the lock", async () => {
+  test("unmatched agent_type journals telemetry without loading state", async () => {
     const deps = makeFakeDeps()
     const verdict = await runHook(
       { hook_event_name: "PreToolUse", tool_name: "Bash", agent_type: "nobody" },
       deps,
     )
     assert.deepEqual(verdict, { action: "allow" })
-    assert.equal(deps.lockAttempts, 0)
-    assert.equal(deps.stateLoads, 0)
     assert.deepEqual(deps.rows, [{ type: "unmatched-agent-type", agentType: "nobody" }])
   })
 
@@ -323,6 +337,63 @@ describe("fail-open tail", () => {
   })
 })
 
+describe("startup block mapping", () => {
+  test("an Error throw surfaces its message as the block reason on both channels", () => {
+    const chunks: string[] = []
+    const errChunks: string[] = []
+    const output = new Writable({
+      write(chunk: unknown, _enc: unknown, cb: () => void): void {
+        chunks.push(String(chunk))
+        cb()
+      },
+    })
+    const error = new Writable({
+      write(chunk: unknown, _enc: unknown, cb: () => void): void {
+        errChunks.push(String(chunk))
+        cb()
+      },
+    })
+    const code = startupBlockExit({ output, error }, new Error("db hard stop"))
+    assert.equal(code, 2)
+    const verdict = JSON.parse(chunks.join("")) as { decision?: string; reason?: string }
+    assert.equal(verdict.decision, "block")
+    assert.equal(verdict.reason, "db hard stop")
+    assert.equal(errChunks.join(""), "db hard stop\n")
+  })
+
+  test("a non-Error throw surfaces its string form and defaults stderr to the process channel", () => {
+    const chunks: string[] = []
+    const output = new Writable({
+      write(chunk: unknown, _enc: unknown, cb: () => void): void {
+        chunks.push(String(chunk))
+        cb()
+      },
+    })
+    const originalStderr = process.stderr
+    const errChunks: string[] = []
+    const error = new Writable({
+      write(chunk: unknown, _enc: unknown, cb: () => void): void {
+        errChunks.push(String(chunk))
+        cb()
+      },
+    })
+    Object.defineProperty(process, "stderr", { value: error, configurable: true })
+    try {
+      const code = startupBlockExit({ output }, "plain string stop")
+      assert.equal(code, 2)
+      const verdict = JSON.parse(chunks.join("")) as { reason?: string }
+      assert.equal(verdict.reason, "plain string stop")
+      assert.equal(errChunks.join(""), "plain string stop\n")
+    } finally {
+      Object.defineProperty(process, "stderr", {
+        value: originalStderr,
+        writable: true,
+        configurable: true,
+      })
+    }
+  })
+})
+
 describe("shim budget", () => {
   test("absent env var resolves the default budget", () => {
     assert.equal(resolveShimBudgetMs({}), SHIM_BUDGET_MS)
@@ -421,6 +492,9 @@ describe("CLI plumbing", () => {
   })
 
   test("direct invocation runs the CLI: stdin payload in, verdict JSON out", async () => {
+    const home = makeTempDir()
+    tempDirs.push(home)
+    const prev = isolateEnv(home)
     const input = new PassThrough()
     input.end(JSON.stringify({ hook_event_name: "PreToolUse", tool_name: "Write" }))
     const chunks: string[] = []
@@ -445,6 +519,7 @@ describe("CLI plumbing", () => {
     } finally {
       if (stdinDesc) Object.defineProperty(process, "stdin", stdinDesc)
       if (stdoutDesc) Object.defineProperty(process, "stdout", stdoutDesc)
+      restoreIsolatedEnv(prev)
     }
     assert.deepEqual(JSON.parse(chunks.join("")), { action: "allow" })
   })
@@ -454,40 +529,164 @@ describe("CLI plumbing", () => {
   })
 })
 
-describe("inline telemetry sink", () => {
-  test("ccMetricsRoot nests the claude-code family under the metrics home", () => {
-    const config = defaultConfig({})
-    config.home = join(makeTempDir(), "m")
-    tempDirs.push(config.home)
-    assert.equal(ccMetricsRoot(config), join(config.home, "claude-code"))
-  })
+describe("journaler-backed telemetry seam", () => {
+  /** Env overrides isolating the home and skipping the startup guards. */
+  function isolatedEnv(home: string): Record<string, string | undefined> {
+    return { TURNSTILE_HOME: home, TURNSTILE_SKIP_STARTUP_GUARDS: "1" }
+  }
 
-  test("defaultDeps appends telemetry rows as JSON lines under the resolved root", () => {
+  test("defaultDeps journals telemetry rows into the claude-code family", () => {
     const home = makeTempDir()
     tempDirs.push(home)
-    const prev = process.env.TURNSTILE_HOME
-    process.env.TURNSTILE_HOME = home
+    const prev = { ...process.env }
+    Object.assign(process.env, isolatedEnv(home))
     try {
-      defaultDeps().journalTelemetry({ type: "unmatched-agent-type", agentType: "nobody" })
-      const lines = readTelemetryLines(join(home, "claude-code"))
-      assert.deepEqual(lines, [{ type: "unmatched-agent-type", agentType: "nobody" }])
+      const deps = defaultDeps()
+      deps.journalTelemetry({ type: "unmatched-agent-type", agentType: "nobody" })
+      const rows = deps.store
+        .readEntries({ harness: "claude-code", family: "shared" })
+        .map((row) => JSON.parse(row.payload) as Record<string, unknown>)
+      // The journaler stamps every row with its wall-clock ts.
+      assert.deepEqual(
+        rows.map(({ ts: _t, ...rest }) => rest),
+        [{ type: "unmatched-agent-type", agentType: "nobody" }],
+      )
     } finally {
-      restoreEnv("TURNSTILE_HOME", prev)
+      for (const key of Object.keys(process.env)) {
+        if (!(key in prev)) delete process.env[key as keyof NodeJS.ProcessEnv]
+      }
+      Object.assign(process.env, prev)
     }
   })
 
-  test("a telemetry write failure never throws", () => {
-    const dir = join(makeTempDir(), "blocker")
-    tempDirs.push(dir)
-    writeFileSync(dir, "not a directory")
-    assert.doesNotThrow(() => appendTelemetryRow({ type: "error", error: "x" }, dir))
+  test("a config load failure journals the error row and falls back", () => {
+    const home = makeTempDir()
+    tempDirs.push(home)
+    const file = join(home, "turnstile.json")
+    writeFileSync(file, JSON.stringify({ notARealKey: 1 }))
+    const prev = { ...process.env }
+    Object.assign(process.env, isolatedEnv(home), { TURNSTILE_CONFIG: file })
+    try {
+      const deps = defaultDeps()
+      assert.equal(deps.config.planUserReview, false) // the fallback held
+      const rows = deps.store
+        .readEntries({ harness: "claude-code", family: "shared" })
+        .map((row) => JSON.parse(row.payload) as { type?: string; error?: string })
+      const errors = rows.filter(
+        (r) => r.type === "error" && /claude-code config:/.test(r.error ?? ""),
+      )
+      assert.equal(errors.length, 1)
+      // The stderr warning is once per process (the config-resolution suite
+      // covers it); this test only asserts the journaled row.
+    } finally {
+      for (const key of Object.keys(process.env)) {
+        if (!(key in prev)) delete process.env[key as keyof NodeJS.ProcessEnv]
+      }
+      Object.assign(process.env, prev)
+    }
+  })
+
+  test("CC telemetry appends never produce chain-epoch rows", () => {
+    const home = makeTempDir()
+    tempDirs.push(home)
+    const prev = isolateEnv(home)
+    try {
+      const deps = defaultDeps()
+      // Past the default epoch cadence (512 data rows): a closing cadence
+      // would have committed chain-epoch rows no CC anchor sink could
+      // publish, so the claude-code families must hold none, ever.
+      for (let i = 0; i < 520; i++) {
+        deps.journalTelemetry({ type: "unmatched-agent-type", agentType: `nobody-${i}` })
+      }
+      const epochs = deps.store
+        .readEntries({ harness: "claude-code" })
+        .filter((row) => row.type === "chain-epoch")
+      assert.deepEqual(epochs, [])
+    } finally {
+      restoreIsolatedEnv(prev)
+    }
+  })
+
+  test("a persisted dropped-writes window is re-announced through the journaler", () => {
+    const home = makeTempDir()
+    tempDirs.push(home)
+    // A prior session degraded: the counter persists in the database's meta
+    // table, and the next hook start re-announces the window as an error row.
+    const dbPath = join(home, "turnstile.db")
+    const db = openDatabase(dbPath, { busyTimeoutMs: 50 })
+    db.store.setMeta("droppedWrites", "5")
+    // One settled row keeps the migration guard out of the way (it only
+    // fires on an empty database beside legacy files); the announcement is
+    // what this test drives.
+    db.store.withImmediateWrite((tx) => {
+      tx.insertEntry({
+        harness: "claude-code",
+        family: "shared",
+        ts: "2026-01-01T00:00:00.000Z",
+        type: "gate",
+        sessionID: null,
+        payload: '{"type":"gate"}',
+        prevHash: "",
+        hash: "x",
+      })
+    })
+    db.close()
+    const prev = isolateEnv(home)
+    // The guards run for real here (the bypass would skip the announcement);
+    // the seeded row keeps the migration guard out of the way.
+    delete process.env.TURNSTILE_SKIP_STARTUP_GUARDS
+    try {
+      const deps = defaultDeps()
+      const rows = deps.store
+        .readEntries({ harness: "claude-code", family: "shared" })
+        .map((row) => JSON.parse(row.payload) as { type?: string; error?: string })
+      const notices = rows.filter(
+        (r) => r.type === "error" && /dropped 5 journal writes/.test(r.error ?? ""),
+      )
+      assert.equal(notices.length, 1)
+    } finally {
+      restoreIsolatedEnv(prev)
+    }
+  })
+
+  test("a startup hard stop maps to the block verdict (exit 2)", async () => {
+    const home = makeTempDir()
+    tempDirs.push(home)
+    // A directory occupies the database path, so the writability probe's
+    // open fails and the guard throws its fail-closed message. The guards
+    // bypass stays unset: this is the deliberate fail-closed path.
+    mkdirSync(join(home, "turnstile.db"))
+    const prev = { ...process.env }
+    Object.assign(process.env, isolatedEnv(home))
+    delete process.env.TURNSTILE_SKIP_STARTUP_GUARDS
+    const input = new PassThrough()
+    input.end(JSON.stringify({ hook_event_name: "Stop" }))
+    const chunks: string[] = []
+    const errChunks: string[] = []
+    const output = new Writable({
+      write(chunk: unknown, _enc: unknown, cb: () => void): void {
+        chunks.push(String(chunk))
+        cb()
+      },
+    })
+    const error = new Writable({
+      write(chunk: unknown, _enc: unknown, cb: () => void): void {
+        errChunks.push(String(chunk))
+        cb()
+      },
+    })
+    try {
+      const code = await runCliLive({ input, output, error })
+      assert.equal(code, 2)
+    } finally {
+      for (const key of Object.keys(process.env)) {
+        if (!(key in prev)) delete process.env[key as keyof NodeJS.ProcessEnv]
+      }
+      Object.assign(process.env, prev)
+    }
+    const verdict = JSON.parse(chunks.join("")) as { decision?: string; reason?: string }
+    assert.equal(verdict.decision, "block")
+    assert.match(verdict.reason ?? "", /not writable/)
+    assert.match(errChunks.join(""), /not writable/)
   })
 })
-
-/** Reads the telemetry sink as parsed JSON lines for assertions. */
-function readTelemetryLines(dir: string): ShimTelemetryRow[] {
-  return (readFileSync(join(dir, "telemetry.jsonl"), "utf8") as string)
-    .split("\n")
-    .filter((line) => line.length > 0)
-    .map((line) => JSON.parse(line) as ShimTelemetryRow)
-}

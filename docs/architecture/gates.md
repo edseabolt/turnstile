@@ -473,15 +473,14 @@ replay whether or not a name was captured, so a reviewed pipeline run
 survives a restart. The transcript fallback channel is surface-scoped: a
 child result reads only `agent_transcript_path`, a Stop only
 `transcript_path`, so a parent-side marker cannot false-PASS a child's
-review. Every failure path (null session key, unusable sink path,
-uncreatable sink directory, a lock not held within the shim budget) fails
-open to an allow, with the lock and cycle seams journaling their own
-telemetry rows.
+review. Every failure path (null session key, a state cycle that cannot
+run within the shim budget) fails open to an allow, with the cycle
+journaling its own `lock-overrun` telemetry row.
 
 The admission rows replay leniently at the wire: a wrong-typed field is
-ignored, and unknown row types carry no gate state, so sinks written under
-an older profile shape replay cleanly under the newer code (the snapshot
-header's `capabilitiesDigest`, `cc-minimal-2`, makes the shape visible,
-never validated). The `plan-review` and `plan` row shapes deliberately
+ignored, and unknown row types carry no gate state, so families written under
+an older profile shape replay cleanly under the newer code (the
+`cc-snapshot` row's `capabilitiesDigest`, `cc-minimal-2`, makes the shape
+visible, never validated). The `plan-review` and `plan` row shapes deliberately
 mirror the OpenCode journal entries of the same names (minus `sessionID`),
 so the audit trail reads the same on both hosts.

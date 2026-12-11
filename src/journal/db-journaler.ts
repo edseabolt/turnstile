@@ -339,6 +339,68 @@ function closeEpochInTx(
   }
 }
 
+/** The advanced chain state after appending rows inside a caller's write
+ * unit, plus the epoch-close refs the caller publishes only after the unit
+ * committed. */
+export interface ChainedAppend {
+  /** The family's advanced head state: the last allocated sequence number,
+   * the hash of the last appended row, the open epoch index, and the open
+   * epoch's data-row hashes oldest-first. */
+  state: { seq: number; headHash: string; epochIndex: number; epochLeaves: string[] }
+  /** The epoch-close refs produced by the appends, in order. */
+  refs: AnchorRef[]
+}
+
+/**
+ * Appends rows to one family's chain inside a caller-held write unit,
+ * closing the epoch at the configured cadence. Every row is stamped with the
+ * given timestamp (the hashed timestamp is always the row's, never an
+ * entry-supplied value), hashed over the running head, inserted, and folded
+ * into the head state, which is written back once at the end. Shared by the
+ * journaler's own append path and persistence consumers that must keep a
+ * read-decide-append window inside one serialized unit.
+ * @param tx The transaction-scoped write view.
+ * @param harness The harness data key.
+ * @param family The family key.
+ * @param entries The rows to append, in order.
+ * @param epochEntries The data-row cadence that closes an epoch.
+ * @param ts The timestamp stamped on every row.
+ * @returns The advanced head state and any epoch-close refs.
+ */
+export function appendChainedRowsInTx(
+  tx: WriteTx,
+  harness: string,
+  family: string,
+  entries: ReadonlyArray<Record<string, unknown>>,
+  epochEntries: number,
+  ts: string = now(),
+): ChainedAppend {
+  const head = tx.readChainHead(harness, family)
+  let state = {
+    seq: head?.seq ?? 0,
+    headHash: head?.headHash ?? "",
+    epochIndex: head?.epochIndex ?? 0,
+    epochLeaves: [...(head?.epochLeaves ?? [])],
+  }
+  const refs: AnchorRef[] = []
+  for (const entry of entries) {
+    const row = insertChainedRow(tx, harness, family, ts, entry, state.headHash)
+    state = {
+      seq: row.seq,
+      headHash: row.hash,
+      epochIndex: state.epochIndex,
+      epochLeaves: [...state.epochLeaves, row.hash],
+    }
+    if (state.epochLeaves.length >= epochEntries) {
+      const closed = closeEpochInTx(tx, harness, family, state)
+      state = closed.state
+      refs.push(closed.ref)
+    }
+  }
+  tx.writeChainHead({ harness, family, ...state, updatedAt: ts })
+  return { state, refs }
+}
+
 /**
  * Runs one chained append for the entry's family inside a single serialized
  * write unit, closing the epoch at the configured cadence. The epoch-close
@@ -357,25 +419,10 @@ function appendChainedEntry(
   epochEntries: number,
 ): { family: string; refs: AnchorRef[] } {
   const family = familyFor(entry)
-  const ts = now()
-  const refs: AnchorRef[] = []
-  store.withImmediateWrite((tx) => {
-    const head = tx.readChainHead(harness, family)
-    const row = insertChainedRow(tx, harness, family, ts, entry, head?.headHash ?? "")
-    let state = {
-      seq: row.seq,
-      headHash: row.hash,
-      epochIndex: head?.epochIndex ?? 0,
-      epochLeaves: [...(head?.epochLeaves ?? []), row.hash],
-    }
-    if (state.epochLeaves.length >= epochEntries) {
-      const closed = closeEpochInTx(tx, harness, family, state)
-      state = closed.state
-      refs.push(closed.ref)
-    }
-    tx.writeChainHead({ harness, family, ...state, updatedAt: ts })
-  })
-  return { family, refs }
+  const refs = store.withImmediateWrite((tx) =>
+    appendChainedRowsInTx(tx, harness, family, [entry], epochEntries),
+  )
+  return { family, refs: refs.refs }
 }
 
 /**

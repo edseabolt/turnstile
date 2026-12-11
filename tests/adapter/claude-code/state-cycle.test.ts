@@ -1,44 +1,61 @@
 /**
- * @fileoverview Tests for the Claude Code state cycle: the exact snapshot
- * header fields persisted as the sink's first line, the journal byte offset,
- * torn-tail tolerance, the newest-first cross-generation replay walk,
- * replay-scoped eventId dedup, first-load max-scan seeding, monotonic
- * eventId allocation after external row pruning, and the fail-open lock path.
+ * @fileoverview Tests for the Claude Code DB state cycle: the `cc-snapshot`
+ * row's seven-field payload shape, the snapshot-on-change rule, the
+ * full-family replay fold (newest snapshot seeds first, ordinary entries
+ * fold after, older snapshots excluded), replay-scoped eventId dedup,
+ * sequence-seeded event-id allocation, row stamping, and the fail-open
+ * cycle path.
  */
 
 import assert from "node:assert/strict"
-import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs"
-import { tmpdir } from "node:os"
-import { join } from "node:path"
+import * as fs from "node:fs"
+import * as os from "node:os"
+import * as path from "node:path"
 import { after, describe, test } from "node:test"
+
+import { openDatabase, type OpenedDatabase } from "../../../src/journal/db.ts"
+import { appendChainedRowsInTx } from "../../../src/journal/db-journaler.ts"
+import type { JournalStore } from "../../../src/journal/store.ts"
 import {
   allocateEventId,
   ccEventId,
   dedupByEventId,
+  foldCcEntries,
   loadCcState,
-  maxScanSequence,
-  parseCcSnapshotHeader,
   parseOccurrence,
   runStateCycle,
 } from "../../../src/adapter/claude-code/state-cycle.ts"
-import type {
-  CcRow,
-  CcSnapshotHeader,
-  StateCycleOptions,
-} from "../../../src/adapter/claude-code/state-cycle.ts"
-import type { CcSinkBounds } from "../../../src/adapter/claude-code/cc-journal.ts"
+import type { CcRow, StateCycleOptions } from "../../../src/adapter/claude-code/state-cycle.ts"
+import type { CcSnapshotHeader } from "../../../src/adapter/claude-code/db-state.ts"
 
-/** Builds a temp directory cleaned up after the suite. */
+/** Creates an isolated temp directory for one test's database. */
 function makeTempDir(): string {
-  return mkdtempSync(join(tmpdir(), "turnstile-cc-cycle-"))
+  return fs.mkdtempSync(path.join(os.tmpdir(), "turnstile-cc-cycle-"))
 }
 
+const opened: OpenedDatabase[] = []
 const tempDirs: string[] = []
 after(() => {
-  for (const dir of tempDirs) rmSync(dir, { recursive: true, force: true })
+  for (const db of opened) {
+    try {
+      db.close()
+    } catch {
+      // already closed
+    }
+  }
+  for (const dir of tempDirs) fs.rmSync(dir, { recursive: true, force: true })
 })
 
-/** The identity options every cycle in these tests stamps onto the header. */
+/** Opens an isolated database for one test and registers its cleanup. */
+function makeStore(): JournalStore {
+  const dir = makeTempDir()
+  tempDirs.push(dir)
+  const db = openDatabase(path.join(dir, "turnstile.db"), { busyTimeoutMs: 50 })
+  opened.push(db)
+  return db.store
+}
+
+/** The identity options every cycle in these tests stamps onto the snapshot. */
 const OPTS: StateCycleOptions = {
   epoch: 3,
   transcriptFingerprint: "fp-1",
@@ -46,64 +63,48 @@ const OPTS: StateCycleOptions = {
 }
 
 /**
- * Seeds a sink file with a snapshot header followed by rows.
- * @param file The sink file path.
- * @param header The header fields (sessionKey filled in when omitted).
- * @param rows The rows to write after the header.
- * @returns The header as written.
+ * Seeds a session family with raw rows through the port, chained onto the
+ * family's head. Rows carry no stamps: the tests control the exact payloads.
+ * @param store The storage port to seed through.
+ * @param sessionKey The session family key.
+ * @param rows The row objects to append, in order.
  */
-function seedSink(
-  file: string,
-  header: Partial<CcSnapshotHeader>,
-  rows: CcRow[],
-): CcSnapshotHeader {
-  const full: CcSnapshotHeader = {
-    sessionKey: "sess-1",
-    epoch: 0,
-    transcriptFingerprint: "",
-    lastAppliedEventId: "",
-    lastSequence: 0,
-    journalByteOffset: 0,
-    capabilitiesDigest: "",
-    ...header,
-  }
-  mkdirSync(join(file, ".."), { recursive: true })
-  const body = rows.map((row) => JSON.stringify(row)).join("\n")
-  writeFileSync(file, `${JSON.stringify(full)}\n${body.length > 0 ? `${body}\n` : ""}`)
-  return full
+function seedRows(store: JournalStore, sessionKey: string, rows: CcRow[]): void {
+  store.withImmediateWrite((tx) => {
+    appendChainedRowsInTx(tx, "claude-code", sessionKey, rows, Number.MAX_SAFE_INTEGER)
+  })
 }
 
-/** Reads a sink file's first line as a parsed header. */
-function firstLine(file: string): CcSnapshotHeader {
-  const first = readFileSync(file, "utf8").split("\n")[0] ?? ""
-  return JSON.parse(first) as CcSnapshotHeader
+/**
+ * Reads a session family's stored state rows (cc-snapshot rows excluded)
+ * as parsed payloads.
+ * @param store The storage port to read through.
+ * @param sessionKey The session family key.
+ * @returns The parsed rows, oldest first.
+ */
+function stateRows(store: JournalStore, sessionKey: string): CcRow[] {
+  return store
+    .readEntries({ harness: "claude-code", family: sessionKey })
+    .filter((row) => row.type !== "cc-snapshot")
+    .map((row) => JSON.parse(row.payload) as CcRow)
 }
 
-/** Reads a sink file's parsed rows (every line after the first). */
-function rowsAfterHeader(file: string): CcRow[] {
-  return readFileSync(file, "utf8")
-    .split("\n")
-    .slice(1)
-    .filter((line) => line.length > 0)
-    .map((line) => JSON.parse(line) as CcRow)
+/** Reads a session family's cc-snapshot rows' snapshot headers, oldest first. */
+function snapshotRows(store: JournalStore, sessionKey: string): CcSnapshotHeader[] {
+  return store
+    .readEntries({ harness: "claude-code", family: sessionKey })
+    .filter((row) => row.type === "cc-snapshot")
+    .map((row) => (JSON.parse(row.payload) as { snapshot: CcSnapshotHeader }).snapshot)
 }
 
-/** Truncates a seeded sink to the header plus the first `n` rows. */
-function truncateRows(file: string, n: number): void {
-  const lines = readFileSync(file, "utf8")
-    .split("\n")
-    .filter((l) => l.length > 0)
-  writeFileSync(file, [...lines.slice(0, 1 + n), ""].join("\n"))
-}
-
-describe("snapshot header", () => {
+describe("cc-snapshot rows", () => {
   test("a fresh cycle persists exactly the seven header fields", () => {
-    const dir = makeTempDir()
-    tempDirs.push(dir)
-    const file = join(dir, "sess-1.jsonl")
-    const res = runStateCycle(file, "sess-1", OPTS, () => [])
+    const store = makeStore()
+    const res = runStateCycle(store, "sess-1", OPTS, () => [])
     assert.ok(res !== null)
-    const header = firstLine(file)
+    const snapshots = snapshotRows(store, "sess-1")
+    assert.equal(snapshots.length, 1)
+    const header = snapshots[0]!
     assert.deepEqual(Object.keys(header).sort(), [
       "capabilitiesDigest",
       "epoch",
@@ -117,68 +118,66 @@ describe("snapshot header", () => {
     assert.equal(header.epoch, 3)
     assert.equal(header.transcriptFingerprint, "fp-1")
     assert.equal(header.lastAppliedEventId, "")
-    assert.equal(header.lastSequence, 0)
+    assert.equal(header.journalByteOffset, 0)
     assert.equal(header.capabilitiesDigest, "cap-1")
   })
 
-  test("journalByteOffset points at the first row's byte position", () => {
-    const dir = makeTempDir()
-    tempDirs.push(dir)
-    const file = join(dir, "sess-1.jsonl")
-    runStateCycle(file, "sess-1", OPTS, (ctx) => [{ eventId: ctx.allocateEventId(), v: 1 }])
-    const header = firstLine(file)
-    const text = readFileSync(file, "utf8")
-    const firstRow = text.split("\n")[1] ?? ""
-    const rowOffset = Buffer.byteLength(text.split("\n")[0] ?? "", "utf8") + 1
-    assert.equal(header.journalByteOffset, rowOffset)
-    assert.equal(firstRow.startsWith('{"eventId":"sess-1:1"'), true)
+  test("a cycle without identity overrides carries the prior values and writes no snapshot", () => {
+    const store = makeStore()
+    runStateCycle(store, "sess-1", OPTS, () => [])
+    const res = runStateCycle(store, "sess-1", {}, () => [])
+    assert.ok(res !== null)
+    assert.equal(res.snapshot.epoch, 3)
+    assert.equal(res.snapshot.transcriptFingerprint, "fp-1")
+    assert.equal(res.snapshot.capabilitiesDigest, "cap-1")
+    // No enforcement field changed, so no second snapshot row was written.
+    assert.equal(snapshotRows(store, "sess-1").length, 1)
   })
 
-  test("a cycle without identity overrides carries the prior values", () => {
-    const dir = makeTempDir()
-    tempDirs.push(dir)
-    const file = join(dir, "sess-1.jsonl")
-    runStateCycle(file, "sess-1", OPTS, () => [])
-    runStateCycle(file, "sess-1", {}, () => [])
-    const header = firstLine(file)
-    assert.equal(header.epoch, 3)
-    assert.equal(header.transcriptFingerprint, "fp-1")
-    assert.equal(header.capabilitiesDigest, "cap-1")
+  test("an identity override writes a new snapshot row", () => {
+    const store = makeStore()
+    runStateCycle(store, "sess-1", OPTS, () => [])
+    runStateCycle(store, "sess-1", { epoch: 4 }, () => [])
+    const snapshots = snapshotRows(store, "sess-1")
+    assert.equal(snapshots.length, 2)
+    assert.equal(snapshots[1]!.epoch, 4)
+    // The fold seeds from the newest snapshot.
+    assert.equal(loadCcState(store, "sess-1").snapshot?.epoch, 4)
   })
 
   test("rows returned by the modify step are appended and replayed", () => {
-    const dir = makeTempDir()
-    tempDirs.push(dir)
-    const file = join(dir, "sess-1.jsonl")
-    runStateCycle(file, "sess-1", OPTS, (ctx) => [{ eventId: ctx.allocateEventId(), kind: "gate" }])
-    const res = runStateCycle(file, "sess-1", OPTS, (ctx) => [
+    const store = makeStore()
+    runStateCycle(store, "sess-1", OPTS, (ctx) => [
+      { eventId: ctx.allocateEventId(), kind: "gate" },
+    ])
+    const res = runStateCycle(store, "sess-1", OPTS, (ctx) => [
       { eventId: ctx.allocateEventId(), kind: "verdict" },
     ])
     assert.ok(res !== null)
-    assert.equal(res.snapshot.lastAppliedEventId, "sess-1:2")
+    // The first cycle's snapshot row consumed a sequence number, so the
+    // second cycle's allocation continues past it.
+    assert.equal(res.snapshot.lastAppliedEventId, "sess-1:3")
     assert.deepEqual(
       res.rows.map((r) => r.kind),
       ["gate", "verdict"],
     )
     assert.deepEqual(
-      rowsAfterHeader(file).map((r) => r.kind),
+      stateRows(store, "sess-1").map((r) => r.kind),
       ["gate", "verdict"],
     )
   })
 
-  test("every new row is stamped with the session key and an ISO timestamp; the header is not", () => {
-    const dir = makeTempDir()
-    tempDirs.push(dir)
-    const file = join(dir, "sess-1.jsonl")
-    const res = runStateCycle(file, "sess-1", OPTS, (ctx) => [
+  test("every new row is stamped with the session key and an ISO timestamp; the snapshot is not", () => {
+    const store = makeStore()
+    const res = runStateCycle(store, "sess-1", OPTS, (ctx) => [
       { eventId: ctx.allocateEventId(), kind: "gate" },
       { kind: "telemetry" },
     ])
     assert.ok(res !== null)
-    const header = firstLine(file)
-    assert.equal("sessionID" in header, false, "the header carries no stamp")
-    assert.equal("ts" in header, false, "the header carries no stamp")
-    for (const row of rowsAfterHeader(file)) {
+    const header = snapshotRows(store, "sess-1")[0]!
+    assert.equal("sessionID" in header, false, "the snapshot carries no stamp")
+    assert.equal("ts" in header, false, "the snapshot carries no stamp")
+    for (const row of stateRows(store, "sess-1")) {
       assert.equal(row.sessionID, "sess-1")
       assert.match(String(row.ts), /^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}/)
     }
@@ -192,200 +191,93 @@ describe("snapshot header", () => {
     )
   })
 
-  test("a failed persist never throws", () => {
-    const dir = makeTempDir()
-    tempDirs.push(dir)
-    const file = join(dir, "occupied")
-    mkdirSync(file) // a directory where the sink file would be written
-    assert.doesNotThrow(() => runStateCycle(file, "sess-1", OPTS, () => []))
-  })
-
   test("lastAppliedEventId skips rows without an eventId", () => {
-    const dir = makeTempDir()
-    tempDirs.push(dir)
-    const file = join(dir, "sess-1.jsonl")
-    runStateCycle(file, "sess-1", OPTS, (ctx) => [{ eventId: ctx.allocateEventId(), kind: "a" }])
-    const res = runStateCycle(file, "sess-1", OPTS, () => [{ kind: "telemetry" }])
+    const store = makeStore()
+    runStateCycle(store, "sess-1", OPTS, (ctx) => [{ eventId: ctx.allocateEventId(), kind: "a" }])
+    const res = runStateCycle(store, "sess-1", OPTS, () => [{ kind: "telemetry" }])
     assert.ok(res !== null)
     assert.equal(res.snapshot.lastAppliedEventId, "sess-1:1")
   })
 })
 
-describe("torn tail", () => {
-  test("a final line without a terminating newline is ignored, never parsed", () => {
-    const dir = makeTempDir()
-    tempDirs.push(dir)
-    const file = join(dir, "sess-1.jsonl")
-    seedSink(file, { ...OPTS, lastSequence: 1, lastAppliedEventId: "sess-1:1" }, [
-      { eventId: "sess-1:1" },
+describe("full-family replay fold", () => {
+  test("the newest cc-snapshot seeds and older snapshots are not state rows", () => {
+    const store = makeStore()
+    seedRows(store, "sess-1", [
+      {
+        type: "cc-snapshot",
+        snapshot: { ...OPTS_SNAPSHOT("sess-1", 1), lastSequence: 1 },
+      },
+      { eventId: "sess-1:1", kind: "old" },
+      {
+        type: "cc-snapshot",
+        snapshot: { ...OPTS_SNAPSHOT("sess-1", 2), lastSequence: 2 },
+      },
+      { eventId: "sess-1:2", kind: "new" },
     ])
-    // A torn tail that is even valid JSON must not be applied.
-    writeFileSync(file, `${readFileSync(file, "utf8").trimEnd()}\n{"eventId":"sess-1:2"}`)
-    const loaded = loadCcState(file, "sess-1")
-    assert.deepEqual(loaded.rows, [{ eventId: "sess-1:1" }])
-  })
-
-  test("a torn tail in an older generation is ignored too", () => {
-    const dir = makeTempDir()
-    tempDirs.push(dir)
-    const file = join(dir, "sess-1.jsonl")
-    seedSink(`${file}.1`, { lastSequence: 1 }, [{ eventId: "sess-1:1" }])
-    writeFileSync(
-      `${file}.1`,
-      `${readFileSync(`${file}.1`, "utf8").trimEnd()}\n{"eventId":"sess-1:9"}`,
-    )
-    writeFileSync(file, '{"eventId":"sess-1:2"}\n')
-    const loaded = loadCcState(file, "sess-1")
+    const loaded = loadCcState(store, "sess-1")
+    assert.ok(loaded.snapshot !== null)
+    assert.equal(loaded.snapshot.epoch, 2)
     assert.deepEqual(
       loaded.rows.map((r) => r.eventId),
       ["sess-1:1", "sess-1:2"],
     )
   })
-})
 
-describe("cross-generation replay walk", () => {
-  test("replays the header generation's post-header rows then newer generations", () => {
-    const dir = makeTempDir()
-    tempDirs.push(dir)
-    const file = join(dir, "sess-1.jsonl")
-    seedSink(`${file}.2`, { lastSequence: 1 }, [{ eventId: "sess-1:1" }])
-    seedSink(`${file}.1`, { lastSequence: 2, lastAppliedEventId: "sess-1:2" }, [
-      { eventId: "sess-1:2" },
+  test("a cc-snapshot naming a different session key is not a seed", () => {
+    const store = makeStore()
+    seedRows(store, "sess-1", [
+      { type: "cc-snapshot", snapshot: OPTS_SNAPSHOT("other", 1) },
+      { eventId: "sess-1:1", kind: "row" },
     ])
-    writeFileSync(file, '{"eventId":"sess-1:3"}\n')
-    const loaded = loadCcState(file, "sess-1")
-    assert.ok(loaded.snapshot !== null)
-    assert.equal(loaded.snapshot.lastSequence, 2)
-    assert.deepEqual(
-      loaded.rows.map((r) => r.eventId),
-      ["sess-1:2", "sess-1:3"],
-    )
-  })
-
-  test("the newest generation's header wins", () => {
-    const dir = makeTempDir()
-    tempDirs.push(dir)
-    const file = join(dir, "sess-1.jsonl")
-    seedSink(`${file}.1`, { lastSequence: 1 }, [{ eventId: "sess-1:1" }])
-    seedSink(file, { lastSequence: 5, lastAppliedEventId: "sess-1:5" }, [{ eventId: "sess-1:5" }])
-    const loaded = loadCcState(file, "sess-1")
-    assert.equal(loaded.snapshot?.lastSequence, 5)
-    assert.deepEqual(
-      loaded.rows.map((r) => r.eventId),
-      ["sess-1:5"],
-    )
-  })
-
-  test("a header naming a different session key is not a header", () => {
-    const dir = makeTempDir()
-    tempDirs.push(dir)
-    const file = join(dir, "sess-1.jsonl")
-    seedSink(file, { sessionKey: "other" }, [{ eventId: "other:1" }])
-    const loaded = loadCcState(file, "sess-1")
+    const loaded = loadCcState(store, "sess-1")
     assert.equal(loaded.snapshot, null)
-    // The mismatched header line is inert: replayed as an opaque row only.
-    assert.deepEqual(loaded.rows, [
-      {
-        sessionKey: "other",
-        epoch: 0,
-        transcriptFingerprint: "",
-        lastAppliedEventId: "",
-        lastSequence: 0,
-        journalByteOffset: 0,
-        capabilitiesDigest: "",
-      },
-      { eventId: "other:1" },
-    ])
+    // The mismatched snapshot row is inert: not seeded, not replayed as a
+    // row. The seeded row's payload carries the append's ts stamp.
+    assert.deepEqual(
+      loaded.rows.map(({ ts: _t, ...rest }) => rest),
+      [{ eventId: "sess-1:1", kind: "row" }],
+    )
   })
 
-  test("a family with rows but no valid header replays chronologically", () => {
-    const dir = makeTempDir()
-    tempDirs.push(dir)
-    const file = join(dir, "sess-1.jsonl")
-    // Newest generation first on disk; no generation starts with a header.
-    writeFileSync(`${file}.1`, '{"eventId":"sess-1:1","kind":"old"}\n')
-    writeFileSync(
-      file,
-      '{"eventId":"sess-1:2","kind":"new"}\n{"eventId":"sess-1:1","kind":"dup"}\n',
-    )
-    const loaded = loadCcState(file, "sess-1")
+  test("malformed row payloads are skipped, never fatal", () => {
+    const store = makeStore()
+    // Raw non-JSON and valid-but-non-object payloads (raw-database writes)
+    // ride the entries table; the fold skips each instead of aborting.
+    store.withImmediateWrite((tx) => {
+      for (const [type, payload] of [
+        ["gate", "not json"],
+        ["gate", "null"],
+        ["cc-snapshot", "not json"],
+        ["cc-snapshot", "null"],
+        ["cc-snapshot", '{"type":"cc-snapshot"}'],
+        ["cc-snapshot", '{"type":"cc-snapshot","snapshot":"flat"}'],
+      ] as const) {
+        tx.insertEntry({
+          harness: "claude-code",
+          family: "sess-1",
+          ts: "2026-01-01T00:00:00.000Z",
+          type,
+          sessionID: "sess-1",
+          payload,
+          prevHash: "",
+          hash: "x",
+        })
+      }
+    })
+    const loaded = loadCcState(store, "sess-1")
+    assert.deepEqual(loaded.rows, [])
     assert.equal(loaded.snapshot, null)
-    // Chronological order, and dedup keeps the first (oldest) occurrence.
-    assert.deepEqual(loaded.rows, [
-      { eventId: "sess-1:1", kind: "old" },
-      { eventId: "sess-1:2", kind: "new" },
-    ])
   })
 
-  test("a cycle after rotation re-anchors the header in the current file", () => {
-    const dir = makeTempDir()
-    tempDirs.push(dir)
-    const file = join(dir, "sess-1.jsonl")
-    seedSink(`${file}.1`, { lastSequence: 2, lastAppliedEventId: "sess-1:2" }, [
-      { eventId: "sess-1:2" },
-    ])
-    writeFileSync(file, '{"eventId":"sess-1:3"}\n')
-    const res = runStateCycle(file, "sess-1", OPTS, (ctx) => [
-      { eventId: ctx.allocateEventId(), kind: "next" },
-    ])
-    assert.ok(res !== null)
-    assert.equal(res.snapshot.lastSequence, 4)
-    assert.deepEqual(
-      res.rows.map((r) => r.eventId ?? r.kind),
-      ["sess-1:2", "sess-1:3", "sess-1:4"],
-    )
-    // The rewritten current file now carries the header; replay sees all rows.
-    const reloaded = loadCcState(file, "sess-1")
-    assert.equal(reloaded.snapshot?.lastSequence, 4)
-    assert.equal(reloaded.rows.length, 3)
-  })
-
-  test("a persist-time rotation re-anchors the header in the new generation 0", () => {
-    const dir = makeTempDir()
-    tempDirs.push(dir)
-    const file = join(dir, "sess-1.jsonl")
-    seedSink(file, { lastSequence: 1, lastAppliedEventId: "sess-1:1" }, [
-      { eventId: "sess-1:1", kind: "a" },
-    ])
-    // A header line plus one row already exceeds these bounds, so the
-    // persist step rotates before rewriting the current file.
-    const tiny: CcSinkBounds = { maxBytes: 10, maxGenerations: 2, archiveGenerations: 0 }
-    const res = runStateCycle(
-      file,
-      "sess-1",
-      OPTS,
-      (ctx) => [{ eventId: ctx.allocateEventId(), kind: "b" }],
-      tiny,
-    )
-    assert.ok(res !== null)
-    assert.ok(existsSync(`${file}.1`)) // the pre-rotation generation
-    // The current file is a fresh gen 0: header first, then all rows.
-    assert.equal(firstLine(file).lastSequence, 2)
-    assert.deepEqual(
-      rowsAfterHeader(file).map((r) => r.kind),
-      ["a", "b"],
-    )
-    // Replay across the rotated family still works.
-    const reloaded = loadCcState(file, "sess-1")
-    assert.equal(reloaded.snapshot?.lastSequence, 2)
-    assert.deepEqual(
-      reloaded.rows.map((r) => r.kind),
-      ["a", "b"],
-    )
-  })
-})
-
-describe("replay-scoped dedup", () => {
   test("duplicate eventIds apply once, first occurrence wins", () => {
-    const dir = makeTempDir()
-    tempDirs.push(dir)
-    const file = join(dir, "sess-1.jsonl")
-    seedSink(file, { lastSequence: 2 }, [
+    const store = makeStore()
+    seedRows(store, "sess-1", [
       { eventId: "sess-1:1", kind: "a" },
       { eventId: "sess-1:1", kind: "a-dup" },
       { eventId: "sess-1:2", kind: "b" },
     ])
-    const loaded = loadCcState(file, "sess-1")
+    const loaded = loadCcState(store, "sess-1")
     assert.deepEqual(
       loaded.rows.map((r) => r.kind),
       ["a", "b"],
@@ -398,119 +290,92 @@ describe("replay-scoped dedup", () => {
     assert.deepEqual(dedupByEventId([]), [])
   })
 
-  test("malformed row lines are skipped, never fatal", () => {
-    const dir = makeTempDir()
-    tempDirs.push(dir)
-    const file = join(dir, "sess-1.jsonl")
-    writeFileSync(file, 'garbage\nnull\n{"eventId":"sess-1:1"}\n')
-    const loaded = loadCcState(file, "sess-1")
-    assert.deepEqual(loaded.rows, [{ eventId: "sess-1:1" }])
+  test("a read failure yields fresh state instead of throwing", () => {
+    const broken = {
+      readEntries: () => {
+        throw new Error("db down")
+      },
+    } as unknown as JournalStore
+    assert.deepEqual(loadCcState(broken, "sess-1"), { snapshot: null, rows: [] })
   })
 })
 
-describe("lastSequence allocation", () => {
-  test("allocation continues from the snapshot-persisted counter", () => {
-    const dir = makeTempDir()
-    tempDirs.push(dir)
-    const file = join(dir, "sess-1.jsonl")
-    seedSink(file, { lastSequence: 41 }, [
-      { eventId: "sess-1:39" },
-      { eventId: "sess-1:40" },
-      { eventId: "sess-1:41" },
-    ])
-    const first = allocateEventId(file, "sess-1")
-    assert.deepEqual(first, { eventId: "sess-1:42", occurrence: 42 })
-    const second = allocateEventId(file, "sess-1")
-    assert.deepEqual(second, { eventId: "sess-1:43", occurrence: 43 })
+describe("eventId allocation", () => {
+  test("allocation continues from the family's sequence counter", () => {
+    const store = makeStore()
+    seedRows(store, "sess-1", [{ eventId: "sess-1:39" }, { eventId: "sess-1:40" }])
+    const first = allocateEventId(store, "sess-1")
+    assert.equal(first?.occurrence, 3)
+    const second = allocateEventId(store, "sess-1")
+    assert.equal(second?.occurrence, 4)
   })
 
-  test("pruned rows never reset the eventId sequence (header survives)", () => {
-    const dir = makeTempDir()
-    tempDirs.push(dir)
-    const file = join(dir, "sess-1.jsonl")
-    seedSink(file, { lastSequence: 41 }, [
-      { eventId: "sess-1:39" },
-      { eventId: "sess-1:40" },
-      { eventId: "sess-1:41" },
-    ])
-    truncateRows(file, 1) // external pruning; row count now 1
-    const id = allocateEventId(file, "sess-1")
-    assert.equal(id?.occurrence, 42)
+  test("repeated allocations on a snapshot-seeded family increase strictly", () => {
+    const store = makeStore()
+    // One cycle seeds the snapshot with a cursor matching the last row, so
+    // nothing about the later allocate-only cycles changes on its own.
+    runStateCycle(store, "sess-1", OPTS, (ctx) => [{ eventId: ctx.allocateEventId(), kind: "a" }])
+    const first = allocateEventId(store, "sess-1")
+    const second = allocateEventId(store, "sess-1")
+    const third = allocateEventId(store, "sess-1")
+    assert.ok(first!.occurrence < second!.occurrence)
+    assert.ok(second!.occurrence < third!.occurrence)
+    // The allocated high-water mark is the snapshot's recorded counter.
+    const snapshots = snapshotRows(store, "sess-1")
+    assert.equal(snapshots[snapshots.length - 1]!.lastSequence, third!.occurrence)
   })
 
-  test("pruned rows never reset the eventId sequence (first-load max-scan)", () => {
-    const dir = makeTempDir()
-    tempDirs.push(dir)
-    const file = join(dir, "sess-1.jsonl")
-    writeFileSync(
-      file,
-      '{"eventId":"sess-1:39"}\n{"eventId":"sess-1:40"}\n{"eventId":"sess-1:41"}\n',
-    )
-    const lines = readFileSync(file, "utf8")
-      .split("\n")
-      .filter((l) => l.length > 0)
-    writeFileSync(file, `${lines[2]}\n`) // only the highest-occurrence row survives
-    const id = allocateEventId(file, "sess-1")
-    assert.equal(id?.occurrence, 42)
+  test("multiple allocations in a rowless cycle persist past the chain sequence", () => {
+    const store = makeStore()
+    // A cycle that allocates two ids but appends no rows carrying them: the
+    // snapshot's recorded high-water mark (not the chain sequence) must seed
+    // the next cycle, or the second id would be issued again.
+    runStateCycle(store, "sess-1", OPTS, (ctx) => {
+      ctx.allocateEventId()
+      ctx.allocateEventId()
+      return []
+    })
+    assert.deepEqual(allocateEventId(store, "sess-1")?.occurrence, 3)
   })
 
-  test("a fresh sink allocates from one", () => {
-    const dir = makeTempDir()
-    tempDirs.push(dir)
-    const file = join(dir, "sess-1.jsonl")
-    assert.deepEqual(allocateEventId(file, "sess-1"), {
+  test("a fresh family allocates from one", () => {
+    const store = makeStore()
+    assert.deepEqual(allocateEventId(store, "sess-1"), {
       eventId: "sess-1:1",
       occurrence: 1,
     })
-    assert.ok(existsSync(file))
+    // The allocation persists through the cycle's snapshot row: the family
+    // holds no state rows yet, but the counter advanced.
+    assert.deepEqual(stateRows(store, "sess-1"), [])
+    assert.equal(snapshotRows(store, "sess-1").length, 1)
   })
 
   test("allocation inside a cycle is visible to the modify step and persists", () => {
-    const dir = makeTempDir()
-    tempDirs.push(dir)
-    const file = join(dir, "sess-1.jsonl")
+    const store = makeStore()
     const seen: string[] = []
-    runStateCycle(file, "sess-1", OPTS, (ctx) => {
+    runStateCycle(store, "sess-1", OPTS, (ctx) => {
       seen.push(ctx.allocateEventId(), ctx.allocateEventId())
       return seen.map((eventId) => ({ eventId }))
     })
     assert.deepEqual(seen, ["sess-1:1", "sess-1:2"])
-    assert.equal(firstLine(file).lastSequence, 2)
-    assert.equal(firstLine(file).lastAppliedEventId, "sess-1:2")
+    assert.equal(snapshotRows(store, "sess-1")[0]!.lastAppliedEventId, "sess-1:2")
   })
 
-  test("a contended lock fails open with null instead of blocking", () => {
-    const dir = makeTempDir()
-    tempDirs.push(dir)
-    const file = join(dir, "sess-1.jsonl")
-    writeFileSync(`${file}.pidlock`, JSON.stringify({ pid: process.pid }))
-    assert.equal(allocateEventId(file, "sess-1", { budgetMs: 0 }), null)
+  test("a cycle that cannot run fails open with null instead of throwing", () => {
+    const broken = {
+      withImmediateWrite: () => {
+        throw new Error("db busy")
+      },
+    } as unknown as JournalStore
+    assert.equal(allocateEventId(broken, "sess-1"), null)
     assert.equal(
-      runStateCycle(file, "sess-1", OPTS, () => [], undefined, { budgetMs: 0 }),
+      runStateCycle(broken, "sess-1", OPTS, () => []),
       null,
     )
   })
 })
 
 describe("parsing and scanning helpers", () => {
-  test("parseCcSnapshotHeader rejects malformed lines", () => {
-    assert.equal(parseCcSnapshotHeader("not json"), null)
-    assert.equal(parseCcSnapshotHeader("null"), null)
-    assert.equal(parseCcSnapshotHeader("[1,2]"), null)
-    assert.equal(parseCcSnapshotHeader('{"sessionKey":"s"}'), null)
-    assert.equal(
-      parseCcSnapshotHeader(
-        '{"sessionKey":"s","epoch":"x","transcriptFingerprint":"","lastAppliedEventId":"","lastSequence":0,"journalByteOffset":0,"capabilitiesDigest":""}',
-      ),
-      null,
-    )
-    assert.ok(
-      parseCcSnapshotHeader(
-        '{"sessionKey":"s","epoch":0,"transcriptFingerprint":"","lastAppliedEventId":"","lastSequence":0,"journalByteOffset":0,"capabilitiesDigest":""}',
-      ) !== null,
-    )
-  })
-
   test("parseOccurrence extracts the occurrence component safely", () => {
     assert.equal(parseOccurrence("sess-1:42"), 42)
     assert.equal(parseOccurrence("42"), 42)
@@ -521,13 +386,35 @@ describe("parsing and scanning helpers", () => {
     assert.equal(parseOccurrence("sess-1:-3"), 0)
   })
 
-  test("maxScanSequence scans occurrences, never row count", () => {
-    assert.equal(maxScanSequence([{ eventId: "s:3" }, { eventId: "s:41" }, {}]), 41)
-    assert.equal(maxScanSequence([]), 0)
-    assert.equal(maxScanSequence([{}, { other: 1 }]), 0)
-  })
-
   test("ccEventId joins the session key and occurrence", () => {
     assert.equal(ccEventId("sess-1", 7), "sess-1:7")
   })
+
+  test("foldCcEntries dedups and folds a stored family directly", () => {
+    const store = makeStore()
+    seedRows(store, "sess-1", [
+      { eventId: "sess-1:1", kind: "a" },
+      { eventId: "sess-1:1", kind: "dup" },
+    ])
+    const stored = store.readEntries({ harness: "claude-code", family: "sess-1" })
+    const loaded = foldCcEntries(stored, "sess-1")
+    assert.equal(loaded.snapshot, null)
+    assert.deepEqual(
+      loaded.rows.map((r) => r.kind),
+      ["a"],
+    )
+  })
 })
+
+/** Builds a snapshot header fixture for seeding. */
+function OPTS_SNAPSHOT(sessionKey: string, epoch: number): CcSnapshotHeader {
+  return {
+    sessionKey,
+    epoch,
+    transcriptFingerprint: `fp-${epoch}`,
+    lastAppliedEventId: "",
+    lastSequence: epoch,
+    journalByteOffset: 0,
+    capabilitiesDigest: "cap-1",
+  }
+}

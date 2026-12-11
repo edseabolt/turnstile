@@ -3,8 +3,9 @@
  * from stdin, enforces it, prints the verdict JSON, and exits. Thin by
  * design: all translation and enforcement logic lives in
  * `src/adapter/claude-code/`; this file adds only process IO, the shim
- * budget, the rotation-bounded inline telemetry sink, and the CLI guard that
- * keeps the module importable by tests.
+ * budget, the startup guards and journaler wiring (the same two fail-closed
+ * guards and the same one database the OpenCode plugin runs), and the CLI
+ * guard that keeps the module importable by tests.
  */
 
 import { join } from "node:path"
@@ -15,11 +16,9 @@ import { ALLOW } from "../../src/adapter/core.ts"
 import { BlockError } from "../../src/gates/gates.ts"
 import { defaultConfig, loadConfig } from "../../src/config/config.ts"
 import type { TurnstileConfig } from "../../src/util/types.ts"
-import {
-  appendCcTelemetryRow,
-  ccSessionSinkPath,
-} from "../../src/adapter/claude-code/cc-journal.ts"
-import type { CcSinkBounds } from "../../src/adapter/claude-code/cc-journal.ts"
+import { createJournalerForConfig } from "../../src/journal/journal.ts"
+import { runStartupGuards } from "../../src/journal/startup-guards.ts"
+import { CC_EPOCH_ENTRIES } from "../../src/adapter/claude-code/db-state.ts"
 import { runHook, stageNamesOf } from "../../src/adapter/claude-code/shim.ts"
 import type { ClaudeCodePayload, ShimDeps } from "../../src/adapter/claude-code/shim.ts"
 import {
@@ -36,9 +35,10 @@ import type { GateVerdict } from "../../src/adapter/core.ts"
 
 /**
  * The default shim budget in milliseconds: the wall-clock ceiling the shim
- * enforces on its own lock acquisition (the host enforces no timeout for
- * PreToolUse command hooks). The budget bounds the lock boundary's retry
- * loop; an overrun fails open with a journaled `lock-overrun` telemetry row.
+ * enforces on its own state cycle (the host enforces no timeout for
+ * PreToolUse command hooks). The budget funds the journal database's
+ * serialization wait; a cycle that gives up within it fails open with a
+ * journaled `lock-overrun` telemetry row.
  */
 export const SHIM_BUDGET_MS = 5000
 
@@ -107,33 +107,6 @@ export function writeStdout(text: string, output: Writable): void {
   output.write(text)
 }
 
-/**
- * The Claude Code family root inside the turnstile home: the directory the
- * inline telemetry sink and the per-`sessionKey` state sinks live under.
- * `config.home` is the parent home shared by both harnesses; this one-line
- * join is the single nesting rule for the Claude Code side.
- * @param config The resolved config whose `home` is the parent home.
- * @returns The absolute Claude Code family root.
- */
-export function ccMetricsRoot(config: TurnstileConfig): string {
-  return join(config.home, "claude-code")
-}
-
-/**
- * Appends one telemetry row to the inline telemetry sink
- * (`<dir>/telemetry.jsonl`), rotation-bounded by the shared Claude Code sink
- * policy (5 MB, 5 generations, gzip archive parity). Fail-open by contract:
- * a telemetry write failure is swallowed so the host tool call is never
- * blocked by journaling. The row is the sink's `unknown` shape: the shim's
- * rows and the lock protocol's rows share one rotation-bounded file.
- * @param row The telemetry row to append.
- * @param dir The telemetry directory to append under.
- * @param bounds The rotation bounds (defaults to the shared policy).
- */
-export function appendTelemetryRow(row: unknown, dir: string, bounds?: CcSinkBounds): void {
-  appendCcTelemetryRow(dir, row, bounds)
-}
-
 /** Whether the config-failure warning has surfaced on stderr this process. */
 let ccConfigWarningSurfaced = false
 
@@ -156,54 +129,72 @@ function surfaceConfigFallback(message: string): void {
  * Resolves the layered config the CC adapter enforces against: the same
  * config file the OpenCode plugin reads (one config source of truth for both
  * hosts), found by walking up from the project directory the CC host names.
- * Fail-open: a load failure (an unknown config key among them) appends one
- * `error` telemetry row to the family root computed from the fallback
- * (default) config — the config does not exist yet, so the fallback's root
- * is the only landable sink — surfaces the fallback on stderr once per
- * process, and falls back to the code defaults, so a broken config never
- * blocks a hook.
- * @returns The resolved config, or the defaults.
+ * Fail-open: a load failure (an unknown config key among them) surfaces the
+ * fallback on stderr once per process and falls back to the code defaults,
+ * so a broken config never blocks a hook; the caller journals the error row
+ * once the journaler exists.
+ * @returns The resolution: the config to enforce against and the load-error
+ *     message (null when the layered load succeeded).
  */
-export function resolveCcConfig(): TurnstileConfig {
+export function resolveCcConfigDetailed(): { config: TurnstileConfig; loadError: string | null } {
   try {
-    return loadConfig(process.env, undefined, process.env.CLAUDE_PROJECT_DIR ?? process.cwd())
-      .config
+    return {
+      config: loadConfig(process.env, undefined, process.env.CLAUDE_PROJECT_DIR ?? process.cwd())
+        .config,
+      loadError: null,
+    }
   } catch (e) {
     const message = String(e)
-    const fallback = defaultConfig(process.env)
-    try {
-      appendTelemetryRow(
-        { type: "error", error: `claude-code config: ${message}` },
-        ccMetricsRoot(fallback),
-      )
-    } catch {
-      // fail-open: a dead telemetry sink never breaks config resolution
-    }
     surfaceConfigFallback(message)
-    return fallback
+    return { config: defaultConfig(process.env), loadError: message }
   }
 }
 
 /**
- * Builds the production deps: telemetry rows append to the inline sink, and
- * the state-backed enforcement seams resolve against the same metrics root
- * (the per-session sink), the project's plans dir, the environment's
- * cap and budget, and the layered config. The config resolves first and the
- * family root derives from it, so an env or config `metricsDir` override
- * moves both the telemetry sink and the state sinks together.
- * @returns The enforcement deps backed by the filesystem.
+ * Resolves the layered config the CC adapter enforces against, dropping the
+ * load-error detail (the caller that needs to journal it uses
+ * {@link resolveCcConfigDetailed}).
+ * @returns The resolved config, or the defaults.
+ */
+export function resolveCcConfig(): TurnstileConfig {
+  return resolveCcConfigDetailed().config
+}
+
+/**
+ * Builds the production deps: the startup guards run first (the same two
+ * fail-closed guards the OpenCode plugin runs, sharing their bypass), then
+ * the DB journaler over the resolved config, and the state-backed
+ * enforcement seams resolve against its storage port, the project's plans
+ * dir, the environment's cap and budget, and the layered config. A config
+ * load failure journals its error row through the journaler built on the
+ * fallback config's home.
+ * @returns The enforcement deps backed by the journal database.
+ * @throws {Error} The deliberate startup-guard message when the home is
+ *     unmigrated or the database cannot take writes.
  */
 export function defaultDeps(): EnforceDeps {
-  const config = resolveCcConfig()
-  const dir = ccMetricsRoot(config)
+  const env = process.env
+  const { config, loadError } = resolveCcConfigDetailed()
+  const notice = runStartupGuards(config, env)
+  // The never-close epoch cadence is the CC adapter's pinned decision (see
+  // CC_EPOCH_ENTRIES in db-state.ts): the hook wires no anchor sinks, so no
+  // CC write path may commit an epoch it could never publish.
+  const journaler = createJournalerForConfig(config, env, "claude-code", {
+    busyTimeoutMs: resolveShimBudgetMs(env),
+    epochEntries: CC_EPOCH_ENTRIES,
+  })
+  if (loadError !== null) {
+    journaler.journal({ type: "error", error: `claude-code config: ${loadError}` })
+  }
+  if (notice !== null) journaler.journal({ type: "error", error: notice })
   return {
-    journalTelemetry: (row) => appendTelemetryRow(row, dir),
-    sinkPath: (sessionKey) => ccSessionSinkPath(dir, sessionKey),
+    journalTelemetry: (row) => journaler.journal(row as unknown as Record<string, unknown>),
+    store: journaler.store,
     plansDir: resolvePlansDir(),
-    stopContinuationCap: resolveStopContinuationCap(process.env),
+    stopContinuationCap: resolveStopContinuationCap(env),
     readFinalAssistantMessage: readFinalAssistant,
     transcriptStat: statTranscript,
-    lockBudgetMs: resolveShimBudgetMs(process.env),
+    lockBudgetMs: resolveShimBudgetMs(env),
     config,
     stageNames: stageNamesOf(config),
   }
@@ -238,7 +229,7 @@ function readFinalAssistant(transcriptPath: string): string | null {
  * @returns Whether the deps are enforcement deps.
  */
 function isEnforceDeps(deps: ShimDeps): deps is ShimDeps & EnforceDeps {
-  return "sinkPath" in deps
+  return "store" in deps
 }
 
 /**
@@ -282,16 +273,38 @@ export async function cliVerdict(raw: string, deps: ShimDeps): Promise<GateVerdi
 }
 
 /**
- * The live CLI body: reads stdin, resolves the verdict, and prints it. On a
- * block the CC contract applies: exit 2, the blocking JSON on stdout shaped
- * as `{"decision":"block","reason":<message>}` (the fields CC reads), and
- * the message on stderr (the channel CC surfaces for exit 2). An allow
- * carrying context prints the UserPromptSubmit injection shape
+ * Emits the block verdict a deliberate startup hard stop maps to: the
+ * startup guards' and the database open's fail-closed messages name the fix,
+ * and the CC block contract (exit 2, the blocking JSON on stdout, the
+ * message on stderr) is the shim's way of refusing to start enforcement.
+ * Exported for the CLI contract tests (both the Error and non-Error throw
+ * shapes).
+ * @param io The streams to write the refusal to.
+ * @param e The thrown startup error.
+ * @returns The exit code the caller should apply (2).
+ */
+export function startupBlockExit(io: { output: Writable; error?: Writable }, e: unknown): number {
+  const message = e instanceof Error ? e.message : String(e)
+  writeStdout(JSON.stringify({ decision: "block", reason: message }), io.output)
+  writeStdout(`${message}\n`, io.error ?? process.stderr)
+  return 2
+}
+
+/**
+ * The live CLI body: reads stdin, resolves the verdict, and prints it. The
+ * production deps are built lazily so a deliberate startup hard stop (the
+ * migration guard, the writability probe, or an unusable database) maps to
+ * the block verdict instead of an unhandled rejection. On a block the CC
+ * contract applies: exit 2, the blocking JSON on stdout shaped as
+ * `{"decision":"block","reason":<message>}` (the fields CC reads), and the
+ * message on stderr (the channel CC surfaces for exit 2). An allow carrying
+ * context prints the UserPromptSubmit injection shape
  * (`hookSpecificOutput.additionalContext`), the channel CC reads model-facing
  * context from. A context-less allow prints the plain verdict JSON (CC
  * ignores unrecognized JSON keys on this surface; nothing is injected).
  * @param io The streams to read and write (defaults to the process's).
- * @param deps The shim deps to enforce with (defaults to the inline sink).
+ * @param deps The shim deps to enforce with (defaults to the journaler
+ *     wiring).
  * @returns The exit code the caller should apply.
  */
 export async function runCliLive(
@@ -300,10 +313,18 @@ export async function runCliLive(
     output: Writable
     error?: Writable
   } = { input: process.stdin, output: process.stdout, error: process.stderr },
-  deps: ShimDeps = defaultDeps(),
+  deps?: ShimDeps,
 ): Promise<number> {
+  let resolved = deps
+  if (resolved === undefined) {
+    try {
+      resolved = defaultDeps()
+    } catch (e) {
+      return startupBlockExit(io, e)
+    }
+  }
   const raw = await readStdin(io.input)
-  const verdict = await cliVerdict(raw, deps)
+  const verdict = await cliVerdict(raw, resolved)
   if (verdict.action === "block") {
     writeStdout(JSON.stringify({ decision: "block", reason: verdict.message }), io.output)
     writeStdout(`${verdict.message}\n`, io.error ?? process.stderr)

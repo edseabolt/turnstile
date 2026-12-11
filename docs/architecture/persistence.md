@@ -75,51 +75,47 @@ mechanics, and the tamper-evidence hash chain.
 
 ## Claude Code journal family
 
-The Claude Code adapter keeps its own journal family beside the OpenCode
-one, under `~/.turnstile/claude-code/`:
+The Claude Code adapter writes into the same database as the OpenCode
+plugin, under the `claude-code` harness data key. There are no CC-specific
+files: the per-session state and the telemetry rows are ordinary chained
+journal rows, and the startup guards and journaler wiring are the same ones
+the OpenCode plugin runs.
 
-- **Per-`sessionKey` state sinks**: `sessions/<sessionKey>.jsonl`, one per
-  Claude Code session. The first line of the current file is the snapshot
-  header (`CcSnapshotHeader`): the session key, the identity epoch, the
-  transcript fingerprint, the applied-event cursor (`lastAppliedEventId`),
-  the event-id sequence counter (`lastSequence`), the byte offset where the
-  first replay row begins, and the capabilities digest. Replay walks the
-  generations newest-first, ignores a torn tail, dedups rows by eventId
-  within the replay scope, and seeds the sequence counter by a max-scan over
-  all sink rows (never row count).
-- **Telemetry sink**: `telemetry.jsonl`, one file for the whole family. The
-  telemetry rows (`unmatched-agent-type`, `lock-overrun`,
-  `lock-unavailable`, `lock-unsupported`, `capture-fallback`,
-  `invalid-verdict`, `error`) are excluded from the replay tail (they never
-  enter a state sink, so replay never folds them) but counted toward
-  rotation sizing: the telemetry sink rotates under the same shared policy
-  as the state sinks (5 MB, 5 generations, gzip archive parity).
-- **Pidfile locks**: `sessions/<sessionKey>.jsonl.pidlock`, the guard for
-  each state sink's locked read-replay-modify-write cycle.
-
-### The pidfile lock protocol
-
-The state lock is a unified pidfile protocol on Linux, macOS, and Windows
-(`src/adapter/claude-code/lock-pidfile.ts`, `lock-acquire.ts`): an atomic
-`O_EXCL` create (unique temp file plus hardlink, so a concurrent acquirer
-never observes an empty pidfile) carrying the holder pid, liveness checked
-with `kill(pid, 0)` (`EPERM` counts as alive: on Windows it means a live
-process the caller may not signal). A dead or unparseable holder is stolen
-on the first contended acquire; a live holder is never stolen, whatever its
-age. Acquisition retries within the shim budget; an overrun, an unsupported
-platform, and a non-`EEXIST` create failure (a filesystem without hardlink
-support) each fail open with their own telemetry row. This unified protocol
-supersedes the plan's flock-on-Linux half of the lock acceptance criterion:
-the user requires Windows, and Windows has no flock equivalent without
-native modules, so one pidfile protocol serves all three platforms.
-
-**PID-reuse recovery.** A crashed holder's pidfile can be wedged by pid
-reuse: until the recycled process exits, its pid looks alive and the lock is
-never stolen, so the observable is repeated `lock-overrun` telemetry rows on
-that session. The remedy is manual: delete
-`sessions/<sessionKey>.jsonl.pidlock`; the next acquire recreates it. The
-pidfile lives beside the per-session sink, so the blast radius is one
-session.
+- **Per-`sessionKey` state families**: one family per Claude Code session
+  (the sanitized session key is the family rule, reused verbatim from
+  `identity.ts`). The state cycle (`src/adapter/claude-code/state-cycle.ts`)
+  runs one read-replay-modify-write decision inside a single
+  `withImmediateWrite` unit: the full family replays per cycle (no cursor),
+  the newest `cc-snapshot` row seeds the four enforcement-bearing identity
+  fields (epoch, transcript fingerprint, capabilities digest,
+  applied-event cursor), the ordinary entries fold in chronological order
+  deduped by eventId, and the cycle appends its earned rows plus one
+  `cc-snapshot` row whenever any of those fields changed. Event ids are
+  allocated from the family's chain sequence inside the write unit, never
+  from row count.
+- **Telemetry rows**: the shim's rows (`unmatched-agent-type`,
+  `lock-overrun`, `capture-fallback`, `invalid-verdict`, `error`) journal as
+  ordinary chained rows through the journaler into the `claude-code/shared`
+  family, the same journaled-telemetry surface the OpenCode side uses. They
+  never enter a session family, so the state fold never sees them. The
+  `lock-overrun` row keeps its historical name: it now records a state
+  cycle that could not run (a busy-timeout give-up under the shim's
+  wall-clock budget, or any storage fault, whose message the row carries),
+  and the row shape is unchanged for telemetry consumers.
+- **Serialization cost and growth**: the cycle's gate evaluation runs
+  inside its `BEGIN IMMEDIATE` write unit, which serializes writers across
+  every family in the database, so a long gate scan (a large plans dir) can
+  delay other sessions' writers, and a busy-timeout loser fails open with
+  its gate skipped. Family growth is unbounded in this design: a changing
+  transcript fingerprint appends a `cc-snapshot` row per hook call, and the
+  open epoch's leaf list is re-read and re-written on every append, until
+  the retention boundary owns size control.
+- **No file locks**: the pidfile protocol (`lock-pidfile.ts`,
+  `lock-acquire.ts`) is deleted. Cross-process serialization is exclusively
+  the database's: `BEGIN IMMEDIATE` covers the read-replay-decide-append
+  window for a family. The pidfile liveness probe survives only inside the
+  migration engine (`src/journal/migrate.ts`) as a legacy-process check: a
+  live holder's `.pidlock` still refuses a migration.
 
 ### Design decisions
 
@@ -134,9 +130,15 @@ session.
   is in-process state held by the caller, not journaled. Records must be
   epoch-scoped (a continuation armed in one epoch never resolves in a later
   one) and persisted by the wiring chunk, which owns the durable store.
-- **Row-history compaction is deliberately deferred.** The sink's row
-  history grows with the session; the growth bound is the rotation policy
-  (5 MB per generation, 5 generations), not a compaction pass. When
-  compaction is implemented, the header's `lastAppliedEventId` is the
-  compaction point: rows at or before the cursor are droppable because the
-  cursor records they were applied.
+- **The state cycle never closes epochs.** The CC hook wires no anchor
+  sinks, so an epoch closed on either CC write path could never publish its
+  ref and the verify fold would report it unanchored. Both paths leave the
+  family's epoch open: the cycle path never closes one, and the hook's
+  journaler passes the same never-close cadence (`CC_EPOCH_ENTRIES`), so no
+  CC write path ever commits an epoch ref (an open epoch folds ok).
+- **Snapshot rows are the persistence channel, not a header.** The old
+  seven-field sink header is retired: its payload shape survives inside the
+  `cc-snapshot` rows (the same shape the migration engine synthesizes, so
+  the migration's content dedup recognizes live rows), but only the four
+  enforcement-bearing fields are read back; the sequence counter lives in
+  the family's chain head.

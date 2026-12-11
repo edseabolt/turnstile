@@ -20,10 +20,9 @@ adapter: "src/adapter/ — host-facing seam" {
   adapteropen: "opencode-adapter.ts\nOpenCode vendor adapter: v2 hook payloads\n↔ HarnessEvent/GateVerdict, fail-open tail"
   ccshim: "claude-code/shim.ts\nCC payload translation + agent_type\nshort-circuit, telemetry row shapes"
   ccprofile: "claude-code/profile.ts + prompt-admission.ts\nminimal profile: plan gate + review gate,\nprompt admission captures, verdict applier\n(invalid-verdict rows journaled fail-open)"
-  ccjournal: "claude-code/cc-journal.ts\nper-sessionKey sinks + rotation-bounded\ntelemetry sink (shared rotation primitives)"
-  ccstate: "claude-code/state-cycle.ts\nsnapshot header + locked\nread-replay-modify-write cycle,\nlastSequence allocation (max-scan)"
-  ccidentity: "claude-code/identity.ts\nsessionKey derivation, epoch,\ntranscript fingerprint, pending\ncontinuations"
-  cclock: "claude-code/lock-acquire.ts +\nlock-pidfile.ts\nunified pidfile protocol\n(linux/darwin/win32), budgeted retry,\nfail-open telemetry rows"
+  ccdbstate: "claude-code/db-state.ts\nport plumbing: harness/family keys,\ncc-snapshot append/read helpers,\nsink-size policy shape"
+  ccstate: "claude-code/state-cycle.ts\nfull-family replay fold (newest\ncc-snapshot seeds first),\nread-replay-modify-write in one\nwithImmediateWrite unit, seq-seeded\nevent-id allocation"
+  ccidentity: "claude-code/identity.ts\nsessionKey derivation (the family\nrule), epoch, transcript\nfingerprint, pending continuations"
 }
 
 core: "src/ — one concern per boundary" {
@@ -121,7 +120,7 @@ persist: "~/.turnstile/" {
   db: "turnstile.db\nchained audit trail + trace rows,\nalways-on (one shared database)" {
     shape: cylinder
   }
-  ccsinks: "claude-code/sessions/<sessionKey>.jsonl\n+ telemetry.jsonl + .pidlock" {
+  ccshared: "claude-code/shared family\n(telemetry rows)" {
     shape: cylinder
   }
 }
@@ -131,14 +130,13 @@ ccentry: "claude-code/bin/turnstile-hook.ts\nstdin payload in, verdict JSON out\
 ccentry -> adapter.ccshim
 adapter.ccshim -> adapter.ccprofile
 adapter.ccprofile -> adapter.ccstate
-adapter.ccshim -> adapter.ccidentity
-adapter.ccstate -> adapter.ccjournal
-adapter.ccstate -> adapter.cclock
 adapter.ccprofile -> core.markers: "canonical regexes"
 adapter.ccprofile -> core.plansscan: "shared plans-dir scan"
-adapter.ccjournal -> core.journalfs: "rotation primitives"
-adapter.ccstate -> persist.ccsinks
-adapter.ccjournal -> persist.ccsinks
+adapter.ccshim -> adapter.ccidentity
+adapter.ccstate -> adapter.ccdbstate
+adapter.ccdbstate -> core.dbjournaler: "shared chained-append helper"
+adapter.ccstate -> persist.db: "session family rows"
+adapter.ccshim -> persist.ccshared: "telemetry rows via the journaler"
 
 host.session-hook -> entry
 host.tool-hook -> entry

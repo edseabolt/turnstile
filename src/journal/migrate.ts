@@ -21,7 +21,6 @@ import * as fs from "node:fs"
 import * as path from "node:path"
 import * as zlib from "node:zlib"
 
-import { readHolderPid, pidIsAlive } from "../adapter/claude-code/lock-pidfile.ts"
 import { openDatabase } from "./db.ts"
 import { canonicalJson, merkleRoot, recordHash, sha256Hex16 } from "./chain.ts"
 import { now, REPLAY_SESSION_RE, DEFAULT_STALE_MS } from "./journal-fs.ts"
@@ -411,6 +410,52 @@ export function discoverLegacySources(
   const configPath = configFilePath(env)
   if (configPath !== null) sources.push({ kind: "config", root: configPath, path: configPath })
   return sources
+}
+
+/**
+ * Classifies a `kill(pid, 0)` failure: `EPERM` means the process exists but
+ * the caller may not signal it (the Windows case), so it is alive; anything
+ * else (notably `ESRCH`) means dead.
+ * @param e The thrown error.
+ * @returns Whether the failed probe still implies a live process.
+ */
+export function isAliveErrno(e: unknown): boolean {
+  return (e as NodeJS.ErrnoException).code === "EPERM"
+}
+
+/**
+ * The liveness probe over `kill(pid, 0)`: signals nothing but reports
+ * reachability, so the migration can tell a live legacy holder from a
+ * crashed one's leftover pidfile.
+ * @param pid The pid to probe.
+ * @returns Whether the pid belongs to a live process.
+ */
+export function pidIsAlive(pid: number): boolean {
+  try {
+    process.kill(pid, 0)
+    return true
+  } catch (e) {
+    return isAliveErrno(e)
+  }
+}
+
+/**
+ * Parses a legacy pidfile's text into its holder pid. Anything that is not a
+ * JSON object carrying a positive integer pid is unparseable (and so
+ * stealable: it never blocks the migration).
+ * @param text The pidfile text (may be `null` when unreadable).
+ * @returns The holder pid, or `null` when unparseable.
+ */
+export function readHolderPid(text: string | null): number | null {
+  if (text === null) return null
+  try {
+    const v: unknown = JSON.parse(text)
+    if (typeof v !== "object" || v === null) return null
+    const pid = (v as Record<string, unknown>)["pid"]
+    return typeof pid === "number" && Number.isInteger(pid) && pid > 0 ? pid : null
+  } catch {
+    return null
+  }
 }
 
 /**

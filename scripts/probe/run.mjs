@@ -26,6 +26,7 @@
  */
 
 import { spawnSync } from "node:child_process"
+import { DatabaseSync } from "node:sqlite"
 import * as fs from "node:fs"
 import * as os from "node:os"
 import * as path from "node:path"
@@ -160,18 +161,25 @@ const CHILD_VERDICT_PAYLOAD = JSON.stringify({
 })
 
 /**
- * Reads the scratch telemetry sink's rows.
+ * Reads the scratch journal database's telemetry rows (the claude-code
+ * harness's shared family, where the shim journals its telemetry).
  * @param {string} scratchDir The scratch directory used as HOME.
  * @returns {Array<object>} The parsed telemetry rows (empty when absent).
  */
 function telemetryRows(scratchDir) {
-  const file = path.join(scratchDir, ".turnstile", "claude-code", "telemetry.jsonl")
+  const file = path.join(scratchDir, ".turnstile", "turnstile.db")
   if (!fs.existsSync(file)) return []
-  return fs
-    .readFileSync(file, "utf8")
-    .split("\n")
-    .filter((line) => line.trim() !== "")
-    .map((line) => JSON.parse(line))
+  const db = new DatabaseSync(file, { readOnly: true })
+  try {
+    const rows = db
+      .prepare(
+        "SELECT payload FROM entries WHERE harness = 'claude-code' AND family = 'shared' ORDER BY id",
+      )
+      .all()
+    return rows.map((row) => JSON.parse(row.payload))
+  } finally {
+    db.close()
+  }
 }
 
 /**

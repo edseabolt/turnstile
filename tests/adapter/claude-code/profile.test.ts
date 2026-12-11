@@ -33,6 +33,7 @@ import { stageNamesOf } from "../../../src/adapter/claude-code/shim.ts"
 import type { ShimTelemetryRow } from "../../../src/adapter/claude-code/shim.ts"
 import type { EnforceDeps } from "../../../src/adapter/claude-code/enforce.ts"
 import { defaultConfig } from "../../../src/config/config.ts"
+import { openDatabase } from "../../../src/journal/db.ts"
 import { resolveCcConfig, runCliLive } from "../../../claude-code/bin/turnstile-hook.ts"
 
 const tempDirs: string[] = []
@@ -604,13 +605,14 @@ describe("CLI block mapping", () => {
   })
 
   test("an allow with context prints the UserPromptSubmit injection shape", async () => {
-    // Real enforcement deps over a temp metrics dir: the first admitted
-    // UserPromptSubmit prompt returns the policy head as context.
+    // Real enforcement deps over an isolated journal database: the first
+    // admitted UserPromptSubmit prompt returns the policy head as context.
     const dir = makeTempDir()
-    mkdirSync(join(dir, "metrics"), { recursive: true })
+    const db = openDatabase(join(dir, "turnstile.db"), { busyTimeoutMs: 50 })
+    tempDirs.push(dir)
     const deps: EnforceDeps = {
       journalTelemetry: () => {},
-      sinkPath: (sessionKey) => join(dir, "metrics", "sessions", `${sessionKey}.jsonl`),
+      store: db.store,
       plansDir: join(dir, "plans"),
       stopContinuationCap: 8,
       readFinalAssistantMessage: () => null,

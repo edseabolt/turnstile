@@ -1,21 +1,19 @@
 /**
  * @fileoverview Tests for the Claude Code journaling parity contract: the
- * telemetry sink sits outside the per-session replay tail but inside the
- * same rotation sizing, the capture-fallback row journals when the review
- * gate leaves the direct capture, and the verdict applier records and drops
- * a malformed verdict row with fail-open delivery (both branches).
+ * telemetry rows journal outside the per-session replay family (the session
+ * fold never sees them), and the verdict applier records and drops a
+ * malformed verdict row with fail-open delivery (both branches).
  */
 
 import assert from "node:assert/strict"
-import { mkdtempSync, rmSync, existsSync, readFileSync } from "node:fs"
-import { tmpdir } from "node:os"
-import { join } from "node:path"
+import * as fs from "node:fs"
+import * as os from "node:os"
+import * as path from "node:path"
 import { after, describe, test } from "node:test"
-import {
-  appendCcRow,
-  appendCcTelemetryRow,
-  ccSessionSinkPath,
-} from "../../../src/adapter/claude-code/cc-journal.ts"
+
+import { openDatabase, type OpenedDatabase } from "../../../src/journal/db.ts"
+import { createDbJournaler } from "../../../src/journal/db-journaler.ts"
+import type { Journaler } from "../../../src/journal/journal.ts"
 import { loadCcState } from "../../../src/adapter/claude-code/state-cycle.ts"
 import { applyVerdictRow } from "../../../src/adapter/claude-code/profile.ts"
 import type { VerdictApplierDeps } from "../../../src/adapter/claude-code/profile.ts"
@@ -23,26 +21,35 @@ import { reviewGate } from "../../../src/adapter/claude-code/profile.ts"
 import type { ShimTelemetryRow } from "../../../src/adapter/claude-code/shim.ts"
 import { STOP_CONTINUATION_CAP_DEFAULT } from "../../../src/adapter/claude-code/profile.ts"
 
+const opened: OpenedDatabase[] = []
 const tempDirs: string[] = []
 after(() => {
-  for (const dir of tempDirs) rmSync(dir, { recursive: true, force: true })
+  for (const db of opened) {
+    try {
+      db.close()
+    } catch {
+      // already closed
+    }
+  }
+  for (const dir of tempDirs) fs.rmSync(dir, { recursive: true, force: true })
 })
 
-/** Builds a temp directory cleaned up after the suite. */
-function makeTempDir(): string {
-  const dir = mkdtempSync(join(tmpdir(), "turnstile-cc-journaling-"))
+/**
+ * Builds a claude-code-harness journaler over an isolated temp database.
+ * @returns The journaler (its storage port rides on `store`).
+ */
+function makeJournaler(): Journaler {
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), "turnstile-cc-journaling-"))
   tempDirs.push(dir)
-  return dir
-}
-
-/** Reads a JSONL file as parsed rows (empty when missing). */
-function jsonLines(file: string): unknown[] {
-  if (!existsSync(file)) return []
-  const text = readFileSync(file, "utf8")
-  return text
-    .split("\n")
-    .filter((line) => line.length > 0)
-    .map((line) => JSON.parse(line) as unknown)
+  const db = openDatabase(path.join(dir, "turnstile.db"), { busyTimeoutMs: 50 })
+  opened.push(db)
+  return createDbJournaler({
+    store: db.store,
+    dbPath: db.path,
+    harness: "claude-code",
+    trace: true,
+    tamper: { enabled: false, epochEntries: 512 },
+  })
 }
 
 /** Applier deps recording credits and telemetry rows. */
@@ -70,28 +77,38 @@ function applierDeps(): VerdictApplierDeps & {
   }
 }
 
-describe("telemetry sink vs the replay tail", () => {
-  test("telemetry rows stay outside the per-session replay tail", () => {
-    const dir = makeTempDir()
-    const sink = ccSessionSinkPath(dir, "sess-1")!
-    appendCcRow(sink, { eventId: "sess-1:1", kind: "state" })
-    appendCcTelemetryRow(dir, { type: "unmatched-agent-type", agentType: "nobody" })
-    appendCcTelemetryRow(dir, { type: "lock-overrun", budgetMs: 5000 })
-    appendCcTelemetryRow(dir, { type: "lock-unavailable", code: "ENOSYS" })
-    const loaded = loadCcState(sink, "sess-1")
+describe("telemetry rows vs the replay family", () => {
+  test("telemetry rows stay outside the per-session replay family", () => {
+    const journaler = makeJournaler()
+    const store = journaler.store
+    // A state row lands in the session family (as the state cycle writes
+    // them); telemetry rows journal without a session, into the shared
+    // family.
+    store.withImmediateWrite((tx) => {
+      tx.insertEntry({
+        harness: "claude-code",
+        family: "sess-1",
+        ts: "2026-01-01T00:00:00.000Z",
+        type: "gate",
+        sessionID: "sess-1",
+        payload: JSON.stringify({ eventId: "sess-1:1", kind: "state" }),
+        prevHash: "",
+        hash: "x",
+      })
+    })
+    journaler.journal({ type: "unmatched-agent-type", agentType: "nobody" })
+    journaler.journal({ type: "lock-overrun", budgetMs: 5000 })
+    const loaded = loadCcState(store, "sess-1")
     assert.equal(loaded.rows.length, 1)
     assert.equal(loaded.rows[0]!.eventId, "sess-1:1")
-    const telemetry = jsonLines(join(dir, "telemetry.jsonl"))
-    assert.equal(telemetry.length, 3)
-  })
-
-  test("telemetry rows count toward rotation sizing", () => {
-    const dir = makeTempDir()
-    const bounds = { maxBytes: 64, maxGenerations: 2, archiveGenerations: 0 }
-    for (let i = 0; i < 5; i++) {
-      appendCcTelemetryRow(dir, { type: "error", error: `row ${i} padding padding` }, bounds)
-    }
-    assert.equal(existsSync(join(dir, "telemetry.jsonl.1")), true)
+    // The telemetry rows are chained journal rows in the shared family.
+    const shared = store
+      .readEntries({ harness: "claude-code", family: "shared" })
+      .map((row) => JSON.parse(row.payload) as { type?: string })
+    assert.deepEqual(
+      shared.map((row) => row.type),
+      ["unmatched-agent-type", "lock-overrun"],
+    )
   })
 })
 
