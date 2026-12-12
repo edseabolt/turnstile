@@ -304,7 +304,18 @@ test("a closed downstream pipe exits quietly instead of crashing on EPIPE", asyn
       child.on("exit", (code, signal) => resolve({ code, signal }))
     })
     assert.equal(exit.code, 0, `exit code (stderr: ${stderr})`)
-    assert.equal(stderr, "", "no error output on the closed pipe")
+    // Node's experimental-SQLite warning rides stderr on some builds; the
+    // assertion targets error output from the closed pipe, not absolute
+    // silence.
+    const errors = stderr
+      .split("\n")
+      .filter(
+        (l) =>
+          l.trim() !== "" &&
+          !/^\(node:\d+\) ExperimentalWarning/.test(l) &&
+          !/Use `node --trace-warnings`/.test(l),
+      )
+    assert.deepEqual(errors, [], "no error output on the closed pipe")
   } finally {
     fs.rmSync(home, { recursive: true, force: true })
   }
