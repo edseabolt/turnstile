@@ -381,8 +381,10 @@ plus prompt admission and policy injection,
 `src/adapter/claude-code/profile.ts` and
 `src/adapter/claude-code/prompt-admission.ts`) enforces the plan gate on
 Agent/Task dispatches, the review gate on child results and stops (the
-stop-side marker demand is scoped to a marker actually owed: a stop with no
-armed demand allows without consuming a stop continuation), and the
+stop-side marker demand is scoped to a marker actually owed on a
+marker-emitting leg: the requirements, planner, executor, and debugger legs
+emit no marker and never arm it, and a stop with no armed demand allows
+without consuming a stop continuation), and the
 prompt-admission captures on `UserPromptSubmit`; all are described in
 [gates](gates.md#claude-code-minimal-profile). The wall-clock ceiling for
 the shim's state cycle is the shim budget (`TURNSTILE_SHIM_BUDGET_MS`,

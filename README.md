@@ -725,7 +725,9 @@ The adapter enforces a minimal profile: two gates plus prompt admission and
 policy injection. The plan gate denies an Agent/Task dispatch while a
 decomposed plan lacks approval; the review gate captures `GATE: PASS` /
 `VERDICT: APPROVE` markers on child results and stops, with a
-stop-continuation cap applied while a marker is owed so an owed session
+stop-continuation cap applied while a marker is owed (a marker is owed only
+after a bare result of a marker-emitting leg; the marker-less legs emit
+none) so an owed session
 cannot continue silently. On
 `UserPromptSubmit`, the adapter runs prompt admission (the same
 `PLAN APPROVED:`, `USER WAIVER:`, and plan-review accept/reject literals as
