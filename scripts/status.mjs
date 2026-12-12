@@ -242,12 +242,15 @@ function updateCacheDir(home) {
 
 /**
  * Resolves the config file path the config layer uses (env override → home
- * default).
+ * default). The default resolves under the environment's absolute `HOME`
+ * (the OS home otherwise), the same env-derived rule the loader and migrate
+ * discovery follow.
  * @param {NodeJS.ProcessEnv} env The process environment.
  * @returns {string} Absolute path to the turnstile config file.
  */
 function resolveConfigPath(env) {
-  return env.TURNSTILE_CONFIG ?? path.join(os.homedir(), ".config", "opencode", "turnstile.json")
+  const home = typeof env.HOME === "string" && path.isAbsolute(env.HOME) ? env.HOME : os.homedir()
+  return env.TURNSTILE_CONFIG ?? path.join(home, ".config", "opencode", "turnstile.json")
 }
 
 /**

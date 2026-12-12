@@ -18,8 +18,10 @@ startup (a `[turnstile] config:` block).
 
 > **Fail-loud unknown keys (default):** any key not defined in
 > `schemas/turnstile.schema.json` — top-level or inside a sub-object,
-> from any layer — fails the plugin load: `loadConfig` journals the
-> warnings and throws, naming every unknown key, so a typo such as
+> from any layer — fails the plugin load: the load throws, naming every
+> unknown key, and nothing journals on a failed load (the throw is the
+> report). On a successful load the collected warnings journal through
+> the journaler at construction, so a typo such as
 > `maxReviewerRound` can never silently disable the intended knob.
 > Legacy removed keys (`handsOnGate`, `toolPolicy.mode`,
 > `gitGates.mode`, `metricsDir`, the per-file rotation keys

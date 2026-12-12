@@ -11,7 +11,7 @@
 
 import { evictTo } from "../util/bounded.ts"
 import * as os from "node:os"
-import { loadConfig, defaultConfig, journalConfigError } from "../config/config.ts"
+import { loadConfig, defaultConfig } from "../config/config.ts"
 import { openConfigStore } from "../journal/config-store.ts"
 import type { OpenedDatabase } from "../journal/db.ts"
 import { sha256Hex16 } from "../journal/chain.ts"
@@ -1875,20 +1875,24 @@ function nextTaskDeliverySeq(st: CoreState): number {
  * the resolved home (defaults ⊕ env, per the bootstrap-circularity pin, so
  * this is safe before the journaler exists), or null when the home has no
  * database yet. Fail-open: an open failure (a corrupt or unreadable
- * database file) journals to the config-error sink and resolves null, so
- * the DB config layer resolves empty and the load proceeds.
+ * database file) surfaces as a warning the load journals through the
+ * journaler (the database the error is about cannot hold it) and resolves
+ * null, so the DB config layer resolves empty and the load proceeds.
  * @param env Environment the config resolves against.
- * @returns The opened read-only store, or null.
+ * @returns The opened read-only store (null when absent or failed) plus the
+ *     open-failure warning, when one fired.
  */
-function runtimeConfigStore(env: Record<string, string | undefined>): OpenedDatabase | null {
+function runtimeConfigStore(env: Record<string, string | undefined>): {
+  store: OpenedDatabase | null
+  warning: string | undefined
+} {
   try {
-    return openConfigStore(defaultConfig(env).home)
+    return { store: openConfigStore(defaultConfig(env).home), warning: undefined }
   } catch (e) {
-    journalConfigError(
-      `config table open failed: ${thrownReason(e)}; the DB config layer resolves empty`,
-      env,
-    )
-    return null
+    return {
+      store: null,
+      warning: `config table open failed: ${thrownReason(e)}; the DB config layer resolves empty`,
+    }
   }
 }
 
@@ -1896,7 +1900,7 @@ function buildCoreConfig(opts: TurnstileOptions, st: CoreState): void {
   const env = opts.env ?? process.env
   // One store per config build (never per key): opened read-only, handed to
   // the loader, and closed once the synchronous load finishes.
-  const store = runtimeConfigStore(env)
+  const { store, warning: storeWarning } = runtimeConfigStore(env)
   try {
     const { config, warnings: configWarnings } = loadConfig(
       env,
@@ -1905,7 +1909,8 @@ function buildCoreConfig(opts: TurnstileOptions, st: CoreState): void {
       store?.store ?? null,
     )
     st.config = config
-    st.configWarnings = configWarnings
+    st.configWarnings =
+      storeWarning === undefined ? configWarnings : [...configWarnings, storeWarning]
   } finally {
     store?.close()
   }
@@ -1930,6 +1935,13 @@ function buildCoreJournaler(opts: TurnstileOptions, st: CoreState): void {
   // is the journaler's pinned rule (shared, or the entry's session key), so
   // no per-session sink resolver is threaded anymore.
   st.journaler = createJournalerForConfig(st.config, env, "opencode")
+  // The load's config warnings journal here, once the real journaler
+  // exists: the database is the audit trail, and the pre-journaler file
+  // sink is gone. Fail-open: the journaler drops and counts a write it
+  // cannot make.
+  for (const warning of st.configWarnings) {
+    st.journaler.journal({ type: "error", error: warning })
+  }
 }
 
 function buildCorePosture(st: CoreState): void {
@@ -1954,8 +1966,9 @@ function buildCoreRegexes(st: CoreState): void {
   // channel proven by the policy injection and the read-budget prefix.
   // Fail-open: a throwing mutation journals
   // `{type:"config", surfaced:false}` and never blocks the tool; the journal
-  // already carries every warning (loadConfig journaled them), so this entry
-  // is a surface audit (surfaced/count), not a second copy of the warnings.
+  // already carries every warning (buildCoreJournaler journaled them), so
+  // this entry is a surface audit (surfaced/count), not a second copy of the
+  // warnings.
   st.gateRe = compileMarkerRegex(st.config.gateMarker, GATE_RE, (cause) =>
     st.journaler.journal({
       type: "error",
@@ -1987,11 +2000,12 @@ function buildCoreServices(st: CoreState): void {
 }
 
 function buildCoreFlags(st: CoreState): void {
-  // Config warnings are journaled exactly once, by config.ts (the pre-journaler
-  // sink); they are now also *surfaced* once into the model context by the
-  // first tool delivery that carries string output (see
-  // `surfaceConfigWarnings`), and never re-journaled here (that would
-  // double-write every entry). The once-per-load latches the context surfaces
+  // Config warnings are journaled exactly once, by buildCoreJournaler through
+  // the real journaler (the pre-journaler file sink is gone); they are also
+  // *surfaced* once into the model context by the first tool delivery that
+  // carries string output (see `surfaceConfigWarnings`), and never
+  // re-journaled here (that would double-write every entry). The
+  // once-per-load latches the context surfaces
   // consume live on this shared flags object (see ContextSurfaceFlags): the
   // boot replay and the admission stamp arm `observeSummaryPending`; the
   // surfaces consume the latches one-shot.

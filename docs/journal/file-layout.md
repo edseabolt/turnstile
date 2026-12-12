@@ -26,8 +26,10 @@ describe what the migration engine converts (see
 ## OpenCode family layout (`<home>/opencode/`)
 
 - **`turnstile.jsonl`** (legacy channel): the pre-database shared journal.
-  Nothing journals to it since the DB journaler; pre-journaler config
-  errors (`journalConfigError`) still append. The boot replay reads the
+  Nothing writes to it: the last writer (the pre-journaler config-error
+  sink) is gone; config warnings and errors surface as load warnings and
+  journal through the database journaler, and the plugin never creates the
+  `<home>/opencode/` directory. The boot replay reads the
   database (see [replay](replay.md)). The migration converts the file into
   the database (see [migration](migration.md)); the startup guard blocks a
   session start while it sits unmigrated beside an empty database.

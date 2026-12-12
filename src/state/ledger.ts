@@ -164,7 +164,7 @@ export interface GateLedger {
    * post-reload emitter re-seed, so it must never be frozen empty; an empty
    * agent never downgrades a journaled one. Both IDs and the optional agent
    * must already be validated by the caller; journaling is fail-open
-   * (`appendLine` never throws).
+   * (the journaler never throws).
    * @param sessionID The child session ID.
    * @param parentID The parent session ID.
    * @param agent The child's resolved emitter agent name, or "" when

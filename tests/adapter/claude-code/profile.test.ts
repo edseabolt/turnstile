@@ -9,7 +9,7 @@
  */
 
 import assert from "node:assert/strict"
-import { mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs"
+import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from "node:fs"
 import { tmpdir } from "node:os"
 import { join } from "node:path"
 import { PassThrough, Writable } from "node:stream"
@@ -684,7 +684,7 @@ describe("Claude Code config resolution", () => {
     }
   })
 
-  test("a load failure journals one error row, warns on stderr once, and falls back", () => {
+  test("a load failure warns on stderr once and falls back", () => {
     const dir = makeTempDir()
     const file = join(dir, "turnstile.json")
     writeFileSync(file, JSON.stringify({ notARealKey: 1 }))
@@ -705,22 +705,10 @@ describe("Claude Code config resolution", () => {
       const config = resolveCcConfig()
       // The defaults carry planUserReview: false, so the fallback held.
       assert.equal(config.planUserReview, false)
-      const telemetryFile = join(
-        // The env override is absolute, so the error row lands at that home's
-        // OpenCode family root's shared journal.
-        dir,
-        "metrics",
-        "opencode",
-        "turnstile.jsonl",
-      )
-      const rows = readFileSync(telemetryFile, "utf8")
-        .split("\n")
-        .filter((line) => line.trim() !== "")
-        .map((line) => JSON.parse(line) as { type?: string; error?: string })
-      const errors = rows.filter((r) => r.type === "error" && /unknown key/.test(r.error ?? ""))
-      assert.equal(errors.length, 1)
       // One stderr line names the problem and the fallback; a second failed
-      // load in the same process stays silent (once-per-process latch).
+      // load in the same process stays silent (once-per-process latch). The
+      // load error's journaled row is covered by the shim suite, through the
+      // real journaler.
       const afterFirst = errChunks.join("")
       assert.match(afterFirst, /config load failed/)
       assert.match(afterFirst, /default configuration is in effect/)

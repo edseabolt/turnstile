@@ -82,7 +82,7 @@ core: "src/ — one concern per boundary" {
   ledgerregistry: "ledger-registry.ts\nchild→parent edge maps, live-parent\nregistry, credit-bearing APPROVE trace"
   gatemarkersparse: "gate-markers-parse.ts\nGATE/VERDICT parse arms (pure; caller\njournals the events)"
   evidencehits: "evidence-hits.ts\nhits-map ops behind the evidence tracker\n(record, correlate, snapshot, clear)"
-  journalfs: "journal-fs.ts\nJSONL primitives outliving the file\njournaler: append/rotate/archive helpers,\ntorn-tail repair, session-key rule,\nwithFileLock mkdir mutex"
+  journalfs: "journal-fs.ts\nJSONL-era helpers outliving the file\njournaler: timestamp, session-key rule,\nlegacy lock staleness bound (append and\ntorn-tail repair died with the config sink)"
   toolpolicyguards: "tool-policy-guards.ts\ndenylist guards, commit lint, landing +\nhands-on gates, secret write guard,\ntelemetry observers"
   dispatchbudget: "dispatch-budget.ts\nper-leg loop caps, total-dispatch budget,\nread horizon"
   dispatchreviewgate: "dispatch-review-gate.ts\nreviewer round-cap + gate-evidence gate,\nwaiver consumption, ensemble credit"

@@ -16,7 +16,6 @@ import { createHooksCore } from "../../src/hooks/hooks-core.ts"
 import { readPluginVersion } from "../../src/hooks/setup.ts"
 import { validateResolved, defaultConfig } from "../../src/config/config.ts"
 import { createGates, BlockError } from "../../src/gates/gates.ts"
-import { appendLine } from "../../src/journal/journal-fs.ts"
 import { migrateHome } from "../../src/journal/migrate.ts"
 import { parseGateMarkers, agentFromTaskInput } from "../../src/markers/markers.ts"
 import { newState } from "../../src/state/state.ts"
@@ -118,15 +117,6 @@ test("module shim: id, server(), and setup() all work", async () => {
   })) as () => void
   assert.ok(typeof dispose === "function")
   dispose()
-})
-
-/** appendLine swallows a write whose parent directory path is a file. */
-test("appendLine never throws when the parent path is a file", () => {
-  const dir = tmpDir()
-  const blocker = path.join(dir, "notadir")
-  fs.writeFileSync(blocker, "x")
-  appendLine(path.join(blocker, "child.jsonl"), "hello")
-  assert.equal(fs.existsSync(path.join(blocker, "child.jsonl")), false)
 })
 
 /**

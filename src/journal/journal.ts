@@ -29,8 +29,7 @@ import type { JournalStore } from "./store.ts"
 function xdgDataHome(env: Record<string, string | undefined>): string {
   const abs = (v: string | undefined): string | undefined =>
     v !== undefined && path.isAbsolute(v) ? v : undefined
-  const home = abs(env.HOME) ?? os.homedir()
-  return abs(env.XDG_DATA_HOME) ?? path.join(home, ".local/share")
+  return abs(env.XDG_DATA_HOME) ?? path.join(homeFromEnv(env), ".local/share")
 }
 
 /**
@@ -68,6 +67,17 @@ export function legacyDefaultMetricsDir(
 export const TURNSTILE_HOME_ENV = "TURNSTILE_HOME"
 
 /**
+ * Resolves the user's home directory from an environment: an absolute
+ * `HOME` value wins; anything else (unset, empty, or relative) falls back
+ * to the OS home, so the result is never relative.
+ * @param env Environment to consult.
+ * @returns The absolute home directory.
+ */
+export function homeFromEnv(env: Record<string, string | undefined>): string {
+  return env.HOME !== undefined && path.isAbsolute(env.HOME) ? env.HOME : os.homedir()
+}
+
+/**
  * Resolves the turnstile home from an environment: an absolute
  * `TURNSTILE_HOME` value wins; anything else (unset, empty, or relative)
  * falls back to `~/.turnstile` under an absolute `HOME` (or the OS home),
@@ -80,8 +90,7 @@ export function defaultTurnstileHome(
 ): string {
   const override = env[TURNSTILE_HOME_ENV]
   if (override !== undefined && path.isAbsolute(override)) return override
-  const home = env.HOME !== undefined && path.isAbsolute(env.HOME) ? env.HOME : os.homedir()
-  return path.join(home, ".turnstile")
+  return path.join(homeFromEnv(env), ".turnstile")
 }
 
 /** The database file name inside the turnstile home: one shared database

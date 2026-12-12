@@ -28,6 +28,7 @@ import { closeDatabase } from "../../src/journal/db.ts"
 import { homeLayerWarning } from "../../src/config/config-validate.ts"
 import type { ConfigRow } from "../../src/journal/store.ts"
 import type { ConfigStoreReader } from "../../src/journal/config-store.ts"
+import { journalEntries } from "../support/helpers.ts"
 
 /** A temp root for one test's home, config file, and project file. */
 function makeRoot(): string {
@@ -161,11 +162,11 @@ test("no injected store resolves the DB layer empty, fail-open", () => {
   assert.equal(warnings.filter((w) => w.startsWith("config table")).length, 0)
 })
 
-/** (3b) A failed DB read resolves the DB layer empty, warns, and the load
- *  proceeds through the file layer (fail-open, journaled); a non-Error
- *  throw is stringified the same way, and an empty table reads as an
- *  unpopulated layer. */
-test("a failed DB read resolves the DB layer empty and journals the failure", () => {
+/** (3b) A failed DB read resolves the DB layer empty and warns, and the load
+ *  proceeds through the file layer (fail-open); a non-Error throw is
+ *  stringified the same way, and an empty table reads as an unpopulated
+ *  layer. The warning journals later, through the real journaler. */
+test("a failed DB read resolves the DB layer empty and warns", () => {
   const root = makeRoot()
   const env = isolatedEnv(root)
   fs.writeFileSync(env[ENV_KEYS.config]!, JSON.stringify({ trace: false }))
@@ -180,15 +181,6 @@ test("a failed DB read resolves the DB layer empty and journals the failure", ()
     warnings.filter((w) => w.startsWith("config table read failed")),
     ["config table read failed: db exploded; the DB config layer resolves empty"],
   )
-  // The failure is journaled to the pinned home's config-error sink.
-  const journal = path.join(env[ENV_KEYS.home]!, "opencode", "turnstile.jsonl")
-  const rows = fs
-    .readFileSync(journal, "utf8")
-    .trim()
-    .split("\n")
-    .filter(Boolean)
-    .map((l) => JSON.parse(l) as { type: string; error: string })
-  assert.ok(rows.some((r) => r.type === "error" && r.error.includes("config table read failed")))
   // A non-Error throw stringifies into the same warning shape.
   const stringStore = fakeStore([])
   stringStore.configRows = () => {
@@ -484,10 +476,11 @@ test("the runtime config build resolves a DB row over the file layer", () => {
   assert.equal(ctx.config.trace, false, "the runtime resolves the DB row over the file layer")
 })
 /** (1) The runtime store open fails open: a corrupt database file at the
- *  env-resolved home journals `config table open failed` to the config-error
- *  sink and the load proceeds with the empty DB layer (the injected override
- *  points the resolved home, and so the journaler, at a clean directory). */
-test("a runtime config-table open failure journals and resolves the empty DB layer", () => {
+ *  env-resolved home surfaces the `config table open failed` warning, the
+ *  load proceeds with the empty DB layer, and the warning journals once
+ *  through the real journaler (the injected override points the resolved
+ *  home, and so the journaler, at a clean directory). */
+test("a runtime config-table open failure warns and journals through the clean home", () => {
   const root = makeRoot()
   const env: Record<string, string> = {
     ...isolatedEnv(root),
@@ -500,11 +493,33 @@ test("a runtime config-table open failure journals and resolves the empty DB lay
   fs.mkdirSync(cleanHome, { recursive: true })
   const ctx = createHooksCore({ env, config: { home: cleanHome } })
   assert.equal(ctx.config.trace, true, "the load proceeded with the empty DB layer")
-  const sink = fs.readFileSync(
-    path.join(env[ENV_KEYS.home]!, "opencode", "turnstile.jsonl"),
-    "utf8",
+  const errors = journalEntries(cleanHome).filter((r) => r.type === "error")
+  assert.equal(
+    errors.filter((r) => String(r.error).includes("config table open failed")).length,
+    1,
+    "the open-failure warning journals exactly once through the journaler",
   )
-  assert.match(sink, /config table open failed/)
+  // The corrupt home gains no file-level sink: the plugin never recreates
+  // the OpenCode family root there.
+  assert.equal(fs.existsSync(path.join(env[ENV_KEYS.home]!, "opencode")), false)
+})
+
+/** The load's config warnings journal through the real journaler once it
+ *  exists: each warning lands as one `type:"error"` row in the resolved
+ *  home's database, and no file-level sink is recreated under the home. */
+test("config warnings journal through the real journaler once it exists", () => {
+  const root = makeRoot()
+  const env: Record<string, string> = {
+    ...isolatedEnv(root),
+    TURNSTILE_SKIP_STARTUP_GUARDS: "1",
+  }
+  fs.writeFileSync(env[ENV_KEYS.config]!, "{not json")
+  const ctx = createHooksCore({ env })
+  assert.equal(ctx.config.trace, true, "the load proceeded past the malformed file")
+  const errors = journalEntries(env[ENV_KEYS.home]!).filter((r) => r.type === "error")
+  const warningRows = errors.filter((r) => String(r.error).includes("unreadable/malformed"))
+  assert.equal(warningRows.length, 1, "the warning journals exactly once")
+  assert.equal(fs.existsSync(path.join(env[ENV_KEYS.home]!, "opencode")), false)
 })
 /** (2) A wrong-typed DB row value surfaces the loader's invalid-value
  *  warning (the dbMerge warnings are no longer dropped), and the default

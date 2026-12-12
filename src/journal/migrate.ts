@@ -25,8 +25,8 @@ import { openDatabase } from "./db.ts"
 import { canonicalJson, merkleRoot, recordHash, sha256Hex16 } from "./chain.ts"
 import { now, REPLAY_SESSION_RE, DEFAULT_STALE_MS } from "./journal-fs.ts"
 import { DATABASE_FILE_NAME } from "./journal.ts"
+import { defaultConfigPath } from "../config/config.ts"
 import { absentAnchoredRefs, familyLabel, foldAllFamilies } from "./verify.ts"
-import { CONFIG_PATH } from "../config/config.ts"
 import { isKnownConfigKey } from "./config-store.ts"
 import {
   isExplicitHome,
@@ -1965,11 +1965,14 @@ function resolveMigrateHome(
 
 /**
  * Resolves the user-level config file path, or null when it does not exist.
- * @param env Environment providing `TURNSTILE_CONFIG`.
+ * `TURNSTILE_CONFIG` wins when set; the default comes from
+ * `defaultConfigPath`, the same env-derived derivation the config loader's
+ * file layer uses, so discovery and the loader agree on one default.
+ * @param env Environment providing `TURNSTILE_CONFIG` and `HOME`.
  * @returns The absolute path, or null.
  */
 function configFilePath(env: Record<string, string | undefined>): string | null {
-  const p = env.TURNSTILE_CONFIG ?? CONFIG_PATH
+  const p = env.TURNSTILE_CONFIG ?? defaultConfigPath(env)
   return isRegularFile(p) ? p : null
 }
 

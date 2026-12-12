@@ -132,21 +132,28 @@ function surfaceConfigFallback(message: string): void {
  * Fail-open: a load failure (an unknown config key among them) surfaces the
  * fallback on stderr once per process and falls back to the code defaults,
  * so a broken config never blocks a hook; the caller journals the error row
- * once the journaler exists.
- * @returns The resolution: the config to enforce against and the load-error
- *     message (null when the layered load succeeded).
+ * once the journaler exists. Non-fatal warnings (skipped keys, wrongly-typed
+ * values, file problems) ride along for the caller to journal the same way.
+ * @returns The resolution: the config to enforce against, the load-error
+ *     message (null when the layered load succeeded), and one warning string
+ *     per skipped/invalid key or file problem (empty on a load failure).
  */
-export function resolveCcConfigDetailed(): { config: TurnstileConfig; loadError: string | null } {
+export function resolveCcConfigDetailed(): {
+  config: TurnstileConfig
+  loadError: string | null
+  warnings: string[]
+} {
   try {
-    return {
-      config: loadConfig(process.env, undefined, process.env.CLAUDE_PROJECT_DIR ?? process.cwd())
-        .config,
-      loadError: null,
-    }
+    const { config, warnings } = loadConfig(
+      process.env,
+      undefined,
+      process.env.CLAUDE_PROJECT_DIR ?? process.cwd(),
+    )
+    return { config, warnings, loadError: null }
   } catch (e) {
     const message = String(e)
     surfaceConfigFallback(message)
-    return { config: defaultConfig(process.env), loadError: message }
+    return { config: defaultConfig(process.env), loadError: message, warnings: [] }
   }
 }
 
@@ -166,15 +173,16 @@ export function resolveCcConfig(): TurnstileConfig {
  * the DB journaler over the resolved config, and the state-backed
  * enforcement seams resolve against its storage port, the project's plans
  * dir, the environment's cap and budget, and the layered config. A config
- * load failure journals its error row through the journaler built on the
- * fallback config's home.
+ * load failure journals its error row, and a successful load journals its
+ * config warnings, through the journaler built on the resolved config's home
+ * (the same once-at-construction pattern as buildCoreJournaler).
  * @returns The enforcement deps backed by the journal database.
  * @throws {Error} The deliberate startup-guard message when the home is
  *     unmigrated or the database cannot take writes.
  */
 export function defaultDeps(): EnforceDeps {
   const env = process.env
-  const { config, loadError } = resolveCcConfigDetailed()
+  const { config, loadError, warnings } = resolveCcConfigDetailed()
   const notice = runStartupGuards(config, env)
   // The never-close epoch cadence is the CC adapter's pinned decision (see
   // CC_EPOCH_ENTRIES in db-state.ts): the hook wires no anchor sinks, so no
@@ -185,6 +193,12 @@ export function defaultDeps(): EnforceDeps {
   })
   if (loadError !== null) {
     journaler.journal({ type: "error", error: `claude-code config: ${loadError}` })
+  }
+  // The load's config warnings journal here, once the real journaler exists
+  // (the database is the audit trail; the pre-journaler file sink is gone),
+  // mirroring buildCoreJournaler's once-at-construction loop.
+  for (const warning of warnings) {
+    journaler.journal({ type: "error", error: warning })
   }
   if (notice !== null) journaler.journal({ type: "error", error: notice })
   return {

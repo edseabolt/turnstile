@@ -35,7 +35,7 @@ import {
 } from "../../src/journal/migrate.ts"
 import { loadCcState } from "../../src/adapter/claude-code/state-cycle.ts"
 import { runStartupGuards } from "../../src/journal/startup-guards.ts"
-import { defaultConfig, CONFIG_PATH } from "../../src/config/config.ts"
+import { defaultConfig } from "../../src/config/config.ts"
 import { foldAllFamilies } from "../../src/journal/verify.ts"
 import { createTurnstile } from "../../src/hooks/setup.ts"
 import { journalEntries, makeFakeHost, tmpDir, waitUntil, isolatedEnv } from "../support/helpers.ts"
@@ -1351,6 +1351,11 @@ test("migration writes layer='migrated' config rows for schema keys only, skippi
 
 test("the default config path applies when TURNSTILE_CONFIG is unset", async () => {
   const base = fs.mkdtempSync(path.join(os.tmpdir(), "turnstile-cfgpath-"))
+  // The default config path resolves under the environment's absolute HOME:
+  // seed the file there and discovery must find (and convert) exactly it.
+  const configPath = path.join(base, ".config", "opencode", "turnstile.json")
+  fs.mkdirSync(path.dirname(configPath), { recursive: true })
+  fs.writeFileSync(configPath, JSON.stringify({ trace: false }))
   const env = {
     HOME: base,
     XDG_DATA_HOME: path.join(base, "xdg"),
@@ -1358,7 +1363,8 @@ test("the default config path applies when TURNSTILE_CONFIG is unset", async () 
   }
   fs.mkdirSync(path.join(base, "home", "opencode"), { recursive: true })
   const report = await migrateHome({ env })
-  assert.equal(report.config!.path, CONFIG_PATH)
+  assert.equal(report.config!.path, configPath)
+  assert.equal(report.config!.rows, 1, "the seeded default-path config converted")
 })
 
 test("a tampered converted family is reported broken by the post-conversion verify", async () => {

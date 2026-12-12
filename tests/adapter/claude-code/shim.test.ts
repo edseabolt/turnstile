@@ -586,6 +586,33 @@ describe("journaler-backed telemetry seam", () => {
     }
   })
 
+  test("a non-fatal config warning journals its error row and keeps the load", () => {
+    const home = makeTempDir()
+    tempDirs.push(home)
+    const file = join(home, "turnstile.json")
+    // A wrongly-typed value is skipped with a warning; unknown keys throw, so
+    // this stays on the warnings path (the load succeeds).
+    writeFileSync(file, JSON.stringify({ planUserReview: "yes" }))
+    const prev = { ...process.env }
+    Object.assign(process.env, isolatedEnv(home), { TURNSTILE_CONFIG: file })
+    try {
+      const deps = defaultDeps()
+      assert.equal(deps.config.planUserReview, false) // the default held
+      const rows = deps.store
+        .readEntries({ harness: "claude-code", family: "shared" })
+        .map((row) => JSON.parse(row.payload) as { type?: string; error?: string })
+      const warnings = rows.filter(
+        (r) => r.type === "error" && /planUserReview/.test(r.error ?? ""),
+      )
+      assert.equal(warnings.length, 1)
+    } finally {
+      for (const key of Object.keys(process.env)) {
+        if (!(key in prev)) delete process.env[key as keyof NodeJS.ProcessEnv]
+      }
+      Object.assign(process.env, prev)
+    }
+  })
+
   test("CC telemetry appends never produce chain-epoch rows", () => {
     const home = makeTempDir()
     tempDirs.push(home)

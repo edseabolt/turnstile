@@ -2,10 +2,10 @@
  * @fileoverview Config tests: default parity, layered merge, per-key
  * validation, env precedence, and fail-open handling of malformed files.
  * This file redirects XDG_DATA_HOME and TURNSTILE_HOME *before* importing the
- * plugin so the config-error journal lands in a temp directory. The journal
- * path is resolved per read (see journalFile()), not from an import-time
- * constant, so it stays correct under process isolation where journal.ts may
- * have been imported earlier in the process.
+ * plugin so every resolved turnstile home stays inside a temp directory,
+ * never the user's real home. The redirect happens before the import so
+ * every home resolution in the process sees it, including under process
+ * isolation where journal.ts may have been imported earlier.
  */
 
 import { test } from "node:test"
@@ -33,48 +33,22 @@ const {
   REVIEWER_SET_UNSET,
   effectiveReviewerSet,
   resolveReviewers,
-  CONFIG_PATH,
+  defaultConfigPath,
   ENV_KEYS,
   PROJECT_CONFIG_RELPATH,
   loadConfig,
-  journalConfigError,
   mergeConfig,
   validateResolved,
   formatConfigWarnings,
   DEFAULT_EVIDENCE_PATTERN,
   DEFAULT_COMMIT_FORMAT,
 } = await import("../../src/config/config.ts")
-const { defaultTurnstileHome } = await import("../../src/journal/journal.ts")
 const { homeLayerWarning } = await import("../../src/config/config-validate.ts")
 const { GATE_RE, VERDICT_RE, CANONICAL_GATE_MARKER, CANONICAL_VERDICT_MARKER } =
   await import("../../src/markers/markers.ts")
 
-/**
- * Resolves the config-error journal at call time, mirroring
- * journalConfigError's live-env resolution; the import-time constant is
- * stale when another module imported journal.ts before the redirect below.
- */
-const journalFile = () =>
-  path.join(
-    process.env[ENV_KEYS.home] ?? defaultTurnstileHome(process.env),
-    "opencode",
-    "turnstile.jsonl",
-  )
-
-/** A fresh temp metrics directory for sink-isolation assertions. */
+/** A fresh temp directory usable as an isolated turnstile home. */
 const tmpMetricsDir = (): string => fs.mkdtempSync(path.join(os.tmpdir(), "turnstile-sink-"))
-
-/** Reads the JSONL journal of a metrics home's OpenCode family root (empty when absent). */
-const journalEntries = (metricsDir: string): Array<Record<string, any>> => {
-  const p = path.join(metricsDir, "opencode", "turnstile.jsonl")
-  if (!fs.existsSync(p)) return []
-  return fs
-    .readFileSync(p, "utf8")
-    .trim()
-    .split("\n")
-    .filter((l) => l !== "")
-    .map((l) => JSON.parse(l) as Record<string, any>)
-}
 
 /** Verifies every default value matches the historical constants exactly. */
 test("defaultConfig reproduces the historical constants", () => {
@@ -663,7 +637,7 @@ test("injected overrides override the project layer", () => {
   assert.equal(config.readWarn, 11)
 })
 
-/** A malformed project file warns, journals once, and defaults continue. */
+/** A malformed project file warns once and defaults continue. */
 test("malformed project file warns and is skipped", () => {
   const root = fs.mkdtempSync(path.join(os.tmpdir(), "turnstile-badproj-"))
   fs.mkdirSync(path.join(root, ".opencode"))
@@ -672,14 +646,7 @@ test("malformed project file warns and is skipped", () => {
   assert.equal(config.readWarn, 8)
   const projectWarnings = warnings.filter((w) => w.startsWith("project config file"))
   assert.equal(projectWarnings.length, 1)
-  const errors = fs
-    .readFileSync(journalFile(), "utf8")
-    .trim()
-    .split("\n")
-    .filter(Boolean)
-    .map((l) => JSON.parse(l))
-    .filter((l) => l.type === "error" && String(l.error).includes("unreadable/malformed"))
-  assert.equal(errors.length, 1)
+  assert.ok(projectWarnings[0]?.includes("unreadable/malformed"))
 })
 
 /** A project config path that is a directory warns with the EISDIR message. */
@@ -698,26 +665,49 @@ test("project config path that is a directory warns", () => {
   )
 })
 
-/** Fail-open contract: malformed JSON yields defaults and a journaled error. */
-test("malformed config file fails open: defaults + journaled error", () => {
+/** Fail-open contract: malformed JSON yields defaults and a warning, and the
+ *  load writes no file (the warning journals later, through the journaler). */
+test("malformed config file fails open: defaults + warning, no file", () => {
   const file = path.join(xdgTmp, "broken.json")
   fs.writeFileSync(file, "{not json")
   const { config, warnings } = loadConfig({ [ENV_KEYS.config]: file })
   assert.equal(config.maxReviewerRounds, 2)
   assert.equal(warnings.length, 1)
-  const errors = fs
-    .readFileSync(journalFile(), "utf8")
-    .trim()
-    .split("\n")
-    .filter(Boolean)
-    .map((l) => JSON.parse(l))
-    .filter((l) => l.type === "error" && String(l.error).includes("broken.json"))
-  assert.equal(errors.length, 1)
+  assert.ok(warnings[0]?.includes("broken.json"))
+  assert.equal(fs.existsSync(path.join(homeTmp, "opencode")), false)
 })
 
-/** The exported CONFIG_PATH constant points at ~/.config/opencode/turnstile.json. */
-test("module-level CONFIG_PATH points at the user config location", () => {
-  assert.equal(CONFIG_PATH, path.join(os.homedir(), ".config", "opencode", "turnstile.json"))
+/** Pin: a config warning creates no file under the turnstile home. The
+ *  plugin's only writes land in the database, through the journaler; a
+ *  warning-producing load leaves the home directory untouched. */
+test("a config warning creates no file under the turnstile home", () => {
+  const home = tmpMetricsDir()
+  const file = path.join(xdgTmp, "pin-broken.json")
+  fs.writeFileSync(file, "{not json")
+  const { warnings } = loadConfig({ [ENV_KEYS.home]: home, [ENV_KEYS.config]: file })
+  assert.ok(warnings.some((w) => w.includes("pin-broken.json")))
+  assert.equal(fs.existsSync(path.join(home, "opencode")), false)
+})
+
+/** defaultConfigPath resolves the user config location from the
+ *  environment: an absolute HOME wins, anything else falls back to the OS
+ *  home, and the result is always under .config/opencode/turnstile.json. */
+test("defaultConfigPath resolves the user config location from the environment", () => {
+  assert.equal(
+    defaultConfigPath({}),
+    path.join(os.homedir(), ".config", "opencode", "turnstile.json"),
+    "no HOME falls back to the OS home",
+  )
+  assert.equal(
+    defaultConfigPath({ HOME: "/tmp/envhome" }),
+    path.join("/tmp/envhome", ".config", "opencode", "turnstile.json"),
+    "an absolute HOME wins",
+  )
+  assert.equal(
+    defaultConfigPath({ HOME: "relative/home" }),
+    path.join(os.homedir(), ".config", "opencode", "turnstile.json"),
+    "a relative HOME falls back to the OS home",
+  )
 })
 
 /** The digest is exactly 12 lowercase hex characters. */
@@ -1387,12 +1377,12 @@ test("mergeConfig drops non-string and empty bashDeny elements, keeps the rest",
 })
 
 /**
- * A dropped element is journaled as {type:"error"} through loadConfig: the
- * bad element never reaches the resolved config, and each drop is
- * recorded as a persistent error, so a config typo weakens the denylist
- * visibly rather than silently. Non-array values fall back to the default.
+ * A dropped element is warned by loadConfig: the bad element never reaches
+ * the resolved config, and each drop is named in the returned warnings, so a
+ * config typo weakens the denylist visibly rather than silently. Non-array
+ * values fall back to the default.
  */
-test("loadConfig journals each dropped bashDeny element as an error", () => {
+test("loadConfig warns for each dropped bashDeny element", () => {
   const file = path.join(xdgTmp, "tp-bad-elements.json")
   fs.writeFileSync(
     file,
@@ -1400,22 +1390,15 @@ test("loadConfig journals each dropped bashDeny element as an error", () => {
       toolPolicy: { bashDeny: ["\\bnpm\\s+test\\b", 42, ""], pathDeny: ["valid-regex"] },
     }),
   )
-  const { config } = loadConfig({ [ENV_KEYS.config]: file })
+  const { config, warnings } = loadConfig({ [ENV_KEYS.config]: file })
   assert.deepEqual(config.toolPolicy.bashDeny, ["\\bnpm\\s+test\\b"])
   assert.deepEqual(config.toolPolicy.pathDeny, ["valid-regex"])
-  const errors = fs
-    .readFileSync(journalFile(), "utf8")
-    .trim()
-    .split("\n")
-    .filter(Boolean)
-    .map((l) => JSON.parse(l))
-    .filter(
-      (l) =>
-        l.type === "error" &&
-        (String(l.error).includes("bashDeny[1] is not a non-empty string") ||
-          String(l.error).includes("bashDeny[2] is not a non-empty string")),
-    )
-  assert.equal(errors.length, 2)
+  const drops = warnings.filter(
+    (w) =>
+      w.includes("bashDeny[1] is not a non-empty string") ||
+      w.includes("bashDeny[2] is not a non-empty string"),
+  )
+  assert.equal(drops.length, 2)
 })
 
 /** A non-array toolPolicy.bashDeny keeps the default and warns once. */
@@ -1675,11 +1658,11 @@ test("loadConfig never warns the ensemble invariant in advise mode", () => {
 })
 
 /**
- * The config-warning sink follows the resolved config's absolute metrics
- * dir: a loadConfig call injecting a temp metricsDir journals its warnings
- * there, never into the env-resolved (user) journal.
+ * A loadConfig call injecting a temp metricsDir as the home override returns
+ * its warnings untouched: the warning list is the load's only output channel
+ * (the runtime journals the warnings once the journaler exists).
  */
-test("loadConfig journals config warnings into the injected metricsDir", () => {
+test("loadConfig returns the reviewEnsemble warnings under an injected home override", () => {
   const metricsDir = tmpMetricsDir()
   const file = path.join(xdgTmp, "rev-ensemble-sink.json")
   fs.writeFileSync(file, "{}")
@@ -1688,37 +1671,8 @@ test("loadConfig journals config warnings into the injected metricsDir", () => {
     { home: metricsDir, reviewEnsemble: "enforce", maxReviewerRounds: 1 },
   )
   assert.ok(warnings.length > 0)
-  const rows = journalEntries(metricsDir).filter((e) => e.type === "error")
-  assert.ok(rows.some((e) => String(e.error).includes("reviewEnsemble enforce needs")))
-})
-
-/**
- * The sink prefers an absolute resolved home over the env key, and a
- * relative resolved value falls through to the env key (absolute), so a
- * relative-home warning itself lands in the env-resolved directory.
- */
-test("journalConfigError: absolute resolved dir wins; relative falls back to env", () => {
-  const absDir = tmpMetricsDir()
-  const relDir = tmpMetricsDir()
-  const env = { [ENV_KEYS.home]: absDir }
-  journalConfigError("sink: absolute resolved wins", env, absDir)
-  journalConfigError("sink: relative falls back to env", env, "relative/dir")
-  const absRows = journalEntries(absDir).map((e) => String(e.error))
-  assert.ok(absRows.includes("sink: absolute resolved wins"))
-  assert.ok(absRows.includes("sink: relative falls back to env"))
-  assert.equal(journalEntries(relDir).length, 0)
-})
-
-/** With both env vars set, the config-error sink follows `TURNSTILE_HOME`:
- *  the deprecated alias loses even though the resolved-home forwarding
- *  collapses (the journaler resolves the same way, so the sinks agree). */
-test("journalConfigError prefers TURNSTILE_HOME over the deprecated alias", () => {
-  const homeDir = tmpMetricsDir()
-  const legacyDir = tmpMetricsDir()
-  const env = { [ENV_KEYS.home]: homeDir, [ENV_KEYS.legacyMetricsDir]: legacyDir }
-  journalConfigError("sink: home beats alias", env)
-  assert.ok(journalEntries(homeDir).some((e) => e.error === "sink: home beats alias"))
-  assert.equal(journalEntries(legacyDir).length, 0)
+  assert.ok(warnings.some((w) => w.includes("reviewEnsemble enforce needs")))
+  assert.equal(fs.existsSync(path.join(metricsDir, "opencode")), false)
 })
 
 /** mergeConfig skips any non-object patch (array, string, number, null) with
@@ -1804,8 +1758,9 @@ test("loadConfig warns a directory config path is ignored", () => {
 /**
  * Runs `fn` with `HOME` pointed at a fresh sandbox and the file-level
  * `TURNSTILE_HOME` redirect removed, so the homedir-based default home
- * (`~/.turnstile`) and its config-error journal land in the sandbox instead
- * of the real user home. Restores both afterwards.
+ * (`~/.turnstile`) resolves inside the sandbox instead of the real user
+ * home. Restores both afterwards. (The load itself writes no file anywhere;
+ * the sandbox only keeps the resolved default home out of the real one.)
  * @param fn The body to run under the sandboxed home.
  */
 async function withSandboxedHome(fn: () => Promise<void> | void): Promise<void> {
@@ -1824,18 +1779,8 @@ async function withSandboxedHome(fn: () => Promise<void> | void): Promise<void> 
   }
 }
 
-/**
- * The config-error journal inside the sandboxed default home: the path the
- * loader resolves when the merged env carries no absolute home.
- * @returns The absolute journal path under the current HOME sandbox.
- */
-function sandboxDefaultJournal(): string {
-  return path.join(os.homedir(), ".turnstile", "opencode", "turnstile.jsonl")
-}
-
-/** An empty TURNSTILE_HOME warns and keeps the current home; the
- *  config-error journal resolves to the absolute default directory (an empty
- *  value is not a usable path), so its write never lands cwd-relative. */
+/** An empty TURNSTILE_HOME warns and keeps the current home (an empty value
+ *  is not a usable path), and the load writes no file anywhere. */
 test("loadConfig warns and keeps the value when the home env is empty", async () => {
   await withSandboxedHome(() => {
     const env = {
@@ -1846,23 +1791,15 @@ test("loadConfig warns and keeps the value when the home env is empty", async ()
     assert.ok(warnings.some((w) => w.includes("TURNSTILE_HOME empty")))
     const expected = defaultConfig(env).home
     assert.equal(config.home, expected)
-    const journal = fs
-      .readFileSync(sandboxDefaultJournal(), "utf8")
-      .trim()
-      .split("\n")
-      .filter(Boolean)
-      .map((l) => JSON.parse(l))
-    assert.ok(
-      journal.some((l) => l.type === "error" && String(l.error).includes("TURNSTILE_HOME empty")),
-      "the config error journals to the absolute default directory",
-    )
+    assert.equal(fs.existsSync(path.join(expected, "opencode")), false)
   })
 })
 
-/** A relative TURNSTILE_HOME is not an absolute path the journal can
- *  honor: config-error journaling resolves to the absolute default directory
- *  and never writes cwd-relative. */
-test("loadConfig journals config errors to the absolute default for a relative home env", async () => {
+/** A relative TURNSTILE_HOME is not an absolute path the config can honor:
+ *  the load warns and resolves the absolute default home, and no file lands
+ *  cwd-relative or under the default home (the plugin writes only the
+ *  database, through the journaler). */
+test("loadConfig creates no file for a relative home env", async () => {
   const file = path.join(xdgTmp, "rel-home-broken.json")
   fs.writeFileSync(file, "{not json")
   const sandbox = fs.mkdtempSync(path.join(os.tmpdir(), "turnstile-rel-home-"))
@@ -1870,54 +1807,29 @@ test("loadConfig journals config errors to the absolute default for a relative h
   process.chdir(sandbox)
   try {
     await withSandboxedHome(() => {
-      loadConfig({ [ENV_KEYS.home]: "rel/metrics", [ENV_KEYS.config]: file })
-      const journal = fs
-        .readFileSync(sandboxDefaultJournal(), "utf8")
-        .trim()
-        .split("\n")
-        .filter(Boolean)
-        .map((l) => JSON.parse(l))
+      const { warnings } = loadConfig({ [ENV_KEYS.home]: "rel/metrics", [ENV_KEYS.config]: file })
+      assert.ok(warnings.some((w) => w.includes("rel-home-broken.json")))
       assert.ok(
-        journal.some((l) => l.type === "error" && String(l.error).includes("rel-home-broken.json")),
-        "the config error journals to the absolute default directory",
+        !fs.existsSync(path.join(os.homedir(), ".turnstile", "opencode")),
+        "no write under the default home",
       )
     })
-    assert.ok(
-      !fs.existsSync(path.join(sandbox, "rel/metrics", "turnstile.jsonl")),
-      "no cwd-relative journal write",
-    )
+    assert.ok(!fs.existsSync(path.join(sandbox, "rel")), "no cwd-relative write")
   } finally {
     process.chdir(prev)
   }
 })
 
-/** An absolute TURNSTILE_HOME is honored by the config-error journal:
- *  the error lands at that absolute path and not in the default journal. */
-test("loadConfig journals config errors at an absolute home env", () => {
+/** An absolute TURNSTILE_HOME is honored as the resolved home, and the load
+ *  still writes no file: the plugin's only writes land in the database,
+ *  through the journaler. */
+test("loadConfig creates no file at an absolute home env", () => {
   const dir = path.join(xdgTmp, "abs-error-journal")
   const file = path.join(xdgTmp, "abs-home-broken.json")
   fs.writeFileSync(file, "{not json")
-  loadConfig({ [ENV_KEYS.home]: dir, [ENV_KEYS.config]: file })
-  const lines = fs
-    .readFileSync(path.join(dir, "opencode", "turnstile.jsonl"), "utf8")
-    .trim()
-    .split("\n")
-    .filter(Boolean)
-    .map((l) => JSON.parse(l))
-  assert.ok(
-    lines.some((l) => l.type === "error" && String(l.error).includes("abs-home-broken.json")),
-    "the config error journals at the absolute env directory",
-  )
-  const journal = fs
-    .readFileSync(journalFile(), "utf8")
-    .trim()
-    .split("\n")
-    .filter(Boolean)
-    .map((l) => JSON.parse(l))
-  assert.ok(
-    !journal.some((l) => String(l.error ?? "").includes("abs-home-broken.json")),
-    "the absolute env directory wins over the default",
-  )
+  const { warnings } = loadConfig({ [ENV_KEYS.home]: dir, [ENV_KEYS.config]: file })
+  assert.ok(warnings.some((w) => w.includes("abs-home-broken.json")))
+  assert.equal(fs.existsSync(path.join(dir, "opencode")), false)
 })
 
 /** planImpactStrict runs the shared boolean scalar path: a boolean merges,

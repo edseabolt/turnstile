@@ -75,13 +75,16 @@ export function oldDefaultMetricsDir(env) {
 /**
  * Reads and parses the config file the config layer uses, silently tolerating
  * a missing or malformed file (fail-open). Standalone copy of the config
- * loader (scripts cannot import TS source).
+ * loader (scripts cannot import TS source). The default path resolves under
+ * the environment's absolute `HOME` (the OS home otherwise), the same rule
+ * the migration engine's config discovery applies.
  * @param {NodeJS.ProcessEnv} env The process environment.
  * @returns {Record<string, unknown> | null} The parsed config object, or null.
  */
 export function loadConfigFile(env) {
+  const home = typeof env.HOME === "string" && path.isAbsolute(env.HOME) ? env.HOME : os.homedir()
   const configPath =
-    env.TURNSTILE_CONFIG ?? path.join(os.homedir(), ".config", "opencode", "turnstile.json")
+    env.TURNSTILE_CONFIG ?? path.join(home, ".config", "opencode", "turnstile.json")
   try {
     const cfg = JSON.parse(fs.readFileSync(configPath, "utf8"))
     return cfg && typeof cfg === "object" && !Array.isArray(cfg) ? cfg : null

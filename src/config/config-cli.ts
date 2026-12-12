@@ -109,7 +109,7 @@ function renderShowText(doc: ConfigShowDoc): string {
   lines.push(...renderKeys(doc.env))
   if (doc.staleFile !== null) lines.push(doc.staleFile)
   if (doc.warnings.length > 0) {
-    lines.push(`warnings (${doc.warnings.length}; the journal holds the full text):`)
+    lines.push(`warnings (${doc.warnings.length}; the runtime journals these at session start):`)
     lines.push(...doc.warnings.map((w) => `  - ${w}`))
   }
   lines.push("resolved config:")
