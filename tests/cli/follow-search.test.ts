@@ -269,7 +269,15 @@ test("a closed downstream pipe exits quietly instead of crashing on EPIPE", asyn
   try {
     seedRows(home)
     const child = spawn(process.execPath, [cli, "follow", "--cursor", "cli"], {
-      env: { ...process.env, TURNSTILE_HOME: home },
+      env: {
+        ...process.env,
+        TURNSTILE_HOME: home,
+        // Process warnings (the experimental-SQLite notice) ride stderr on
+        // some builds; the assertion below holds stderr to real errors.
+        NODE_OPTIONS: [process.env.NODE_OPTIONS, "--no-warnings"]
+          .filter((v) => v !== undefined && v !== "")
+          .join(" "),
+      },
       stdio: ["ignore", "pipe", "pipe"],
     })
     let stdout = ""
@@ -304,18 +312,7 @@ test("a closed downstream pipe exits quietly instead of crashing on EPIPE", asyn
       child.on("exit", (code, signal) => resolve({ code, signal }))
     })
     assert.equal(exit.code, 0, `exit code (stderr: ${stderr})`)
-    // Node's experimental-SQLite warning rides stderr on some builds; the
-    // assertion targets error output from the closed pipe, not absolute
-    // silence.
-    const errors = stderr
-      .split("\n")
-      .filter(
-        (l) =>
-          l.trim() !== "" &&
-          !/^\(node:\d+\) ExperimentalWarning/.test(l) &&
-          !/Use `node --trace-warnings`/.test(l),
-      )
-    assert.deepEqual(errors, [], "no error output on the closed pipe")
+    assert.equal(stderr, "", "no error output on the closed pipe")
   } finally {
     fs.rmSync(home, { recursive: true, force: true })
   }
