@@ -63,6 +63,36 @@ export function resolveEpochEntries(value) {
 }
 
 /**
+ * Validates a configured retention bound. Only a non-negative integer is
+ * accepted; anything else falls back to 0 (unbounded), the canonical
+ * `journal.retention.*` default.
+ * @param {unknown} value The raw bound value.
+ * @returns {number} The validated bound (0 = unbounded).
+ */
+export function resolveRetentionBound(value) {
+  return Number.isInteger(value) && value >= 0 ? value : 0
+}
+
+/**
+ * Reads the configured retention bounds from the `journal.retention` block,
+ * tolerating a missing or malformed block (fail-open).
+ * @param {Record<string, unknown> | null} config The parsed config, or null.
+ * @returns {{ maxRows: number, maxAgeDays: number }} The validated bounds.
+ */
+export function retentionBoundsOf(config) {
+  const journal =
+    config && typeof config.journal === "object" && config.journal !== null ? config.journal : {}
+  const retention =
+    journal && typeof journal.retention === "object" && journal.retention !== null
+      ? journal.retention
+      : {}
+  return {
+    maxRows: resolveRetentionBound(retention.maxRows),
+    maxAgeDays: resolveRetentionBound(retention.maxAgeDays),
+  }
+}
+
+/**
  * Reads the file-configured reviewer agent name (the `agents.reviewer` key),
  * tolerating a missing or malformed `agents` block (fail-open).
  * @param {Record<string, unknown> | null} config The parsed config, or null.
@@ -138,8 +168,9 @@ function readDbConfigLayer(env, config) {
 }
 
 /**
- * Resolves the turnstile home, tail bound, reviewer agent name, and
- * epoch-close cadence the read surfaces share. The home resolves through
+ * Resolves the turnstile home, tail bound, reviewer agent name, epoch-close
+ * cadence, and retention bounds the read surfaces share. The home resolves
+ * through
  * journal-read.mjs's `resolveHome` (mirroring config.ts's env → file →
  * default layering). The other keys resolve through the layered config the
  * loader defines: the DB config layer replaces the user config file once
@@ -147,7 +178,7 @@ function readDbConfigLayer(env, config) {
  * open to the file layer. Surfaces that don't need a value simply ignore it.
  * @param {NodeJS.ProcessEnv} env The process environment.
  * @param {number | null} tailFlag The `--tail` override, or null.
- * @returns {{ home: string, tailLines: number, reviewerAgent: string, epochEntries: number }}
+ * @returns {{ home: string, tailLines: number, reviewerAgent: string, epochEntries: number, retention: { maxRows: number, maxAgeDays: number } }}
  *     The resolved values (`home` is the turnstile home the database lives
  *     in; scripts/db.mjs turns it into the database path).
  */
@@ -160,6 +191,7 @@ export function resolveConfig(env, tailFlag) {
     tailLines: tailFlag ?? resolveReplayTailLines(effective.replayTailLines),
     reviewerAgent: fileReviewerOf(effective) || DEFAULT_REVIEWER_AGENT,
     epochEntries: fileEpochEntriesOf(effective),
+    retention: retentionBoundsOf(effective),
   }
 }
 

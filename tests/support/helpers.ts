@@ -8,6 +8,7 @@ import * as fs from "node:fs"
 import assert from "node:assert/strict"
 import * as os from "node:os"
 import * as path from "node:path"
+import { DatabaseSync } from "node:sqlite"
 import type { TestContext } from "node:test"
 import { defaultConfig, mergeConfig } from "../../src/config/config.ts"
 import { orchestratorPolicyFor } from "../../src/policy/policy.ts"
@@ -465,6 +466,24 @@ export function tmpDir(prefix = "turnstile-test-"): string {
   const dir = fs.mkdtempSync(path.join(os.tmpdir(), prefix))
   fs.mkdirSync(path.join(dir, "opencode"), { recursive: true })
   return dir
+}
+
+/**
+ * Cripples the `entries` table of an already-initialized journal database
+ * down to the columns the open path needs (the schema stamp and the FTS
+ * backfill read only `id` and `payload`): a later open succeeds, but every
+ * full entry query fails on the missing columns. The CLI failure-path
+ * tests use this to simulate a mid-run port error after a successful open.
+ * @param dbPath The journal database path.
+ */
+export function crippleEntriesTable(dbPath: string): void {
+  const db = new DatabaseSync(dbPath)
+  try {
+    db.exec("DROP TABLE entries")
+    db.exec("CREATE TABLE entries (id INTEGER PRIMARY KEY, payload TEXT)")
+  } finally {
+    db.close()
+  }
 }
 
 /**

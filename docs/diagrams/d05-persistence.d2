@@ -21,6 +21,7 @@ anchors: "anchors table\n(in turnstile.db)\npublished epoch refs\n(session-state
   shape: cylinder
 }
 sinks: "anchor sinks\nsession-state (host)\ngit-note / commit-trailer (repo)\n{plugin} (external)"
+retention: "retention step\n(src/journal/retention.mjs)\nmaxRows / maxAgeDays cuts per\n(harness, family), session-end +\n`retention` CLI; the approval/\nevidence carve-out clamps the\nboundary; trust-root re-stamp"
 verify: "verifyJournalChain\nsession-end (verifyOnSessionEnd)\n+ prov --verify (offline)\n+ prov --verify --session <id>\n  (scoped, per-row Merkle\n  inclusion proofs)"
 
 writers.hooks -> db: "every decision,\n51 entry types\n(incl. maintenance / observe /\nwould-block / suspended / session-summary /\ngenerate-draft / marker-retry /\ndispatch-tamper /\nchain-epoch / chain-verify)\nno/unknown sessionID → shared\ntrace:true: trace_events rows\nbound APPROVE credits:\none approvals-table upsert\n(upsertApproval; fail-open;\nunbound records nothing)"
@@ -42,6 +43,8 @@ chain -> db: "rows carry seq/prevHash/hash"
 epoch -> sinks: "publish epoch ref\n(fire-and-forget on task-complete,\nawaited before the session-end\nverify, fail-open)"
 sinks -> anchors: "session-state sink records\na row through the port\n(first root wins on the PK)"
 db -> verify: "fold (harness, family) pairs\nacross the entries table,\nre-derive roots\n(trust-root rule on the\nfirst row)"
+db -> retention: "prefix delete through the port\n(deleteEntriesThrough +\nstampTrustRoot in one\nwithImmediateWrite unit)"
+retention -> sinks: "the session-end cut closes the\nopen epoch and queues its ref\ninto the fan-out (the CLI cut\nleaves the epoch for the next\nanchor run)"
 anchors -> verify: "verify refs against sinks"
 verify -> sinks: "session idle: anchorAsync\n(session-end) publishes first,\nthen the verify runs"
 ccwriters: "CC adapter writers\n(shim + profile + state cycle)"

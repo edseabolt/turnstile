@@ -16,6 +16,9 @@
 //   opencode-turnstile prov-views Derive views over the decision ledger (origin labels, noise rate, taste-drift)
 //   opencode-turnstile review     Render a per-task review bundle (plan-delta evidence chain)
 //   opencode-turnstile trace      Append one trace_events row (works with the plugin off)
+//   opencode-turnstile retention  Apply the configured journal retention cuts (works with the plugin off)
+//   opencode-turnstile follow     Follow the journal from a named cursor (works with the plugin off)
+//   opencode-turnstile search     Free-text search over the journal entries
 //   opencode-turnstile migrate    Convert the legacy file journals into the journal database
 //   opencode-turnstile config     Show or set the user-level config in the journal database
 //   opencode-turnstile evidence   Emit a shareable evidence summary for one task
@@ -31,8 +34,12 @@ import { spawn } from "node:child_process"
 import { readFileSync } from "node:fs"
 import { dirname, join, resolve } from "node:path"
 import { fileURLToPath } from "node:url"
-import { openScriptsDatabase } from "../scripts/db.mjs"
+import { openScriptsDatabase, searchMode } from "../scripts/db.mjs"
+import { resolveConfig } from "../scripts/journal-fold.mjs"
+import { emitJson, emitJsonError } from "../scripts/envelope.mjs"
 import { TRACE_DETAIL_BOUND } from "../src/journal/schema.mjs"
+import { applyRetention, planRetention } from "../src/journal/retention.mjs"
+import { follow } from "../src/journal/follow.mjs"
 
 const here = dirname(fileURLToPath(import.meta.url))
 const repoRoot = resolve(here, "..")
@@ -104,6 +111,24 @@ Commands:
              store, usable with the plugin off
              (trace --agent <agent> --event <event> --detail "<detail>"
               [--session <sessionID>])
+  retention  Apply the configured journal retention cuts
+             (journal.retention.maxRows / maxAgeDays, 0 = unbounded) per
+             journal family; runs at every session end with the plugin on
+             (retention [--dry-run] [--harness <h>] [--json]; --dry-run
+              reports the per-family cut boundaries and carve-out clamps
+              without deleting; --harness scopes the run to one harness,
+              default every harness)
+  follow     Print journal entries in append order from a named cursor's
+             persisted resume point (at-least-once: the cursor persists
+             after each delivered batch, so a crash redelivers it)
+             (follow --cursor <name> [--harness <h>] [--once] [--json];
+              --harness scopes the follow, default every harness; --once
+              exits after the first delivered batch; --json requires
+              --once and prints one JSON envelope)
+  search     Free-text search over the journal entries (full-text index
+             when the runtime offers it, sequential scan otherwise)
+             (search <query> [--harness <h>] [--type <t>] [--since <ts>]
+              [--until <ts>] [--json])
   version   Print the installed package version
 
 init also accepts convenience flags (passthrough to scripts/install.mjs), with or without a leading "--" separator:
@@ -220,14 +245,488 @@ function runTrace(argv) {
     console.error("trace: --agent, --event, and --detail are required")
     return 2
   }
-  let db
-  try {
-    db = openScriptsDatabase(process.env)
-  } catch (e) {
-    console.error(`trace: could not open the journal database: ${e?.message ?? e}`)
-    return 1
-  }
+  const { db, exit } = openStoreOr("trace", false)
+  if (db === null) return exit
   return appendTraceRow(db, row)
+}
+
+/** The retention usage line (the help text capitalizes it; parse errors don't). */
+const RETENTION_USAGE_LINE = "opencode-turnstile retention [--dry-run] [--harness <h>] [--json]"
+
+/** The follow usage line. */
+const FOLLOW_USAGE_LINE =
+  "opencode-turnstile follow --cursor <name> [--harness <h>] [--once] [--json]"
+
+/** The search usage line. */
+const SEARCH_USAGE_LINE =
+  "opencode-turnstile search <query> [--harness <h>] [--type <t>] [--since <ts>] [--until <ts>] [--json]"
+
+/** The rendered search-hit payload bound (one line per hit). */
+const SEARCH_TEXT_BOUND = 160
+
+/**
+ * Parses one subcommand's flags: the value flags take the next argument,
+ * the boolean flags set a key, `--help` sets `help`, and everything else
+ * collects as positional arguments. Unknown flags throw with the offending
+ * flag named.
+ * @param {string[]} argv The arguments after the subcommand.
+ * @param {Record<string, "value" | "bool">} spec The flag spec keyed by the
+ *     flag name without the leading dashes.
+ * @returns {{ help: boolean, positional: string[] } & Record<string, string | boolean | undefined>}
+ *     The parsed flags (value flags default undefined, booleans false).
+ * @throws {Error} On an unknown flag or a flag missing its value.
+ */
+function parseFlags(argv, spec) {
+  const out = { help: false, positional: [] }
+  for (const [name, kind] of Object.entries(spec)) out[name] = kind === "bool" ? false : undefined
+  for (let i = 0; i < argv.length; i++) {
+    const a = argv[i]
+    const name = a.startsWith("--") ? a.slice(2) : ""
+    if (name === "help") {
+      out.help = true
+    } else if (spec[name] === "bool") {
+      out[name] = true
+    } else if (spec[name] === "value") {
+      i++
+      if (i >= argv.length) throw new Error(`${a} expects a value`)
+      out[name] = argv[i]
+    } else if (name !== "") {
+      throw new Error(`unknown argument "${a}"`)
+    } else {
+      out.positional.push(a)
+    }
+  }
+  return out
+}
+
+/**
+ * Prints one subcommand's usage error the JSON-aware way: an error envelope
+ * in JSON mode, the message plus usage line on stderr otherwise.
+ * @param {string} command The subcommand name.
+ * @param {boolean} json Whether the run requested JSON output.
+ * @param {string} message The error message.
+ * @param {string} usageLine The subcommand's usage line.
+ * @returns {number} The usage exit code (2).
+ */
+function usageError(command, json, message, usageLine) {
+  if (json) {
+    emitJsonError(command, "usage", message)
+  } else {
+    console.error(`${command}: ${message}`)
+    console.error(`usage: ${usageLine}`)
+  }
+  return 2
+}
+
+/**
+ * Shapes one stored entry row into the retention report's family record.
+ * @param {object} plan The retention cut plan (or applied outcome).
+ * @returns {Record<string, unknown>} The report record.
+ */
+function cutRecord(plan) {
+  return {
+    harness: plan.harness,
+    family: plan.family,
+    rawBoundary: plan.rawBoundary,
+    boundary: plan.boundary,
+    clamp: plan.clampCursor,
+    wouldDelete: plan.wouldDelete,
+    deleted: plan.deleted,
+    survivors: plan.survivors,
+    closedEpoch: plan.closedEpoch,
+  }
+}
+
+/**
+ * Renders one family's cut record as a summary line. The dry-run count is
+ * the plan's `wouldDelete` (a plan's `deleted` is 0 by construction); the
+ * applied count is the actual `deleted`.
+ * @param {object} plan The cut record (the {@link cutRecord} shape).
+ * @param {boolean} dryRun Whether this is a dry run.
+ * @returns {string} The line.
+ */
+function cutLine(plan, dryRun) {
+  const count = dryRun ? plan.wouldDelete : plan.deleted
+  const verb = dryRun ? "would delete" : "deleted"
+  const clamp =
+    plan.clamp === null || plan.clamp === undefined ? "no clamp" : `clamp at ${plan.clamp}`
+  return (
+    `  ${plan.harness}/${plan.family}: ${verb} ${count} of ` +
+    `${count + plan.survivors} rows (boundary ${plan.boundary}, ${clamp})`
+  )
+}
+
+/**
+ * Computes or applies the retention cuts for the requested scope: one
+ * harness with `--harness`, every known harness in the database otherwise.
+ * The CLI cut passes no epoch closer: it binds no anchor sinks, and an
+ * epoch closed on a path that cannot publish its ref would fold verify red
+ * forever (the plugin's next anchor run closes and publishes it).
+ * @param {object} store The storage port.
+ * @param {{ maxRows: number, maxAgeDays: number }} bounds The bounds.
+ * @param {boolean} dryRun Whether to plan without deleting.
+ * @param {string | undefined} harnessScope The `--harness` value.
+ * @param {string[]} known The deduplicated known harness list (computed
+ *     once by the caller and shared with the scope validation).
+ * @returns {Array<object>} The per-family cut plans (and outcomes).
+ */
+function runCuts(store, bounds, dryRun, harnessScope, known) {
+  const harnesses = harnessScope !== undefined ? [harnessScope] : known
+  return harnesses.flatMap((h) =>
+    dryRun ? planRetention(store, h, bounds) : applyRetention(store, h, bounds),
+  )
+}
+
+/**
+ * Validates an explicit `--harness` scope against the database's known
+ * harnesses: a destructive run scoped to a harness that owns no family is
+ * rejected (exit 2) instead of planning zero cuts and exiting 0.
+ * @param {string[]} known The deduplicated known harness list.
+ * @param {string | undefined} harnessScope The `--harness` value.
+ * @returns {string | null} The error message, or null when valid.
+ */
+function retentionHarnessError(known, harnessScope) {
+  if (harnessScope === undefined) return null
+  if (known.includes(harnessScope)) return null
+  return `unknown harness "${harnessScope}" (known harnesses: ${known.join(", ") || "none"})`
+}
+
+/**
+ * Reports a subcommand's runtime failure the JSON-aware way: an error
+ * envelope in JSON mode, the `<command>: <message>` line on stderr
+ * otherwise, and the CLI's exit-1 contract either way.
+ * @param {string} command The subcommand name.
+ * @param {boolean} json Whether the run requested JSON output.
+ * @param {string} message The error message.
+ * @returns {number} The exit code (1).
+ */
+function commandFailure(command, json, message) {
+  if (json) {
+    emitJsonError(command, "internal", message)
+  } else {
+    console.error(`${command}: ${message}`)
+  }
+  return 1
+}
+
+/**
+ * Opens the journal database for an inline subcommand, reporting an open
+ * failure the JSON-aware way (the shared `could not open` failure of the
+ * trace/retention/follow/search runs).
+ * @param {string} command The subcommand name.
+ * @param {boolean} json Whether the run requested JSON output.
+ * @returns {{ db: object | null, exit: number }} The opened database, or a
+ *     null db with the failure exit code (1).
+ */
+function openStoreOr(command, json) {
+  try {
+    return { db: openScriptsDatabase(process.env), exit: 0 }
+  } catch (e) {
+    return {
+      db: null,
+      exit: commandFailure(
+        command,
+        json,
+        `could not open the journal database: ${String(e?.message ?? e)}`,
+      ),
+    }
+  }
+}
+
+/**
+ * Runs the `retention` subcommand: applies the configured
+ * `journal.retention` bounds per journal family (all harnesses by default,
+ * one with `--harness`), inline like `trace` because it writes to the
+ * database.
+ * @param {string[]} argv Arguments after the `retention` subcommand.
+ * @returns {Promise<number>} The exit code: 0 applied, 2 usage, 1 database
+ *     failure.
+ */
+async function runRetention(argv) {
+  const parsed = parseSubcommandFlags(
+    argv,
+    { "dry-run": "bool", harness: "value", json: "bool" },
+    "retention",
+    RETENTION_USAGE_LINE,
+  )
+  if (parsed.exit !== null) return parsed.exit
+  const flags = parsed.flags
+  const json = flags.json === true
+  const { db, exit } = openStoreOr("retention", json)
+  if (db === null) return exit
+  try {
+    return retentionCuts(db, flags, json)
+  } catch (e) {
+    return commandFailure("retention", json, String(e?.message ?? e))
+  } finally {
+    db.close()
+  }
+}
+
+/**
+ * Validates the retention scope, computes or applies the cuts, and emits
+ * the report. The known-harness list is derived once and threaded to both
+ * the scope validation and the unscoped cut run.
+ * @param {object} db The opened journal database.
+ * @param {Record<string, unknown>} flags The parsed retention flags.
+ * @param {boolean} json Whether JSON output was requested.
+ * @returns {number} The exit code: 0 applied, 2 usage.
+ */
+function retentionCuts(db, flags, json) {
+  const known = [...new Set(db.store.listFamilies().map((f) => f.harness))]
+  const harnessError = retentionHarnessError(known, flags.harness)
+  if (harnessError !== null) {
+    return usageError("retention", json, harnessError, RETENTION_USAGE_LINE)
+  }
+  const dryRun = flags["dry-run"] === true
+  const bounds = resolveConfig(process.env, null).retention
+  const cuts = runCuts(db.store, bounds, dryRun, flags.harness, known)
+  emitRetentionReport(dryRun, bounds, cuts, json)
+  return 0
+}
+
+/**
+ * Emits the retention run's per-family report: the JSON envelope or the
+ * human-readable summary.
+ * @param {boolean} dryRun Whether this was a dry run.
+ * @param {{ maxRows: number, maxAgeDays: number }} bounds The applied bounds.
+ * @param {Array<object>} cuts The per-family cut plans (and outcomes).
+ * @param {boolean} json Whether JSON output was requested.
+ */
+function emitRetentionReport(dryRun, bounds, cuts, json) {
+  const families = cuts.map((plan) => cutRecord(plan))
+  if (json) {
+    emitJson("retention", { dryRun, bounds, families })
+    return
+  }
+  const mode = dryRun ? "dry run" : "applied"
+  const header =
+    `retention ${mode}: maxRows=${bounds.maxRows} maxAgeDays=${bounds.maxAgeDays}, ` +
+    `${families.length} family(ies)`
+  const lines =
+    families.length === 0
+      ? [`retention: nothing to delete`]
+      : families.map((p) => cutLine(p, dryRun))
+  process.stdout.write(`${[header, ...lines].join("\n")}\n`)
+}
+
+/**
+ * Parses one stored entry payload into an object, or null when it is not a
+ * plain JSON object (a raw-database write is skipped rather than printed).
+ * @param {string} payload The stored payload JSON.
+ * @returns {Record<string, unknown> | null} The parsed entry, or null.
+ */
+function parseEntryPayload(payload) {
+  try {
+    const parsed = JSON.parse(payload)
+    return parsed !== null && typeof parsed === "object" && !Array.isArray(parsed) ? parsed : null
+  } catch {
+    return null
+  }
+}
+
+/**
+ * Parses one subcommand's flags and handles its `--help` line. A parse
+ * error reports through the JSON mode the run requested: the flag is peeked
+ * from the raw argv before parsing, so `follow --json --bogus` emits the
+ * usage envelope instead of the text note.
+ * @param {string[]} argv The arguments after the subcommand.
+ * @param {Record<string, "value" | "bool">} spec The flag spec.
+ * @param {string} command The subcommand name.
+ * @param {string} usageLine The subcommand's usage line.
+ * @returns {{ flags: Record<string, unknown> | null, exit: number | null }}
+ *     The parsed flags, or the exit code for a parse error (2) or the help
+ *     print (0).
+ */
+function parseSubcommandFlags(argv, spec, command, usageLine) {
+  const json = argv.includes("--json")
+  try {
+    const flags = parseFlags(argv, spec)
+    if (flags.help) {
+      console.log(`Usage: ${usageLine}`)
+      return { flags: null, exit: 0 }
+    }
+    return { flags, exit: null }
+  } catch (e) {
+    return { flags: null, exit: usageError(command, json, String(e?.message ?? e), usageLine) }
+  }
+}
+
+/**
+ * Validates the follow flags: the cursor name is required and `--json`
+ * needs `--once` (the envelope contract is one document per run, so a
+ * streaming run has none).
+ * @param {Record<string, unknown>} flags The parsed follow flags.
+ * @returns {string | null} The error message, or null when valid.
+ */
+function followArgsError(flags) {
+  if (typeof flags.cursor !== "string" || flags.cursor === "") return "--cursor <name> is required"
+  if (flags.json === true && flags.once !== true) return "--json requires --once"
+  return null
+}
+
+/**
+ * Emits the delivered follow batch: the `--json` envelope or one JSON line
+ * per entry (the payload verbatim, the same shape the journal files held).
+ * @param {{ cursor: string, harness: string | undefined, json: boolean }} flags
+ *     The parsed follow flags.
+ * @param {{ entries: Array<object>, nextCursor: string | null }} page The
+ *     delivered batch.
+ */
+function emitFollowBatch(flags, page) {
+  if (flags.json === true) {
+    emitJson("follow", {
+      name: flags.cursor,
+      harness: flags.harness ?? "",
+      cursor: page.nextCursor,
+      entries: page.entries.map((row) => parseEntryPayload(row.payload)).filter((e) => e !== null),
+    })
+    return
+  }
+  for (const row of page.entries) process.stdout.write(`${row.payload}\n`)
+}
+
+/**
+ * Runs the `follow` subcommand: prints journal entries in append order from
+ * a named cursor's persisted resume point, one JSON line per entry (the
+ * same shape the journal files held). Without `--once` the run streams,
+ * polling until a new batch arrives, until the process is interrupted;
+ * `--once` exits after the first delivered batch; `--json` (which requires
+ * `--once`) prints one envelope for that batch. The loop pulls each
+ * delivered batch's successor, so the resume point persists behind every
+ * delivered batch (at-least-once).
+ * @param {string[]} argv Arguments after the `follow` subcommand.
+ * @returns {Promise<number>} The exit code: 0 delivered, 2 usage, 1
+ *     database failure.
+ */
+async function runFollow(argv) {
+  const parsed = parseSubcommandFlags(
+    argv,
+    { cursor: "value", harness: "value", once: "bool", json: "bool" },
+    "follow",
+    FOLLOW_USAGE_LINE,
+  )
+  if (parsed.exit !== null) return parsed.exit
+  const flags = parsed.flags
+  const json = flags.json === true
+  const invalid = followArgsError(flags)
+  if (invalid !== null) return usageError("follow", json, invalid, FOLLOW_USAGE_LINE)
+  const { db, exit } = openStoreOr("follow", json)
+  if (db === null) return exit
+  try {
+    return await streamFollowBatches(db, flags, json)
+  } catch (e) {
+    return commandFailure("follow", json, String(e?.message ?? e))
+  } finally {
+    db.close()
+  }
+}
+
+/**
+ * Streams the follow batches and emits each one. A `--once --json` run that
+ * delivers no batch (an empty journal behind the cursor) still prints its
+ * one envelope with empty `entries`: the JSON contract is exactly one
+ * document per run. A non-JSON run prints nothing, as before.
+ * @param {object} db The opened journal database.
+ * @param {Record<string, unknown>} flags The parsed follow flags.
+ * @param {boolean} json Whether JSON output was requested.
+ * @returns {Promise<number>} The exit code (0).
+ */
+async function streamFollowBatches(db, flags, json) {
+  let delivered = false
+  for await (const page of follow(db.store, {
+    name: flags.cursor,
+    harness: flags.harness ?? "",
+    once: flags.once === true,
+  })) {
+    delivered = true
+    emitFollowBatch(flags, page)
+  }
+  if (json && !delivered) emitFollowBatch(flags, { entries: [], nextCursor: null })
+  return 0
+}
+
+/**
+ * Builds the search filter from the parsed flags (unset flags constrain
+ * nothing).
+ * @param {Record<string, unknown>} flags The parsed search flags.
+ * @returns {Record<string, unknown>} The port entry filter.
+ */
+function searchFilter(flags) {
+  return {
+    ...(flags.harness !== undefined ? { harness: flags.harness } : {}),
+    ...(flags.type !== undefined ? { type: flags.type } : {}),
+    ...(flags.since !== undefined ? { since: flags.since } : {}),
+    ...(flags.until !== undefined ? { until: flags.until } : {}),
+  }
+}
+
+/**
+ * Runs the `search` subcommand: free-text search over the journal entries
+ * through the port's `searchText` (the full-text index when the runtime
+ * offers it, the documented sequential scan otherwise), with the
+ * harness/type/time filters and the JSON output.
+ * @param {string[]} argv Arguments after the `search` subcommand.
+ * @returns {Promise<number>} The exit code: 0 searched, 2 usage, 1 database
+ *     failure.
+ */
+async function runSearch(argv) {
+  const parsed = parseSubcommandFlags(
+    argv,
+    { harness: "value", type: "value", since: "value", until: "value", json: "bool" },
+    "search",
+    SEARCH_USAGE_LINE,
+  )
+  if (parsed.exit !== null) return parsed.exit
+  const flags = parsed.flags
+  const json = flags.json === true
+  const query = flags.positional.join(" ").trim()
+  if (query === "") return usageError("search", json, "a query is required", SEARCH_USAGE_LINE)
+  const { db, exit } = openStoreOr("search", json)
+  if (db === null) return exit
+  try {
+    emitSearchRows(db.store, query, db.store.searchText(query, searchFilter(flags)), json)
+    return 0
+  } catch (e) {
+    return commandFailure("search", json, String(e?.message ?? e))
+  } finally {
+    db.close()
+  }
+}
+
+/**
+ * Emits the search hits: the JSON envelope or one line per hit.
+ * @param {object} store The storage port (for the search-mode report).
+ * @param {string} query The raw query.
+ * @param {Array<object>} rows The matching rows.
+ * @param {boolean} json Whether JSON output was requested.
+ */
+function emitSearchRows(store, query, rows, json) {
+  if (json) {
+    emitJson("search", {
+      query,
+      mode: searchMode(store),
+      rows: rows.map((row) => ({
+        harness: row.harness,
+        family: row.family,
+        seq: row.seq,
+        ts: row.ts,
+        type: row.type,
+        sessionID: row.sessionID,
+        payload: parseEntryPayload(row.payload),
+      })),
+    })
+    return
+  }
+  for (const row of rows) {
+    const payload =
+      row.payload.length > SEARCH_TEXT_BOUND
+        ? `${row.payload.slice(0, SEARCH_TEXT_BOUND)}…`
+        : row.payload
+    process.stdout.write(
+      `[${row.harness}/${row.family}#${row.seq}] ${row.ts} ${row.type}: ${payload}\n`,
+    )
+  }
 }
 
 /**
@@ -309,11 +808,48 @@ const SPAWN_COMMANDS = new Map([
   ["config", configScript],
 ])
 
+// The inline commands: handled in this router (no spawn) because they write
+// to the journal database through the storage port (the SPAWN_COMMANDS
+// surfaces are read-only) or own their usage rejections and JSON envelopes.
+// Each handler returns its exit code; the router exits with it.
+const INLINE_COMMANDS = new Map([
+  // The plugin-off trace append: one unchained trace_events row through the
+  // shared storage port (the database opens read-write regardless of plugin
+  // state); the write is one port call.
+  ["trace", (argv) => process.exit(runTrace(argv))],
+  // The retention maintenance step (a write, so not under the read-only
+  // spawn map).
+  ["retention", async (argv) => process.exit(await runRetention(argv))],
+  // The durable tail consumer (persists the follow cursor: a write).
+  ["follow", async (argv) => process.exit(await runFollow(argv))],
+  // The free-text search surface (read-only, inline for the usage
+  // rejections and the JSON envelope).
+  ["search", async (argv) => process.exit(await runSearch(argv))],
+])
+
+/**
+ * Installs the CLI's EPIPE guard on stdout: a closed downstream pipe
+ * (`follow ... | head`) fails the next write asynchronously with an EPIPE
+ * error event no try/catch around the emit can see, so the standard CLI
+ * idiom applies: exit 0 quietly on EPIPE, re-throw anything else.
+ * @returns {void}
+ */
+function installEpipeGuard() {
+  process.stdout.on("error", (err) => {
+    if (/** @type {NodeJS.ErrnoException} */ (err).code === "EPIPE") process.exit(0)
+    throw err
+  })
+}
+
 async function main() {
+  installEpipeGuard()
   const [command, ...passthrough] = process.argv.slice(2)
 
   const surface = SPAWN_COMMANDS.get(command)
   if (surface !== undefined) return spawnSurface(surface, passthrough)
+
+  const inline = INLINE_COMMANDS.get(command)
+  if (inline !== undefined) return inline(passthrough)
 
   switch (command) {
     case "init":
@@ -325,12 +861,6 @@ async function main() {
     case "version":
       console.log(JSON.parse(readFileSync(join(repoRoot, "package.json"), "utf8")).version)
       return
-    case "trace":
-      // The plugin-off trace append: one unchained trace_events row through
-      // the shared storage port (the database opens read-write regardless of
-      // plugin state). Inline (no spawn): the write is one port call, and the
-      // router owns the exit codes (0 appended, 2 usage, 1 database failure).
-      return process.exit(runTrace(passthrough))
     default:
       console.log(USAGE)
       process.exit(2)

@@ -12,8 +12,12 @@ rule). Bound plan approvals live in the database's `approvals` table,
 written and read through the storage port (`upsertApproval` /
 `getApproval`), and the session-state anchor store is the database's
 `anchors` table. Size
-control for the journal arrives with the retention feature
-(`journal.retention.maxRows` / `maxAgeDays`); the retired file-rotation
+control for the journal is the retention feature
+(`journal.retention.maxRows` / `maxAgeDays`): the step in
+`src/journal/retention.mjs` cuts the oldest rows per `(harness, family)` at
+every session end (and via the `retention` CLI), with the approval/evidence
+carve-out protecting referenced rows (see
+[the retention doc](../journal/retention.md)); the retired file-rotation
 machinery no longer sets any bound. `replayTailLines` (default 2000)
 bounds the boot window.
 The standalone `evidence` emitter is the one external writer: each

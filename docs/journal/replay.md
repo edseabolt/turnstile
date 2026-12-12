@@ -52,7 +52,9 @@ guards (see [migration](migration.md)).
 The per-family bound caps the fold's memory, not the database size: the
 fold holds at most (number of families) × `replayTailLines` rows. The
 database's size control is retention (see
-[the retention note](rotation.md)).
+[the retention doc](retention.md)): the configured `journal.retention`
+bounds drop the oldest rows per family at every session end, with the
+approval/evidence carve-out protecting referenced rows.
 
 The journal is treated as untrusted data on the read side. A line folds
 into the last-wins maps only if its `sessionID` passes the replay ID-shape

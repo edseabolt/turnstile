@@ -363,10 +363,61 @@ fit the key (the same per-key rules the loader applies at merge time).
 Once the table holds user rows, a
 pre-migration config file is stale: ignored, with a one-line notice.
 
+### `opencode-turnstile retention`
+
+Applies the configured journal retention cuts
+(`journal.retention.maxRows` / `maxAgeDays`, both `0` = unbounded) per
+journal family. The plugin runs the same step at every session end; the
+command applies it on demand, with the plugin off included. Rows that
+durable approval and evidence state still references (journaled plan
+approvals and evidence rows, and the gate/verdict rows an evidence bundle
+cites) survive a cut until they are unreferenced: the cut's boundary clamps
+to before the oldest referenced row. A cut always stamps the trust-root
+marker on the oldest survivor, so the hash chain stays verifiable across
+the deletion; the session-end cut also closes the family's open epoch,
+while the CLI cut leaves the epoch open for the plugin's next anchor run
+to close and publish (see [the retention doc](docs/journal/retention.md)).
+
+    opencode-turnstile retention                  # apply the configured cuts, every harness
+    opencode-turnstile retention --dry-run        # report the per-family cut boundaries and clamps, delete nothing
+    opencode-turnstile retention --harness opencode   # scope to one harness
+    opencode-turnstile retention --json           # machine-readable per-family report
+
+### `opencode-turnstile follow`
+
+Prints journal entries in append order from a named cursor's persisted
+resume point, one JSON object per line (the same shape the journal files
+held). The default streams: the run keeps polling and prints each new
+batch until the process is interrupted. The cursor persists after each
+delivered batch, so a run that crashes mid-batch redelivers that batch on
+the next run (at-least-once), and the resume point survives restarts. If
+the database file is deleted or replaced while a follow streams, the
+follower keeps tailing the unlinked inode and silently sees no new rows:
+restart the follow to reattach to the new file.
+
+    opencode-turnstile follow --cursor cli              # follow every harness
+    opencode-turnstile follow --cursor cli --harness opencode   # one harness
+    opencode-turnstile follow --cursor cli --once       # exit after the first delivered batch
+    opencode-turnstile follow --cursor cli --once --json    # one JSON envelope for the batch
+
+### `opencode-turnstile search`
+
+Free-text search over the journal entries, restoring the grep-over-history
+capability the file journals had. Uses the database's full-text index when
+the runtime offers it and degrades to a sequential scan otherwise
+(`status` reports the degraded mode).
+
+    opencode-turnstile search "VERDICT: APPROVE"      # free-text query
+    opencode-turnstile search "flaky" --type gate     # entries of one type
+    opencode-turnstile search "timeout" --harness opencode --since 2026-01-01T00:00:00.000Z
+    opencode-turnstile search "timeout" --json        # machine-readable rows
+
 ### JSON output contract
 
 Every read-only subcommand (`status`, `stats`, `log`, `ps`, `prov`,
-`prov-views`, `review`, `evidence`) prints one JSON document with `--json`:
+`prov-views`, `review`, `evidence`, `search`) prints one JSON document with
+`--json`; `retention --json` and `follow --once --json` print the same
+envelope shape for their reports:
 
 ```json
 { "schema": 1, "generatedAt": "<ISO-8601>", "command": "<name>", "data": { ... } }

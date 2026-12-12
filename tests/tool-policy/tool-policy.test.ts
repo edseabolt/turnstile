@@ -41,6 +41,7 @@ function captureJournaler(): { journaler: Journaler; entries: any[]; traces: str
     bindAnchorSinks() {},
     anchor() {},
     async anchorAsync() {},
+    queueAnchorRefs(): void {},
     store: stubStore(),
     harness: "opencode",
     journalPath: "",

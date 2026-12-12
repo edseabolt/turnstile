@@ -35,6 +35,7 @@ import {
   dbPathFor,
   openScriptsDatabase,
   readTailEntries,
+  searchMode,
   unopenableDatabaseMessage,
 } from "./db.mjs"
 import {
@@ -976,7 +977,8 @@ function pluginLoadDoc(row) {
  * @param {{ tokenUsage: object | null, markerNearMisses: { total: number },
  *     blockedReasons: Array<[string, number]>, pluginLoad: object | null,
  *     waiverCounts: object | null, update: object | null, advisory: string,
- *     config: object | null, replayTruncated: number | false }}
+ *     config: object | null, replayTruncated: number | false,
+ *     search: "full-text" | "sequential-scan" | null }}
  *     parts The conditional aggregates.
  * @returns {Record<string, unknown>} The stable-key JSON document.
  */
@@ -994,6 +996,8 @@ function statusJsonDoc(base, parts) {
     // Polymorphic truncation key: `false` when the walk evicted nothing,
     // `{tailLines: N}` (the walked bound) otherwise.
     replayTruncated: parts.replayTruncated === false ? false : { tailLines: parts.replayTruncated },
+    // The search mode the open probed (null when no database was opened).
+    search: parts.search,
   }
 }
 
@@ -1001,24 +1005,31 @@ function statusJsonDoc(base, parts) {
  * Reads the global journal tail for the status window, fail-open: an absent
  * or unreadable database is an empty tail, but a database file that exists
  * and cannot be opened surfaces the open error's guidance instead of the
- * misleading no-journal note.
+ * misleading no-journal note. Also resolves the search mode the open
+ * reported (the FTS capability probe), so the status can surface a runtime
+ * whose search degrades to the sequential scan.
  * @param {string} home The turnstile home.
  * @param {number} replayTailLines The configured replay tail bound.
- * @returns {{ entries: Record<string, unknown>[], truncated: number | false }}
- *     The tail entries oldest-first and the truncation marker.
+ * @returns {{ entries: Record<string, unknown>[], truncated: number | false,
+ *     search: "full-text" | "sequential-scan" | null }} The tail entries
+ *     oldest-first, the truncation marker, and the search mode (null when no
+ *     database was opened).
  */
 function readStatusTail(home, replayTailLines) {
   try {
     const db = openScriptsDatabase(process.env, home)
     try {
-      return readTailEntries(db.store, replayTailLines)
+      return {
+        ...readTailEntries(db.store, replayTailLines),
+        search: searchMode(db.store),
+      }
     } finally {
       db.close()
     }
   } catch (e) {
     const msg = unopenableDatabaseMessage(process.env, home, e)
     if (msg !== null) process.stderr.write(`${msg}\n`)
-    return { entries: [], truncated: false }
+    return { entries: [], truncated: false, search: null }
   }
 }
 
@@ -1032,8 +1043,10 @@ function readStatusTail(home, replayTailLines) {
  * @param {string | null} advisory The auto-accept advisory line, or null.
  * @param {Record<string, unknown> | null} configBlock The JSON config block,
  *     or null for the text output.
+ * @param {"full-text" | "sequential-scan" | null} search The search mode the
+ *     open probed (null when no database was opened).
  */
-async function emitNoJournalStatus(flags, base, home, advisory, configBlock) {
+async function emitNoJournalStatus(flags, base, home, advisory, configBlock, search) {
   if (flags.json) {
     const update = flags.checkUpdates
       ? await resolveUpdateCheck(process.env, updateCacheDir(home))
@@ -1050,6 +1063,7 @@ async function emitNoJournalStatus(flags, base, home, advisory, configBlock) {
         advisory,
         config: configBlock,
         replayTruncated: false,
+        search,
       }),
     )
   } else {
@@ -1075,6 +1089,8 @@ async function emitNoJournalStatus(flags, base, home, advisory, configBlock) {
  * @param {Record<string, number> | null} v.tokenUsage The token usage, or null.
  * @param {Record<string, number> | null} v.waiverCounts The waiver counts, or null.
  * @param {number | false} v.truncated The replay truncation marker.
+ * @param {"full-text" | "sequential-scan" | null} v.search The search mode
+ *     the open probed (null when no database was opened).
  * @param {object | null} v.setupRow The newest setup row, or null.
  * @param {{ checked: boolean, latest?: string, error?: string } | null} v.update
  *     The update-check result, or null.
@@ -1101,6 +1117,9 @@ function renderStatusText(v) {
   }
   if (v.truncated !== false) {
     table += `\nreplay: tail truncated at ${v.truncated} lines; older gate passes exist but were not replayed`
+  }
+  if (v.search === "sequential-scan") {
+    table += `\nsearch: sequential scan (full-text index unavailable on this runtime)`
   }
   const loaded = loadedPluginLine(v.setupRow)
   if (loaded) table += `\n${loaded}`
@@ -1158,15 +1177,16 @@ async function emitStatus(
   advisory,
   configBlock,
   observeSessions,
+  search,
 ) {
   const folded = foldStatus(entries, base)
   const update = flags.checkUpdates
     ? await resolveUpdateCheck(process.env, updateCacheDir(home))
     : null
   if (flags.json) {
-    emitStatusJson(base, folded, update, advisory, configBlock, truncated)
+    emitStatusJson(base, folded, update, advisory, configBlock, truncated, search)
   } else {
-    emitStatusText(base, observeSessions, folded, truncated, update, advisory)
+    emitStatusText(base, observeSessions, folded, truncated, update, advisory, search)
   }
 }
 
@@ -1181,8 +1201,10 @@ async function emitStatus(
  * @param {string | null} advisory The auto-accept advisory line, or null.
  * @param {Record<string, unknown> | null} configBlock The JSON config block, or null.
  * @param {number | false} truncated The replay truncation marker.
+ * @param {"full-text" | "sequential-scan" | null} search The search mode the
+ *     open probed (null when no database was opened).
  */
-function emitStatusJson(base, folded, update, advisory, configBlock, truncated) {
+function emitStatusJson(base, folded, update, advisory, configBlock, truncated, search) {
   emitJson(
     "status",
     statusJsonDoc(base, {
@@ -1195,6 +1217,7 @@ function emitStatusJson(base, folded, update, advisory, configBlock, truncated) 
       advisory,
       config: configBlock,
       replayTruncated: truncated,
+      search,
     }),
   )
 }
@@ -1209,8 +1232,10 @@ function emitStatusJson(base, folded, update, advisory, configBlock, truncated) 
  * @param {{ checked: boolean, latest?: string, error?: string } | null} update
  *     The update-check result, or null.
  * @param {string | null} advisory The auto-accept advisory line, or null.
+ * @param {"full-text" | "sequential-scan" | null} search The search mode the
+ *     open probed (null when no database was opened).
  */
-function emitStatusText(base, observeSessions, folded, truncated, update, advisory) {
+function emitStatusText(base, observeSessions, folded, truncated, update, advisory, search) {
   const table = renderStatusText({
     sessions: folded.sessions,
     dbPath: base.journal,
@@ -1226,6 +1251,7 @@ function emitStatusText(base, observeSessions, folded, truncated, update, adviso
     setupRow: folded.setupRow,
     update,
     advisory,
+    search,
   })
   process.stdout.write(`${table}\n`)
 }
@@ -1264,7 +1290,7 @@ async function main(argv) {
 
   const { home, tailLines: replayTailLines, observeSessions } = resolveStatusConfig(process.env)
   const dbPath = dbPathFor(process.env, home)
-  const { entries, truncated } = readStatusTail(home, replayTailLines)
+  const { entries, truncated, search } = readStatusTail(home, replayTailLines)
 
   const base = {
     journal: dbPath,
@@ -1277,10 +1303,20 @@ async function main(argv) {
   const configBlock = flags.json ? resolveConfigBlock(process.env) : null
 
   if (entries.length === 0) {
-    await emitNoJournalStatus(flags, base, home, advisory, configBlock)
+    await emitNoJournalStatus(flags, base, home, advisory, configBlock, search)
     return 0
   }
-  await emitStatus(flags, base, home, entries, truncated, advisory, configBlock, observeSessions)
+  await emitStatus(
+    flags,
+    base,
+    home,
+    entries,
+    truncated,
+    advisory,
+    configBlock,
+    observeSessions,
+    search,
+  )
   return 0
 }
 

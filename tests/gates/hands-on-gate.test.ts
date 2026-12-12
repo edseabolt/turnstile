@@ -42,6 +42,7 @@ function captureJournaler(): { journaler: Journaler; entries: any[]; traces: str
     bindAnchorSinks() {},
     anchor() {},
     async anchorAsync() {},
+    queueAnchorRefs(): void {},
   }
   return { journaler, entries, traces }
 }
@@ -433,6 +434,7 @@ test("observeBashWrite: a journal failure fails open", () => {
     bindAnchorSinks() {},
     anchor() {},
     async anchorAsync() {},
+    queueAnchorRefs(): void {},
     store: stubStore(),
     harness: "opencode",
     journalPath: "",

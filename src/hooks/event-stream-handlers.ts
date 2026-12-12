@@ -23,9 +23,12 @@ import {
 import { decisionEntry, reviewerEnsembleEntry } from "../gates/gates-common.ts"
 import { isReviewerAgent } from "../config/reviewers.ts"
 import { entriesForSession } from "../journal/db-read.ts"
+import { closeEpochInTx } from "../journal/db-journaler.ts"
+import { applyRetention } from "../journal/retention.mjs"
 import { verifyJournalChain } from "../journal/verify.ts"
 import { provDeniedEntry, type ProvDeniedKind } from "../journal/decision-ledger.ts"
 import type { TurnstileContext } from "./hooks-core.ts"
+import type { AnchorRef } from "../util/types.ts"
 import {
   countSessionActivity,
   formatAllGreenLine,
@@ -808,14 +811,38 @@ async function handleSessionIdle(
 }
 
 /**
+ * Runs the journal-retention maintenance step for the journaler's harness
+ * (the configured `journal.retention` bounds; the 0/0 defaults make it a
+ * no-op). The cut closes the family's open epoch inside its write unit and
+ * queues the closed epoch's ref into the journaler's fan-out, so the
+ * anchor that follows this step in the session-end sequence publishes it
+ * (a committed epoch whose ref is never published folds verify red).
+ * Fail-open: an internal error journals one `retention:` error row and
+ * never throws from the session-end path.
+ * @param ctx The shared per-setup context.
+ */
+function runSessionEndRetention(ctx: TurnstileContext): void {
+  try {
+    applyRetention(ctx.journaler.store, ctx.journaler.harness, ctx.config.journal.retention, {
+      closeEpoch: closeEpochInTx,
+      queueRefs: (refs) => ctx.journaler.queueAnchorRefs(refs as AnchorRef[]),
+    })
+  } catch (e) {
+    ctx.journaler.journal({ type: "error", error: `retention: ${String(e)}` })
+  }
+}
+
+/**
  * Runs the shared session-end sequence once per session: the dedup add
  * (bounded), the synchronous journal writes (the token-usage rollup flush
  * when `tokenUsage` is not "off", then the session-summary proof row per
- * the `sessionSummary` config), the session-end anchor, the chain verify,
- * and the best-effort summary toast. The synchronous writes precede the
- * first await so both rows survive headless hosts that exit the process
- * during the anchor/verify window; the anchor publish still precedes the
- * verify so published refs count as anchored. The trigger is `session.idle`
+ * the `sessionSummary` config), the journal-retention step, the session-end
+ * anchor, the chain verify, and the best-effort summary toast. The
+ * synchronous writes precede the first await so both rows survive headless
+ * hosts that exit the process during the anchor/verify window; the anchor
+ * publish still precedes the verify so published refs count as anchored.
+ * Retention runs before the anchor so a cut's epoch-close ref joins the
+ * pending-ref fan-out that anchor publishes. The trigger is `session.idle`
  * (hosts ≤ 2.3.x) or `session.execution.succeeded`/`session.execution.failed`
  * (hosts ≥ 2.4.x). The once-per-session dedup means the rollup and recap
  * land after the FIRST trigger per session per host process on either
@@ -835,6 +862,10 @@ async function runSessionEnd(ctx: TurnstileContext, sid: string): Promise<void> 
   // summary proof row (flush-then-read, so summary totals include tokens).
   if (ctx.config.tokenUsage !== "off") flushTokenUsageRollup(ctx, sid)
   const summaryLine = ctx.config.sessionSummary === "off" ? null : composeSessionSummary(ctx, sid)
+  // Retention precedes the anchor: a cut's epoch-close ref queues into the
+  // fan-out this anchor publishes (running it after would leave the cut's
+  // epoch committed but never anchored, a permanent verify finding).
+  runSessionEndRetention(ctx)
   // The session-end anchor trigger runs after those rows are published and its
   // publish is awaited, so refs closed/published for this session (including
   // the rollup and summary rows) count as anchored in the verify that follows

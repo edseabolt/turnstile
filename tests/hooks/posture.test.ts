@@ -69,6 +69,7 @@ function fakeJournaler(): Journaler & { entries: Array<Record<string, unknown>> 
     bindAnchorSinks: () => {},
     anchor: () => {},
     anchorAsync: async () => {},
+    queueAnchorRefs(): void {},
   }
 }
 
@@ -231,6 +232,7 @@ test("a throwing suspension read degrades to not suspended and still renders", a
       bindAnchorSinks: () => {},
       anchor: () => {},
       anchorAsync: async () => {},
+      queueAnchorRefs: () => {},
     } as Journaler,
     ledger: {
       childToParent: new Map<string, string>(),

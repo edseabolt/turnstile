@@ -276,7 +276,7 @@ function insertChainedRow(
 
 /** The epoch-close outcome: the advanced head state to write inside the
  * unit, plus the anchor ref the caller queues only after the unit commits. */
-interface ClosedEpoch {
+export interface ClosedEpoch {
   /** The advanced head state: next seq, the epoch row's hash, the next
    * epoch index, and an empty leaf list. */
   state: { seq: number; headHash: string; epochIndex: number; epochLeaves: string[] }
@@ -300,7 +300,7 @@ interface ClosedEpoch {
  *     and the epoch's data-row hashes oldest-first.
  * @returns The advanced head state and the pending anchor ref.
  */
-function closeEpochInTx(
+export function closeEpochInTx(
   tx: WriteTx,
   harness: string,
   family: string,
@@ -608,6 +608,7 @@ export function createDbJournaler(options: DbJournalerOptions): Journaler {
       })
     },
     bindAnchorSinks: (sinks: AnchorSink[]) => anchors.bind(sinks),
+    queueAnchorRefs: (refs: ReadonlyArray<AnchorRef>) => anchors.queueRefs([...refs]),
     anchor(): void {
       anchors.anchor((e) => journaler.journal(e))
     },

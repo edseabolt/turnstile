@@ -108,6 +108,8 @@ core: "src/ — one concern per boundary" {
   evidencestore: "journal/evidence-store.ts\nevidence table writer over the port:\ncontent-addressed bundles (truncated\nsha256), push = record + stamp in one\nwithImmediateWrite unit"
   dbstore: "journal/db-store.mjs\nSQLite adapter: prepare-once statements,\nwithImmediateWrite (BEGIN IMMEDIATE),\nFTS probe, opaque cursor token"
   dbjournaler: "journal/db-journaler.ts\nthe one Journaler implementation:\nchained append in one withImmediateWrite\nunit, anchor fan-out, fail-open\ndegradation latch (persisted in meta)"
+  retention: "journal/retention.mjs\nretention step: maxRows/maxAgeDays cuts\nper (harness, family), the approval/\nevidence carve-out clamp, trust-root\nre-stamp (plain JS, shared with the CLI)"
+  follow: "journal/follow.mjs\ndurable tail consumer: named cursor\nresume, at-least-once batches over\nentriesAfterCursor (plain JS, shared\nwith the CLI)"
   overrideadjacency: "override-adjacency.ts\nchild-write adjacency for prov:override\ncapture (bounded, in-memory)"
   posture: "posture.ts\nlive gate posture: transition-type set,\npending-posture arm/consume, journaler wrap\narming a posture on each gate transition"
   reviewcredit: "review-credit.ts\nreviewer-credit grounding: correlates an\nAPPROVE against the task's journaled\nverification facts (pure decision)"
@@ -204,6 +206,9 @@ core.hookscore -> core.loopguard
 core.journal -> core.dbjournaler: "builds over the port"
 core.dbjournaler -> core.storeport: "implements"
 core.dbjournaler -> core.journalfs: "now, session-key rule"
+core.retention -> core.storeport: "cut through the port"
+core.eventstreamhandlers -> core.retention: "session-end step,\nrefs queue into the fan-out"
+core.follow -> core.storeport: "cursor batches"
 core.ledger -> core.journalfs: "now, REPLAY_SESSION_RE"
 core.toolpolicy -> core.toolpolicyguards
 core.toolpolicyguards -> core.commitargs

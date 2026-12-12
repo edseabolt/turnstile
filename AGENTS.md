@@ -274,18 +274,19 @@ stated feature; devDependencies are tooling only.)
   nests under `opencode/`, the Claude Code adapter's under `claude-code/`;
   the pre-rename `~/.local/share/turnstile` and
   `~/.local/share/opencode/metrics` trees stay readable as a fallback).
-  (`turnstile.jsonl` and each `sessions/<parentID>.jsonl` rotate at 5 MB,
-  5 generations per file). Retention is bounded: each journal family is
-  (1 current + 5 generations) × 5 MB ≈ ~30 MB, so the two families together
-  are ≈ ~60 MB. With archive-on-rotate (5 archived generations per family)
-  each family additionally keeps up to 5 gzip-compressed pruned generations
-  (~5 MB ÷ ~10 compression each, ≈ ~2.5 MB per family), so the worst case
-  per journal family is ≈ ~32.5 MB. Archiving starts with the first
-  rotation after the feature is present; no backfill. The archive is cold
-  storage only: replay never reads it; verify and the CLI surfaces do.
-  Plus one bounded sink per live parent session.
-- With `trace: false` the trace file is never written, roughly halving
-  that footprint; the JSONL journal is the audit trail and always writes.
+  The live journal is the one SQLite database per home
+  (`<home>/turnstile.db`); the legacy JSONL trees (rotation generations,
+  gzip archives, per-session sinks) are migration sources only. The
+  database's size control is retention: the configured
+  `journal.retention.maxRows` / `maxAgeDays` bounds (both `0` = unbounded)
+  drop the oldest rows per `(harness, family)` at every session end and via
+  `opencode-turnstile retention`, with the approval/evidence carve-out
+  protecting referenced rows (`src/journal/retention.mjs`). Retention
+  bounds the `entries` table only: the `evidence` bundles, `trace_events`,
+  and `anchors` tables have no pruning surface yet and grow unbounded
+  (bounding them is a separate decision).
+- With `trace: false` the trace store is never written; the journal
+  database's entries are the audit trail and always write.
 - Executor dispatch blocking scans `.opencode/plans/*.md` in the project dir
   for `## Decomposition`; plans there are load-bearing, not scratch files.
 - `CONTRIBUTING.md` is the contributor-facing summary of the rules in this

@@ -42,14 +42,23 @@
     `durable-key-stale` reason and a one-re-approval recovery message.
     Fail-open: read/write errors are journaled and the gate degrades to
     journal-replay semantics
-- Retention of the legacy file journals was bounded: each journal family
-  was (1 current + 5 generations) × 5 MB ≈ ~30 MB, so the two families
-  together were ≈ ~60 MB, plus gzip archives (≤ 5 pruned generations,
-  ~2.5 MB per journal; worst case ~65 MB total). With per-session
-  segmentation on, each live session added its own
-  `sessions/<parentID>.jsonl` with the same per-file bounds. The live
-  journal is the database; these bounds describe the files the migration
-  converts.
+- Retention of the legacy file journals was bounded by rotation: each
+  journal family was (1 current + 5 generations) × 5 MB ≈ ~30 MB, so the
+  two families together were ≈ ~60 MB, plus gzip archives (≤ 5 pruned
+  generations, ~2.5 MB per journal; worst case ~65 MB total). With
+  per-session segmentation on, each live session added its own
+  `sessions/<parentID>.jsonl` with the same per-file bounds. Those bounds
+  describe the files the migration converts. The live journal is the
+  database, and its size control is retention: the configured
+  `journal.retention.maxRows` / `maxAgeDays` bounds (both `0` = unbounded)
+  drop the oldest rows per journal family at every session end, with the
+  approval/evidence carve-out protecting rows that durable approval and
+  evidence state still references. `opencode-turnstile retention` applies
+  the same cuts on demand (`--dry-run` reports the boundaries without
+  deleting); see [the retention doc](../journal/retention.md). Retention
+  bounds the `entries` table only: the `evidence` bundles, `trace_events`,
+  and `anchors` tables have no pruning surface yet and grow unbounded
+  (bounding them is a separate decision).
 - `.opencode/plans/*.md` containing `## Decomposition` are load-bearing:
   their presence activates the executor chunk-citation gate.
 - The journal also carries `{type:"ensemble", sessionID, agent, count}`

@@ -319,7 +319,11 @@ token-usage rows for it).
 The rollup row and the `session-summary` proof row
 are journaled synchronously before the session-end anchor and verify awaits,
 so both survive headless hosts that exit the process right after
-`session.execution.succeeded`.
+`session.execution.succeeded`. The retention step
+(`src/journal/retention.mjs`) also runs in that synchronous window, before
+the anchor: a cut's epoch-close ref joins the pending-ref fan-out the
+session-end anchor publishes (see
+[the retention doc](../journal/retention.md)).
 
 token-usage journaling (`message.updated` on hosts ≤ 2.3.x, `session.step.ended`
 on hosts ≥ 2.4.1 → a `token-usage` per-message row or a session-end rollup per

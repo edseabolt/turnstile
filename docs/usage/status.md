@@ -86,6 +86,16 @@ once, from the rollup. With no `token-usage` rows in the journal (tokenUsage
 `"off"`, or an older journal), the rollup is omitted and the output is
 unchanged.
 
+### Search mode
+
+Status reports the journal database's search mode: on a runtime whose
+SQLite build lacks full-text search, the table carries a
+`search: sequential scan (full-text index unavailable on this runtime)`
+line and `status --json` carries `search: "sequential-scan"` instead of
+`"full-text"` (`null` when no database was opened). `opencode-turnstile
+search` degrades the same way automatically; see
+[the journal runtime requirements](../journal.md).
+
 ### Loaded plugin version
 
 The status report also checks which plugin version the running host loaded.

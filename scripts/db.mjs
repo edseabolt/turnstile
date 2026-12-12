@@ -50,6 +50,18 @@ export function dbPathFor(env, home = resolveHome(env)) {
 }
 
 /**
+ * Resolves the search mode a storage port serves: the full-text index when
+ * the FTS capability probe passed at open, the documented sequential-scan
+ * degradation otherwise. The status surface reports the degraded mode so a
+ * runtime without FTS5 is visible in the CLI.
+ * @param {object} store The storage port.
+ * @returns {"full-text" | "sequential-scan"} The search mode.
+ */
+export function searchMode(store) {
+  return store.capabilities?.fullTextSearch === true ? "full-text" : "sequential-scan"
+}
+
+/**
  * The actionable open-failure message for a read surface: the thrown message
  * when a database file exists but could not be opened (a schema-version
  * mismatch, a foreign database), and null when the database is absent, where

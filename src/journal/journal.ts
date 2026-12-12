@@ -14,7 +14,7 @@ import * as path from "node:path"
 
 import { createDbJournaler } from "./db-journaler.ts"
 import { openDatabase } from "./db.ts"
-import type { AnchorSink } from "../util/types.ts"
+import type { AnchorRef, AnchorSink } from "../util/types.ts"
 import type { TurnstileConfig } from "../util/types.ts"
 import type { JournalStore } from "./store.ts"
 
@@ -165,6 +165,19 @@ export interface Journaler {
    *     per-session attribution; unused today).
    */
   anchorAsync(trigger: "task-complete" | "session-end", _sessionID?: string): Promise<void>
+  /**
+   * Queues anchor refs whose write units have already committed; the next
+   * `anchor`/`anchorAsync` publishes them to the bound sinks together with
+   * the journaler's own pending refs. For persistence consumers that close
+   * an epoch outside the journaler's append path (the retention cut): a
+   * committed epoch whose ref is never published folds verify red, so the
+   * closer must hand the ref to a publisher. Queueing is in-memory state on
+   * this journaler instance; a crash after the commit but before the
+   * publish leaves the epoch unanchored (the same window the fan-out's own
+   * closes have).
+   * @param refs The committed epoch refs to queue, in close order.
+   */
+  queueAnchorRefs(refs: ReadonlyArray<AnchorRef>): void
 }
 
 /** Options for {@link createJournalerForConfig}. */

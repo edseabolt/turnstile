@@ -103,5 +103,6 @@ export function wrapJournalerForPosture(
     bindAnchorSinks: (sinks) => journaler.bindAnchorSinks(sinks),
     anchor: (trigger, sessionID) => journaler.anchor(trigger, sessionID),
     anchorAsync: (trigger, sessionID) => journaler.anchorAsync(trigger, sessionID),
+    queueAnchorRefs: (refs) => journaler.queueAnchorRefs(refs),
   }
 }
