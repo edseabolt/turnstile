@@ -16,8 +16,7 @@ import * as os from "node:os"
 import * as path from "node:path"
 import { fileURLToPath } from "node:url"
 
-// @ts-expect-error TS7016: scripts/install.mjs is untyped JS; tests import
-// removeEntry directly rather than spawning the CLI.
+// Tests import removeEntry directly rather than spawning the CLI.
 import { removeEntry } from "../../scripts/install.mjs"
 
 // Derive the repo root the same way install.mjs does, so a symlink created in

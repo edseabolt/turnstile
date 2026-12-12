@@ -20,11 +20,10 @@ tests/**/*.test.ts`, with 100% line/branch/function coverage enforced over
   `npm test` is the sole coverage authority; `scripts/branch-coverage.mjs` is
   a diagnostic, never a work queue. `bin/` and `scripts/` sit outside the gate.
 
-The test suite requires Node ≥ 22.8 (`--experimental-test-isolation` shipped in v22.8.0;
-`--experimental-strip-types` predates it); the package declares
-`engines: { "node": ">=22.8" }`, so the runtime floor matches the test-suite
-floor even though `src/`, `bin/`, and `scripts/` use no API newer than
-Node 18.
+The runtime and test-suite floor is Node >= 22.13 (`node:sqlite` /
+`DatabaseSync` ships unflagged from 22.13; `--experimental-test-isolation`
+shipped in v22.8.0 and `--experimental-strip-types` predates it); the
+package declares `engines: { "node": ">=22.13" }` to match.
 
 `npm run test:differential` is the required check for any change claimed to
 be behavior-preserving: it diffs HEAD against a reference commit scenario by
@@ -94,8 +93,8 @@ Rules for shipped artifacts and docs:
 ## Tests
 
 Tests live in `tests/` and run the real plugin source against a fake host
-(`tests/support/helpers.ts`) with injected temp `metricsDir`; no test writes to
-the real metrics directory. When changing behavior, update the goldens in
+(`tests/support/helpers.ts`) with injected temp `home`; no test writes to
+the real journal home. When changing behavior, update the goldens in
 `tests/journal/default-golden.test.ts` deliberately: they pin journal entry shapes,
 trace format, and the exact block messages.
 

@@ -319,7 +319,11 @@ token-usage rows for it).
 The rollup row and the `session-summary` proof row
 are journaled synchronously before the session-end anchor and verify awaits,
 so both survive headless hosts that exit the process right after
-`session.execution.succeeded`.
+`session.execution.succeeded`. The retention step
+(`src/journal/retention.mjs`) also runs in that synchronous window, before
+the anchor: a cut's epoch-close ref joins the pending-ref fan-out the
+session-end anchor publishes (see
+[the retention doc](../journal/retention.md)).
 
 token-usage journaling (`message.updated` on hosts ≤ 2.3.x, `session.step.ended`
 on hosts ≥ 2.4.1 → a `token-usage` per-message row or a session-end rollup per
@@ -364,7 +368,7 @@ The shim (`src/adapter/claude-code/shim.ts`) translates the payload into the
 same host-free `HarnessEvent` envelope the OpenCode adapter uses, so the
 enforcement behavior is adapter-independent. An `agent_type` outside the
 configured pipeline names journals an `unmatched-agent-type` telemetry row
-and allows before any lock or state load. The match is namespace-aware: a
+and allows before any state load. The match is namespace-aware: a
 type of the form `turnstile:<stage>` (the plugin's own namespace, the
 `name` in `claude-code/.claude-plugin/plugin.json`) resolves to `<stage>`
 when `<stage>` is a configured pipeline name, so a namespaced dispatch
@@ -381,16 +385,18 @@ stop-side marker demand is scoped to a marker actually owed: a stop with no
 armed demand allows without consuming a stop continuation), and the
 prompt-admission captures on `UserPromptSubmit`; all are described in
 [gates](gates.md#claude-code-minimal-profile). The wall-clock ceiling for
-one hook invocation is the shim budget (`TURNSTILE_SHIM_BUDGET_MS`, default
-5000 ms, capped at 60000), which bounds the state lock's retry loop; the
-stop-continuation cap is `TURNSTILE_CC_STOP_CONTINUATION_CAP` (default 8).
+the shim's state cycle is the shim budget (`TURNSTILE_SHIM_BUDGET_MS`,
+default 5000 ms, capped at 60000), which funds the journal database's
+serialization wait; a cycle that gives up within it fails open with a
+journaled `lock-overrun` row. The stop-continuation cap is
+`TURNSTILE_CC_STOP_CONTINUATION_CAP` (default 8).
 The end-to-end CC sequence is diagrammed in
 [d06](../images/d06-cc-task-flow.svg).
 
 **`UserPromptSubmit`** (`prompt-admission.ts`): the CC prompt-admission
 surface. The payload's `prompt` field is the user-authored text; the
 captures run in the OpenCode admission order and journal the same row
-shapes (minus `sessionID`, since the CC sink is per-session):
+shapes (the CC rows land in the session's journal family):
 
 - _Policy injection._ On the session's first admitted prompt, the orchestrator
   policy head (`ccPolicyHeadFor` in `src/policy/policy.ts`, composed from the

@@ -8,14 +8,14 @@
 
 import { test } from "node:test"
 import assert from "node:assert/strict"
-import * as fs from "node:fs"
-import * as path from "node:path"
 
-import { createLedger } from "../../src/state/ledger.ts"
 import { decisionEntry } from "../../src/gates/gates-common.ts"
 import { mergeAfterReplay as carryAfterReplay, newState } from "../../src/state/state.ts"
 import { turnstile } from "../../opencode/turnstile.ts"
 import {
+  ledgerOverJournalerRows,
+  parseSeedLines,
+  seedJournal as seedJournalEntries,
   callPermission,
   callSession,
   callTool,
@@ -30,15 +30,13 @@ import {
 import { BlockError } from "../../src/gates/gates.ts"
 
 /**
- * Writes the given raw lines as the journal of a fresh temp metrics dir.
+ * Seeds the given raw journal lines through the shared seeder so the boot
+ * replay folds them (the replay reads the journal database, not a file).
  * @param metricsDir The temp metrics dir.
  * @param lines Raw journal lines.
- * @returns The journal path.
  */
-function writeJournal(metricsDir: string, lines: string[]): string {
-  const journalPath = path.join(metricsDir, "opencode", "turnstile.jsonl")
-  fs.writeFileSync(journalPath, lines.join("\n") + "\n")
-  return journalPath
+function seedJournal(metricsDir: string, lines: string[]): void {
+  seedJournalEntries(metricsDir, parseSeedLines(lines))
 }
 
 /**
@@ -53,9 +51,7 @@ function stickyLine(sessionID: string, fields: Record<string, unknown>): string 
 
 /** The replay-drop telemetry entries a boot replay journaled. */
 function replayDrops(metricsDir: string): Record<string, any>[] {
-  return journalEntries(metricsDir).filter(
-    (e): e is Record<string, any> => e !== null && e.type === "suppressed" && e.kind === "replay",
-  )
+  return journalEntries(metricsDir).filter((e) => e.type === "suppressed" && e.kind === "replay")
 }
 
 test("decisionEntry: non-sticky rows keep the legacy shape", () => {
@@ -91,12 +87,12 @@ test("decisionEntry: sticky rows carry scope, kind, and optional stages", () => 
 
 test("replay restores a sticky always grant per released surface", () => {
   const metricsDir = tmpDir()
-  const journalPath = writeJournal(metricsDir, [
+  seedJournal(metricsDir, [
     stickyLine("p1", { decision: "always", scope: "task", kind: "plan" }),
     stickyLine("p2", { decision: "always", scope: "task", kind: "landing" }),
     stickyLine("p3", { decision: "always", scope: "task", kind: "hands-on" }),
   ])
-  const ledger = createLedger(journalPath, 64, 2000)
+  const ledger = ledgerOverJournalerRows(metricsDir)
   assert.equal(ledger.peek("p1")?.hasPlanVerdict, true, "a plan grant restores the verdict")
   assert.equal(ledger.peek("p1")?.humanApproval, true, "a plan grant restores the provenance")
   assert.equal(ledger.peek("p2")?.hasReviewApprove, true, "a landing grant restores the release")
@@ -107,10 +103,10 @@ test("replay restores a sticky always grant per released surface", () => {
 
 test("replay restores a waiver capture through the same fold", () => {
   const metricsDir = tmpDir()
-  const journalPath = writeJournal(metricsDir, [
+  seedJournal(metricsDir, [
     stickyLine("p1", { decision: "waiver", scope: "task", kind: "waiver", stages: ["executor"] }),
   ])
-  const ledger = createLedger(journalPath, 64, 2000)
+  const ledger = ledgerOverJournalerRows(metricsDir)
   const s = ledger.peek("p1")
   assert.equal(s?.userWaiver, "<present>", "the waiver presence marker restores")
   assert.deepEqual(s?.userWaiverScope, ["executor"], "the stage scope restores")
@@ -119,11 +115,11 @@ test("replay restores a waiver capture through the same fold", () => {
 
 test("replay sticky fold is last-wins per session", () => {
   const metricsDir = tmpDir()
-  const journalPath = writeJournal(metricsDir, [
+  seedJournal(metricsDir, [
     stickyLine("p1", { decision: "always", scope: "task", kind: "hands-on" }),
     stickyLine("p1", { decision: "waiver", scope: "task", kind: "waiver", stages: [] }),
   ])
-  const ledger = createLedger(journalPath, 64, 2000)
+  const ledger = ledgerOverJournalerRows(metricsDir)
   const s = ledger.peek("p1")
   assert.equal(s?.handsOnRelease, false, "the superseded grant does not restore")
   assert.equal(s?.userWaiver, "<present>", "the last sticky row decides")
@@ -131,7 +127,7 @@ test("replay sticky fold is last-wins per session", () => {
 
 test("replay treats legacy decision rows and audit flavors as inert without drops", () => {
   const metricsDir = tmpDir()
-  const journalPath = writeJournal(metricsDir, [
+  seedJournal(metricsDir, [
     // Legacy pre-sticky always row (no scope): replay-inert as before.
     JSON.stringify({ ts: "t", type: "permission", sessionID: "p1", decision: "always" }),
     // Ask row, forced consume, suspicion, unrecorded reply: audit flavors.
@@ -165,14 +161,14 @@ test("replay treats legacy decision rows and audit flavors as inert without drop
       requestID: "r1",
     }),
   ])
-  const ledger = createLedger(journalPath, 64, 2000)
+  const ledger = ledgerOverJournalerRows(metricsDir)
   assert.equal(ledger.peek("p1"), undefined, "no bucket is minted from inert rows")
   assert.equal(replayDrops(metricsDir).length, 0, "inert rows journal no drop")
 })
 
 test("replay drops hostile sticky rows instead of folding them", () => {
   const metricsDir = tmpDir()
-  const journalPath = writeJournal(metricsDir, [
+  seedJournal(metricsDir, [
     stickyLine("p1", { decision: "always", scope: "worktree", kind: "plan" }),
     stickyLine("p1", { decision: "sudo", scope: "task", kind: "plan" }),
     stickyLine("p1", { decision: "always", scope: "task", kind: "root" }),
@@ -182,7 +178,7 @@ test("replay drops hostile sticky rows instead of folding them", () => {
     // A non-array stages value degrades the scope to unscoped the same way.
     stickyLine("p1", { decision: "waiver", scope: "task", kind: "waiver", stages: "all" }),
   ])
-  const ledger = createLedger(journalPath, 64, 2000)
+  const ledger = ledgerOverJournalerRows(metricsDir)
   const s = ledger.peek("p1")
   assert.equal(s?.hasPlanVerdict, false, "the hostile rows fold no plan grant")
   assert.deepEqual(s?.userWaiverScope, [], "a hostile stage list degrades to unscoped")
@@ -211,7 +207,7 @@ async function boot(): Promise<{ h: FakeHost; dispose: () => void; metricsDir: s
   const metricsDir = tmpDir()
   const setup = turnstile(h.host, {
     env: isolatedEnv(metricsDir),
-    config: { metricsDir, alwaysEnforce: true },
+    config: { home: metricsDir, alwaysEnforce: true },
   })
   const dispose = (await setup(h.host)) as () => void
   return { h, dispose, metricsDir }

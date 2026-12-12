@@ -12,6 +12,8 @@ import type {
   TurnstileConfig,
   TurnstileGitGates,
   TurnstileDecisionLedger,
+  TurnstileJournal,
+  TurnstileJournalRetention,
   TurnstileLoopGuard,
   TurnstileLoopGuardKind,
   TurnstileSecrets,
@@ -184,10 +186,10 @@ export function defaultGitGates(): TurnstileGitGates {
  */
 function assignScalar(config: TurnstileConfig, key: keyof TurnstileConfig, value: unknown): void {
   if (key === "trace") config.trace = value as boolean
+  else if (key === "home") config.home = value as string
   else if (key === "journalPerSession") config.journalPerSession = value as boolean
   else if (key === "sessionSummary") config.sessionSummary = value as "on" | "quiet" | "off"
   else if (key === "tokenUsage") config.tokenUsage = value as "off" | "summary" | "per-message"
-  else if (key === "metricsDir") config.metricsDir = value as string
   else if (key === "waiverMarker") config.waiverMarker = value as string
   else if (key === "approvalMarker") config.approvalMarker = value as string
   else if (key === "plansDir") config.plansDir = value as string
@@ -984,6 +986,117 @@ function mergeStringListKey(
 }
 
 /**
+ * Warning text for the removed per-file rotation keys: the journal backend
+ * partitions storage per family, so per-file size/generation/cadence knobs
+ * have no replacement; retention is the configured surface.
+ */
+const ROTATION_KEY_REMOVED =
+  'config: unknown key "KEY" removed: the journal is partitioned per family; configure retention with journal.retention.maxRows and journal.retention.maxAgeDays'
+
+/**
+ * Removed top-level keys, with the warning each produces. A patch carrying
+ * one is never honored (the internal default stays in place); the warning
+ * names the replacement so a migrated config can be fixed. These follow the
+ * legacy removed-key convention: the warning never matches the unknown-key
+ * predicate, so it is surfaced and journaled but never fails the load.
+ */
+const REMOVED_KEY_WARNINGS: Record<string, string> = {
+  metricsDir: 'config: unknown key "metricsDir" removed: set "home" instead',
+  journalMaxBytes: ROTATION_KEY_REMOVED.replace("KEY", "journalMaxBytes"),
+  journalMaxGenerations: ROTATION_KEY_REMOVED.replace("KEY", "journalMaxGenerations"),
+  journalArchiveGenerations: ROTATION_KEY_REMOVED.replace("KEY", "journalArchiveGenerations"),
+  journalRotateEveryEntries: ROTATION_KEY_REMOVED.replace("KEY", "journalRotateEveryEntries"),
+}
+
+/**
+ * Merges one `journal.retention` sub-key: `maxRows` and `maxAgeDays` accept
+ * non-negative integers, where `0` (the default) means unbounded.
+ * @param merged The retention block being built.
+ * @param rk The sub-key name.
+ * @param rv The candidate sub-key value.
+ * @param warnings The warning list to append to.
+ */
+function mergeJournalRetentionKey(
+  merged: TurnstileJournalRetention,
+  rk: string,
+  rv: unknown,
+  warnings: string[],
+): void {
+  if (rk !== "maxRows" && rk !== "maxAgeDays") {
+    warnings.push(`config: unknown journal.retention key "${rk}" ignored`)
+    return
+  }
+  if (typeof rv === "number" && Number.isInteger(rv) && rv >= 0) {
+    merged[rk] = rv
+  } else {
+    warnings.push(
+      `config: journal.retention.${rk} must be a non-negative integer (0 = unbounded); keeping default`,
+    )
+  }
+}
+
+/**
+ * Merges the `journal.retention` patch section one level deep like the other
+ * sub-sections. A non-object keeps the defaults; each known sub-key is
+ * validated individually with a journaled warning so a config typo is
+ * visible, never silent.
+ * @param merged The journal block being built.
+ * @param value The candidate `retention` value.
+ * @param warnings The warning list to append to.
+ */
+function mergeJournalRetention(merged: TurnstileJournal, value: unknown, warnings: string[]): void {
+  if (value === null || typeof value !== "object" || Array.isArray(value)) {
+    warnings.push("config: journal.retention must be an object; keeping defaults")
+    return
+  }
+  for (const [rk, rv] of Object.entries(value as Record<string, unknown>)) {
+    mergeJournalRetentionKey(merged.retention, rk, rv, warnings)
+  }
+}
+
+/**
+ * Merges one `journal` sub-key into the block being built. The only
+ * sub-section is `retention`; unknown sub-keys warn like the other sections.
+ * @param merged The journal block being built.
+ * @param jk The sub-key name.
+ * @param jv The candidate sub-key value.
+ * @param warnings The warning list to append to.
+ */
+function mergeJournalKey(
+  merged: TurnstileJournal,
+  jk: string,
+  jv: unknown,
+  warnings: string[],
+): void {
+  if (jk !== "retention") {
+    warnings.push(`config: unknown journal key "${jk}" ignored`)
+    return
+  }
+  mergeJournalRetention(merged, jv, warnings)
+}
+
+/**
+ * Merges the `journal` patch section one level deep like `decisionLedger`.
+ * A non-object keeps all defaults; each known sub-key is validated
+ * individually with a journaled warning so a config typo is visible, never
+ * silent.
+ * @param config The config to mutate.
+ * @param value The `journal` patch value.
+ * @param warnings The warning list to append to.
+ */
+function mergeJournalPatch(config: TurnstileConfig, value: unknown, warnings: string[]): void {
+  if (value === null || typeof value !== "object" || Array.isArray(value)) {
+    warnings.push("config: journal must be an object; keeping defaults")
+    return
+  }
+  const merged: TurnstileJournal = { ...config.journal, retention: { ...config.journal.retention } }
+  for (const [jk, jv] of Object.entries(value as Record<string, unknown>)) {
+    mergeJournalKey(merged, jk, jv, warnings)
+  }
+  config.journal = merged
+}
+
+/**
  * Merges one top-level patch key into the config: section dispatch for the
  * three sub-objects, the `$schema`/`handsOnGate` conventions, the unknown-key
  * warning, and scalar validation for everything else.
@@ -1005,6 +1118,7 @@ export function mergeConfigKey(
   if (key === "loopGuard") return mergeLoopGuardPatch(config, value, warnings)
   if (key === "secrets") return mergeSecretsPatch(config, value, warnings)
   if (key === "tamperEvidence") return mergeTamperEvidencePatch(config, value, warnings)
+  if (key === "journal") return mergeJournalPatch(config, value, warnings)
   if (key === "$schema") return mergeSchemaKey(value, warnings)
   if (key === "testOverlapExempt" || key === "testOverlapTestFilePattern") {
     return mergeStringListKey(config, key, value, warnings)
@@ -1016,6 +1130,13 @@ export function mergeConfigKey(
     warnings.push(
       'config: unknown key "handsOnGate" removed — the parent hands-on gate is now always enforced; use TURNSTILE OFF: to suspend',
     )
+    return
+  }
+  const removed = REMOVED_KEY_WARNINGS[key]
+  if (removed !== undefined) {
+    // Removed key: dropped, never honored, and surfaced with the replacement
+    // so a pre-existing config cannot silently lose the knob it still names.
+    warnings.push(removed)
     return
   }
   if (!(key in config)) {

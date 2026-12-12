@@ -1,18 +1,25 @@
 /**
  * @fileoverview Shared helpers for the differential scenario drivers: tree
  * import probing, value normalization/serialization, a minimal fake OpenCode
- * host with a drain-tracked event bus, and an isolated metrics dir. A driver
- * module exports `scenario(treeRoot)` returning
+ * host with a drain-tracked event bus, and an isolated turnstile home. A
+ * driver module exports `scenario(treeRoot)` returning
  * `{ ok: true, cells: {key: value} }` or
  * `{ ok: false, code, message, module? }`; when executed directly it runs
  * `scenario(process.argv[2])` and prints the result as one JSON line, so the
  * harness can drive stateful scenarios one subprocess per tree.
+ *
+ * The journal read and seed helpers are sqlite-only: the seeded and read
+ * rows live in the isolated home's journal database, opened through the
+ * shared storage port (scripts/db.mjs) or written through the tree's own
+ * journaler.
  */
 
 import * as fs from "node:fs"
 import * as os from "node:os"
 import * as path from "node:path"
 import { pathToFileURL } from "node:url"
+
+import { entriesFromRows, openScriptsDatabase } from "../db.mjs"
 
 /**
  * Dynamically imports one repo-relative module from a tree root.
@@ -137,52 +144,67 @@ export function tmpProjectDir() {
 }
 
 /**
- * Builds an isolated env for a boot: `TURNSTILE_CONFIG` points at a config
- * file in the metrics dir with `journalPerSession: false`, so journals land
- * on the single shared file the drivers read, and the developer's real
- * config/env never leak in.
- * @param {string} metricsDir The temp metrics dir.
+ * Builds an isolated env for a boot: `TURNSTILE_HOME` points at the temp
+ * home (the journal database lives at `<home>/turnstile.db`) and
+ * `TURNSTILE_CONFIG` at an empty config file inside it, so the developer's
+ * real config/env never leak in.
+ * @param {string} home The temp turnstile home.
  * @returns {Record<string, string>} The env map.
  */
-export function isolatedEnv(metricsDir) {
-  const configPath = path.join(metricsDir, "empty-config.json")
-  fs.writeFileSync(configPath, JSON.stringify({ journalPerSession: false }))
-  return { TURNSTILE_CONFIG: configPath }
+export function isolatedEnv(home) {
+  // TURNSTILE_CONFIG names a path that never exists: a written config file
+  // would trip the startup migration guard (a config-only install is a
+  // migration source), and the drivers need no config keys anyway.
+  // XDG_DATA_HOME is sandboxed too: the guard discovers the legacy default
+  // trees from it, and a developer machine with real legacy journals must
+  // not fail a driver boot.
+  const xdg = path.join(home, "xdg")
+  fs.mkdirSync(xdg, { recursive: true })
+  return {
+    TURNSTILE_HOME: home,
+    TURNSTILE_CONFIG: path.join(home, "absent-config.json"),
+    XDG_DATA_HOME: xdg,
+  }
 }
 
 /**
- * The OpenCode family root inside a driver's metrics home. A configured
- * `metricsDir` is the parent home shared by both harnesses; the OpenCode
- * journal tree nests one level down (`<home>/opencode`, flat inside) — the
- * same single nesting rule as `opencodeMetricsDir` in `src/config/config.ts`.
- * @param {string} metricsDir The metrics home the driver booted the tree with.
- * @returns {string} The OpenCode family root.
+ * Reads and parses a turnstile home's journal database across every harness
+ * value, through the shared storage port (the sqlite-only read; there is no
+ * file journal to walk).
+ * @param {string} home The turnstile home the boot wrote to.
+ * @returns {Array<Object>} Parsed entries (empty when the database is
+ *     absent or unreadable).
  */
-export function familyRoot(metricsDir) {
-  return path.join(metricsDir, "opencode")
+export function readJournal(home) {
+  let db
+  try {
+    db = openScriptsDatabase({ TURNSTILE_HOME: home })
+  } catch {
+    return [] // no database yet (nothing journaled): an empty read
+  }
+  try {
+    return entriesFromRows(db.store.readEntries({}))
+  } finally {
+    db.close()
+  }
 }
 
 /**
- * Reads and parses a metrics home's shared JSONL journal (at the OpenCode
- * family root the booted tree writes to).
- * @param {string} metricsDir The metrics home.
- * @returns {Array<Object>} Parsed entries (empty when absent).
+ * Seeds journal entries into a temp home's journal database through the
+ * tree's own journaler (the same append path a boot replays), so a later
+ * boot's replay folds them.
+ * @param {string} treeRoot The tree root directory (the journaler comes from
+ *     the tree under test).
+ * @param {string} home The temp turnstile home to seed.
+ * @param {Array<Object>} entries The entries to journal, in append order.
+ * @returns {Promise<void>} Resolves when the entries are written.
  */
-export function readJournal(metricsDir) {
-  const p = path.join(familyRoot(metricsDir), "turnstile.jsonl")
-  if (!fs.existsSync(p)) return []
-  return fs
-    .readFileSync(p, "utf8")
-    .split("\n")
-    .filter(Boolean)
-    .map((line) => {
-      try {
-        return JSON.parse(line)
-      } catch {
-        return null
-      }
-    })
-    .filter((e) => e !== null)
+export async function seedJournalEntries(treeRoot, home, entries) {
+  const configMod = await importFrom(treeRoot, "src/config/config.ts")
+  const journalMod = await importFrom(treeRoot, "src/journal/journal.ts")
+  const config = { ...configMod.defaultConfig({}), home, trace: false }
+  const journaler = journalMod.createJournalerForConfig(config, {}, "opencode")
+  for (const entry of entries) journaler.journal(entry)
 }
 
 /**

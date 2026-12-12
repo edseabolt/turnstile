@@ -22,10 +22,11 @@ import {
   keepsTaskScope,
 } from "../../src/state/task-scope.ts"
 import { worktreeFingerprint } from "../../src/state/fingerprint.ts"
-import { createLedger } from "../../src/state/ledger.ts"
 import { newState } from "../../src/state/state.ts"
 import { turnstile } from "../../opencode/turnstile.ts"
 import {
+  ledgerOverJournalerRows,
+  seedJournal,
   callSession,
   callTool,
   isolatedEnv,
@@ -61,7 +62,7 @@ async function bootWithPlans(
   process.chdir(project)
   const setup = turnstile(h.host, {
     env: isolatedEnv(metricsDir),
-    config: { metricsDir, alwaysEnforce: true, ...config },
+    config: { home: metricsDir, alwaysEnforce: true, ...config },
   })
   const dispose = (await setup(h.host)) as () => void
   return {
@@ -341,25 +342,21 @@ test("a new-task prompt after a credited post-PASS review still resets", async (
 
 test("a restart-replayed interrupted review recovers on the first prompt", async () => {
   const metricsDir = tmpDir()
-  const journalPath = path.join(metricsDir, "opencode", "turnstile.jsonl")
   // A journaled interrupted review: bound plan approval, green gate, one
   // counted dispatch, then the retire — exactly the abort state at rest.
-  fs.writeFileSync(
-    journalPath,
-    [
-      JSON.stringify({
-        ts: "t",
-        type: "plan",
-        sessionID: "p1",
-        result: "APPROVE",
-        plan: "plan.md",
-      }),
-      JSON.stringify({ ts: "t", type: "gate", sessionID: "p1", result: "PASS", verified: true }),
-      JSON.stringify({ ts: "t", type: "ensemble", sessionID: "p1", count: 1 }),
-      JSON.stringify({ ts: "t", type: "task-complete", sessionID: "p1", plan: "plan.md" }),
-    ].join("\n") + "\n",
-  )
-  const ledger = createLedger(journalPath, 64, 2000)
+  seedJournal(metricsDir, [
+    {
+      ts: "t",
+      type: "plan",
+      sessionID: "p1",
+      result: "APPROVE",
+      plan: "plan.md",
+    },
+    { ts: "t", type: "gate", sessionID: "p1", result: "PASS", verified: true },
+    { ts: "t", type: "ensemble", sessionID: "p1", count: 1 },
+    { ts: "t", type: "task-complete", sessionID: "p1", plan: "plan.md" },
+  ])
+  const ledger = ledgerOverJournalerRows(metricsDir)
   const restored = ledger.peek("p1")!
   assert.equal(restored.hasGatePass, true, "the green gate replayed")
   assert.equal(restored.reviewerDispatches, 1, "the dispatch count replayed")
@@ -388,37 +385,34 @@ test("a restart-replayed interrupted review recovers through a real prompt", asy
     // the worktree fingerprint (the identity the recovery carry matches
     // against), one counted dispatch, then the retire — exactly the abort
     // state at rest.
-    fs.writeFileSync(
-      path.join(metricsDir, "opencode", "turnstile.jsonl"),
-      [
-        JSON.stringify({
-          ts: "t",
-          type: "plan",
-          sessionID: "p1",
-          result: "APPROVE",
-          plan: "plan.md",
-        }),
-        JSON.stringify({
-          ts: "t",
-          type: "gate",
-          sessionID: "p1",
-          result: "PASS",
-          verified: true,
-          // The cwd-resolved identity: the same value a live prompt stamps
-          // (process.cwd() is the kernel-resolved real path on macOS).
-          fp: worktreeFingerprint(process.cwd()),
-        }),
-        JSON.stringify({ ts: "t", type: "ensemble", sessionID: "p1", agent: "reviewer", count: 1 }),
-        JSON.stringify({ ts: "t", type: "task-complete", sessionID: "p1", plan: "plan.md" }),
-      ].join("\n") + "\n",
-    )
+    seedJournal(metricsDir, [
+      {
+        ts: "t",
+        type: "plan",
+        sessionID: "p1",
+        result: "APPROVE",
+        plan: "plan.md",
+      },
+      {
+        ts: "t",
+        type: "gate",
+        sessionID: "p1",
+        result: "PASS",
+        verified: true,
+        // The cwd-resolved identity: the same value a live prompt stamps
+        // (process.cwd() is the kernel-resolved real path on macOS).
+        fp: worktreeFingerprint(process.cwd()),
+      },
+      { ts: "t", type: "ensemble", sessionID: "p1", agent: "reviewer", count: 1 },
+      { ts: "t", type: "task-complete", sessionID: "p1", plan: "plan.md" },
+    ])
     // Boot over the SAME project dir and journal: the replayed gate row
     // restores the stamped fingerprint, so the recovery carry matches the
     // same worktree identity and rides the ordinary carry predicate.
     const h2 = makeFakeHost()
     const setup2 = turnstile(h2.host, {
       env: isolatedEnv(metricsDir),
-      config: { metricsDir, alwaysEnforce: true, gateEvidence: "flag" },
+      config: { home: metricsDir, alwaysEnforce: true, gateEvidence: "flag" },
     })
     const dispose2 = (await setup2(h2.host)) as () => void
     await callSession(h2, "prompt", { sessionID: "p1", text: "re-dispatch the reviewer" })
@@ -453,7 +447,7 @@ test("a fully-live interrupted review recovers across a restart", async () => {
     const h1 = makeFakeHost()
     const setup1 = turnstile(h1.host, {
       env: isolatedEnv(metricsDir),
-      config: { metricsDir, alwaysEnforce: true, gateEvidence: "flag" },
+      config: { home: metricsDir, alwaysEnforce: true, gateEvidence: "flag" },
     })
     const dispose1 = (await setup1(h1.host)) as () => void
     await callSession(h1, "prompt", { sessionID: "p1", text: "start the task" })
@@ -476,7 +470,7 @@ test("a fully-live interrupted review recovers across a restart", async () => {
     const h2 = makeFakeHost()
     const setup2 = turnstile(h2.host, {
       env: isolatedEnv(metricsDir),
-      config: { metricsDir, gateEvidence: "flag" },
+      config: { home: metricsDir, gateEvidence: "flag" },
     })
     const dispose2 = (await setup2(h2.host)) as () => void
     await callSession(h2, "prompt", { sessionID: "p1", text: "re-dispatch the reviewer" })
@@ -689,10 +683,9 @@ test("continuationCarry:false resets per prompt even within the same plan scope"
 
 test("replay folds task-complete, sticky rows, and plan approvals in order", () => {
   const metricsDir = tmpDir()
-  const journalPath = path.join(metricsDir, "opencode", "turnstile.jsonl")
-  const lines = [
+  const entries = [
     // Waiver captured within the first scope…
-    JSON.stringify({
+    {
       ts: "t",
       type: "permission",
       sessionID: "p1",
@@ -700,31 +693,31 @@ test("replay folds task-complete, sticky rows, and plan approvals in order", () 
       scope: "task",
       kind: "waiver",
       stages: [],
-    }),
+    },
     // …the task completed…
-    JSON.stringify({ ts: "t", type: "task-complete", sessionID: "p1", plan: "plan.md" }),
+    { ts: "t", type: "task-complete", sessionID: "p1", plan: "plan.md" },
     // …a later approval restarted the scope…
-    JSON.stringify({ ts: "t", type: "plan", sessionID: "p1", result: "APPROVE", plan: "plan.md" }),
+    { ts: "t", type: "plan", sessionID: "p1", result: "APPROVE", plan: "plan.md" },
     // …and a sticky grant landed within the restarted scope.
-    JSON.stringify({
+    {
       ts: "t",
       type: "permission",
       sessionID: "p1",
       decision: "always",
       scope: "task",
       kind: "hands-on",
-    }),
+    },
     // A session whose only scope row is a retire: the fold starts empty.
-    JSON.stringify({ ts: "t", type: "task-complete", sessionID: "p3", plan: "plan.md" }),
+    { ts: "t", type: "task-complete", sessionID: "p3", plan: "plan.md" },
     // A same-plan re-approval after a completion restarts the scope (the
     // retire clears; the sticky stays cleared until a later row). The bound
     // identity is re-established first so the re-approval arm is exercised.
-    JSON.stringify({ ts: "t", type: "plan", sessionID: "p3", result: "APPROVE", plan: "plan.md" }),
-    JSON.stringify({ ts: "t", type: "task-complete", sessionID: "p3", plan: "plan.md" }),
-    JSON.stringify({ ts: "t", type: "plan", sessionID: "p3", result: "APPROVE", plan: "plan.md" }),
-  ]
-  fs.writeFileSync(journalPath, lines.join("\n") + "\n")
-  const ledger = createLedger(journalPath, 64, 2000)
+    { ts: "t", type: "plan", sessionID: "p3", result: "APPROVE", plan: "plan.md" },
+    { ts: "t", type: "task-complete", sessionID: "p3", plan: "plan.md" },
+    { ts: "t", type: "plan", sessionID: "p3", result: "APPROVE", plan: "plan.md" },
+  ] as Record<string, unknown>[]
+  seedJournal(metricsDir, entries)
+  const ledger = ledgerOverJournalerRows(metricsDir)
   const s = ledger.peek("p1")
   assert.equal(s?.activePlan, "plan.md", "the final approval established the active plan")
   assert.equal(s?.taskComplete, false, "the later approval cleared the retire")
@@ -735,22 +728,20 @@ test("replay folds task-complete, sticky rows, and plan approvals in order", () 
   assert.equal(s3?.taskComplete, false, "the re-approval cleared the completion")
 
   // A completion as the FINAL record restores the retire and no release.
-  const journal2 = path.join(metricsDir, "t2.jsonl")
-  fs.writeFileSync(
-    journal2,
-    [
-      JSON.stringify({
-        ts: "t",
-        type: "permission",
-        sessionID: "p2",
-        decision: "always",
-        scope: "task",
-        kind: "plan",
-      }),
-      JSON.stringify({ ts: "t", type: "task-complete", sessionID: "p2", plan: "plan.md" }),
-    ].join("\n") + "\n",
-  )
-  const ledger2 = createLedger(journal2, 64, 2000)
+  // The rows share the metrics dir's database (the replay source); the p2
+  // assertions are unaffected by the p1/p3 rows already seeded there.
+  seedJournal(metricsDir, [
+    {
+      ts: "t",
+      type: "permission",
+      sessionID: "p2",
+      decision: "always",
+      scope: "task",
+      kind: "plan",
+    },
+    { ts: "t", type: "task-complete", sessionID: "p2", plan: "plan.md" },
+  ])
+  const ledger2 = ledgerOverJournalerRows(metricsDir)
   const s2 = ledger2.peek("p2")
   assert.equal(s2?.taskComplete, true, "the final completion restores the retire")
   assert.equal(s2?.activePlan, "", "the completed scope carries no plan identity")
@@ -769,18 +760,16 @@ test("replay folds task-complete, sticky rows, and plan approvals in order", () 
 
 test("ledger replay restores activePlan from a bound plan approval", () => {
   const metricsDir = tmpDir()
-  const journalPath = path.join(metricsDir, "opencode", "turnstile.jsonl")
-  fs.writeFileSync(
-    journalPath,
-    JSON.stringify({
+  seedJournal(metricsDir, [
+    {
       ts: "t",
       type: "plan",
       sessionID: "p1",
       result: "APPROVE",
       plan: "plan.md",
-    }) + "\n",
-  )
-  const ledger = createLedger(journalPath, 64, 2000)
+    },
+  ])
+  const ledger = ledgerOverJournalerRows(metricsDir)
   const s = ledger.peek("p1")
   assert.equal(s?.activePlan, "plan.md", "the bound approval restores the active plan")
   assert.equal(s?.hasPlanVerdict, true, "the approval restores")
@@ -877,7 +866,7 @@ test("a verdict binding a different plan over an armed grace rebuilds clean", as
     const h1 = makeFakeHost()
     const setup1 = turnstile(h1.host, {
       env: isolatedEnv(metricsDir),
-      config: { metricsDir, gateEvidence: "flag" },
+      config: { home: metricsDir, gateEvidence: "flag" },
     })
     const dispose1 = (await setup1(h1.host)) as () => void
     await reviewRound(h1, "p1", "c1", "review plan-a.md", APPROVE)
@@ -894,7 +883,7 @@ test("a verdict binding a different plan over an armed grace rebuilds clean", as
     const h2 = makeFakeHost()
     const setup2 = turnstile(h2.host, {
       env: isolatedEnv(metricsDir),
-      config: { metricsDir, gateEvidence: "flag" },
+      config: { home: metricsDir, gateEvidence: "flag" },
     })
     const dispose2 = (await setup2(h2.host)) as () => void
     const before = snapshotOf(await compact(h2, "p1"))
@@ -979,7 +968,7 @@ test("a restart mid-task keeps the plan-bound scope's state across a same-scope 
     const h1 = makeFakeHost()
     const setup1 = turnstile(h1.host, {
       env: isolatedEnv(metricsDir),
-      config: { metricsDir, gateEvidence: "flag" },
+      config: { home: metricsDir, gateEvidence: "flag" },
     })
     const dispose1 = (await setup1(h1.host)) as () => void
     await reviewRound(h1, "p1", "c1", "review plan.md", APPROVE)
@@ -992,7 +981,7 @@ test("a restart mid-task keeps the plan-bound scope's state across a same-scope 
     const h2 = makeFakeHost()
     const setup2 = turnstile(h2.host, {
       env: isolatedEnv(metricsDir),
-      config: { metricsDir, gateEvidence: "flag" },
+      config: { home: metricsDir, gateEvidence: "flag" },
     })
     const dispose2 = (await setup2(h2.host)) as () => void
     await callSession(h2, "prompt", { sessionID: "p1", text: "carry on" })

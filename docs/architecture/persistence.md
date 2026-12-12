@@ -3,21 +3,34 @@
 ![Journal and replay](../images/d05-persistence.svg)
 
 The journal is the plugin's only persistence edge. It lives outside the
-repo at `~/.local/share/turnstile/` (the OpenCode family under
-`opencode/`). The store is a shared
-`turnstile.jsonl` plus a per-session `sessions/<parentID>.jsonl` sink
-(`journalPerSession`, default on). `gate-events.log` (trace only),
-`anchors.jsonl`, and `approved-plans.jsonl` sit beside them. Retention is
-bounded: 5 MB per file, 5 generations per file, plus gzip-archived pruned
-generations (`journalArchiveGenerations`, default 5; cold storage, replay
-never reads them, verify and the CLI surfaces do). `replayTailLines` (default 2000) bounds the boot window.
+repo under the turnstile home `~/.turnstile` (override with the
+absolute-only `TURNSTILE_HOME`; the OpenCode family under
+`opencode/`). The store is the one SQLite database per home
+(`<home>/turnstile.db`): rows are keyed by the harness data key and routed
+to the `shared` family or a per-session family (the session-key shape
+rule). Bound plan approvals live in the database's `approvals` table,
+written and read through the storage port (`upsertApproval` /
+`getApproval`), and the session-state anchor store is the database's
+`anchors` table. Size
+control for the journal is the retention feature
+(`journal.retention.maxRows` / `maxAgeDays`): the step in
+`src/journal/retention.mjs` cuts the oldest rows per `(harness, family)` at
+every session end (and via the `retention` CLI), with the approval/evidence
+carve-out protecting referenced rows (see
+[the retention doc](../journal/retention.md)); the retired file-rotation
+machinery no longer sets any bound. `replayTailLines` (default 2000)
+bounds the boot window.
 The standalone `evidence` emitter is the one external writer: each
-artifact write appends one unchained `event:"emit"` row and mirrors the
-artifact to `sessions/<parentID>/evidence.json` beside the session's sink
+artifact write appends one chained `event:"emit"` row, records one
+content-addressed bundle row in the `evidence` table (push-stamped in the
+same write unit), and mirrors the artifact to
+`sessions/<parentID>/evidence.json` beside the session's sink
 (best-effort, fail-open).
 
-On restart, `replayGatePasses` (`src/state/ledger.ts`) walks the generations
-newest-first. It merges by `ts` and folds last-wins per session. It
+On restart, `replayGatePasses` (`src/state/ledger.ts`) reads each
+family's tail through the storage port (`readEntries` with
+`tailPerFamily`, bounded by `replayTailLines`). It merges by `ts` and
+folds last-wins per session. It
 restores gate flags, verdicts, ensemble counts, the ensemble identity
 lists (the `ensemble-identity` rows written at reviewer result delivery
 under an active `reviewEnsembleDiversity` mode, folded newest-clamped to
@@ -27,8 +40,8 @@ the suspension map. The `prov:stated` / `prov:denied` / `prov:waiver` /
 `prov:override` decision-ledger rows ride the same journal. Every read
 error is fail-open: the journaler records it and never throws.
 
-With `tamperEvidence.enabled` true, replay is chain-verified: each file
-family's lines fold through `verifyReplayFamily`
+With `tamperEvidence.enabled` true, replay is chain-verified: each
+family's stored rows fold through `verifyReplayRows`
 (`src/state/replay-verify.ts`) before the merge, and only chain-verified
 rows restore state. A forged unchained row, a hash-mismatch row and its
 family tail, and legacy pre-chain rows are excluded as `unverified`
@@ -40,13 +53,27 @@ The chain is tamper evidence, not authentication: a writer who controls
 the file can recompute a valid tail, so a deliberate full re-forge is
 detectable only against the epoch anchors.
 
-Concurrent OpenCode instances sharing the metrics dir append safely:
-chained journal rows and the approval sidecar write inside a per-file
-`<file>.lock` mkdir mutex (`src/journal/lockfile.ts`) with the chain head (or
-sidecar) re-read from disk inside the critical section; contention past
-the retry bound degrades to an unchained write with a journaled
-`journal-lock:` row, never a blocked or dropped row. See
+Concurrent writers serialize at the database level: the chained journal
+append is composed inside one `BEGIN IMMEDIATE` write unit
+(`withImmediateWrite` on the storage port), so no file-lock machinery
+guards the journal rows. The durable approval records need no lock
+either: `upsertApproval` writes one `approvals` table row through the
+port (a single atomic upsert statement), and the probe reads it back
+with `getApproval`; there is no sidecar file and no cross-process file
+lock on the approval path. See
 [journal/chain.md](../journal/chain.md) for the locking contract.
+
+Session start is guarded once per process by two deliberate fail-closed
+checks (`src/journal/startup-guards.ts`): the migration guard blocks the
+start while legacy manifest journal files sit beside an absent or empty
+database (`opencode-turnstile migrate` converts them, see
+[journal/migration.md](../journal/migration.md)), and the writability probe
+blocks a start whose database cannot take writes. A persisted dropped-writes
+counter is read at each start and reset after the re-announcement is
+delivered, so a degraded session is re-announced once with the window since
+the last announcement (a crash before the reset repeats the announcement
+rather than losing it). These are
+the plugin's only fail-closed paths; every hook body stays fail-open.
 
 The full catalog lives in [journal/entry-types.md](../journal/entry-types.md). It lists every entry
 type with its replay fold, the file layout, rotation
@@ -54,51 +81,47 @@ mechanics, and the tamper-evidence hash chain.
 
 ## Claude Code journal family
 
-The Claude Code adapter keeps its own journal family beside the OpenCode
-one, under `~/.local/share/turnstile/claude-code/`:
+The Claude Code adapter writes into the same database as the OpenCode
+plugin, under the `claude-code` harness data key. There are no CC-specific
+files: the per-session state and the telemetry rows are ordinary chained
+journal rows, and the startup guards and journaler wiring are the same ones
+the OpenCode plugin runs.
 
-- **Per-`sessionKey` state sinks**: `sessions/<sessionKey>.jsonl`, one per
-  Claude Code session. The first line of the current file is the snapshot
-  header (`CcSnapshotHeader`): the session key, the identity epoch, the
-  transcript fingerprint, the applied-event cursor (`lastAppliedEventId`),
-  the event-id sequence counter (`lastSequence`), the byte offset where the
-  first replay row begins, and the capabilities digest. Replay walks the
-  generations newest-first, ignores a torn tail, dedups rows by eventId
-  within the replay scope, and seeds the sequence counter by a max-scan over
-  all sink rows (never row count).
-- **Telemetry sink**: `telemetry.jsonl`, one file for the whole family. The
-  telemetry rows (`unmatched-agent-type`, `lock-overrun`,
-  `lock-unavailable`, `lock-unsupported`, `capture-fallback`,
-  `invalid-verdict`, `error`) are excluded from the replay tail (they never
-  enter a state sink, so replay never folds them) but counted toward
-  rotation sizing: the telemetry sink rotates under the same shared policy
-  as the state sinks (5 MB, 5 generations, gzip archive parity).
-- **Pidfile locks**: `sessions/<sessionKey>.jsonl.pidlock`, the guard for
-  each state sink's locked read-replay-modify-write cycle.
-
-### The pidfile lock protocol
-
-The state lock is a unified pidfile protocol on Linux, macOS, and Windows
-(`src/adapter/claude-code/lock-pidfile.ts`, `lock-acquire.ts`): an atomic
-`O_EXCL` create (unique temp file plus hardlink, so a concurrent acquirer
-never observes an empty pidfile) carrying the holder pid, liveness checked
-with `kill(pid, 0)` (`EPERM` counts as alive: on Windows it means a live
-process the caller may not signal). A dead or unparseable holder is stolen
-on the first contended acquire; a live holder is never stolen, whatever its
-age. Acquisition retries within the shim budget; an overrun, an unsupported
-platform, and a non-`EEXIST` create failure (a filesystem without hardlink
-support) each fail open with their own telemetry row. This unified protocol
-supersedes the plan's flock-on-Linux half of the lock acceptance criterion:
-the user requires Windows, and Windows has no flock equivalent without
-native modules, so one pidfile protocol serves all three platforms.
-
-**PID-reuse recovery.** A crashed holder's pidfile can be wedged by pid
-reuse: until the recycled process exits, its pid looks alive and the lock is
-never stolen, so the observable is repeated `lock-overrun` telemetry rows on
-that session. The remedy is manual: delete
-`sessions/<sessionKey>.jsonl.pidlock`; the next acquire recreates it. The
-pidfile lives beside the per-session sink, so the blast radius is one
-session.
+- **Per-`sessionKey` state families**: one family per Claude Code session
+  (the sanitized session key is the family rule, reused verbatim from
+  `identity.ts`). The state cycle (`src/adapter/claude-code/state-cycle.ts`)
+  runs one read-replay-modify-write decision inside a single
+  `withImmediateWrite` unit: the full family replays per cycle (no cursor),
+  the newest `cc-snapshot` row seeds the four enforcement-bearing identity
+  fields (epoch, transcript fingerprint, capabilities digest,
+  applied-event cursor), the ordinary entries fold in chronological order
+  deduped by eventId, and the cycle appends its earned rows plus one
+  `cc-snapshot` row whenever any of those fields changed. Event ids are
+  allocated from the family's chain sequence inside the write unit, never
+  from row count.
+- **Telemetry rows**: the shim's rows (`unmatched-agent-type`,
+  `lock-overrun`, `capture-fallback`, `invalid-verdict`, `error`) journal as
+  ordinary chained rows through the journaler into the `claude-code/shared`
+  family, the same journaled-telemetry surface the OpenCode side uses. They
+  never enter a session family, so the state fold never sees them. The
+  `lock-overrun` row keeps its historical name: it now records a state
+  cycle that could not run (a busy-timeout give-up under the shim's
+  wall-clock budget, or any storage fault, whose message the row carries),
+  and the row shape is unchanged for telemetry consumers.
+- **Serialization cost and growth**: the cycle's gate evaluation runs
+  inside its `BEGIN IMMEDIATE` write unit, which serializes writers across
+  every family in the database, so a long gate scan (a large plans dir) can
+  delay other sessions' writers, and a busy-timeout loser fails open with
+  its gate skipped. Family growth is unbounded in this design: a changing
+  transcript fingerprint appends a `cc-snapshot` row per hook call, and the
+  open epoch's leaf list is re-read and re-written on every append, until
+  the retention boundary owns size control.
+- **No file locks**: the pidfile protocol (`lock-pidfile.ts`,
+  `lock-acquire.ts`) is deleted. Cross-process serialization is exclusively
+  the database's: `BEGIN IMMEDIATE` covers the read-replay-decide-append
+  window for a family. The pidfile liveness probe survives only inside the
+  migration engine (`src/journal/migrate.ts`) as a legacy-process check: a
+  live holder's `.pidlock` still refuses a migration.
 
 ### Design decisions
 
@@ -113,9 +136,15 @@ session.
   is in-process state held by the caller, not journaled. Records must be
   epoch-scoped (a continuation armed in one epoch never resolves in a later
   one) and persisted by the wiring chunk, which owns the durable store.
-- **Row-history compaction is deliberately deferred.** The sink's row
-  history grows with the session; the growth bound is the rotation policy
-  (5 MB per generation, 5 generations), not a compaction pass. When
-  compaction is implemented, the header's `lastAppliedEventId` is the
-  compaction point: rows at or before the cursor are droppable because the
-  cursor records they were applied.
+- **The state cycle never closes epochs.** The CC hook wires no anchor
+  sinks, so an epoch closed on either CC write path could never publish its
+  ref and the verify fold would report it unanchored. Both paths leave the
+  family's epoch open: the cycle path never closes one, and the hook's
+  journaler passes the same never-close cadence (`CC_EPOCH_ENTRIES`), so no
+  CC write path ever commits an epoch ref (an open epoch folds ok).
+- **Snapshot rows are the persistence channel, not a header.** The old
+  seven-field sink header is retired: its payload shape survives inside the
+  `cc-snapshot` rows (the same shape the migration engine synthesizes, so
+  the migration's content dedup recognizes live rows), but only the four
+  enforcement-bearing fields are read back; the sequence counter lives in
+  the family's chain head.

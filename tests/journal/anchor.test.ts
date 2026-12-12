@@ -1,6 +1,8 @@
 /**
- * @fileoverview Anchor-sink boundary tests: the builtin session-state,
- * git-note, and commit-trailer sinks (publish/verify arms against a real
+ * @fileoverview Anchor-sink boundary tests: the builtin session-state sink
+ * over the port-backed `anchors` table (publish/verify arms, the
+ * `(harness, source, epoch, sink)` dedup key with first-root-wins), the
+ * git-note and commit-trailer sinks (publish/verify arms against a real
  * temp git repo), external plugin-sink resolution (valid factory, malformed
  * shapes, import failure), array selection, and weakest-trust-domain
  * reporting.
@@ -22,13 +24,16 @@ import {
   verifyAnchors,
   weakestTrustDomain,
 } from "../../src/journal/anchor.ts"
+import { closeDatabase, openDatabase } from "../../src/journal/db.ts"
+import type { OpenedDatabase } from "../../src/journal/db.ts"
 import type { AnchorRef, AnchorSink, AnchorVerdict } from "../../src/util/types.ts"
+import { stubStore } from "../support/helpers.ts"
 import { pathToFileURL } from "node:url"
 
-/** Creates a temp metrics dir and project dir (a real git repo).
+/** Creates a temp scratch dir and project dir (a real git repo).
  *  @returns Both directories. */
-function dirs(): { metricsDir: string; projectDir: string } {
-  const metricsDir = fs.mkdtempSync(path.join(os.tmpdir(), "anchor-metrics-"))
+function dirs(): { scratchDir: string; projectDir: string } {
+  const scratchDir = fs.mkdtempSync(path.join(os.tmpdir(), "anchor-scratch-"))
   const projectDir = fs.mkdtempSync(path.join(os.tmpdir(), "anchor-repo-"))
   execFileSync("git", ["init", "-q"], { cwd: projectDir })
   execFileSync("git", ["config", "user.email", "t@t"], { cwd: projectDir })
@@ -36,7 +41,20 @@ function dirs(): { metricsDir: string; projectDir: string } {
   fs.writeFileSync(path.join(projectDir, "f.txt"), "x")
   execFileSync("git", ["add", "f.txt"], { cwd: projectDir })
   execFileSync("git", ["commit", "-q", "-m", "init"], { cwd: projectDir })
-  return { metricsDir, projectDir }
+  return { scratchDir, projectDir }
+}
+
+/** Opens a throwaway journal database for the port-backed sink tests.
+ *  @returns The opened database and its temp dir. */
+function openTmpStore(): { opened: OpenedDatabase; dir: string } {
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), "anchor-db-"))
+  return { opened: openDatabase(path.join(dir, "turnstile.db")), dir }
+}
+
+/** Cleans up one test's opened database and temp dir. */
+function cleanupStore(opened: OpenedDatabase, dir: string): void {
+  closeDatabase(opened)
+  fs.rmSync(dir, { recursive: true, force: true })
 }
 
 /** Builds a ref for tests.
@@ -54,34 +72,112 @@ function ref(overrides: Partial<AnchorRef> = {}): AnchorRef {
   }
 }
 
-test("session-state publish appends to anchors.jsonl and verify reads it back", () => {
-  const { metricsDir, projectDir } = dirs()
-  const sink = sessionStateSink({ metricsDir, projectDir })
-  assert.equal(sink.id, "session-state")
-  assert.equal(sink.trustDomain, "host")
-  sink.publish(ref())
-  const file = path.join(metricsDir, "anchors.jsonl")
-  assert.ok(fs.existsSync(file))
-  assert.deepEqual(sink.verify(ref()), { status: "ok", anchoredAt: ref().ts })
+test("session-state publish records an anchor row through the port; verify reads it back", () => {
+  const { opened, dir } = openTmpStore()
+  try {
+    const sink = sessionStateSink({
+      store: opened.store,
+      harness: "opencode",
+      projectDir: dir,
+    })
+    assert.equal(sink.id, "session-state")
+    assert.equal(sink.trustDomain, "host")
+    sink.publish(ref({ sink: "session-state", source: "opencode/shared" }))
+    const rows = opened.store.anchorsForVerify()
+    assert.equal(rows.length, 1)
+    assert.equal(rows[0]!.harness, "opencode")
+    assert.equal(rows[0]!.source, "opencode/shared")
+    assert.deepEqual(sink.verify(ref({ sink: "session-state", source: "opencode/shared" })), {
+      status: "ok",
+      anchoredAt: ref().ts,
+    })
+  } finally {
+    cleanupStore(opened, dir)
+  }
 })
 
-test("session-state verify reports mismatch and missing", () => {
-  const { metricsDir, projectDir } = dirs()
-  const sink = sessionStateSink({ metricsDir, projectDir })
-  sink.publish(ref())
-  assert.equal((sink.verify(ref({ root: "other" })) as AnchorVerdict).status, "mismatch")
-  assert.equal((sink.verify(ref({ epoch: 7 })) as AnchorVerdict).status, "missing")
+test("session-state verify reports mismatch and missing against the anchors table", () => {
+  const { opened, dir } = openTmpStore()
+  try {
+    const sink = sessionStateSink({
+      store: opened.store,
+      harness: "opencode",
+      projectDir: dir,
+    })
+    sink.publish(ref({ sink: "session-state" }))
+    assert.equal(
+      (sink.verify(ref({ sink: "session-state", root: "other" })) as AnchorVerdict).status,
+      "mismatch",
+    )
+    assert.equal(
+      (sink.verify(ref({ sink: "session-state", epoch: 7 })) as AnchorVerdict).status,
+      "missing",
+    )
+    // Another harness's rows are invisible to this sink: a (source, epoch)
+    // anchored only under a foreign harness key still reports missing.
+    opened.store.recordAnchor({
+      harness: "claude-code",
+      source: "shared",
+      epoch: 7,
+      sink: "session-state",
+      root: "root-0",
+      head: "head-0",
+      ts: ref().ts,
+    })
+    assert.equal(
+      (sink.verify(ref({ sink: "session-state", epoch: 7 })) as AnchorVerdict).status,
+      "missing",
+      "the foreign-harness row does not satisfy this sink's ref",
+    )
+  } finally {
+    cleanupStore(opened, dir)
+  }
 })
 
-test("session-state verify with no anchors file reports missing", () => {
-  const { metricsDir, projectDir } = dirs()
-  const sink = sessionStateSink({ metricsDir, projectDir })
-  assert.equal((sink.verify(ref()) as AnchorVerdict).status, "missing")
+test("session-state verify with an empty store reports missing", () => {
+  const { opened, dir } = openTmpStore()
+  try {
+    const sink = sessionStateSink({
+      store: opened.store,
+      harness: "opencode",
+      projectDir: dir,
+    })
+    assert.equal((sink.verify(ref()) as AnchorVerdict).status, "missing")
+  } finally {
+    cleanupStore(opened, dir)
+  }
+})
+
+test("the session-state sink dedups on the (harness, source, epoch, sink) key", () => {
+  const { opened, dir } = openTmpStore()
+  try {
+    const sink = sessionStateSink({
+      store: opened.store,
+      harness: "opencode",
+      projectDir: dir,
+    })
+    const published = ref({ sink: "session-state" })
+    sink.publish(published)
+    sink.publish(published)
+    assert.equal(opened.store.anchorsForVerify().length, 1, "no duplicate anchor row")
+    // Re-publishing the same key under a different root is a no-op: the
+    // first anchored root survives a reforge attempt.
+    sink.publish(ref({ sink: "session-state", root: "reforged" }))
+    const rows = opened.store.anchorsForVerify()
+    assert.equal(rows.length, 1)
+    assert.equal(rows[0]!.root, "root-0")
+    // A different sink id or a different epoch is a different key and lands.
+    sink.publish(ref({ sink: "other-sink" }))
+    sink.publish(ref({ sink: "session-state", epoch: 1 }))
+    assert.equal(opened.store.anchorsForVerify().length, 3)
+  } finally {
+    cleanupStore(opened, dir)
+  }
 })
 
 test("git-note publish stores a note and verify reads it back", () => {
-  const { metricsDir, projectDir } = dirs()
-  const sink = gitNoteSink({ metricsDir, projectDir })
+  const { projectDir } = dirs()
+  const sink = gitNoteSink({ projectDir })
   assert.equal(sink.id, "git-note")
   assert.equal(sink.trustDomain, "repo")
   sink.publish(ref())
@@ -89,25 +185,25 @@ test("git-note publish stores a note and verify reads it back", () => {
 })
 
 test("git-note verify reports mismatch, missing, and git failure", () => {
-  const { metricsDir, projectDir } = dirs()
-  const sink = gitNoteSink({ metricsDir, projectDir })
+  const { projectDir } = dirs()
+  const sink = gitNoteSink({ projectDir })
   sink.publish(ref())
   assert.equal((sink.verify(ref({ root: "other" })) as AnchorVerdict).status, "mismatch")
   assert.equal((sink.verify(ref({ epoch: 3 })) as AnchorVerdict).status, "missing")
   // A project dir that is not a git repo fails the list probe: missing.
-  const bare = gitNoteSink({ metricsDir, projectDir: os.tmpdir() })
+  const bare = gitNoteSink({ projectDir: os.tmpdir() })
   assert.equal((bare.verify(ref()) as AnchorVerdict).status, "missing")
 })
 
 test("git-note publish throws on git failure (caller journals fail-open)", () => {
-  const { metricsDir } = dirs()
-  const sink = gitNoteSink({ metricsDir, projectDir: os.tmpdir() })
+  dirs()
+  const sink = gitNoteSink({ projectDir: os.tmpdir() })
   assert.throws(() => sink.publish(ref()))
 })
 
 test("commit-trailer publish records the pending ref; verify scans commit bodies", () => {
-  const { metricsDir, projectDir } = dirs()
-  const sink = commitTrailerSink({ metricsDir, projectDir })
+  const { projectDir } = dirs()
+  const sink = commitTrailerSink({ projectDir })
   assert.equal(sink.id, "commit-trailer")
   assert.equal(sink.trustDomain, "repo")
   sink.publish(ref())
@@ -123,15 +219,15 @@ test("commit-trailer publish records the pending ref; verify scans commit bodies
 })
 
 test("git-note verify skips unreadable and non-JSON notes", () => {
-  const { metricsDir, projectDir } = dirs()
+  const { projectDir } = dirs()
   // A seam whose `show` always fails (unreadable note) and one whose note
   // body is not JSON: both notes are skipped, so the ref reports missing.
-  const failingShow = gitNoteSink({ metricsDir, projectDir }, (_c, args) => {
+  const failingShow = gitNoteSink({ projectDir }, (_c, args) => {
     if (args.includes("show")) throw new Error("show failed")
     return "blob object\n"
   })
   assert.equal((failingShow.verify(ref()) as AnchorVerdict).status, "missing")
-  const nonJson = gitNoteSink({ metricsDir, projectDir }, (_c, args) => {
+  const nonJson = gitNoteSink({ projectDir }, (_c, args) => {
     if (args.includes("show")) return "not json"
     return "blob object\n"
   })
@@ -139,8 +235,8 @@ test("git-note verify skips unreadable and non-JSON notes", () => {
 })
 
 test("commit-trailer verify reports a mismatching trailer", () => {
-  const { metricsDir, projectDir } = dirs()
-  const sink = commitTrailerSink({ metricsDir, projectDir })
+  const { projectDir } = dirs()
+  const sink = commitTrailerSink({ projectDir })
   const trailer = `Turnstile-Anchor: source=shared epoch=0 root=evil head=head-0`
   execFileSync("git", ["commit", "-q", "--allow-empty", "-m", `landing\n\n${trailer}`], {
     cwd: projectDir,
@@ -149,14 +245,14 @@ test("commit-trailer verify reports a mismatching trailer", () => {
 })
 
 test("commit-trailer verify with no git repo reports missing", () => {
-  const { metricsDir } = dirs()
-  const sink = commitTrailerSink({ metricsDir, projectDir: os.tmpdir() })
+  dirs()
+  const sink = commitTrailerSink({ projectDir: os.tmpdir() })
   assert.equal((sink.verify(ref()) as AnchorVerdict).status, "missing")
 })
 
 test("external plugin sink resolves through its default-export factory", async () => {
-  const { metricsDir, projectDir } = dirs()
-  const mod = path.join(metricsDir, "good-sink.mjs")
+  const { scratchDir, projectDir } = dirs()
+  const mod = path.join(scratchDir, "good-sink.mjs")
   fs.writeFileSync(
     mod,
     `export default (o) => ({
@@ -168,7 +264,7 @@ test("external plugin sink resolves through its default-export factory", async (
   )
   const { sinks, warnings } = await resolveAnchorSinks(
     { plugin: pathToFileURL(mod).href, options: { tagged: true } },
-    { metricsDir, projectDir },
+    { store: stubStore(), harness: "opencode", projectDir },
   )
   assert.deepEqual(warnings, [])
   assert.equal(sinks.length, 1)
@@ -178,9 +274,9 @@ test("external plugin sink resolves through its default-export factory", async (
 })
 
 test("malformed external sinks degrade to anchor-sink warnings", async () => {
-  const { metricsDir, projectDir } = dirs()
+  const { scratchDir, projectDir } = dirs()
   const write = (name: string, body: string): string => {
-    const mod = path.join(metricsDir, name)
+    const mod = path.join(scratchDir, name)
     fs.writeFileSync(mod, body)
     return pathToFileURL(mod).href
   }
@@ -191,7 +287,7 @@ test("malformed external sinks degrade to anchor-sink warnings", async () => {
   )
   const nullFactory = write("nullfn.mjs", "export default () => null\n")
   const throwing = write("throwing.mjs", `export default () => { throw new Error("boom") }\n`)
-  const missing = pathToFileURL(path.join(metricsDir, "absent.mjs")).href
+  const missing = pathToFileURL(path.join(scratchDir, "absent.mjs")).href
   for (const [specifier, fragment] of [
     [nonFunction, "is not a function"],
     [badShape, "malformed sink"],
@@ -201,7 +297,7 @@ test("malformed external sinks degrade to anchor-sink warnings", async () => {
   ] as const) {
     const { sinks, warnings } = await resolveAnchorSinks(
       { plugin: specifier },
-      { metricsDir, projectDir },
+      { store: stubStore(), harness: "opencode", projectDir },
     )
     assert.equal(sinks.length, 0, specifier)
     assert.equal(warnings.length, 1, specifier)
@@ -211,101 +307,96 @@ test("malformed external sinks degrade to anchor-sink warnings", async () => {
 })
 
 test("unknown builtin names and malformed selections degrade with warnings", async () => {
-  const { metricsDir, projectDir } = dirs()
-  const unknown = await resolveAnchorSinks("no-such-sink", { metricsDir, projectDir })
+  const { projectDir } = dirs()
+  const unknown = await resolveAnchorSinks("no-such-sink", {
+    store: stubStore(),
+    harness: "opencode",
+    projectDir,
+  })
   assert.equal(unknown.sinks.length, 0)
   assert.match(unknown.warnings[0]!, /anchor-sink: unknown builtin sink "no-such-sink"/)
-  const empty = await resolveAnchorSinks([], { metricsDir, projectDir })
+  const empty = await resolveAnchorSinks([], {
+    store: stubStore(),
+    harness: "opencode",
+    projectDir,
+  })
   assert.equal(empty.sinks.length, 0)
   assert.deepEqual(empty.warnings, [])
 })
 
 test("array selection resolves every element in order", async () => {
-  const { metricsDir, projectDir } = dirs()
-  const { sinks, warnings } = await resolveAnchorSinks(
-    ["session-state", "git-note", "commit-trailer"],
-    {
-      metricsDir,
-      projectDir,
-    },
-  )
-  assert.deepEqual(warnings, [])
-  assert.deepEqual(
-    sinks.map((s) => s.id),
-    ["session-state", "git-note", "commit-trailer"],
-  )
-})
-
-test("the session-state sink skips a ref the store already holds", async () => {
-  const { metricsDir, projectDir } = dirs()
-  const sink = sessionStateSink({ metricsDir, projectDir })
-  const file = path.join(metricsDir, "anchors.jsonl")
-  sink.publish(ref())
-  sink.publish(ref())
-  const lines = fs.readFileSync(file, "utf8").trim().split("\n").filter(Boolean)
-  assert.equal(lines.length, 1, "no duplicate anchor line for the same ref")
-  // A different epoch is a different ref and still lands.
-  sink.publish(ref({ epoch: 1 }))
-  assert.equal(fs.readFileSync(file, "utf8").trim().split("\n").filter(Boolean).length, 2)
-})
-
-test("the session-state sink repairs a torn tail and skips malformed lines", async () => {
-  const { metricsDir, projectDir } = dirs()
-  const sink = sessionStateSink({ metricsDir, projectDir })
-  const file = path.join(metricsDir, "anchors.jsonl")
-  sink.publish(ref())
-  // A crash mid-append left a partial line with no trailing newline.
-  fs.appendFileSync(file, '{"sink":"session-state","source":"sha')
-  // The next publish separates the torn line and appends cleanly.
-  sink.publish(ref({ epoch: 1 }))
-  const lines = fs.readFileSync(file, "utf8").split("\n").filter(Boolean)
-  assert.equal(lines.length, 3)
-  assert.equal((JSON.parse(lines[2]!) as AnchorRef).epoch, 1)
-  // The torn line is skipped on read; valid refs still anchor-match.
-  assert.equal((await sink.verify(ref())).status, "ok")
-  assert.equal((await sink.verify(ref({ epoch: 1 }))).status, "ok")
-  // A garbage middle line is skipped and does not cause re-appends: the
-  // duplicate guard still sees the valid ref already in the store.
-  const all = fs.readFileSync(file, "utf8").split("\n")
-  all.splice(1, 0, "not json")
-  fs.writeFileSync(file, all.join("\n"))
-  sink.publish(ref())
-  assert.equal(fs.readFileSync(file, "utf8").split("\n").filter(Boolean).length, 4)
-  assert.equal((await sink.verify(ref())).status, "ok")
+  const { opened, dir } = openTmpStore()
+  try {
+    const { projectDir } = dirs()
+    const { sinks, warnings } = await resolveAnchorSinks(
+      ["session-state", "git-note", "commit-trailer"],
+      { store: opened.store, harness: "opencode", projectDir },
+    )
+    assert.deepEqual(warnings, [])
+    assert.deepEqual(
+      sinks.map((s) => s.id),
+      ["session-state", "git-note", "commit-trailer"],
+    )
+  } finally {
+    cleanupStore(opened, dir)
+  }
 })
 
 test("publishRefs fans out to all sinks and collects rejections as strings", async () => {
-  const { metricsDir, projectDir } = dirs()
-  const good = sessionStateSink({ metricsDir, projectDir })
-  const bad: AnchorSink = {
-    id: "bad",
-    trustDomain: "external",
-    publish() {
-      throw new Error("nope")
-    },
-    verify() {
-      return { status: "missing", detail: "d" }
-    },
+  const { opened, dir } = openTmpStore()
+  try {
+    const { projectDir } = dirs()
+    const good = sessionStateSink({
+      store: opened.store,
+      harness: "opencode",
+      projectDir,
+    })
+    const bad: AnchorSink = {
+      id: "bad",
+      trustDomain: "external",
+      publish() {
+        throw new Error("nope")
+      },
+      verify() {
+        return { status: "missing", detail: "d" }
+      },
+    }
+    const published = ref({ sink: "session-state" })
+    const errors = await publishRefs([good, bad], [published])
+    assert.equal(errors.length, 1)
+    assert.equal(errors[0]!.sink, "bad")
+    assert.match(errors[0]!.error, /nope/)
+    // The port-backed sink recorded its ref (the file-content assertions of
+    // the deleted file sink died with it).
+    const rows = opened.store.anchorsForVerify()
+    assert.equal(rows.length, 1)
+    assert.equal(rows[0]!.sink, "session-state")
+    assert.equal(rows[0]!.root, published.root)
+  } finally {
+    cleanupStore(opened, dir)
   }
-  const errors = await publishRefs([good, bad], [ref()])
-  assert.equal(errors.length, 1)
-  assert.equal(errors[0]!.sink, "bad")
-  assert.match(errors[0]!.error, /nope/)
-  const file = path.join(metricsDir, "anchors.jsonl")
-  assert.ok(fs.readFileSync(file, "utf8").includes('"sink":"session-state"'))
 })
 
 test("verifyAnchors intersects sinks and reports the weakest vouching domain", async () => {
-  const { metricsDir, projectDir } = dirs()
-  const host = sessionStateSink({ metricsDir, projectDir })
-  const repo = gitNoteSink({ metricsDir, projectDir })
-  const anchored = ref()
-  const unanchored = ref({ epoch: 9 })
-  await publishRefs([host, repo], [anchored])
-  const { verdicts, weakest } = await verifyAnchors([host, repo], [anchored, unanchored])
-  assert.equal(verdicts.length, 4)
-  assert.equal(weakest[0]!.domain, "host")
-  assert.equal(weakest[1]!.domain, null)
+  const { opened, dir } = openTmpStore()
+  try {
+    const { projectDir } = dirs()
+    const host = sessionStateSink({
+      store: opened.store,
+      harness: "opencode",
+      projectDir,
+    })
+    const repo = gitNoteSink({ projectDir })
+    const anchored = ref()
+    const unanchored = ref({ epoch: 9 })
+    await publishRefs([host, repo], [anchored])
+    const { verdicts, weakest } = await verifyAnchors([host, repo], [anchored, unanchored])
+    assert.equal(verdicts.length, 4)
+    assert.equal(weakest[0]!.domain, "host")
+    assert.equal(weakest[1]!.domain, null)
+  } finally {
+    cleanupStore(opened, dir)
+  }
 })
 
 test("verifyAnchors records a throwing sink as an error verdict, not a missing anchor", async () => {

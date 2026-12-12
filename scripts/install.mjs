@@ -281,7 +281,8 @@ let commandRunner = (command, args, options) => spawnSync(command, args, options
 
 /**
  * Overrides the --validate command runner (see commandRunner).
- * @param {(command: string, args: string[], options?: object) => {stdout?: string}} fn New runner.
+ * @param {(command: string, args: string[], options?: object) =>
+ *     {stdout?: string | Buffer, status?: number | null, error?: Error}} fn New runner.
  * @returns {void}
  */
 function setCommandRunner(fn) {
@@ -325,8 +326,8 @@ function detectMode() {
  * the manifest's "mode" field, then filesystem auto-detect. A manifest
  * mode outside {"link","copy"} is ignored (with a warning) rather than
  * silently degrading to link behavior.
- * @param {"link"|"copy"|null} modeOverride Mode from the command line, if any.
- * @param {"link"|"copy"|undefined} manifestMode The manifest's "mode" field, if any.
+ * @param {"link"|"copy"|null|undefined} modeOverride Mode from the command line, if any.
+ * @param {string|undefined} manifestMode The manifest's "mode" field, if any.
  * @returns {"link"|"copy"} The resolved mode.
  */
 function resolveMode(modeOverride, manifestMode) {

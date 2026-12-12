@@ -17,25 +17,9 @@ import * as path from "node:path"
 import { BlockError, createGates } from "../../src/gates/gates.ts"
 import { createHooksCore, type TurnstileContext } from "../../src/hooks/hooks-core.ts"
 import { createPermissionHooks } from "../../src/hooks/hooks-permission.ts"
-import { createLedger } from "../../src/state/ledger.ts"
 import { worktreeFingerprint } from "../../src/state/fingerprint.ts"
 import { defaultConfig, mergeConfig } from "../../src/config/config.ts"
 
-/**
- * Reads and parses a journal file at an exact path (the journaler's own
- * `journalPath`, which already includes the family root).
- * @param journalPath The absolute journal file path.
- * @returns Parsed journal entries (empty when the file does not exist).
- */
-function readJournalFile(journalPath: string): Array<Record<string, any>> {
-  if (!fs.existsSync(journalPath)) return []
-  return fs
-    .readFileSync(journalPath, "utf8")
-    .trim()
-    .split("\n")
-    .filter(Boolean)
-    .map((line) => JSON.parse(line) as Record<string, any>)
-}
 import type { TurnstileConfig } from "../../src/util/types.ts"
 import { turnstile } from "../../opencode/turnstile.ts"
 import {
@@ -43,7 +27,10 @@ import {
   callTool,
   isolatedEnv,
   journalEntries,
+  ledgerOverJournalerRows,
   makeFakeHost,
+  parseSeedLines,
+  seedJournal as seedJournalEntries,
   tmpDir,
   type FakeHost,
 } from "../support/helpers.ts"
@@ -79,7 +66,7 @@ function coreWith(config: Partial<TurnstileConfig>): { ctx: TurnstileContext; me
   const metricsDir = tmpDir()
   const ctx = createHooksCore({
     env: isolatedEnv(metricsDir),
-    config: { metricsDir, alwaysEnforce: true, ...config },
+    config: { home: metricsDir, alwaysEnforce: true, ...config },
   })
   return { ctx, metricsDir }
 }
@@ -104,7 +91,7 @@ async function bootWithPlan(
   process.chdir(project)
   const setup = turnstile(h.host, {
     env: isolatedEnv(metricsDir),
-    config: { metricsDir, alwaysEnforce: true, ...config },
+    config: { home: metricsDir, alwaysEnforce: true, ...config },
   })
   const dispose = (await setup(h.host)) as () => void
   return {
@@ -118,15 +105,13 @@ async function bootWithPlan(
 }
 
 /**
- * Writes the given raw lines as the journal of a fresh temp metrics dir.
+ * Seeds the given raw journal lines as rows in the metrics home's journal
+ * database through the shared seeder, so a later boot's replay folds them.
  * @param metricsDir The temp metrics dir.
- * @param lines Raw journal lines.
- * @returns The journal path.
+ * @param lines Raw journal lines (one JSON entry per line).
  */
-function writeJournal(metricsDir: string, lines: string[]): string {
-  const journalPath = path.join(metricsDir, "opencode", "turnstile.jsonl")
-  fs.writeFileSync(journalPath, lines.join("\n") + "\n")
-  return journalPath
+function seedJournal(metricsDir: string, lines: string[]): void {
+  seedJournalEntries(metricsDir, parseSeedLines(lines))
 }
 
 /** A `suspended` entry line for a session.
@@ -137,9 +122,9 @@ function suspendedLine(sessionID: string, extra: Record<string, unknown> = {}): 
   return JSON.stringify({ ts: "t", type: "suspended", sessionID, ...extra })
 }
 
-/** The replay-drop telemetry entries appended to a metrics dir (the same
- *  replay-inert `suppressed`/`kind:"replay"` shape the replay chain writes).
- *  @param metricsDir The metrics dir to read.
+/** The replay-drop telemetry entries in a metrics dir (the replay-inert
+ *  `suppressed`/`kind:"replay"` shape the boot replay writes through the
+ *  journaler). @param metricsDir The metrics dir to read.
  *  @returns The `suppressed` entries with `kind:"replay"`. */
 function replayDrops(metricsDir: string): Array<Record<string, any>> {
   return journalEntries(metricsDir).filter((e) => e.type === "suppressed" && e.kind === "replay")
@@ -338,7 +323,7 @@ test("suspend: TURNSTILE ON resumes with fresh state (no stale credit)", async (
   try {
     const ctx = createHooksCore({
       env: isolatedEnv(metricsDir),
-      config: { metricsDir, alwaysEnforce: true },
+      config: { home: metricsDir, alwaysEnforce: true },
     })
     ctx.admitPrompt("p1", { text: `${OFF} iterate` }, "")
     await ctx.guardedTaskDispatch("p1", "executor", "do the work", "go")
@@ -371,14 +356,14 @@ test("suspend: TURNSTILE ON resumes with fresh state (no stale credit)", async (
  *  shape drop (telemetried, never folded). */
 test("suspend: replay restores suspension across a fresh ledger boot", () => {
   const metricsDir = tmpDir()
-  const journalPath = writeJournal(metricsDir, [
+  seedJournal(metricsDir, [
     suspendedLine("s1", { action: "off" }),
     suspendedLine("s1", { event: "would-block", cause: "plan-gate" }),
     suspendedLine("s2", { action: "off" }),
     suspendedLine("s2", { action: "on" }),
     suspendedLine("s3", { action: "explode" }),
   ])
-  const ledger = createLedger(journalPath, 64, 2000)
+  const ledger = ledgerOverJournalerRows(metricsDir)
   assert.equal(ledger.isSuspended("s1"), true, "the OFF re-suspends across a restart")
   assert.equal(ledger.isSuspended("s2"), false, "the ON clears the suspension")
   assert.equal(ledger.isSuspended("s3"), false, "a bad action never toggles the flag")
@@ -387,14 +372,11 @@ test("suspend: replay restores suspension across a fresh ledger boot", () => {
   assert.equal(drops[0]!.reason, "entry-shape")
   // Last-wins in the other direction: a later OFF after an ON suspends.
   const metricsDir2 = tmpDir()
-  const ledger2 = createLedger(
-    writeJournal(metricsDir2, [
-      suspendedLine("s1", { action: "on" }),
-      suspendedLine("s1", { action: "off" }),
-    ]),
-    64,
-    2000,
-  )
+  seedJournal(metricsDir2, [
+    suspendedLine("s1", { action: "on" }),
+    suspendedLine("s1", { action: "off" }),
+  ])
+  const ledger2 = ledgerOverJournalerRows(metricsDir2)
   assert.equal(ledger2.isSuspended("s1"), true, "the later action wins")
 })
 
@@ -405,18 +387,15 @@ test("suspend: replay restores suspension across a fresh ledger boot", () => {
  *  restart with no live path to resume). */
 test("suspend: replay of refused OFF/ON entries never restores a suspension", () => {
   const metricsDir = tmpDir()
-  const ledger = createLedger(
-    writeJournal(metricsDir, [
-      suspendedLine("s1", { action: "off", refused: true }),
-      suspendedLine("s2", { action: "on", refused: true }),
-      // A refused entry sandwiched around a real OFF: the real state change
-      // still folds (refusal inertness must not shadow a genuine marker).
-      suspendedLine("s3", { action: "off", refused: true }),
-      suspendedLine("s3", { action: "off" }),
-    ]),
-    64,
-    2000,
-  )
+  seedJournal(metricsDir, [
+    suspendedLine("s1", { action: "off", refused: true }),
+    suspendedLine("s2", { action: "on", refused: true }),
+    // A refused entry sandwiched around a real OFF: the real state change
+    // still folds (refusal inertness must not shadow a genuine marker).
+    suspendedLine("s3", { action: "off", refused: true }),
+    suspendedLine("s3", { action: "off" }),
+  ])
+  const ledger = ledgerOverJournalerRows(metricsDir)
   assert.equal(ledger.isSuspended("s1"), false, "a refused OFF never re-suspends")
   assert.equal(ledger.isSuspended("s2"), false, "a refused ON clears nothing (stays false)")
   assert.equal(ledger.isSuspended("s3"), true, "a real OFF around a refusal still suspends")
@@ -438,7 +417,7 @@ test("suspend: permission evaluate arms are inert while suspended", async () => 
       env: isolatedEnv(metricsDir),
       // Ask mode: the task-arm control asserts the plan-gate ask, which only
       // fires under `escalation: "ask"`.
-      config: { metricsDir, escalation: "ask" },
+      config: { home: metricsDir, escalation: "ask" },
     })
     const { evaluate } = createPermissionHooks(ctx)
     // Control arm: with a live red plan gate the task arm forces the ask.
@@ -574,9 +553,9 @@ test("suspend: a read-budget block is suppressed while suspended", async () => {
 /** A clearState with no freed children journals no child-reset (the freed>0
  *  branch stays exclusive to real releases). */
 test("suspend: an OFF without registered children journals no child-reset", () => {
-  const { ctx } = coreWith({})
+  const { ctx, metricsDir } = coreWith({})
   ctx.admitPrompt("p1", { text: `${OFF} pause` }, "")
-  const resets = readJournalFile(ctx.journaler.journalPath).filter((e) => e.type === "child-reset")
+  const resets = journalEntries(metricsDir).filter((e) => e.type === "child-reset")
   assert.equal(resets.length, 0)
 })
 
@@ -641,7 +620,7 @@ test("suspend: a failing suspension read journals and fails toward enforce", asy
   try {
     const ctx = createHooksCore({
       env: isolatedEnv(metricsDir),
-      config: { metricsDir, alwaysEnforce: true },
+      config: { home: metricsDir, alwaysEnforce: true },
     })
     const ledger = ctx.ledger as unknown as Record<string, unknown>
     ledger.isSuspended = (): boolean => {

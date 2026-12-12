@@ -87,9 +87,8 @@ export function wrapJournalerForPosture(
 ): Journaler {
   return {
     journalPath: journaler.journalPath,
-    sessionsDir: journaler.sessionsDir,
-    tracePath: journaler.tracePath,
-    journalPathFor: (parentID) => journaler.journalPathFor(parentID),
+    harness: journaler.harness,
+    store: journaler.store,
     journal: (entry) => {
       journaler.journal(entry)
       try {
@@ -104,5 +103,6 @@ export function wrapJournalerForPosture(
     bindAnchorSinks: (sinks) => journaler.bindAnchorSinks(sinks),
     anchor: (trigger, sessionID) => journaler.anchor(trigger, sessionID),
     anchorAsync: (trigger, sessionID) => journaler.anchorAsync(trigger, sessionID),
+    queueAnchorRefs: (refs) => journaler.queueAnchorRefs(refs),
   }
 }

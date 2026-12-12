@@ -136,7 +136,7 @@ async function deriveCells(treeRoot) {
     const metricsDir = tmpMetricsDir()
     const ctx = mods.hooksCore.createHooksCore({
       env: isolatedEnv(metricsDir),
-      config: { metricsDir, alwaysEnforce: true },
+      config: { home: metricsDir, alwaysEnforce: true },
     })
     applySetup(ctx, step)
     let verdict

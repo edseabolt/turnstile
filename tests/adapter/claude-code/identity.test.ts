@@ -5,7 +5,9 @@
  * transcript fingerprint whose change resets the applied-event cursor
  * (observed as the applied-event count dropping to zero), the
  * pending-continuation resolver matching on childKey plus sessionKey, and
- * the null-key rule (a second unattributed stop replaces the first).
+ * the null-key rule (a second unattributed stop replaces the first). The
+ * snapshot fixtures are the cc-snapshot shape the state cycle's fold seeds
+ * from.
  */
 
 import assert from "node:assert/strict"
@@ -23,7 +25,8 @@ import {
   transcriptFingerprint,
 } from "../../../src/adapter/claude-code/identity.ts"
 import type { CcPendingContinuation } from "../../../src/adapter/claude-code/identity.ts"
-import type { CcRow, CcSnapshotHeader } from "../../../src/adapter/claude-code/state-cycle.ts"
+import type { CcRow } from "../../../src/adapter/claude-code/state-cycle.ts"
+import type { CcSnapshotHeader } from "../../../src/adapter/claude-code/db-state.ts"
 import type { ClaudeCodePayload } from "../../../src/adapter/claude-code/shim.ts"
 
 /** Builds a payload from partial fields. */
@@ -31,8 +34,8 @@ function payload(fields: ClaudeCodePayload): ClaudeCodePayload {
   return fields
 }
 
-/** Builds a snapshot header from partial fields. */
-function header(fields: Partial<CcSnapshotHeader>): CcSnapshotHeader {
+/** Builds a cc-snapshot header fixture from partial fields. */
+function snapshot(fields: Partial<CcSnapshotHeader>): CcSnapshotHeader {
   return {
     sessionKey: "sess-1",
     epoch: 2,
@@ -105,7 +108,7 @@ describe("epoch bump on lifecycle events", () => {
   })
 
   test("identityCycleOpts stamps the bumped epoch and current fingerprint", () => {
-    const h = header({ epoch: 4, transcriptFingerprint: "fp-old" })
+    const h = snapshot({ epoch: 4, transcriptFingerprint: "fp-old" })
     assert.deepEqual(identityCycleOpts(h, "clear", "fp-new"), {
       epoch: 5,
       transcriptFingerprint: "fp-new",
@@ -123,13 +126,13 @@ describe("epoch bump on lifecycle events", () => {
 
 describe("transcript fingerprint", () => {
   test("same fingerprint does not reset the cursor", () => {
-    const h = header({ transcriptFingerprint: "fp-1" })
+    const h = snapshot({ transcriptFingerprint: "fp-1" })
     assert.equal(replayCursorReset(h, "fp-1"), false)
     assert.equal(replayCursorReset(null, "fp-1"), false)
   })
 
   test("a changed fingerprint forces a full re-replay (cursor reset)", () => {
-    const h = header({ transcriptFingerprint: "fp-1" })
+    const h = snapshot({ transcriptFingerprint: "fp-1" })
     assert.equal(replayCursorReset(h, "fp-2"), true)
   })
 
@@ -139,7 +142,7 @@ describe("transcript fingerprint", () => {
       { eventId: "sess-1:2" },
       { eventId: "sess-1:3" },
     ]
-    const applied = header({ lastAppliedEventId: "sess-1:2" })
+    const applied = snapshot({ lastAppliedEventId: "sess-1:2" })
     assert.equal(appliedEventCount(rows, applied.lastAppliedEventId), 2)
     // The fingerprint changed, so the cursor resets and nothing is applied.
     assert.equal(replayCursorReset(applied, "fp-2"), true)

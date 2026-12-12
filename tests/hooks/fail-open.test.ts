@@ -1,7 +1,7 @@
 /**
  * @fileoverview Fail-open and error-path tests: every uncovered defensive
  * branch in the plugin (hook-registration failures, hostile hook payloads,
- * unreadable plans dirs and journals, broken telemetry sinks, bounds
+ * unreadable plans dirs, broken telemetry sinks, bounds
  * eviction, and the legacy module shim) is driven here and must journal or
  * stay silent instead of throwing, per the fail-open contract.
  */
@@ -16,19 +16,23 @@ import { createHooksCore } from "../../src/hooks/hooks-core.ts"
 import { readPluginVersion } from "../../src/hooks/setup.ts"
 import { validateResolved, defaultConfig } from "../../src/config/config.ts"
 import { createGates, BlockError } from "../../src/gates/gates.ts"
-import { createJournaler, appendLine } from "../../src/journal/journal.ts"
+import { migrateHome } from "../../src/journal/migrate.ts"
 import { parseGateMarkers, agentFromTaskInput } from "../../src/markers/markers.ts"
 import { newState } from "../../src/state/state.ts"
-import { createLedger } from "../../src/state/ledger.ts"
+import { createLedgerForConfig } from "../../src/state/ledger.ts"
 import { createEvidenceTracker } from "../../src/policy/evidence.ts"
 import { createToolPolicy } from "../../src/tool-policy/tool-policy.ts"
 import type { Host, StreamEvent } from "../../src/util/types.ts"
 import {
+  testJournaler,
   callSession,
   callTool,
   isolatedEnv,
   journalEntries,
+  ledgerOverJournalerRows,
   makeFakeHost,
+  parseSeedLines,
+  seedJournal as seedJournalEntries,
   tmpDir,
   waitUntil,
   type FakeHost,
@@ -57,10 +61,20 @@ async function boot(
   const metricsDir = tmpDir()
   const setup = turnstile(host, {
     env: isolatedEnv(metricsDir),
-    config: { metricsDir, alwaysEnforce: true },
+    config: { home: metricsDir, alwaysEnforce: true },
   })
   const dispose = (await setup(host)) as () => void
   return { dispose, metricsDir }
+}
+
+/**
+ * Seeds raw journal lines as rows in the metrics home's journal database
+ * through the shared seeder, so a later boot's replay folds them.
+ * @param metricsDir The metrics home whose database to seed.
+ * @param lines Raw journal lines (one JSON entry per line).
+ */
+function seedJournal(metricsDir: string, lines: string[]): void {
+  seedJournalEntries(metricsDir, parseSeedLines(lines))
 }
 
 /**
@@ -99,240 +113,73 @@ test("module shim: id, server(), and setup() all work", async () => {
   const metricsDir = tmpDir()
   const dispose = (await turnstileModule.setup(h.host, {
     env: isolatedEnv(metricsDir),
-    config: { metricsDir, alwaysEnforce: true },
+    config: { home: metricsDir, alwaysEnforce: true },
   })) as () => void
   assert.ok(typeof dispose === "function")
   dispose()
 })
 
-/** appendLine swallows a write whose parent directory path is a file. */
-test("appendLine never throws when the parent path is a file", () => {
-  const dir = tmpDir()
-  const blocker = path.join(dir, "notadir")
-  fs.writeFileSync(blocker, "x")
-  appendLine(path.join(blocker, "child.jsonl"), "hello")
-  assert.equal(fs.existsSync(path.join(blocker, "child.jsonl")), false)
-})
-
-/** A traceEvent without a session ID keeps the four documented segments. */
-test("traceEvent without a session ID omits the trailing segment", () => {
-  const metricsDir = tmpDir()
-  const j = createJournaler({
-    metricsDir: path.join(metricsDir, "opencode"),
-    trace: true,
-    maxBytes: 1024 * 1024,
-    maxGenerations: 1,
-
-    archiveGenerations: 0,
-    rotateEveryEntries: 512,
+/**
+ * Boots a ledger over a metrics home whose storage port is patched before
+ * the boot, so the boot replay's reads hit the patched port.
+ * @param metricsDir The metrics home to boot over.
+ * @param journaler The journaler whose store carries the patch.
+ * @returns The booted ledger.
+ */
+function bootLedgerOver(metricsDir: string, journaler: ReturnType<typeof testJournaler>) {
+  return createLedgerForConfig({ ...defaultConfig(), home: metricsDir }, journaler, {
+    replayTailLines: 10,
   })
-  j.traceEvent("agent", "event", "detail")
-  const line = fs.readFileSync(path.join(metricsDir, "opencode", "gate-events.log"), "utf8").trim()
-  assert.equal(line.split("|").length, 4)
-})
+}
 
-/** The journal appends without renaming below the rotate tick: the rotation
- *  runs only on the entry-count tick, and `rotateIfLarge` is a no-op while the
- *  file stays under maxBytes — no generation appears and no `.lock` dir is
- *  left behind. On a later tick the over-maxBytes file is renamed to `.1`. */
-test("journal appends without renaming below the rotate tick", () => {
+/** The journaled `replay` error rows of a metrics home. */
+function replayErrors(metricsDir: string): Array<Record<string, any>> {
+  return journalEntries(metricsDir).filter((e) => e.type === "replay" && e.error === true)
+}
+
+/**
+ * The boot replay fails open when the journal database's tail read throws:
+ * the ledger still boots with an empty replay window (the failed read folds
+ * nothing) and one message-free `replay` error row lands in the journal,
+ * matching the old file-walk's per-generation fail-open shape. The two
+ * fail-closed startup guards stay the plugin's only fail-closed paths.
+ */
+test("boot replay fails open when the journal database read throws", () => {
   const metricsDir = tmpDir()
-  const journalPath = path.join(metricsDir, "opencode", "turnstile.jsonl")
-  const j = createJournaler({
-    metricsDir: path.join(metricsDir, "opencode"),
-    trace: false,
-    maxBytes: 100,
-    maxGenerations: 1,
-
-    archiveGenerations: 0,
-    rotateEveryEntries: 2,
-  })
-  // Writes 1 and 2: the write-2 tick fires, but the file is under maxBytes, so
-  // rotateIfLarge is a no-op — the counter advances and no generation appears.
-  j.journal({ t: 0 })
-  j.journal({ t: 0 })
-  assert.equal(fs.existsSync(`${journalPath}.1`), false)
-  assert.equal(fs.existsSync(`${journalPath}.lock`), false)
-  // Writes 3 and 4: the write-4 tick fires with the file now over maxBytes, so
-  // the current file is renamed to `.1` and the lock is released again.
-  j.journal({ t: 0 })
-  j.journal({ t: 0 })
-  assert.equal(fs.existsSync(`${journalPath}.1`), true)
-  assert.match(fs.readFileSync(`${journalPath}.1`, "utf8"), /"t":0/)
-  assert.equal(fs.existsSync(`${journalPath}.lock`), false)
-})
-
-/** A `<file>.lock` directory held by a live rotation (its mtime fresh,
- *  inside the staleness bound) keeps the tick skipped without losing an
- *  entry and without journaling: a fresh contention is a silent skip, not a
- *  steal, so no `type:"error"` entry appears and the directory stays. */
-test("a held .lock directory skips the rotation tick and never loses an entry", () => {
-  const metricsDir = tmpDir()
-  const journalPath = path.join(metricsDir, "opencode", "turnstile.jsonl")
-  const j = createJournaler({
-    metricsDir: path.join(metricsDir, "opencode"),
-    trace: false,
-    maxBytes: 1_000_000,
-    maxGenerations: 1,
-
-    archiveGenerations: 0,
-    rotateEveryEntries: 1,
-  })
-  // Pre-create the lock so the first tick's mkdir fails (EEXIST); the tick
-  // skips the rotation and the directory stays (no rmdir ever runs).
-  fs.mkdirSync(`${journalPath}.lock`)
-  assert.doesNotThrow(() => j.journal({ type: "tool", tool: "read" }))
-  assert.equal(journalEntries(metricsDir).length, 1)
-  assert.equal(fs.existsSync(`${journalPath}.lock`), true)
-  // A fresh contention never journals: no error entry was written.
-  assert.equal(journalEntries(metricsDir).filter((e) => e.type === "error").length, 0)
-})
-
-/** A stale, empty `<file>.lock` (mtime past the staleness bound) is stolen
- *  on the next tick: the steal journals a `rotation-lock-stale:` error entry
- *  before the mkdir is retried, so the entry lands in the rotated generation
- *  alongside the task entry, rotation proceeds, and the lock is released. */
-test("a stale rotation lock is stolen and rotation resumes", () => {
-  const metricsDir = tmpDir()
-  const journalPath = path.join(metricsDir, "opencode", "turnstile.jsonl")
-  const j = createJournaler({
-    metricsDir: path.join(metricsDir, "opencode"),
-    trace: false,
-    maxBytes: 1,
-    maxGenerations: 1,
-
-    archiveGenerations: 0,
-    rotateEveryEntries: 1,
-  })
-  const lock = `${journalPath}.lock`
-  fs.mkdirSync(lock)
-  // Age the lock well past the staleness bound without sleeping.
-  const past = new Date(Date.now() - 120_000)
-  fs.utimesSync(lock, past, past)
-  assert.doesNotThrow(() => j.journal({ type: "tool", tool: "read" }))
-  // The steal happened: the lock is gone and rotation ran on this tick.
-  assert.equal(fs.existsSync(lock), false)
-  // The audit entry was appended before the rename, so it landed in `.1`
-  // alongside the task entry — exactly one rotation-lock-stale line.
-  const rotated = fs
-    .readFileSync(`${journalPath}.1`, "utf8")
-    .trim()
-    .split("\n")
-    .map((line) => JSON.parse(line))
-  assert.equal(
-    rotated.filter((e) => e.type === "error" && String(e.error).includes("rotation-lock-stale:"))
-      .length,
-    1,
-  )
-  assert.ok(rotated.some((e) => e.type === "tool"))
-})
-
-/** A stale `<file>.lock` that is not an empty directory cannot be stolen:
- *  the rmdir fails inside the staleness escape and the throw lands in the
- *  outer catch, so the entry still appends, the lock stays for a future
- *  tick, and no audit entry is journaled. */
-test("a stale non-empty lock directory fails the steal and skips the tick", () => {
-  const metricsDir = tmpDir()
-  const journalPath = path.join(metricsDir, "opencode", "turnstile.jsonl")
-  const j = createJournaler({
-    metricsDir: path.join(metricsDir, "opencode"),
-    trace: false,
-    maxBytes: 1_000_000,
-    maxGenerations: 1,
-
-    archiveGenerations: 0,
-    rotateEveryEntries: 1,
-  })
-  const lock = `${journalPath}.lock`
-  fs.mkdirSync(lock)
-  // A stray file makes the rmdir fail; creating it refreshes the directory
-  // mtime, so the lock is aged last.
-  fs.writeFileSync(path.join(lock, "stray"), "x")
-  const past = new Date(Date.now() - 120_000)
-  fs.utimesSync(lock, past, past)
-  assert.doesNotThrow(() => j.journal({ type: "tool", tool: "read" }))
-  assert.equal(journalEntries(metricsDir).length, 1)
-  assert.equal(fs.existsSync(lock), true)
-  assert.equal(journalEntries(metricsDir).filter((e) => e.type === "error").length, 0)
-})
-
-/** A stale `<file>.lock` path that is a file, not a directory, fails the
- *  steal the same way: the stat passes and the aged mtime clears the bound,
- *  but the rmdir throws and the tick skips without an audit entry. */
-test("a stale lock that is not a directory fails the steal and skips the tick", () => {
-  const metricsDir = tmpDir()
-  const journalPath = path.join(metricsDir, "opencode", "turnstile.jsonl")
-  const j = createJournaler({
-    metricsDir: path.join(metricsDir, "opencode"),
-    trace: false,
-    maxBytes: 1_000_000,
-    maxGenerations: 1,
-
-    archiveGenerations: 0,
-    rotateEveryEntries: 1,
-  })
-  const lock = `${journalPath}.lock`
-  fs.writeFileSync(lock, "x")
-  const past = new Date(Date.now() - 120_000)
-  fs.utimesSync(lock, past, past)
-  assert.doesNotThrow(() => j.journal({ type: "tool", tool: "read" }))
-  assert.equal(journalEntries(metricsDir).length, 1)
-  assert.equal(fs.existsSync(lock), true)
-  assert.equal(journalEntries(metricsDir).filter((e) => e.type === "error").length, 0)
-})
-
-/** A lock that vanishes between the contended mkdir and the staleness stat
- *  (modeled stub-free as a dangling symlink, whose stat follows to a missing
- *  target) throws inside the staleness escape: the tick skips, the symlink
- *  stays, and no audit entry is journaled. */
-test("a lock whose stat fails skips the tick", () => {
-  const metricsDir = tmpDir()
-  const journalPath = path.join(metricsDir, "opencode", "turnstile.jsonl")
-  const j = createJournaler({
-    metricsDir: path.join(metricsDir, "opencode"),
-    trace: false,
-    maxBytes: 1_000_000,
-    maxGenerations: 1,
-
-    archiveGenerations: 0,
-    rotateEveryEntries: 1,
-  })
-  const lock = `${journalPath}.lock`
-  fs.symlinkSync(path.join(metricsDir, "gone"), lock)
-  assert.doesNotThrow(() => j.journal({ type: "tool", tool: "read" }))
-  assert.equal(journalEntries(metricsDir).length, 1)
-  assert.equal(fs.lstatSync(lock).isSymbolicLink(), true)
-  assert.equal(journalEntries(metricsDir).filter((e) => e.type === "error").length, 0)
-})
-
-/** An unexpected lock-creation error (a read-only metrics dir blocks the
- *  mkdir with EACCES) is rethrown from the staleness escape into the outer
- *  catch: journal() never throws, the entry still lands, and no lock is
- *  left behind. */
-test("an unexpected lock-creation error never escapes journal()", () => {
-  const metricsDir = tmpDir()
-  const journalPath = path.join(metricsDir, "opencode", "turnstile.jsonl")
-  const j = createJournaler({
-    metricsDir: path.join(metricsDir, "opencode"),
-    trace: false,
-    maxBytes: 1_000_000,
-    maxGenerations: 1,
-
-    archiveGenerations: 0,
-    rotateEveryEntries: 1,
-  })
-  // The first entry creates the journal file; its tick succeeds (no lock).
-  j.journal({ type: "tool", tool: "read" })
-  // Drop write on the dir: the file stays writable (it already exists) but
-  // the new lock directory cannot be created.
-  fs.chmodSync(metricsDir, 0o500)
-  try {
-    assert.doesNotThrow(() => j.journal({ type: "tool", tool: "read" }))
-  } finally {
-    fs.chmodSync(metricsDir, 0o700)
+  const journaler = testJournaler(metricsDir)
+  journaler.journal({ type: "gate", sessionID: "p1", raw: "c1", result: "PASS" })
+  const realRead = journaler.store.readEntries.bind(journaler.store)
+  ;(journaler.store as { readEntries: unknown }).readEntries = () => {
+    throw new Error("disk gone")
   }
-  assert.equal(journalEntries(metricsDir).length, 2)
-  assert.equal(fs.existsSync(`${journalPath}.lock`), false)
+  const ledger = bootLedgerOver(metricsDir, journaler)
+  ;(journaler.store as { readEntries: unknown }).readEntries = realRead
+  assert.equal(ledger.state("p1").hasGatePass, false, "the failed read folds nothing")
+  const errors = replayErrors(metricsDir)
+  assert.equal(errors.length, 1, "one replay error row is journaled")
+  assert.equal(errors[0]!.detail, undefined, "the read-failure row is message-free")
+})
+
+/**
+ * The truncation probe fails open the same way: a throwing probe read
+ * journals one message-free `replay` error row and reports no truncation,
+ * while the family's already-read tail rows still fold (the probe is
+ * transient; its failure must not sink the replay of the rows in hand).
+ */
+test("the truncation probe fails open when its read throws", () => {
+  const metricsDir = tmpDir()
+  const journaler = testJournaler(metricsDir)
+  for (let i = 0; i < 20; i++) {
+    journaler.journal({ type: "gate", sessionID: "p1", raw: `c${i}`, result: "PASS" })
+  }
+  const realCount = journaler.store.countEntries.bind(journaler.store)
+  ;(journaler.store as { countEntries: unknown }).countEntries = () => {
+    throw new Error("disk gone")
+  }
+  const ledger = bootLedgerOver(metricsDir, journaler)
+  ;(journaler.store as { countEntries: unknown }).countEntries = realCount
+  assert.equal(ledger.state("p1").hasGatePass, true, "the tail rows still fold")
+  assert.equal(replayErrors(metricsDir).length, 1, "one replay error row is journaled")
 })
 
 /** pathsSignature fails open (null) when the plans dir is unreadable. */
@@ -341,18 +188,7 @@ test("plansSignature fails open on an unreadable plans dir", () => {
   const plans = path.join(project, ".opencode", "plans")
   fs.mkdirSync(plans, { recursive: true })
   const metricsDir = tmpDir()
-  const g = createGates(
-    defaultConfig(),
-    createJournaler({
-      metricsDir: path.join(metricsDir, "opencode"),
-      trace: false,
-      maxBytes: 1e6,
-      maxGenerations: 1,
-
-      archiveGenerations: 0,
-      rotateEveryEntries: 512,
-    }),
-  )
+  const g = createGates(defaultConfig(), testJournaler(metricsDir))
   fs.chmodSync(plans, 0o000)
   try {
     assert.equal(g.plansSignature(project), null)
@@ -363,27 +199,10 @@ test("plansSignature fails open on an unreadable plans dir", () => {
   assert.ok(errors.some((e) => String(e.error).includes("plans dir unreadable")))
 })
 
-/** Journal replay fails open when the journal path is a directory. */
-test("createLedger fails open when the journal path is unreadable", () => {
-  const dir = tmpDir()
-  const ledger = createLedger(dir, 64, 2000)
-  const s = ledger.state("p1")
-  assert.equal(s.hasGatePass, false)
-  assert.equal(s.reads, 0)
-})
-
 /** A telemetry sink that throws on a block never breaks the guards. */
 test("tool-policy guards journal their internal failure when the sink throws", () => {
   const metricsDir = tmpDir()
-  const inner = createJournaler({
-    metricsDir: path.join(metricsDir, "opencode"),
-    trace: false,
-    maxBytes: 1e6,
-    maxGenerations: 1,
-
-    archiveGenerations: 0,
-    rotateEveryEntries: 512,
-  })
+  const inner = testJournaler(metricsDir)
   const hostile = {
     journal: (entry: Record<string, unknown>): void => {
       if (entry.reason === "tool-policy") throw new Error("sink down")
@@ -418,15 +237,7 @@ test("tool-policy guards journal their internal failure when the sink throws", (
  */
 test("git-side guards journal their internal failure when the sink throws", () => {
   const metricsDir = tmpDir()
-  const inner = createJournaler({
-    metricsDir: path.join(metricsDir, "opencode"),
-    trace: false,
-    maxBytes: 1e6,
-    maxGenerations: 1,
-
-    archiveGenerations: 0,
-    rotateEveryEntries: 512,
-  })
+  const inner = testJournaler(metricsDir)
   const hostile = {
     journal: (entry: Record<string, unknown>): void => {
       // The guard's primary journal (blocked entry / landing telemetry) throws;
@@ -469,15 +280,7 @@ test("git-side guards journal their internal failure when the sink throws", () =
 /** observeSessionMove: false disables the telemetry entirely. */
 test("observeSessionMove is a no-op when disabled and redacts under trace:false", () => {
   const metricsDir = tmpDir()
-  const j = createJournaler({
-    metricsDir: path.join(metricsDir, "opencode"),
-    trace: false,
-    maxBytes: 1e6,
-    maxGenerations: 1,
-
-    archiveGenerations: 0,
-    rotateEveryEntries: 512,
-  })
+  const j = testJournaler(metricsDir)
   const config = defaultConfig()
   config.trace = false
   config.toolPolicy = {
@@ -502,12 +305,12 @@ test("observeSessionMove is a no-op when disabled and redacts under trace:false"
   assert.equal(entries[0]!.directory, "<redacted>")
 })
 
-/** validateResolved warns on a relative metricsDir (reachable only directly). */
-test("validateResolved clamps readWarn and warns on a relative metricsDir", () => {
+/** validateResolved warns on a relative home (reachable only directly). */
+test("validateResolved clamps readWarn and warns on a relative home", () => {
   const config = defaultConfig()
   config.readWarn = 15
   config.readBlock = 15
-  config.metricsDir = "relative/dir"
+  config.home = "relative/dir"
   const warnings = validateResolved(config)
   assert.equal(config.readWarn, 14)
   assert.equal(warnings.length, 2)
@@ -802,7 +605,7 @@ test("clean stream closes re-subscribe for free and never disable ingestion", as
   }
   const setup = turnstile(h.host, {
     env: isolatedEnv(metricsDir),
-    config: { metricsDir, gateEvidence: "flag" },
+    config: { home: metricsDir, gateEvidence: "flag" },
   })
   const dispose = (await setup(h.host)) as () => void
   await waitUntil(() => closes >= 7)
@@ -951,9 +754,8 @@ test("dispose failures are inert", async () => {
 
 /** The states cap tolerates over-cap when every entry is a protected parent. */
 test("ledger keeps protected parents over the session cap", () => {
-  const dir = tmpDir()
-  fs.writeFileSync(path.join(dir, "opencode", "turnstile.jsonl"), "")
-  const ledger = createLedger(path.join(dir, "opencode", "turnstile.jsonl"), 1, 2000)
+  const metricsDir = tmpDir()
+  const ledger = ledgerOverJournalerRows(metricsDir, { maxSessions: 1 })
   ledger.markParent("a")
   ledger.markParent("b")
   ledger.state("a")
@@ -968,7 +770,7 @@ test("ledger keeps protected parents over the session cap", () => {
 
 /** parentOf maps nullish input to "" and unknown sessions to themselves. */
 test("ledger.parentOf handles nullish and unknown ids", () => {
-  const ledger = createLedger(path.join(tmpDir(), "j.jsonl"), 64, 2000)
+  const ledger = ledgerOverJournalerRows(tmpDir())
   assert.equal(ledger.parentOf(undefined as unknown as string), "")
   assert.equal(ledger.parentOf(""), "")
   assert.equal(ledger.parentOf("solo"), "solo")
@@ -1041,7 +843,7 @@ test("turnstile falls back to process.env when no options are injected", async (
   const cfgPath = path.join(metricsDir, "empty-config.json")
   fs.writeFileSync(cfgPath, "{}")
   const setVars: Record<string, string> = {
-    TURNSTILE_METRICS_DIR: metricsDir,
+    TURNSTILE_HOME: metricsDir,
     TURNSTILE_TRACE: "0",
     TURNSTILE_CONFIG: cfgPath,
   }
@@ -1051,11 +853,15 @@ test("turnstile falls back to process.env when no options are injected", async (
     process.env[k] = v
   }
   try {
+    // A configured-but-never-ran install migrates first: the config file is
+    // a discovered legacy source, so setup would block until `migrate`
+    // converts it and stamps its meta row.
+    await migrateHome({})
     const h = makeFakeHost()
     const setup = turnstile(h.host)
     const dispose = (await setup(h.host)) as () => void
     dispose()
-    assert.ok(fs.existsSync(path.join(metricsDir, "opencode", "turnstile.jsonl")))
+    assert.ok(fs.existsSync(path.join(metricsDir, "turnstile.db")))
   } finally {
     for (const [k, v] of Object.entries(prior)) {
       if (v === undefined) delete process.env[k]
@@ -1212,7 +1018,7 @@ test("execute.after bash commands are redacted when the trace is off", async () 
   const metricsDir = tmpDir()
   const setup = turnstile(h.host, {
     env: isolatedEnv(metricsDir),
-    config: { metricsDir, trace: false },
+    config: { home: metricsDir, trace: false },
   })
   const dispose = (await setup(h.host)) as () => void
   try {
@@ -1395,20 +1201,18 @@ test("bash/shell and write/edit payloads resolve through alternate keys", async 
 })
 
 test("journal replay skips non-restore plan results", () => {
-  const dir = tmpDir()
-  const journal = path.join(dir, "turnstile.jsonl")
-  const lines = [
+  const metricsDir = tmpDir()
+  seedJournal(metricsDir, [
     JSON.stringify({ type: "plan", sessionID: "p1", result: "WAIVED" }),
     JSON.stringify({ type: "plan", sessionID: "p2", result: "BLOCK" }),
-  ]
-  fs.writeFileSync(journal, lines.join("\n") + "\n")
-  const ledger = createLedger(journal, 64, 2000)
+  ])
+  const ledger = ledgerOverJournalerRows(metricsDir)
   assert.equal(ledger.peek("p1"), undefined)
   assert.equal(ledger.peek("p2"), undefined)
 })
 
 test("ledger.markParent no-ops on an empty id", () => {
-  const ledger = createLedger(path.join(tmpDir(), "j.jsonl"), 64, 2000)
+  const ledger = ledgerOverJournalerRows(tmpDir())
   ledger.markParent("")
   assert.equal(ledger.isParent(""), false)
 })
@@ -1478,7 +1282,7 @@ test("review-credit correlation throw journals an error and still credits", () =
   const metricsDir = tmpDir()
   const ctx = createHooksCore({
     env: isolatedEnv(metricsDir),
-    config: { metricsDir, reviewEnsemble: "advise" },
+    config: { home: metricsDir, reviewEnsemble: "advise" },
   })
   ctx.seedEmitter("c1", "reviewer")
   ctx.ledger.childToParent.set("c1", "p1")

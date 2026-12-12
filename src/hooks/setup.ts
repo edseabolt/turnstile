@@ -8,7 +8,10 @@
  * persistence to src/journal/journal.ts; bookkeeping to src/state/state.ts.
  *
  * Fail-open by contract: every hook body is guarded; only the deliberate
- * BLOCKED errors thrown by the gate layer propagate to the host.
+ * BLOCKED errors thrown by the gate layer propagate to the host, plus the
+ * two bounded fail-closed startup guards (migration needed, database not
+ * writable) that run once per process before the journaler is constructed
+ * (src/journal/startup-guards.ts).
  */
 
 import * as fs from "node:fs"
@@ -17,6 +20,7 @@ import { fileURLToPath } from "node:url"
 
 import { configDigest, opencodeMetricsDir } from "../config/config.ts"
 import { resolveAnchorSinks } from "../journal/anchor.ts"
+import { resetDroppedWrites } from "../journal/db-journaler.ts"
 import {
   openCodePermissionEvaluate,
   openCodeSessionHooks,
@@ -250,6 +254,32 @@ function writeSetupHeartbeat(
 }
 
 /**
+ * Surfaces the startup guards' dropped-writes re-announcement: one journaled
+ * error row (the audit trail) and one warning toast (the visible channel),
+ * then the counter reset. The reset follows the surface deliberately: a
+ * crash in between repeats the announcement at the next session start
+ * rather than losing it. Fail-open: a broken toast or a failed reset is
+ * journaled and never blocks setup. Exported because the reset-failure arm
+ * needs a stubbed store to reach.
+ * @param ctx The per-setup shared context (journaler, toast).
+ * @param notice The announcement (the caller passes a non-null
+ *     `ctx.startupNotice`).
+ */
+export async function surfaceStartupNotice(ctx: TurnstileContext, notice: string): Promise<void> {
+  ctx.journaler.journal({ type: "error", error: notice })
+  try {
+    await ctx.toast?.(notice, "warning")
+  } catch (e) {
+    ctx.journaler.journal({ type: "error", error: `startup notice toast: ${e}` })
+  }
+  try {
+    resetDroppedWrites(ctx.journaler.store)
+  } catch (e) {
+    ctx.journaler.journal({ type: "error", error: `startup notice reset: ${e}` })
+  }
+}
+
+/**
  * Evaluates the host-compat guard for one setup call: an incompatible host is
  * journaled, toasted, and heartbeat-stamped (fail-open to a full no-op); an
  * unreadable version journals a one-time `compat` warning and enforces as
@@ -406,6 +436,7 @@ async function runSetup(
 ): Promise<(() => void) | void> {
   const ctx = createHooksCore(opts)
   bindHostSurfaces(ctx, h)
+  if (ctx.startupNotice !== null) await surfaceStartupNotice(ctx, ctx.startupNotice)
 
   // Host-compat guard: an incompatible host is journaled, toasted, and
   // left hookless (fail-open to a full no-op); an unreadable version
@@ -446,8 +477,12 @@ async function runSetup(
  */
 async function bindAnchorSinks(ctx: TurnstileContext): Promise<void> {
   try {
+    // The session-state sink records into the journaler's database through
+    // the port; the harness matches the family-root data key the journaler
+    // writes under (the OpenCode side, as in buildCoreJournaler).
     const { sinks, warnings } = await resolveAnchorSinks(ctx.config.tamperEvidence.anchor, {
-      metricsDir: opencodeMetricsDir(ctx.config),
+      store: ctx.journaler.store,
+      harness: "opencode",
       projectDir: ctx.currentProjectDir(""),
     })
     for (const warning of warnings) {

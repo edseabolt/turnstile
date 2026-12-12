@@ -10,6 +10,10 @@ version section.
 
 ### Added
 
+- `migrate --prune` deletes the legacy sources a verified migration already
+  converted (recorded paths only; the config file only when its conversion
+  preserved every key; exit 4 on per-path deletion errors).
+
 - Claude Code adapter prompt admission and policy injection: a
   `UserPromptSubmit` hook surface runs the same prompt-admission captures as
   OpenCode (`PLAN APPROVED:` human approval binding against the plans dir,

@@ -17,12 +17,14 @@ import * as path from "node:path"
 import { turnstile } from "../../opencode/turnstile.ts"
 import { BlockError } from "../../src/gates/gates.ts"
 import { createHooksCore } from "../../src/hooks/hooks-core.ts"
-import { createLedger } from "../../src/state/ledger.ts"
 import {
   callTool,
   isolatedEnv,
+  journalChainRows,
   journalEntries,
+  ledgerOverJournalerRows,
   makeFakeHost,
+  seedJournal,
   tmpDir,
   type FakeHost,
 } from "../support/helpers.ts"
@@ -103,16 +105,15 @@ async function bootImpact(
   }
   const metricsDir = tmpDir()
   if (opts.bindPlan) {
-    fs.writeFileSync(
-      path.join(metricsDir, "opencode", "turnstile.jsonl"),
-      JSON.stringify({
+    seedJournal(metricsDir, [
+      {
         ts: "t",
         type: "plan",
         sessionID: "p1",
         result: "APPROVE",
         plan: "plan.md",
-      }) + "\n",
-    )
+      },
+    ])
   }
   const h = makeFakeHost()
   const prev = process.cwd()
@@ -120,7 +121,7 @@ async function bootImpact(
   const setup = turnstile(h.host, {
     env: isolatedEnv(metricsDir),
     config: {
-      metricsDir,
+      home: metricsDir,
       alwaysEnforce: opts.alwaysEnforce ?? true,
       ...(opts.strict ? { planImpactStrict: true } : {}),
     },
@@ -140,7 +141,7 @@ async function bootImpact(
 
 /** The journaled `plan-impact` rows of a metrics dir. */
 function impactRows(metricsDir: string): Array<Record<string, any>> {
-  return journalEntries(metricsDir).filter((e) => e.type === "plan-impact")
+  return journalChainRows(metricsDir).filter((e) => e.type === "plan-impact")
 }
 
 /** The journaled `parent-hands-on` blocks of a metrics dir. */
@@ -417,10 +418,8 @@ test("plan-impact: gate-tier bash classifies by command text, telemetry tier doe
  */
 test("plan-impact: replay folds the row inertly", () => {
   const metricsDir = tmpDir()
-  const journalPath = path.join(metricsDir, "opencode", "turnstile.jsonl")
-  fs.writeFileSync(
-    journalPath,
-    JSON.stringify({
+  seedJournal(metricsDir, [
+    {
       ts: "t",
       type: "plan-impact",
       sessionID: "p1",
@@ -428,15 +427,18 @@ test("plan-impact: replay folds the row inertly", () => {
       plan: "plan.md",
       impact: "advisory",
       path: "README.md",
-    }) + "\n",
-  )
-  const ledger = createLedger(journalPath, 64, 2000)
+    },
+  ])
+  const ledger = ledgerOverJournalerRows(metricsDir)
   // The inert fold must not create or mutate the session's gate state.
   assert.equal(ledger.peek("p1"), undefined, "the inert fold leaves no gate state")
   // No suppressed replay-drop telemetry was appended for the row.
-  const lines = fs.readFileSync(journalPath, "utf8").trim().split("\n")
-  assert.equal(lines.length, 1, "no suppressed row appended")
-  assert.equal(impactRows(metricsDir).length, 1)
+  const rows = journalEntries(metricsDir)
+  assert.equal(rows.filter((e) => e.type === "suppressed").length, 0, "no suppressed row appended")
+  // The seeded row itself is the only plan-impact row (the replay fold
+  // appends nothing).
+  const seeded = rows.filter((e) => e.type === "plan-impact")
+  assert.equal(seeded.length, 1, "the seeded plan-impact row is the only one")
 })
 
 /**
@@ -449,14 +451,12 @@ test("plan-impact: a throwing classification journals and proceeds to the hands-
   t.after(() => removeProject(project))
   fs.mkdirSync(path.join(project, ".opencode", "plans"), { recursive: true })
   fs.writeFileSync(path.join(project, ".opencode", "plans", "plan.md"), PLAN_BODY)
-  fs.writeFileSync(
-    path.join(metricsDir, "opencode", "turnstile.jsonl"),
-    JSON.stringify({ ts: "t", type: "plan", sessionID: "p1", result: "APPROVE", plan: "plan.md" }) +
-      "\n",
-  )
+  seedJournal(metricsDir, [
+    { ts: "t", type: "plan", sessionID: "p1", result: "APPROVE", plan: "plan.md" },
+  ])
   const ctx = createHooksCore({
     env: isolatedEnv(metricsDir),
-    config: { metricsDir, alwaysEnforce: true },
+    config: { home: metricsDir, alwaysEnforce: true },
   })
   const prev = process.cwd()
   process.chdir(project)
@@ -539,7 +539,7 @@ test("plan-impact: planImpactFor fails open on an empty plan, a missing plan, an
   fs.writeFileSync(path.join(plansDir, "plan.md"), PLAN_BODY)
   const ctx = createHooksCore({
     env: isolatedEnv(metricsDir),
-    config: { metricsDir, alwaysEnforce: true },
+    config: { home: metricsDir, alwaysEnforce: true },
   })
   const target = path.join(project, "a.ts")
   assert.equal(ctx.gates.planImpact(project, "", target, false), "none", "no plan bound")
@@ -580,7 +580,7 @@ test("plan-impact: absolute targets relativize against the project dir", (t) => 
   fs.writeFileSync(path.join(plansDir, "plan.md"), PLAN_BODY)
   const ctx = createHooksCore({
     env: isolatedEnv(metricsDir),
-    config: { metricsDir, alwaysEnforce: true },
+    config: { home: metricsDir, alwaysEnforce: true },
   })
   assert.equal(
     ctx.gates.planImpact(project, "plan.md", path.join(project, "README.md"), false),
@@ -619,7 +619,7 @@ test("plan-impact: the plan-file-self rule matches the plans-dir-relative path o
   fs.writeFileSync(path.join(plansDir, "plan.md"), PLAN_BODY)
   const ctx = createHooksCore({
     env: isolatedEnv(metricsDir),
-    config: { metricsDir, alwaysEnforce: true },
+    config: { home: metricsDir, alwaysEnforce: true },
   })
   assert.equal(
     ctx.gates.planImpact(
@@ -653,7 +653,7 @@ test("plan-impact: the scope cache reuses an unchanged plan and rebuilds on edit
   fs.writeFileSync(planPath, PLAN_BODY)
   const ctx = createHooksCore({
     env: isolatedEnv(metricsDir),
-    config: { metricsDir, alwaysEnforce: true },
+    config: { home: metricsDir, alwaysEnforce: true },
   })
   const target = path.join(project, "README.md")
   assert.equal(ctx.gates.planImpact(project, "plan.md", target, false), "advisory")

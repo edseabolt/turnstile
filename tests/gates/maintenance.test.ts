@@ -24,6 +24,7 @@ import {
   maintenanceMarkerSensitive,
 } from "../../src/gates/maintenance.ts"
 import {
+  testJournaler,
   callPermission,
   callTool,
   isolatedEnv,
@@ -158,7 +159,7 @@ async function bootMaint(opts: {
     // (inert under the block-mode default); the guard throws identically in
     // both modes, so the dispatch-flow assertions are mode-independent.
     config: {
-      metricsDir,
+      home: metricsDir,
       alwaysEnforce: true,
       escalation: "ask",
       ...(opts.plansDir ? { plansDir: opts.plansDir } : {}),
@@ -478,7 +479,7 @@ test("maintenance flow: a classification failure fails open to the ordinary path
   process.chdir(project)
   const setup = turnstile(h.host, {
     env: isolatedEnv(metricsDir),
-    config: { metricsDir, alwaysEnforce: true },
+    config: { home: metricsDir, alwaysEnforce: true },
   })
   const dispose = (await setup(h.host)) as () => void
   try {
@@ -532,24 +533,12 @@ test("maintenance flow: an absolute custom plansDir is recognized (relativized a
 
 test("plan keying: a spec-region edit invalidates the bound approval (plan-edited)", async () => {
   const { defaultConfig } = await import("../../src/config/config.ts")
-  const { createJournaler } = await import("../../src/journal/journal.ts")
   const project = tmpDir()
   fs.mkdirSync(path.join(project, ".opencode", "plans"), { recursive: true })
   const body = "# Progress\n\n- x\n\n# Objective\n\nSpec.\n"
   fs.writeFileSync(path.join(project, ".opencode", "plans", "plan.md"), body)
   const metricsDir = tmpDir()
-  const gates = createGates(
-    defaultConfig(),
-    createJournaler({
-      metricsDir: path.join(metricsDir, "opencode"),
-      trace: false,
-      maxBytes: 1_000_000,
-      maxGenerations: 1,
-
-      archiveGenerations: 0,
-      rotateEveryEntries: 0,
-    }),
-  )
+  const gates = createGates(defaultConfig(), testJournaler(metricsDir))
   const edited = body.replace("Spec.", "Spec 2.")
   fs.writeFileSync(path.join(project, ".opencode", "plans", "plan.md"), edited)
   const before = gates.planApprovalBinding(project, ["plan.md"])!.key

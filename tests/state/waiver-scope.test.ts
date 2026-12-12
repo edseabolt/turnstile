@@ -15,11 +15,12 @@ import * as path from "node:path"
 
 import { BlockError, createGates } from "../../src/gates/gates.ts"
 import { defaultConfig } from "../../src/config/config.ts"
-import { createJournaler } from "../../src/journal/journal.ts"
-import { createLedger } from "../../src/state/ledger.ts"
+import type { GateLedger } from "../../src/state/ledger.ts"
 import { parseWaiverScope } from "../../src/markers/markers.ts"
 import { turnstile } from "../../opencode/turnstile.ts"
 import {
+  ledgerOverJournalerRows,
+  testJournaler,
   callSession,
   callTool,
   isolatedEnv,
@@ -90,7 +91,7 @@ async function bootWithPlan(): Promise<{
   process.chdir(project)
   const setup = turnstile(h.host, {
     env: isolatedEnv(metricsDir),
-    config: { metricsDir, alwaysEnforce: true },
+    config: { home: metricsDir, alwaysEnforce: true },
   })
   const dispose = (await setup(h.host)) as () => void
   return {
@@ -113,20 +114,12 @@ async function prompt(h: FakeHost, sessionID: string, text: string): Promise<voi
  *  trace off) for direct guard assertions against a crafted ledger bucket. */
 function bootGates(): {
   gates: ReturnType<typeof createGates>
-  ledger: ReturnType<typeof createLedger>
+  ledger: GateLedger
   metricsDir: string
 } {
   const metricsDir = tmpDir()
-  const ledger = createLedger(path.join(metricsDir, "opencode", "turnstile.jsonl"), 64, 2000)
-  const journaler = createJournaler({
-    metricsDir: path.join(metricsDir, "opencode"),
-    trace: false,
-    maxBytes: 1e6,
-    maxGenerations: 1,
-
-    archiveGenerations: 0,
-    rotateEveryEntries: 512,
-  })
+  const ledger = ledgerOverJournalerRows(metricsDir)
+  const journaler = testJournaler(metricsDir)
   return { gates: createGates(defaultConfig(), journaler), ledger, metricsDir }
 }
 
@@ -459,15 +452,8 @@ test("the WAIVED journal entry carries scope only when the waiver is scoped", ()
  *  coverage test is an intersection over the whole set, not one name). */
 test("a primary-scoped waiver covers a second reviewer-set member's dispatch", () => {
   const metricsDir = tmpDir()
-  const ledger = createLedger(path.join(metricsDir, "opencode", "turnstile.jsonl"), 64, 2000)
-  const journaler = createJournaler({
-    metricsDir: path.join(metricsDir, "opencode"),
-    trace: false,
-    maxBytes: 1e6,
-    maxGenerations: 1,
-    archiveGenerations: 0,
-    rotateEveryEntries: 512,
-  })
+  const ledger = ledgerOverJournalerRows(metricsDir)
+  const journaler = testJournaler(metricsDir)
   const config = defaultConfig()
   config.agents.reviewerSet = ["reviewer", "reviewer2"]
   const gates = createGates(config, journaler)

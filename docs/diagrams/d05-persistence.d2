@@ -4,16 +4,10 @@ writers: "Writers" {
   hooks: "hooks & gates"
 }
 
-jsonl: "turnstile.jsonl\nshared fallback\n5 MB × 5 generations\n+ archive/ (5 gz,\ncold storage)" {
+db: "turnstile.db\none SQLite database per home\nentries keyed (harness, family):\n'shared' or the session key\n+ chain_heads, trace_events\n+ approvals (bound plan approvals)\n+ evidence (artifact bundles)\n+ anchors (see below)" {
   shape: cylinder
 }
-sessions: "sessions/<parentID>.jsonl\nper parent session\nsame bounds per file" {
-  shape: cylinder
-}
-trace: "gate-events.log" {
-  shape: cylinder
-}
-approval: "approved-plans.jsonl\nbound plan approvals\nname + content key + project scope\nscheme tag (spec; untagged = legacy)\n256 cap, rewrite on eviction" {
+jsonl: "LEGACY channel\nturnstile.jsonl +\nsessions/<parentID>.jsonl\n(nothing journals to them\nsince the DB journaler, but\nthey are not read-only:\npre-journaler config errors\nstill append)" {
   shape: cylinder
 }
 
@@ -23,40 +17,47 @@ enforce: "execute.before guards"
 cli: "opencode-turnstile status\n(read-only aggregation)"
 chain: "hash chain (tamperEvidence.enabled)\nhash = sha256(canonical(\n  prevHash + ts + payload))\nper row: seq, prevHash, hash"
 epoch: "chain-epoch rows\nper epochEntries (512):\nMerkle root + head\nover the epoch's data rows"
-anchors: "anchors.jsonl\npublished epoch refs\n(session-state sink)" {
+anchors: "anchors table\n(in turnstile.db)\npublished epoch refs\n(session-state sink)\nPK (harness, source,\nepoch, sink)" {
   shape: cylinder
 }
 sinks: "anchor sinks\nsession-state (host)\ngit-note / commit-trailer (repo)\n{plugin} (external)"
+retention: "retention step\n(src/journal/retention.mjs)\nmaxRows / maxAgeDays cuts per\n(harness, family), session-end +\n`retention` CLI; the approval/\nevidence carve-out clamps the\nboundary; trust-root re-stamp"
 verify: "verifyJournalChain\nsession-end (verifyOnSessionEnd)\n+ prov --verify (offline)\n+ prov --verify --session <id>\n  (scoped, per-row Merkle\n  inclusion proofs)"
 
-writers.hooks -> jsonl: "every decision,\n51 entry types\n(incl. maintenance / observe /\nwould-block / suspended / session-summary /\ngenerate-draft / marker-retry /\ndispatch-tamper /\nchain-epoch / chain-verify)\nno/unknown sessionID → shared"
-writers.hooks -> sessions: "entry with a resolvable\nparent sessionID\n(sinkFor → parent's file)"
-writers.hooks -> trace: "trace:true only"
-writers.hooks -> approval: "bound APPROVE credits\n(fail-open; unbound records nothing)"
-approval -> ledger: "at ledger creation:\nload, last-wins per (project, plan),\nevict to cap"
-jsonl -> replay: "at ledger creation:\nreplayTailLines (2000) newest,\nwalking all retained\ngenerations, early stop\nonce the bound is met;\ntamperEvidence.enabled:\nper-family chain verify\n(verifyReplayFamily),\nonly verified rows fold"
-sessions -> replay: "same walk per file,\nmerged ts-ordered"
+writers.hooks -> db: "every decision,\n51 entry types\n(incl. maintenance / observe /\nwould-block / suspended / session-summary /\ngenerate-draft / marker-retry /\ndispatch-tamper /\nchain-epoch / chain-verify)\nno/unknown sessionID → shared\ntrace:true: trace_events rows\nbound APPROVE credits:\none approvals-table upsert\n(upsertApproval; fail-open;\nunbound records nothing)"
+db -> replay: "at ledger creation:\nper-family tail reads through\nthe storage port (readEntries,\ntailPerFamily = replayTailLines,\n2000);\ntamperEvidence.enabled:\nper-family chain verify\n(verifyReplayRows),\nonly verified rows fold"
+db -> ledger: "durable approvals:\nthe probe reads getApproval\n(last-wins per (project, plan)\nby the upsert conflict key);\nthe probe cache starts empty\nper boot and evicts to cap"
 replay -> ledger
 ledger -> enforce
 jsonl -> cli
-jsonl -> summary: "readJournalEntries\n(current file only — rotation\nstraddles undercount visibly)"
+db -> summary: "entriesForSession\n(src/journal/db-read.ts,\nthrough the storage port)"
+migrate: "opencode-turnstile migrate\nconvert-not-move through the\nstorage port: manifest discovery\n(fixed legacy-root order),\nre-chained rows with the original\nts/payload, trust_root stamp on\neach family's first converted row,\nepoch rows re-rooted, anchors\nre-pointed, migrate-skip carriers,\nevidence/approval/config rows,\nmeta migration:<root> idempotency\nrefuses while a legacy pidfile/\nlock is live\nlegacy files deleted only by --prune"
+guards: "startup guards (once per process,\nsrc/journal/startup-guards.ts):\nmigration guard (legacy files +\nempty DB → block with the\nmigrate message) + writability\nprobe (unopenable DB → block\nnaming path + errno); dropped-\nwrites counter read then reset\nat each start (window notice)\nTURNSTILE_SKIP_STARTUP_GUARDS=1\nbypasses both"
+jsonl -> migrate: "legacy manifest files\n(archives and generations\noldest-first)"
+migrate -> db
+guards -> migrate: "blocks the session start\nuntil migration ran"
 summary: "countSessionActivity\n→ session-summary entry\n(+ toast when the host\noffers tui.toast)"
 writers.hooks -> chain: "task-complete + session-end triggers:\nappend chained rows,\ncommit epoch on cadence"
 chain -> epoch: "every epochEntries rows"
-chain -> jsonl: "rows carry seq/prevHash/hash"
+chain -> db: "rows carry seq/prevHash/hash"
 epoch -> sinks: "publish epoch ref\n(fire-and-forget on task-complete,\nawaited before the session-end\nverify, fail-open)"
-sinks -> anchors: "session-state sink appends"
-jsonl -> verify: "fold families across\ngenerations, re-derive roots"
+sinks -> anchors: "session-state sink records\na row through the port\n(first root wins on the PK)"
+db -> verify: "fold (harness, family) pairs\nacross the entries table,\nre-derive roots\n(trust-root rule on the\nfirst row)"
+db -> retention: "prefix delete through the port\n(deleteEntriesThrough +\nstampTrustRoot in one\nwithImmediateWrite unit)"
+retention -> sinks: "the session-end cut closes the\nopen epoch and queues its ref\ninto the fan-out (the CLI cut\nleaves the epoch for the next\nanchor run)"
 anchors -> verify: "verify refs against sinks"
 verify -> sinks: "session idle: anchorAsync\n(session-end) publishes first,\nthen the verify runs"
 ccwriters: "CC adapter writers\n(shim + profile + state cycle)"
 
-ccsinks: "claude-code/\nsessions/<sessionKey>.jsonl\n(header line: epoch, fingerprint,\nlastAppliedEventId, lastSequence)\n+ telemetry.jsonl (rotation-bounded,\noutside the replay tail)\n+ sessions/<sessionKey>.jsonl.pidlock" {
+emitter: "evidence emitter\n(scripts/evidence.mjs)\n--out artifact write:\none content-addressed bundle row\n+ push stamp (one\nwithImmediateWrite unit);\nstdout journals nothing"
+
+ccfamilies: "claude-code families in\nturnstile.db: one family per\nsession key + shared (telemetry)" {
   shape: cylinder
 }
 
-ccreplay: "CC state cycle\nlocked read-replay-modify-write,\neventId dedup (idempotent apply),\nlastSequence max-scan"
+ccreplay: "CC state cycle\n(db-state.ts / state-cycle.ts):\nread-replay-modify-write in one\nwithImmediateWrite unit,\nnewest cc-snapshot row seeds first,\neventId dedup (idempotent apply),\nseq-seeded event-id allocation"
 
-ccwriters -> ccsinks
-ccsinks -> ccreplay
-ccreplay -> ccsinks: "snapshot header rewrite\nin-lock"
+ccwriters -> ccfamilies
+ccfamilies -> ccreplay
+emitter -> db: "recordEvidence +\nmarkEvidencePushed\n(PK dedups a re-push)"
+ccreplay -> ccfamilies: "earned rows + cc-snapshot\non an enforcement-field change"

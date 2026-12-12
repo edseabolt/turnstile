@@ -41,10 +41,10 @@ async function boot(
   const h = makeFakeHost()
   const setup = turnstile(h.host, {
     env: isolatedEnv(metricsDir),
-    config: { metricsDir, alwaysEnforce: true, ...config },
+    config: { home: metricsDir, alwaysEnforce: true, ...config },
   })
   const dispose = (await setup(h.host)) as () => void
-  return { h, dispose, metricsDir, policy: expectedPolicy({ metricsDir, ...config }) }
+  return { h, dispose, metricsDir, policy: expectedPolicy({ home: metricsDir, ...config }) }
 }
 
 /** Every journal entry of the given type from a boot's metrics dir. */

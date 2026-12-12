@@ -5,8 +5,8 @@
  * `type:"config"` surface audit, and fail-open on a throwing mutation. A clean
  * config leaves every output byte-identical and journals no `config` entry, so
  * the existing injection suite stays green. This file redirects XDG_DATA_HOME
- * to a temp dir before importing the plugin so the pre-journaler config-error
- * sink never touches the user's real journal.
+ * to a temp dir before importing the plugin so every resolved turnstile home
+ * stays out of the user's real home.
  */
 
 import { test } from "node:test"
@@ -15,9 +15,9 @@ import * as fs from "node:fs"
 import * as os from "node:os"
 import * as path from "node:path"
 
-// Every plugin load below (and the pre-journaler config sink it drives)
-// resolves XDG live at call time, so redirecting before the tests run keeps
-// the config-error journal out of the user's real metrics directory.
+// Every plugin load below resolves the home env live at call time, so
+// redirecting before the tests run keeps every write inside the temp
+// directory instead of the user's real turnstile home.
 const xdgTmp = fs.mkdtempSync(path.join(os.tmpdir(), "turnstile-xdg-"))
 process.env.XDG_DATA_HOME = xdgTmp
 
@@ -41,7 +41,7 @@ async function boot(
   const h = makeFakeHost()
   const setup = turnstile(h.host, {
     env: isolatedEnv(metricsDir),
-    config: { metricsDir, alwaysEnforce: true, ...config },
+    config: { home: metricsDir, alwaysEnforce: true, ...config },
   })
   const dispose = (await setup(h.host)) as () => void
   return { h, dispose, metricsDir }
@@ -65,7 +65,7 @@ test("config surfacing: injected warnings surface once with the journal path", a
     assert.ok(out.startsWith("[turnstile] config:"), "the output is warning-prefixed")
     assert.ok(out.includes("maxSessions"), "the surfaced warning names the invalid key")
     assert.ok(
-      out.includes(path.join(metricsDir, "opencode", "turnstile.jsonl")),
+      out.includes(path.join(metricsDir, "turnstile.db")),
       "the journal path is present in the header",
     )
     assert.ok(out.endsWith("body"), "the original output is preserved")
@@ -185,7 +185,7 @@ test("config surfacing: a hostile result whose mutation throws fails open", asyn
  *  entry each. */
 test("config surfacing: on a task delivery the policy lands above the config block", async () => {
   const { h, dispose, metricsDir } = await boot(WARNING_CONFIG)
-  const policy = expectedPolicy({ metricsDir })
+  const policy = expectedPolicy({ home: metricsDir })
   try {
     const event = { tool: "task", sessionID: "p1", result: { output: "child-body" } }
     await callTool(h, "execute.after", event)

@@ -217,7 +217,7 @@ test("stdout scan and touched capture join end-to-end", async () => {
   const h = makeFakeHost()
   const setup = turnstile(h.host, {
     env: isolatedEnv(metricsDir),
-    config: { metricsDir, requireTestOverlap: true },
+    config: { home: metricsDir, requireTestOverlap: true },
   })
   const dispose = (await setup(h.host)) as () => void
   await callTool(h, "execute.after", {
@@ -251,7 +251,7 @@ test("unrelated suite keeps the gate red end-to-end", async () => {
   const h = makeFakeHost()
   const setup = turnstile(h.host, {
     env: isolatedEnv(metricsDir),
-    config: { metricsDir, requireTestOverlap: true },
+    config: { home: metricsDir, requireTestOverlap: true },
   })
   const dispose = (await setup(h.host)) as () => void
   await callTool(h, "execute.after", {
@@ -285,7 +285,7 @@ test("bash with a non-string output scans an empty stdout window", async () => {
   const h = makeFakeHost()
   const setup = turnstile(h.host, {
     env: isolatedEnv(metricsDir),
-    config: { metricsDir, requireTestOverlap: true },
+    config: { home: metricsDir, requireTestOverlap: true },
   })
   const dispose = (await setup(h.host)) as () => void
   await callTool(h, "execute.after", {

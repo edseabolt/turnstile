@@ -20,6 +20,7 @@ import {
   isolatedEnv,
   journalEntries,
   makeFakeHost,
+  stubStore,
   tmpDir,
   type FakeHost,
 } from "../support/helpers.ts"
@@ -37,7 +38,7 @@ async function boot(
   const h = makeFakeHost()
   const setup = turnstile(h.host, {
     env: isolatedEnv(metricsDir),
-    config: { metricsDir, alwaysEnforce: true, ...config },
+    config: { home: metricsDir, alwaysEnforce: true, ...config },
   })
   const dispose = (await setup(h.host)) as () => void
   return { h, dispose, metricsDir }
@@ -58,10 +59,9 @@ function fakeJournaler(): Journaler & { entries: Array<Record<string, unknown>> 
   const entries: Array<Record<string, unknown>> = []
   return {
     entries,
+    harness: "opencode",
     journalPath: "/metrics/turnstile.jsonl",
-    sessionsDir: "/metrics/sessions",
-    tracePath: "/metrics/gate-events.log",
-    journalPathFor: (parentID) => `/metrics/sessions/${parentID}.jsonl`,
+    store: stubStore(),
     journal: (entry) => {
       entries.push(entry)
     },
@@ -69,6 +69,7 @@ function fakeJournaler(): Journaler & { entries: Array<Record<string, unknown>> 
     bindAnchorSinks: () => {},
     anchor: () => {},
     anchorAsync: async () => {},
+    queueAnchorRefs(): void {},
   }
 }
 
@@ -99,9 +100,6 @@ test("the wrapper arms on a transition entry and delegates the rest of the journ
   assert.deepEqual(original.entries, [{ type: "gate", sessionID: "c1" }])
   // Delegation: every non-journal member reaches the original journaler.
   assert.equal(wrapped.journalPath, original.journalPath)
-  assert.equal(wrapped.sessionsDir, original.sessionsDir)
-  assert.equal(wrapped.tracePath, original.tracePath)
-  assert.equal(wrapped.journalPathFor("p1"), original.journalPathFor("p1"))
   wrapped.traceEvent("orchestrator", "dispatch", "d")
   wrapped.bindAnchorSinks([])
   wrapped.anchor("task-complete")
@@ -224,10 +222,9 @@ test("a throwing suspension read degrades to not suspended and still renders", a
   const entries: Array<Record<string, unknown>> = []
   const st = {
     journaler: {
+      harness: "opencode",
       journalPath: "",
-      sessionsDir: "",
-      tracePath: "",
-      journalPathFor: () => "",
+      store: stubStore(),
       journal: (e: Record<string, unknown>) => {
         entries.push(e)
       },
@@ -235,6 +232,7 @@ test("a throwing suspension read degrades to not suspended and still renders", a
       bindAnchorSinks: () => {},
       anchor: () => {},
       anchorAsync: async () => {},
+      queueAnchorRefs: () => {},
     } as Journaler,
     ledger: {
       childToParent: new Map<string, string>(),

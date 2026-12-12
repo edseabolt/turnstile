@@ -25,7 +25,7 @@ import { BlockError } from "../../src/gates/gates.ts"
 import { createHooksCore, type TurnstileContext } from "../../src/hooks/hooks-core.ts"
 import type { Journaler } from "../../src/journal/journal.ts"
 import type { TurnstileConfig, TurnstileSecrets } from "../../src/util/types.ts"
-import { isolatedEnv, journalEntries, tmpDir } from "../support/helpers.ts"
+import { isolatedEnv, journalEntries, stubStore, tmpDir } from "../support/helpers.ts"
 
 /** A 24-char run of distinct letter+digit characters (entropy ≈ 4.58 bits). */
 const HIGH_ENTROPY_RUN = "aB3xK9mQ2pL7vN4zR8cT5wY6"
@@ -40,10 +40,10 @@ function captureJournaler(): { journaler: Journaler; entries: any[] } {
     bindAnchorSinks() {},
     anchor() {},
     async anchorAsync() {},
+    queueAnchorRefs(): void {},
+    store: stubStore(),
+    harness: "opencode",
     journalPath: "",
-    sessionsDir: "",
-    journalPathFor: () => "",
-    tracePath: "",
     journal(entry) {
       entries.push({ ...entry })
     },
@@ -343,7 +343,7 @@ function coreWith(config: Partial<TurnstileConfig>): { ctx: TurnstileContext; me
   const metricsDir = tmpDir()
   const ctx = createHooksCore({
     env: isolatedEnv(metricsDir),
-    config: { metricsDir, alwaysEnforce: false, ...config },
+    config: { home: metricsDir, alwaysEnforce: false, ...config },
   })
   return { ctx, metricsDir }
 }

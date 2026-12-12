@@ -10,6 +10,10 @@
       "dest": "~/.config/opencode/src"
     },
     {
+      "src": "scripts/journal-read.mjs",
+      "dest": "~/.config/opencode/scripts/journal-read.mjs"
+    },
+    {
       "src": "agents/plan-reviewer.md",
       "dest": "~/.config/opencode/agents/plan-reviewer.md"
     },

@@ -1,15 +1,20 @@
 # Journal rotation and per-session sinks
 
+Rotation and the per-session sinks are legacy file-era machinery: the live
+journal is the SQLite database (see
+[the journal file layout](file-layout.md)), and the migration converts
+these files. This page describes the file world the migration converts.
+
 ## Rotation
 
 The journaler appends on the hot path without stat or rename: `journal()`
 only appends and advances a per-file counter. The rotate-then-rename
-sequence runs once per `journalRotateEveryEntries` appends (default 512),
+sequence runs once per the internal rotation cadence (512 appends),
 only under a created `<file>.lock` atomic-mkdir mutex, so two concurrent
 sessions never both rename the shared file.
 
 Disk usage stays bounded at `(N + 1) × maxBytes`, plus at most
-`journalRotateEveryEntries × ~2 KB` of overshoot between the size check and
+rotation cadence × ~2 KB` of overshoot between the size check and
 the rename. A contended lock or any rotation error is swallowed (fail-open).
 
 The journaler steals a leftover `<file>.lock` from a crash once its mtime
@@ -25,17 +30,17 @@ rotate at 5 MB, 5 generations.
 
 ## Archive-on-rotate
 
-By default (`journalArchiveGenerations: 5`), rotation archives the
+By default (5 archived generations), rotation archives the
 outgoing final generation instead of destroying it: the generation is
 gzip-compressed into `archive/` next to the journal file (for
 per-session sinks, `sessions/archive/`). At most
-`journalArchiveGenerations` archives are kept per file family; the
+5 archives are kept per file family; the
 oldest is deleted when the bound is exceeded. Set
-`journalArchiveGenerations: 0` to restore prune-only behavior.
-Archived generations remain verifiable: `opencode-turnstile prov --verify`
-and the CLI surfaces fold them with a trust root at the archive boundary
-(`windowIncomplete` marking preserved), and `--tail` walks into
-archives after the live generations. Archiving starts with the first
+(the archive depth is an internal default, not a user key).
+In the database world, `opencode-turnstile prov --verify` and the CLI
+surfaces fold the database's journal families (the harness is a data key
+on every row); the archived generations are legacy-file machinery the
+migration converts. Archiving starts with the first
 rotation after the feature is present; history pruned before then is
 not recoverable (no backfill).
 
@@ -49,10 +54,11 @@ Aggregate retention and boot read cost scale with the live session count:
 per-file bounds are equivalent, but the file count grows with sessions
 (accepted; the shared-file bound alone is unchanged).
 
-Read-side path resolution applies the same shape rule as the write path:
-`journalPathFor` returns the session sink only for an ID matching the
-replay-session shape rule (`REPLAY_SESSION_RE`); any other ID resolves to
-the shared `turnstile.jsonl`, mirroring `sinkFor`.
+Read-side path resolution was file-world machinery: `journalPathFor`
+returned the session sink only for an ID matching the replay-session shape
+rule (`REPLAY_SESSION_RE`); any other ID resolved to the shared
+`turnstile.jsonl`, mirroring `sinkFor`. The live read path resolves rows
+in the journal database instead.
 
 ## Symlink rejection
 

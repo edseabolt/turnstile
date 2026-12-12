@@ -45,7 +45,7 @@ async function boot(): Promise<{ h: FakeHost; dispose: () => void }> {
   process.chdir(project)
   const setup = turnstile(h.host, {
     env: isolatedEnv(metricsDir),
-    config: { metricsDir, alwaysEnforce: true, maxReviewerRounds: 1 },
+    config: { home: metricsDir, alwaysEnforce: true, maxReviewerRounds: 1 },
   })
   const dispose = (await setup(h.host)) as () => void
   return {

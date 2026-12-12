@@ -2,24 +2,23 @@
  * @fileoverview Claude Code enforcement wiring: connects the shim's payload
  * translation to the state cycle and the minimal profile (two gates plus
  * prompt admission and policy injection). One hook payload becomes one
- * locked read-replay-modify-write cycle over the session's sink: the
- * replayed rows rebuild the session's gate state (the approved plan and
- * verdict credit, stop continuations, the stop-demand pending flag, the
- * plan-review pause, the waiver scope, the ensemble count, the
- * policy-injection latch), the profile gate or the admission runs
- * against it, and the rows earned persist before the verdict returns. Every
- * failure path fails open: a null session key, an unusable sink, or a lock
- * that cannot be held allows, with the lock and cycle seams journaling their
- * own telemetry rows.
+ * read-replay-modify-write cycle over the session's journal family in the
+ * database: the replayed rows rebuild the session's gate state (the approved
+ * plan and verdict credit, stop continuations, the stop-demand pending flag,
+ * the plan-review pause, the waiver scope, the ensemble count, the
+ * policy-injection latch), the profile gate or the admission runs against
+ * it, and the rows earned persist before the verdict returns. Every failure
+ * path fails open: a null session key or a cycle that cannot run allows,
+ * with the cycle's overrun journaled as its own telemetry row.
  */
 
 import * as fs from "node:fs"
-import * as path from "node:path"
 
 import type { TurnstileConfig } from "../../util/types.ts"
 import type { GateVerdict, HarnessEvent } from "../core.ts"
 import { ALLOW } from "../core.ts"
-import { CC_SINK_BOUNDS } from "./cc-journal.ts"
+import type { JournalStore } from "../../journal/store.ts"
+import { CC_SINK_BOUNDS } from "./db-state.ts"
 import {
   deriveSessionKey,
   identityCycleOpts,
@@ -36,12 +35,6 @@ import {
   soleDecomposedPlan,
   type ReviewCapture,
 } from "./profile.ts"
-import type {
-  CcLockOptions,
-  LockOverrunRow,
-  LockUnavailableRow,
-  LockUnsupportedRow,
-} from "./lock-acquire.ts"
 import { loadCcState, type CcRow, type CycleContext, runStateCycle } from "./state-cycle.ts"
 import {
   CC_REVIEWER_AGENTS,
@@ -54,22 +47,16 @@ import {
 } from "./shim.ts"
 
 /**
- * The telemetry rows the enforcement wiring journals: the shim's rows plus
- * the lock protocol's rows, all delivered to one rotation-bounded sink.
- */
-export type EnforceTelemetryRow =
-  ShimTelemetryRow | LockOverrunRow | LockUnsupportedRow | LockUnavailableRow
-
-/**
- * The host-facing seams enforcement needs beyond the shim's: where the
- * session's sink lives, what the gates scan and read, and the lock budget.
- * All injected so the wiring stays host-free and testable.
+ * The host-facing seams enforcement needs beyond the shim's: which journal
+ * database the session's family lives in, what the gates scan and read, and
+ * the state cycle's wall-clock budget. All injected so the wiring stays
+ * host-free and testable.
  */
 export interface EnforceDeps {
-  /** Appends one telemetry row to the family-wide telemetry sink. */
-  journalTelemetry(row: EnforceTelemetryRow): void
-  /** The session sink file path for a session key, or null when unusable. */
-  sinkPath(sessionKey: string): string | null
+  /** Journals one telemetry row (an ordinary chained journal row). */
+  journalTelemetry(row: ShimTelemetryRow): void
+  /** The storage port holding the Claude Code journal families. */
+  store: JournalStore
   /** The absolute plans directory the plan gate scans. */
   plansDir: string
   /** The resolved stop-continuation cap. */
@@ -78,7 +65,7 @@ export interface EnforceDeps {
   readFinalAssistantMessage(transcriptPath: string): string | null
   /** Stats a transcript file for the fingerprint, or null when unreadable. */
   transcriptStat(transcriptPath: string): TranscriptStat | null
-  /** The lock-acquisition budget in milliseconds. */
+  /** The state cycle's wall-clock budget in milliseconds. */
   lockBudgetMs: number
   /** The resolved layered config (the markers, switches, and agent names). */
   config: TurnstileConfig
@@ -89,8 +76,8 @@ export interface EnforceDeps {
 /**
  * The capabilities digest stamped on every snapshot this profile builds:
  * one stable string naming the minimal profile (two gates plus prompt
- * admission and policy injection), so a sink written under a different
- * profile shape is visible in the header.
+ * admission and policy injection), so a family written under a different
+ * profile shape is visible in its `cc-snapshot` rows.
  */
 export const CC_CAPABILITIES_DIGEST = "cc-minimal-2"
 
@@ -104,7 +91,7 @@ interface CcSessionState extends CcAdmissionState {
   newRows: CcRow[]
   /**
    * The verdict the gate returned, initialized to the fail-open allow: a
-   * cycle that cannot run (a lock not held) returns without running a gate.
+   * cycle that cannot run returns without a gate verdict of its own.
    */
   verdict: GateVerdict
 }
@@ -160,7 +147,7 @@ function captureOf(payload: ClaudeCodePayload): ReviewCapture {
 }
 
 /**
- * Replays one sink row into the session state: a verdict row re-runs the
+ * Replays one state row into the session state: a verdict row re-runs the
  * shared applier (fail-open delivery, invalid rows journaled) and restores
  * the approved plan name it captured plus the verdict credit, with or
  * without the captured plan name (the applier calls the credit seam only
@@ -285,7 +272,7 @@ function replayPolicyRow(row: CcRow, state: CcSessionState): void {
  * own journal-and-allow guard; a before-phase tool dispatch arms the
  * plan-review pause and counts the reviewer ensemble before the plan gate
  * runs; everything else runs the review gate. The gate's credit and
- * continuation seams persist their effects as sink rows, so the next cycle's
+ * continuation seams persist their effects as journal rows, so the next cycle's
  * replay restores them; a verdict approval also captures the sole decomposed
  * plan's name at approval time.
  * @param event The translated harness event.
@@ -438,7 +425,7 @@ function admitEvent(
     try {
       deps.journalTelemetry({ type: "error", error: `claude-code admission: ${String(e)}` })
     } catch {
-      // fail-open: a dead sink never breaks the admission backstop
+      // fail-open: a dead telemetry seam never breaks the admission backstop
     }
     return ALLOW
   }
@@ -495,48 +482,6 @@ function countEnsemble(payload: ClaudeCodePayload, deps: EnforceDeps, state: CcS
 }
 
 /**
- * Builds the telemetry seam the lock options journal through: one arrow
- * shared by every protocol-failure callback (overrun, unsupported platform,
- * unavailable protocol), all rows landing on the same telemetry sink.
- * @param deps The enforcement deps.
- * @returns The row-journaling callback.
- */
-function lockTelemetry(
-  deps: EnforceDeps,
-): (row: LockOverrunRow | LockUnsupportedRow | LockUnavailableRow) => void {
-  return (row) => deps.journalTelemetry(row)
-}
-
-/**
- * Builds the lock options for one cycle: the budget from the deps, every
- * protocol failure journaled through the telemetry seam.
- * @param deps The enforcement deps.
- * @returns The lock options.
- */
-function lockOpts(deps: EnforceDeps): CcLockOptions {
-  return {
-    budgetMs: deps.lockBudgetMs,
-    onOverrun: lockTelemetry(deps),
-    onUnsupported: lockTelemetry(deps),
-    onUnavailable: lockTelemetry(deps),
-  }
-}
-
-/**
- * Creates the sink file's parent directory when missing, so a first-use
- * session does not fail open on a nonexistent `sessions/` dir. Fail-open:
- * an uncreatable directory leaves the cycle to the lock's own telemetry.
- * @param file The sink file path.
- */
-function ensureSinkDir(file: string): void {
-  try {
-    fs.mkdirSync(path.dirname(file), { recursive: true })
-  } catch {
-    // fail-open: the lock boundary journals the protocol failure
-  }
-}
-
-/**
  * Computes the transcript fingerprint for a payload: the shared fingerprint
  * over the payload's transcript path and its stat, or "" without a path.
  * @param payload The host payload (lenient at the wire).
@@ -550,12 +495,26 @@ function fingerprintOf(payload: ClaudeCodePayload, deps: EnforceDeps): string {
 }
 
 /**
- * Enforces one translated payload behind the state cycle: replays the sink
- * into session state, runs the profile gate, persists the earned rows, and
- * returns the verdict. The identity options are computed from an advisory
- * pre-lock load (the cycle re-loads under the lock; the race only affects
- * the rare clear/fork epoch bump). Fail-open: no session key, no sink path,
- * or a lock that cannot be held allows.
+ * Journals the state cycle's overrun: a cycle that could not run within the
+ * shim's wall-clock budget (the store's serialization wait gives up under
+ * the same ceiling) fails open with this row, carrying the caught error's
+ * message so a storage fault is diagnosable. The row keeps its historical
+ * name so telemetry consumers see one shape.
+ * @param deps The enforcement deps.
+ * @param error The error the failed cycle caught, when it caught one.
+ */
+function journalCycleOverrun(deps: EnforceDeps, error: unknown): void {
+  const detail = error instanceof Error ? error.message : String(error)
+  deps.journalTelemetry({ type: "lock-overrun", budgetMs: deps.lockBudgetMs, error: detail })
+}
+
+/**
+ * Enforces one translated payload behind the state cycle: replays the
+ * session's journal family into state, runs the profile gate, persists the
+ * earned rows, and returns the verdict. The identity options are computed
+ * from an advisory pre-cycle load (the cycle re-loads inside its write unit;
+ * the race only affects the rare clear/fork epoch bump). Fail-open: no
+ * session key or a cycle that cannot run allows.
  * @param payload The host payload (lenient at the wire).
  * @param event The translated harness event.
  * @param deps The enforcement deps.
@@ -567,10 +526,8 @@ function enforceWithState(
   deps: EnforceDeps,
 ): GateVerdict {
   const sessionKey = deriveSessionKey(payload)
-  const file = sessionKey !== null ? deps.sinkPath(sessionKey) : null
-  if (sessionKey === null || file === null) return ALLOW
-  ensureSinkDir(file)
-  const loaded = loadCcState(file, sessionKey)
+  if (sessionKey === null) return ALLOW
+  const loaded = loadCcState(deps.store, sessionKey)
   const opts = identityCycleOpts(
     loaded.snapshot,
     lifecycleSourceOf(payload),
@@ -589,19 +546,26 @@ function enforceWithState(
     newRows: [],
     verdict: ALLOW,
   }
+  let cycleError: unknown = null
   const result = runStateCycle(
-    file,
+    deps.store,
     sessionKey,
     opts,
     (ctx: CycleContext) => cycleApply(ctx, payload, event, deps, state),
     CC_SINK_BOUNDS,
-    lockOpts(deps),
+    (error: unknown) => {
+      cycleError = error
+    },
   )
-  return result === null ? ALLOW : state.verdict
+  if (result === null) {
+    journalCycleOverrun(deps, cycleError)
+    return ALLOW
+  }
+  return state.verdict
 }
 
 /**
- * The cycle's modify step, run under the state lock: replays the rows into
+ * The cycle's modify step, run inside the cycle's write unit: replays the rows into
  * session state, runs the profile gate, and returns the rows the gate
  * earned for persistence.
  * @param ctx The cycle context (snapshot, replayed rows, allocator).
@@ -624,8 +588,8 @@ function cycleApply(
 }
 
 /**
- * The enforcement entry: the agent-type short-circuit first (before any lock
- * or state load), then translation, then the state-backed profile gates. An
+ * The enforcement entry: the agent-type short-circuit first (before any
+ * state load), then translation, then the state-backed profile gates. An
  * unrecognized surface journals and allows (the shim's fail-open contract).
  * @param payload The host payload (lenient at the wire).
  * @param deps The enforcement deps.

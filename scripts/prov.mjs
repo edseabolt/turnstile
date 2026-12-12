@@ -14,12 +14,10 @@
 // (bin/ and scripts/ never are), exercised by tests/cli/prov-cli.test.ts via
 // spawn rather than imported.
 //
-// Sources: every per-session sink `sessions/<sessionID>.jsonl` (+ rotated
-// generations) plus the shared `turnstile.jsonl` (+ generations). With an
-// explicit sessionID the walk covers that session's sink and the shared
-// journal filtered to it; without one, every session's ledger rows are
-// shown. Rows outside the ledger set (`prov:*`, `gate`, `verdict`) are
-// dropped.
+// Source: the journal database (scripts/db.mjs), queried across every
+// harness value. With an explicit sessionID the read selects that session's
+// rows; without one, the per-family replay tail is folded. Rows outside the
+// ledger set (`prov:*`, `gate`, `verdict`) are dropped.
 //
 //   opencode-turnstile prov [sessionID] [--json] [--tail <n>]
 //   opencode-turnstile prov --verify   Check the journal hash chain + anchors.
@@ -28,17 +26,16 @@
 import * as fs from "node:fs"
 import * as path from "node:path"
 
+import { loadConfigFile } from "./journal-read.mjs"
+import { entriesFromRows, openScriptsDatabase, readTailEntries } from "./db.mjs"
 import {
   clockOf,
-  loadConfigFile,
   parseTailValue,
   provEntriesOf,
-  readAllProvLines,
-  readSessionProvLines,
   requireSessionShape,
   resolveConfig,
   truncateField,
-} from "./journal-read.mjs"
+} from "./journal-fold.mjs"
 import {
   absentAnchoredRefs,
   merklePath,
@@ -285,7 +282,7 @@ function emit(entries, json) {
  *     when the session ID is malformed (2).
  */
 function resolveAndRead(args, json) {
-  const { metricsDir, tailLines } = resolveConfig(process.env, args.tail)
+  const { home, tailLines } = resolveConfig(process.env, args.tail)
   if (args.sessionID !== "") {
     let sessionID
     try {
@@ -296,11 +293,36 @@ function resolveAndRead(args, json) {
       process.stderr.write(`${msg}\n`)
       return 2
     }
-    const read = readSessionProvLines(metricsDir, sessionID, tailLines)
-    return { files: read.files, entries: provEntriesOf(read.lines, tailLines) }
+    return { entries: provEntriesOf(sessionEntries(home, sessionID), tailLines) }
   }
-  const read = readAllProvLines(metricsDir, tailLines)
-  return { files: read.files, entries: provEntriesOf(read.lines, tailLines) }
+  const db = openScriptsDatabase(process.env, home)
+  try {
+    const tail = readTailEntries(db.store, tailLines).entries
+    return { entries: provEntriesOf(tail, tailLines) }
+  } finally {
+    db.close()
+  }
+}
+
+/**
+ * Reads one session's entries across every harness value (the session filter
+ * selects the rows whichever family or harness they live in). Fail-open: an
+ * unreadable database contributes nothing.
+ * @param {string} home The turnstile home.
+ * @param {string} sessionID The requested session ID.
+ * @returns {Record<string, unknown>[]} The session's entries, row order.
+ */
+function sessionEntries(home, sessionID) {
+  try {
+    const db = openScriptsDatabase(process.env, home)
+    try {
+      return entriesFromRows(db.store.readEntries({ sessionID }))
+    } finally {
+      db.close()
+    }
+  } catch {
+    return [] // unreadable database: an empty ledger renders (fail-open)
+  }
 }
 
 /**
@@ -317,20 +339,6 @@ function anchorSelectionOf(env) {
       ? config.tamperEvidence
       : {}
   return te.anchor ?? "session-state"
-}
-
-/**
- * Reads the journal rotation generation count from the config file (the
- * `journalMaxGenerations` key), defaulting to 5 — the same default
- * `defaultConfig()` uses. Verify must fold the same generations the
- * journaler wrote or an intact journal reports a broken link.
- * @param {NodeJS.ProcessEnv} env The process environment.
- * @returns {number} The configured generation count.
- */
-function maxGenerationsOf(env) {
-  const config = loadConfigFile(env)
-  const gens = config?.journalMaxGenerations
-  return Number.isInteger(gens) && gens > 0 ? gens : 5
 }
 
 /**
@@ -360,8 +368,25 @@ function reportUnanchored(weakest, verdicts) {
  * @returns {Promise<number>} The exit code: 0 ok, 1 broken/unanchored.
  */
 async function runVerify(args) {
-  const { metricsDir } = resolveConfig(process.env, null)
-  const report = verifyFamilies(metricsDir, maxGenerationsOf(process.env))
+  const { home } = resolveConfig(process.env, null)
+  const db = openScriptsDatabase(process.env, home)
+  try {
+    return await verifyAndReport(args, db.store)
+  } finally {
+    db.close()
+  }
+}
+
+/**
+ * Folds every family and verifies the collected epoch refs against the
+ * configured anchor sinks (the body of `--verify`, split so the caller owns
+ * the database handle).
+ * @param {{ json: boolean }} args The parsed args.
+ * @param {object} store The storage port to read through.
+ * @returns {Promise<number>} The exit code: 0 ok, 1 broken/unanchored.
+ */
+async function verifyAndReport(args, store) {
+  const report = verifyFamilies(store)
   const brokenFamily = report.families.find((f) => f.verdict.status === "broken")
   if (brokenFamily) {
     const broken = { detail: brokenFamily.verdict.detail }
@@ -379,7 +404,7 @@ async function runVerify(args) {
     return 1
   }
   const { sinks, warnings } = await resolveAnchorSinks(anchorSelectionOf(process.env), {
-    metricsDir,
+    store,
     projectDir: process.cwd(),
   })
   for (const warning of warnings) process.stderr.write(`${warning}\n`)
@@ -403,7 +428,7 @@ async function runVerify(args) {
         detail: v ? v.verdict.detail : "not anchored by any configured sink",
       }
     })
-  const absent = absentAnchoredRefs(metricsDir, report.refs)
+  const absent = absentAnchoredRefs(store, report.refs)
   const domains = [...new Set(weakest.map((w) => w.domain))].join("+")
   const sinkIds = [...new Set(verdicts.filter((v) => v.verdict.status === "ok").map((v) => v.sink))]
   if (args.json) {
@@ -468,15 +493,15 @@ function main(argv) {
  * Resolves the anchor sinks for the scoped verify (the same configured
  * selection the global verify uses) and verifies the scoped refs against
  * them.
- * @param {string} metricsDir The metrics directory.
+ * @param {object} store The storage port to read through.
  * @param {object[]} refs The epoch refs to verify.
  * @returns {Promise<{ verdicts: object[], weakest: object[], sinks:
  *     object[] }>} The verdicts, the weakest vouching domain per ref, and
  *     the resolved sinks.
  */
-async function resolveScopedAnchors(metricsDir, refs) {
+async function resolveScopedAnchors(store, refs) {
   const { sinks, warnings } = await resolveAnchorSinks(anchorSelectionOf(process.env), {
-    metricsDir,
+    store,
     projectDir: process.cwd(),
   })
   for (const warning of warnings) process.stderr.write(`${warning}\n`)
@@ -772,7 +797,7 @@ function emitScoped(args, sessionID, report, facts, anchoredRefs, broken, verdic
  * Computes the scoped verify's exit code after the output is emitted: 1 on
  * any unanchored ref or an absent anchored epoch, 0 otherwise.
  * @param {{ json: boolean }} args The parsed args.
- * @param {string} metricsDir The metrics directory.
+ * @param {object} store The storage port to read through.
  * @param {object} report The scoped fold report.
  * @param {Array<{ ref: object, sink: string, verdict: object }>} verdicts
  *     The per-sink verdicts.
@@ -780,10 +805,10 @@ function emitScoped(args, sessionID, report, facts, anchoredRefs, broken, verdic
  *     weakest vouching domain per ref.
  * @returns {number} The exit code.
  */
-function scopedExitCode(args, metricsDir, report, verdicts, weakest) {
+function scopedExitCode(args, store, report, verdicts, weakest) {
   if (!args.json) {
     if (reportUnanchored(weakest, verdicts) === 1) return 1
-    const absent = absentAnchoredRefs(metricsDir, report.refs)
+    const absent = absentAnchoredRefs(store, report.refs)
     if (absent.length > 0) {
       for (const d of absent) process.stdout.write(`${d}\n`)
       return 1
@@ -793,14 +818,15 @@ function scopedExitCode(args, metricsDir, report, verdicts, weakest) {
   // JSON mode reports the same verdicts through the rows' anchored facts
   // instead of the human unanchored/absent lines.
   if (weakest.some((w) => w.domain === null)) return 1
-  return absentAnchoredRefs(metricsDir, report.refs).length > 0 ? 1 : 0
+  return absentAnchoredRefs(store, report.refs).length > 0 ? 1 : 0
 }
 
 /**
- * Runs the scoped `--verify --session <id>` check: folds only the shared
- * journal and the session's sink, verifies the scoped epoch refs against
- * the configured anchor sinks, and reports per-row inclusion facts. A
- * mutated `prov:*` row is localized to the row and its epoch. Read-only.
+ * Runs the scoped `--verify --session <id>` check: folds the session's own
+ * families plus every harness's shared family, verifies the scoped epoch
+ * refs against the configured anchor sinks, and reports per-row inclusion
+ * facts. A mutated `prov:*` row is localized to the row and its epoch.
+ * Read-only.
  * @param {{ session: string, json: boolean }} args The parsed args.
  * @returns {Promise<number>} The exit code: 0 ok, 1 broken/unanchored,
  *     2 usage (malformed session id).
@@ -815,15 +841,31 @@ async function runVerifyScoped(args) {
     process.stderr.write(`${msg}\n`)
     return 2
   }
-  const { metricsDir } = resolveConfig(process.env, null)
-  const report = verifySessionFamilies(metricsDir, sessionID, maxGenerationsOf(process.env))
+  const { home } = resolveConfig(process.env, null)
+  const db = openScriptsDatabase(process.env, home)
+  try {
+    return await runScopedOnStore(args, db.store, sessionID)
+  } finally {
+    db.close()
+  }
+}
+
+/**
+ * The scoped verify's body over an open store (the caller owns the handle).
+ * @param {{ session: string, json: boolean }} args The parsed args.
+ * @param {object} store The storage port to read through.
+ * @param {string} sessionID The validated session ID.
+ * @returns {Promise<number>} The exit code: 0 ok, 1 broken/unanchored.
+ */
+async function runScopedOnStore(args, store, sessionID) {
+  const report = verifySessionFamilies(store, sessionID)
   const broken = brokenOf(report)
-  const { verdicts, weakest } = await resolveScopedAnchors(metricsDir, report.refs)
+  const { verdicts, weakest } = await resolveScopedAnchors(store, report.refs)
   const facts = anchoredFacts(report.refs, verdicts, weakest)
-  const anchoredRefs = readAnchoredRefs(metricsDir)
+  const anchoredRefs = readAnchoredRefs(store)
   emitScoped(args, sessionID, report, facts, anchoredRefs, broken, verdicts, weakest)
   if (broken !== null) return 1
-  return scopedExitCode(args, metricsDir, report, verdicts, weakest)
+  return scopedExitCode(args, store, report, verdicts, weakest)
 }
 
 /**

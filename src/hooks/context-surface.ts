@@ -76,8 +76,9 @@ export interface ContextSurfaceState {
  * channel proven by the policy injection and the read-budget prefix.
  * Fail-open: a throwing mutation journals
  * `{type:"config", surfaced:false}` and never blocks the tool; the journal
- * already carries every warning (loadConfig journaled them), so this entry
- * is a surface audit (surfaced/count), not a second copy of the warnings.
+ * already carries every warning (buildCoreJournaler journaled them), so this
+ * entry is a surface audit (surfaced/count), not a second copy of the
+ * warnings.
  * @param st The context-surface state.
  * @param event The host execute.after tool-hook payload (mutated in place).
  */

@@ -15,7 +15,6 @@ import { fileURLToPath } from "node:url"
 
 import { BlockError } from "../../src/gates/gates.ts"
 import { createHooksCore, type TurnstileContext } from "../../src/hooks/hooks-core.ts"
-import { createLedger } from "../../src/state/ledger.ts"
 import { defaultConfig, mergeConfig } from "../../src/config/config.ts"
 import { QUESTION_RE, deTokenizeMarker, parseQuestionMarker } from "../../src/markers/markers.ts"
 import { toolHooksAfter } from "../../src/hooks/tool-hooks-after.ts"
@@ -25,12 +24,16 @@ import { newState } from "../../src/state/state-carry.ts"
 import type { TurnstileConfig } from "../../src/util/types.ts"
 import { turnstile } from "../../opencode/turnstile.ts"
 import {
+  ledgerOverJournalerRows,
   callSession,
   callTool,
   expectedPolicy,
   isolatedEnv,
   journalEntries,
   makeFakeHost,
+  parseSeedLines,
+  seedJournal as seedJournalEntries,
+  testJournaler,
   tmpDir,
   type FakeHost,
 } from "../support/helpers.ts"
@@ -64,7 +67,7 @@ function coreWith(config: Partial<TurnstileConfig>): { ctx: TurnstileContext; me
   const metricsDir = tmpDir()
   const ctx = createHooksCore({
     env: isolatedEnv(metricsDir),
-    config: { metricsDir, alwaysEnforce: true, ...config },
+    config: { home: metricsDir, alwaysEnforce: true, ...config },
   })
   return { ctx, metricsDir }
 }
@@ -176,68 +179,88 @@ test("snapshot: the question line renders PENDING only while a question is open"
 // ── Replay fold ──────────────────────────────────────────────────────────────
 
 /**
- * Writes the given raw lines as the journal of a fresh temp metrics dir.
+ * Seeds journal entries through the shared seeder over the metrics dir's
+ * database, so the boot replay (which reads the database through the storage
+ * port) folds them. String entries are parsed as JSON first; a fixture that
+ * needs a payload without a usable `ts` must be raw-inserted instead.
  * @param metricsDir The temp metrics dir.
- * @param lines Raw journal lines.
- * @returns The journal path.
+ * @param entries Entry objects or JSONL strings (one row each), or one
+ *     multi-line JSONL string.
  */
-function writeJournal(metricsDir: string, lines: string[]): string {
-  const journalPath = path.join(metricsDir, "opencode", "turnstile.jsonl")
-  fs.writeFileSync(journalPath, lines.join("\n") + "\n")
-  return journalPath
+function seedJournal(
+  metricsDir: string,
+  entries: string | Array<string | Record<string, unknown>>,
+): void {
+  seedJournalEntries(
+    metricsDir,
+    typeof entries === "string"
+      ? parseSeedLines(entries)
+      : entries.flatMap((e) => (typeof e === "string" ? parseSeedLines(e) : [e])),
+  )
 }
 
 /**
- * A `question` journal line for a session.
+ * A `question` journal entry for a session.
  * @param sessionID The session ID.
  * @param action The lifecycle action (`open`/`answer`/`cancel`/`timeout`).
  * @param extra Extra fields (e.g. `question`, `authority`).
- * @returns The raw JSONL line.
+ * @returns The entry object (the journaler stamps the row `ts`).
  */
-function questionLine(
+function questionEntry(
   sessionID: string,
   action: string,
   extra: Record<string, unknown> = {},
-): string {
-  return JSON.stringify({
-    ts: "2026-01-01T00:00:00.000Z",
-    type: "question",
-    sessionID,
-    action,
-    ...extra,
-  })
+): Record<string, unknown> {
+  return { type: "question", sessionID, action, ...extra }
 }
 
 test("replay: the question fold restores pending last-wins and the open clock", () => {
   const metricsDir = tmpDir()
-  const journalPath = writeJournal(metricsDir, [
-    questionLine("p1", "open", { question: "which queue?" }),
-    questionLine("p2", "open", { question: "a" }),
-    questionLine("p2", "answer", { answer: "in-process" }),
-    questionLine("p3", "open", { question: "a", authority: "suppressed" }),
-    questionLine("p4", "open", { question: "b" }),
-    questionLine("p4", "cancel"),
-    questionLine("p5", "open", { question: "c" }),
-    questionLine("p5", "timeout"),
-    questionLine("p6", "open", { question: 42 }),
-    questionLine("p7", "hostile"),
-    JSON.stringify({ type: "question", sessionID: "p8", action: "open", question: "no ts" }),
+  seedJournal(metricsDir, [
+    questionEntry("p1", "open", { question: "which queue?" }),
+    questionEntry("p2", "open", { question: "a" }),
+    questionEntry("p2", "answer", { answer: "in-process" }),
+    questionEntry("p3", "open", { question: "a", authority: "suppressed" }),
+    questionEntry("p4", "open", { question: "b" }),
+    questionEntry("p4", "cancel"),
+    questionEntry("p5", "open", { question: "c" }),
+    questionEntry("p5", "timeout"),
+    questionEntry("p6", "open", { question: 42 }),
+    questionEntry("p7", "hostile"),
   ])
-  const ledger = createLedger(journalPath, 64, 2000)
+  // A payload without a `ts` field is only reachable as a raw database row
+  // (the journaler always stamps one), so p8 is inserted below the port.
+  const journaler = testJournaler(metricsDir)
+  journaler.store.withImmediateWrite((tx) =>
+    tx.insertEntry({
+      harness: "opencode",
+      family: "p8",
+      ts: "2026-01-01T00:00:00.000Z",
+      type: "question",
+      payload: JSON.stringify({
+        type: "question",
+        sessionID: "p8",
+        action: "open",
+        question: "no ts",
+      }),
+      prevHash: "",
+      hash: "0".repeat(64),
+    }),
+  )
+  const ledger = ledgerOverJournalerRows(metricsDir)
+  const openTs = journalEntries(metricsDir).find(
+    (e) => e.type === "question" && e.sessionID === "p1",
+  )!.ts as string
   const p1 = ledger.peek("p1")
   assert.equal(p1?.questionPending, "which queue?", "an open restores pending")
-  assert.equal(
-    p1?.questionOpenedAt,
-    Date.parse("2026-01-01T00:00:00.000Z"),
-    "the clock is the row ts",
-  )
+  assert.equal(p1?.questionOpenedAt, Date.parse(openTs), "the clock is the row ts")
   assert.equal(ledger.peek("p2")?.questionPending, "", "a later answer clears")
   assert.equal(ledger.peek("p3"), undefined, "a suppressed open mints no bucket")
   assert.equal(ledger.peek("p4")?.questionPending, "", "a cancel clears")
   assert.equal(ledger.peek("p5")?.questionPending, "", "a timeout clears")
   assert.equal(ledger.peek("p6")?.questionPending, "", "a hostile question degrades to empty")
   assert.equal(ledger.peek("p7"), undefined, "a hostile action mints no bucket")
-  assert.equal(ledger.peek("p8")?.questionOpenedAt, 0, "an unparseable ts degrades to no clock")
+  assert.equal(ledger.peek("p8")?.questionOpenedAt, 0, "a missing ts degrades to no clock")
 })
 
 // ── Pause, answer, cancel, timeout (end-to-end) ──────────────────────────────
@@ -256,7 +279,7 @@ async function bootWith(config: Partial<TurnstileConfig>): Promise<{
   const h = makeFakeHost()
   const setup = turnstile(h.host, {
     env: isolatedEnv(metricsDir),
-    config: { metricsDir, alwaysEnforce: true, ...config },
+    config: { home: metricsDir, alwaysEnforce: true, ...config },
   })
   const dispose = (await setup(h.host)) as () => void
   return { h, dispose, metricsDir }
@@ -270,9 +293,7 @@ async function bootWith(config: Partial<TurnstileConfig>): Promise<{
  * @returns The replayed gate state bucket, or undefined.
  */
 function replayedState(metricsDir: string, sessionID: string): Record<string, unknown> | undefined {
-  return createLedger(path.join(metricsDir, "opencode", "turnstile.jsonl"), 64, 2000).peek(
-    sessionID,
-  ) as Record<string, unknown> | undefined
+  return ledgerOverJournalerRows(metricsDir).peek(sessionID) as Record<string, unknown> | undefined
 }
 
 test("executor QUESTION pauses the pipeline; the answer dispatch resumes it", async () => {

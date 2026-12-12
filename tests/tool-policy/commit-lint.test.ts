@@ -19,6 +19,7 @@ import { defaultConfig, DEFAULT_COMMIT_FORMAT } from "../../src/config/config.ts
 import { BlockError } from "../../src/gates/gates.ts"
 import type { Journaler } from "../../src/journal/journal.ts"
 import type { TurnstileConfig, TurnstileGitGates } from "../../src/util/types.ts"
+import { stubStore } from "../support/helpers.ts"
 
 /**
  * Builds a capturing Journaler: every journal entry is deep-copied into
@@ -29,10 +30,9 @@ function captureJournaler(): { journaler: Journaler; entries: any[]; traces: str
   const entries: any[] = []
   const traces: string[] = []
   const journaler: Journaler = {
+    store: stubStore(),
+    harness: "opencode",
     journalPath: "",
-    sessionsDir: "",
-    journalPathFor: () => "",
-    tracePath: "",
     journal(entry) {
       entries.push({ ...entry })
     },
@@ -42,6 +42,7 @@ function captureJournaler(): { journaler: Journaler; entries: any[]; traces: str
     bindAnchorSinks() {},
     anchor() {},
     async anchorAsync() {},
+    queueAnchorRefs(): void {},
   }
   return { journaler, entries, traces }
 }

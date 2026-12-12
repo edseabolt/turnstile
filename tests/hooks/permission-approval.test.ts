@@ -20,19 +20,21 @@ import { fileURLToPath } from "node:url"
 import { turnstile } from "../../opencode/turnstile.ts"
 import { createHooksCore } from "../../src/hooks/hooks-core.ts"
 import { BlockError, createGates } from "../../src/gates/gates.ts"
+import { seedJournal } from "../support/helpers.ts"
 import { defaultConfig } from "../../src/config/config.ts"
-import { createJournaler } from "../../src/journal/journal.ts"
-import { createLedger } from "../../src/state/ledger.ts"
+import type { GateLedger } from "../../src/state/ledger.ts"
 import { LANDING_REQUIREMENT } from "../../src/tool-policy/tool-policy.ts"
 import { HANDSON_ASK_MESSAGE_PREFIX } from "../../src/hooks/delivery.ts"
 import { PLAN_ASK_MESSAGE_PREFIX } from "../../src/hooks/delivery.ts"
 import {
+  testJournaler,
   callPermission,
   callSession,
   callTool,
   frozenClock,
   isolatedEnv,
   journalEntries,
+  ledgerOverJournalerRows,
   makeFakeHost,
   tmpDir,
   waitUntil,
@@ -90,7 +92,7 @@ async function bootWithPlan(
       escalation: "ask" as const,
       alwaysEnforce: true,
       ...config,
-      metricsDir,
+      home: metricsDir,
       gitGates: { emptyDiffExempt: false, ...config.gitGates },
     },
   })
@@ -130,7 +132,7 @@ async function bootLanding(
       escalation: "ask" as const,
       alwaysEnforce: true,
       ...config,
-      metricsDir,
+      home: metricsDir,
       gitGates: { emptyDiffExempt: false, ...config.gitGates },
     },
   })
@@ -146,18 +148,10 @@ async function bootLanding(
  */
 function makeGates(metricsDir: string): {
   gates: ReturnType<typeof createGates>
-  ledger: ReturnType<typeof createLedger>
+  ledger: GateLedger
 } {
-  const journaler = createJournaler({
-    metricsDir: path.join(metricsDir, "opencode"),
-    trace: false,
-    maxBytes: 1_000_000,
-    maxGenerations: 5,
-
-    archiveGenerations: 0,
-    rotateEveryEntries: 512,
-  })
-  const ledger = createLedger(journaler.journalPath, 64, 2000)
+  const journaler = testJournaler(metricsDir)
+  const ledger = ledgerOverJournalerRows(metricsDir)
   return { gates: createGates(defaultConfig(), journaler), ledger }
 }
 
@@ -196,7 +190,7 @@ test("evaluate: a nullish event payload escalates nothing and never throws", asy
   const h = makeFakeHost()
   await turnstile(h.host, {
     env: isolatedEnv(metricsDir),
-    config: { metricsDir, alwaysEnforce: true },
+    config: { home: metricsDir, alwaysEnforce: true },
   })(h.host)
   for (const bad of [null, undefined] as const) {
     await callPermission(h, "evaluate", bad)
@@ -443,7 +437,7 @@ test("setup: a throwing permission.hook journals the failure (fail-open)", async
   try {
     const setup = turnstile(h.host, {
       env: isolatedEnv(metricsDir),
-      config: { metricsDir, alwaysEnforce: true },
+      config: { home: metricsDir, alwaysEnforce: true },
     })
     await setup(h.host)
   } catch {
@@ -463,7 +457,7 @@ test("setup: a host without the permission surface degrades without registering"
   const h = makeFakeHost({ permission: false })
   const setup = turnstile(h.host, {
     env: isolatedEnv(metricsDir),
-    config: { metricsDir, alwaysEnforce: true },
+    config: { home: metricsDir, alwaysEnforce: true },
   })
   await setup(h.host)
   assert.equal(h.permissionHooks.evaluate, undefined)
@@ -1093,25 +1087,21 @@ test("replay: a session-prompt PLAN APPROVE restores across restart with grace",
   fs.mkdirSync(path.join(project, ".opencode", "plans"), { recursive: true })
   fs.writeFileSync(path.join(project, ".opencode", "plans", "plan.md"), "# P\n")
   const metricsDir = tmpDir()
-  const journalPath = path.join(metricsDir, "opencode", "turnstile.jsonl")
-  fs.writeFileSync(
-    journalPath,
-    `${JSON.stringify({
-      ts: "t",
-      type: "plan",
-      sessionID: "p1",
-      result: "APPROVE",
-      source: "session-prompt",
-      marker: APPROVAL,
-    })}\n`,
-  )
+  testJournaler(metricsDir).journal({
+    ts: "t",
+    type: "plan",
+    sessionID: "p1",
+    result: "APPROVE",
+    source: "session-prompt",
+    marker: APPROVAL,
+  })
   const h = makeFakeHost()
   const prev = process.cwd()
   process.chdir(project)
   try {
     const setup = turnstile(h.host, {
       env: isolatedEnv(metricsDir),
-      config: { metricsDir, alwaysEnforce: true },
+      config: { home: metricsDir, alwaysEnforce: true },
     })
     const dispose = (await setup(h.host)) as () => void
     // The first post-restart prompt is the grace prompt: the restored approval
@@ -1127,16 +1117,14 @@ test("replay: a session-prompt PLAN APPROVE restores across restart with grace",
       sessionID: "p1",
       input: { agent: "executor", prompt: "more work" },
     })
-    // The session-prompt provenance is preserved in the journaled entry.
-    assert.ok(
-      journalEntries(metricsDir).some(
-        (l) =>
-          l.type === "plan" &&
-          l.sessionID === "p1" &&
-          l.result === "APPROVE" &&
-          l.source === "session-prompt",
-      ),
-    )
+    // The restored approval stays live across the grace prompt and both
+    // dispatches: a third dispatch passes the plan gate without a block (a
+    // throwing callTool fails here).
+    await callTool(h, "execute.before", {
+      tool: "task",
+      sessionID: "p1",
+      input: { agent: "executor", prompt: "even more work" },
+    })
     dispose()
   } finally {
     process.chdir(prev)
@@ -1999,34 +1987,13 @@ test("evaluate: the landing consume stamps event:forced with no action:ask", asy
 test("status-inert: the three permission sub-kinds leave the PERM counters untouched", () => {
   const dir = tmpDir()
   try {
-    fs.writeFileSync(
-      path.join(dir, "opencode", "turnstile.jsonl"),
-      [
-        JSON.stringify({
-          ts: "t",
-          type: "permission",
-          sessionID: "s-inert",
-          event: "latch-steal",
-          reason: "plan-gate",
-        }),
-        JSON.stringify({
-          ts: "t",
-          type: "permission",
-          sessionID: "s-inert",
-          event: "forced",
-          reason: "landing",
-        }),
-        JSON.stringify({
-          ts: "t",
-          type: "permission",
-          sessionID: "s-inert",
-          event: "unrecorded-reply",
-          requestID: "ghost-1",
-        }),
-      ].join("\n") + "\n",
-    )
+    seedJournal(dir, [
+      { type: "permission", sessionID: "s-inert", event: "latch-steal", reason: "plan-gate" },
+      { type: "permission", sessionID: "s-inert", event: "forced", reason: "landing" },
+      { type: "permission", sessionID: "s-inert", event: "unrecorded-reply", requestID: "ghost-1" },
+    ])
     const res = spawnSync(process.execPath, [statusScript, "--json"], {
-      env: { ...process.env, TURNSTILE_METRICS_DIR: dir },
+      env: { ...process.env, TURNSTILE_HOME: dir },
       encoding: "utf8",
     })
     assert.equal(code(res), 0, "status.mjs exits 0")

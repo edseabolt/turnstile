@@ -11,9 +11,13 @@
 
 import { evictTo } from "../util/bounded.ts"
 import * as os from "node:os"
-import { loadConfig, opencodeMetricsDir } from "../config/config.ts"
+import { loadConfig, defaultConfig } from "../config/config.ts"
+import { openConfigStore } from "../journal/config-store.ts"
+import type { OpenedDatabase } from "../journal/db.ts"
 import { sha256Hex16 } from "../journal/chain.ts"
-import { createJournaler, type Journaler } from "../journal/journal.ts"
+import { createJournalerForConfig, type Journaler } from "../journal/journal.ts"
+import { runStartupGuards } from "../journal/startup-guards.ts"
+import { thrownReason } from "../journal/migrate-prune.ts"
 import {
   compileMarkerRegex,
   deltaWindowFloorChars,
@@ -40,7 +44,7 @@ import { formatPipelineStatus } from "../state/state.ts"
 import { classifyIntent, INTENT_KINDS, type IntentKind } from "../dispatch/intent.ts"
 import { engagementEntry, shouldEngage, type EngagementReason } from "../dispatch/engagement.ts"
 import { intentNudge, orchestratorPolicyFor } from "../policy/policy.ts"
-import { createLedger, type GateLedger } from "../state/ledger.ts"
+import { createLedgerForConfig, type GateLedger } from "../state/ledger.ts"
 import {
   correlateReviewCredit,
   type ReviewCreditDecision,
@@ -102,6 +106,12 @@ export interface TurnstileContext {
   config: TurnstileConfig
   /** Telemetry journal writer. */
   journaler: Journaler
+  /**
+   * The startup guards' dropped-writes re-announcement (the previous
+   * session's degradation window), or null when the window is clean. The
+   * setup body surfaces it once, after the shared context exists.
+   */
+  startupNotice: string | null
   /**
    * The anchor sinks bound at setup (empty until the setup bind runs; the
    * session-end verify fans epoch refs out across them).
@@ -468,6 +478,8 @@ interface CoreState {
   // deps
   policyText: string
   journaler: Journaler
+  /** The dropped-writes re-announcement from the startup guards, or null. */
+  startupNotice: string | null
   anchorSinks: AnchorSink[]
   surfaceFlags: ContextSurfaceFlags
   gateRe: RegExp
@@ -1858,11 +1870,50 @@ function nextTaskDeliverySeq(st: CoreState): number {
   return ++st.taskDeliverySeq.current
 }
 
+/**
+ * Opens the config-table store for the runtime config build: the store for
+ * the resolved home (defaults ⊕ env, per the bootstrap-circularity pin, so
+ * this is safe before the journaler exists), or null when the home has no
+ * database yet. Fail-open: an open failure (a corrupt or unreadable
+ * database file) surfaces as a warning the load journals through the
+ * journaler (the database the error is about cannot hold it) and resolves
+ * null, so the DB config layer resolves empty and the load proceeds.
+ * @param env Environment the config resolves against.
+ * @returns The opened read-only store (null when absent or failed) plus the
+ *     open-failure warning, when one fired.
+ */
+function runtimeConfigStore(env: Record<string, string | undefined>): {
+  store: OpenedDatabase | null
+  warning: string | undefined
+} {
+  try {
+    return { store: openConfigStore(defaultConfig(env).home), warning: undefined }
+  } catch (e) {
+    return {
+      store: null,
+      warning: `config table open failed: ${thrownReason(e)}; the DB config layer resolves empty`,
+    }
+  }
+}
+
 function buildCoreConfig(opts: TurnstileOptions, st: CoreState): void {
   const env = opts.env ?? process.env
-  const { config, warnings: configWarnings } = loadConfig(env, opts.config)
-  st.config = config
-  st.configWarnings = configWarnings
+  // One store per config build (never per key): opened read-only, handed to
+  // the loader, and closed once the synchronous load finishes.
+  const { store, warning: storeWarning } = runtimeConfigStore(env)
+  try {
+    const { config, warnings: configWarnings } = loadConfig(
+      env,
+      opts.config,
+      process.cwd(),
+      store?.store ?? null,
+    )
+    st.config = config
+    st.configWarnings =
+      storeWarning === undefined ? configWarnings : [...configWarnings, storeWarning]
+  } finally {
+    store?.close()
+  }
   // The policy head is built once per plugin load from the resolved config so
   // the injected prose (caps, markers, journal paths) matches the mechanical
   // enforcement; it is constant for the load's lifetime.
@@ -1872,28 +1923,25 @@ function buildCoreConfig(opts: TurnstileOptions, st: CoreState): void {
   st.anchorSinks = []
 }
 
-function buildCoreJournaler(st: CoreState): void {
-  // Per-session sink routing resolves through the ledger's parent map. The
-  // resolver closure reads `ledger` before its declaration line, but it only
-  // fires once hooks run: after `createHooksCore` finished constructing both
-  // the journaler and the ledger. `parentOf` returns the session itself for
-  // unregistered parents (a parent's own entries → its own file) and falls
-  // back to the session when a child's edge is not yet resolved; both files
-  // are read by replay, so nothing is lost.
-  st.journaler = createJournaler({
-    metricsDir: opencodeMetricsDir(st.config),
-    trace: st.config.trace,
-    maxBytes: st.config.journalMaxBytes,
-    maxGenerations: st.config.journalMaxGenerations,
-    archiveGenerations: st.config.journalArchiveGenerations,
-    rotateEveryEntries: st.config.journalRotateEveryEntries,
-    perSession: st.config.journalPerSession,
-    sinkFor: (sessionID) => st.ledger.parentOf(sessionID),
-    tamper: {
-      enabled: st.config.tamperEvidence.enabled,
-      epochEntries: st.config.tamperEvidence.epochEntries,
-    },
-  })
+function buildCoreJournaler(opts: TurnstileOptions, st: CoreState): void {
+  const env = opts.env ?? process.env
+  // The two deliberate fail-closed startup guards run before the journaler
+  // exists: an unmigrated legacy journal or an unwritable database blocks
+  // the session start with an actionable message instead of failing later
+  // without a visible cause. A clean window returns null and starts normally.
+  st.startupNotice = runStartupGuards(st.config, env)
+  // The DB journaler over the resolved config: one database per turnstile
+  // home, the OpenCode harness as the family-root data key. Family routing
+  // is the journaler's pinned rule (shared, or the entry's session key), so
+  // no per-session sink resolver is threaded anymore.
+  st.journaler = createJournalerForConfig(st.config, env, "opencode")
+  // The load's config warnings journal here, once the real journaler
+  // exists: the database is the audit trail, and the pre-journaler file
+  // sink is gone. Fail-open: the journaler drops and counts a write it
+  // cannot make.
+  for (const warning of st.configWarnings) {
+    st.journaler.journal({ type: "error", error: warning })
+  }
 }
 
 function buildCorePosture(st: CoreState): void {
@@ -1918,8 +1966,9 @@ function buildCoreRegexes(st: CoreState): void {
   // channel proven by the policy injection and the read-budget prefix.
   // Fail-open: a throwing mutation journals
   // `{type:"config", surfaced:false}` and never blocks the tool; the journal
-  // already carries every warning (loadConfig journaled them), so this entry
-  // is a surface audit (surfaced/count), not a second copy of the warnings.
+  // already carries every warning (buildCoreJournaler journaled them), so
+  // this entry is a surface audit (surfaced/count), not a second copy of the
+  // warnings.
   st.gateRe = compileMarkerRegex(st.config.gateMarker, GATE_RE, (cause) =>
     st.journaler.journal({
       type: "error",
@@ -1951,11 +2000,12 @@ function buildCoreServices(st: CoreState): void {
 }
 
 function buildCoreFlags(st: CoreState): void {
-  // Config warnings are journaled exactly once, by config.ts (the pre-journaler
-  // sink); they are now also *surfaced* once into the model context by the
-  // first tool delivery that carries string output (see
-  // `surfaceConfigWarnings`), and never re-journaled here (that would
-  // double-write every entry). The once-per-load latches the context surfaces
+  // Config warnings are journaled exactly once, by buildCoreJournaler through
+  // the real journaler (the pre-journaler file sink is gone); they are also
+  // *surfaced* once into the model context by the first tool delivery that
+  // carries string output (see `surfaceConfigWarnings`), and never
+  // re-journaled here (that would double-write every entry). The
+  // once-per-load latches the context surfaces
   // consume live on this shared flags object (see ContextSurfaceFlags): the
   // boot replay and the admission stamp arm `observeSummaryPending`; the
   // surfaces consume the latches one-shot.
@@ -1968,21 +2018,8 @@ function buildCoreFlags(st: CoreState): void {
   st.flags = st.surfaceFlags
 }
 
-function buildCoreLedger(opts: TurnstileOptions, st: CoreState): void {
-  st.ledger = createLedger(
-    st.journaler.journalPath,
-    st.config.maxSessions,
-    st.config.replayTailLines,
-    opts.approvalLedgerPath,
-    st.config.observeSessions,
-    st.config.agents.reviewer,
-    st.journaler.sessionsDir,
-    st.journaler,
-    // One switch, one meaning: tamper evidence on chains every row at
-    // append time and chain-verifies the replay; off keeps the legacy
-    // unverified replay (and is the recovery valve for a broken chain).
-    st.config.tamperEvidence.enabled,
-  )
+function buildCoreLedger(st: CoreState): void {
+  st.ledger = createLedgerForConfig(st.config, st.journaler)
 
   // Evidence tracker: correlates a GATE: PASS against journaled exit-0
   // bash/shell test executions attributed to the parent. Owns only the
@@ -2535,6 +2572,7 @@ type CoreDeps = Pick<
   TurnstileContext,
   | "config"
   | "journaler"
+  | "startupNotice"
   | "anchorSinks"
   | "gateRe"
   | "verdictRe"
@@ -2554,6 +2592,7 @@ function coreDeps(st: CoreState): CoreDeps {
   return {
     config: st.config,
     journaler: st.journaler,
+    startupNotice: st.startupNotice,
     anchorSinks: st.anchorSinks,
     gateRe: st.gateRe,
     verdictRe: st.verdictRe,
@@ -2910,12 +2949,12 @@ export function createHooksCore(opts: TurnstileOptions): TurnstileContext {
 function createCoreState(opts: TurnstileOptions): CoreState {
   const st = {} as CoreState
   buildCoreConfig(opts, st)
-  buildCoreJournaler(st)
+  buildCoreJournaler(opts, st)
   buildCorePosture(st)
   buildCoreRegexes(st)
   buildCoreServices(st)
   buildCoreFlags(st)
-  buildCoreLedger(opts, st)
+  buildCoreLedger(st)
   buildCoreMaps(st)
   bindCoreHelpers(st)
   wireConcerns(st)

@@ -3,73 +3,76 @@
 ## The metrics home
 
 The metrics home is a parent directory shared by both harnesses. The
-default is `~/.local/share/turnstile` (`$XDG_DATA_HOME/turnstile` when
-`XDG_DATA_HOME` is set absolutely). The OpenCode journals nest under
-`<home>/opencode/` and the Claude Code adapter's journals under
-`<home>/claude-code/`, flat inside each. An explicit
-`TURNSTILE_METRICS_DIR` or config `metricsDir` value is the same parent
+default is `~/.turnstile` (`TURNSTILE_HOME` when that env var is set to an
+absolute path). The OpenCode legacy journals nest under `<home>/opencode/`
+and the Claude Code legacy journals under `<home>/claude-code/`, flat
+inside each; both trees are migration sources only (the live journal for
+both harnesses is the database at the home root). An explicit
+config `home` value is the same parent
 home and nests identically; a relative value is ignored and the default
 applies.
 
-Reads cover more than writes, on the standalone CLI surfaces only (the
-`evidence`, `review`, `status`, `stats`, and `prov` commands). Besides the
-resolved family roots, those commands walk the pre-rename default trees
-under `$XDG_DATA_HOME/opencode/metrics` (defaulting to
-`~/.local/share/opencode/metrics`; both its `opencode/` and `claude-code/`
-subtrees) so journals written by an older install stay visible, and, only
-while an explicit home is set, the old flat explicit layout
-(`<home>/sessions/`, `<home>/turnstile.jsonl`). Runtime replay and verify
-do not fall back: they read the resolved family root only, so removing
-`XDG_DATA_HOME` from the environment strands the legacy trees for the CLI
-surfaces the same way an explicit-root change strands an explicit home.
-Writes go to the resolved family roots only; there is no one-time
-migration. For reads, a session id present in several trees is read from
-every tree that holds it (a session whose rows straddle a rename folds
-completely); for emit routing, the first tree in the fixed order wins:
-resolved OpenCode, resolved Claude Code, old-default OpenCode, old-default
-Claude Code, old explicit flat.
+The standalone CLI read surfaces (the `evidence`, `review`, `status`,
+`stats`, `log`, `ps`, `prov`, and `prov-views` commands) read the journal
+database at the home root (`<home>/turnstile.db`); the harness is a data
+key on every row. They no longer walk the legacy JSONL trees, rotation
+generations, gzip archives, or `anchors.jsonl`. The read surfaces open the
+database read-write, so a first read on a fresh home creates the database
+file (about 190 KB, plus `-shm`/`-wal` side files while it is open); no
+journal rows are written by a read. The legacy trees below
+describe what the migration engine converts (see
+[migration](migration.md)); they are not read paths anymore.
 
 ## OpenCode family layout (`<home>/opencode/`)
 
-- **`turnstile.jsonl`**: the shared, always-on audit trail. Entries without
-  a resolvable parent sessionID land here.
-- **`sessions/<parentID>.jsonl`**: the per-session sink (the default, when
-  `journalPerSession` is on). Every entry with a resolvable parent sessionID
-  (via the ledger's `parentOf` map) appends here instead of the shared file,
-  so one session's dispatches, verdicts, gates, blocks, and waivers read
-  top-to-bottom in one file. Entries without a sessionID, or with an ID
-  failing the session-ID shape rule, land in the shared `turnstile.jsonl`.
+- **`turnstile.jsonl`** (legacy channel): the pre-database shared journal.
+  Nothing writes to it: the last writer (the pre-journaler config-error
+  sink) is gone; config warnings and errors surface as load warnings and
+  journal through the database journaler, and the plugin never creates the
+  `<home>/opencode/` directory. The boot replay reads the
+  database (see [replay](replay.md)). The migration converts the file into
+  the database (see [migration](migration.md)); the startup guard blocks a
+  session start while it sits unmigrated beside an empty database.
+- **`sessions/<parentID>.jsonl`** (legacy channel): the pre-database
+  per-session sinks, same legacy status as the shared file.
 - **`sessions/<parentID>/evidence.json`**: the local evidence mirror written
   by the standalone `evidence` emitter on every `--out` artifact write
   (best-effort): the same bytes as the committed artifact, co-located with
   the producing session's sink for audit.
-- **`archive/`** (and **`sessions/archive/`**): gzip-archived pruned
-  generations, one directory per journal family. By default
-  (`journalArchiveGenerations: 5`) rotation archives the outgoing final
-  generation instead of destroying it; at most `journalArchiveGenerations`
-  archives are kept per family (0 disables). Cold storage only: replay
-  never reads it, verify and the CLI surfaces do.
-- **`gate-events.log`**: human-readable trace, only when `trace:true`.
-- **`<file>.lock`**: transient lock directories (never data): one per
-  guarded file (`turnstile.jsonl.lock`, a session sink's `.lock`, the
-  sidecar's `.lock`), the atomic mkdir mutex of the cross-process append,
-  sidecar, and rotation protocol. A lock older than its staleness bound
-  (10 s for appends and the sidecar, 60 s for rotation) is stolen once as a
-  crashed holder's; the steal is journaled. Released (rmdir) when the
-  guarded write returns; a lock left behind means a crashed process and
+- **`archive/`** (and **`sessions/archive/`**) (retired machinery):
+  gzip-archived pruned generations of the rotation era. Nothing creates
+  them anymore, and the CLI surfaces no longer read them; the migration
+  converts or retires them.
+- **`gate-events.log`** (retired machinery): the pre-database trace file.
+  Trace rows land in the database's `trace_events` table now; the migration
+  converts the file, and no surface reads it anymore.
+- **`<file>.lock`** (retired machinery): transient lock directories
+  (never data), the atomic mkdir mutex of the file-era guarded appends. The
+  durable approved-plan store's lock is retired with the sidecar, and the
+  Claude Code adapter's pidfile locks are retired with its file sinks (the
+  database serializes both). A lock older than its staleness bound (10 s) is stolen
+  once as a crashed holder's; the steal is journaled. Released (rmdir) when
+  the guarded write returns; a lock left behind means a crashed process and
   disappears on the next contended write past the bound.
-- **`anchors.jsonl`**: the session-state anchor store, written only when
-  `tamperEvidence.enabled` is `true` (see [tamper evidence: the hash
-  chain](chain.md) and [anchors](anchors.md)). One published epoch ref per
-  line, appended by the `session-state`
-  sink at the task-completion and session-end triggers.
-- **`approved-plans.jsonl`**: the durable approved-plan store (beside the
-  journal by default; the factory's injected option redirects it). Each line
-  is one record: a plan file name, its content key, and the project scope
-  the approval was recorded under (derived from the resolved project
-  directory). Writes run inside an advisory `<file>.lock` mutex with an
-  in-lock re-read (see [the chain doc](chain.md)); lock contention degrades
-  to an unchained write with a journaled `journal-lock:` row.
+- **`turnstile.db`**: the journal database (the one SQLite database per
+  turnstile home, at the home root; see [the chain doc](chain.md)). The
+  session-state anchor store lives here as the `anchors` table, written
+  only when `tamperEvidence.enabled` is `true` (see
+  [tamper evidence: the hash chain](chain.md) and
+  [anchors](anchors.md)): one row per published epoch ref, recorded by the
+  `session-state` sink at the task-completion and session-end triggers.
+- **`anchors.jsonl`** (legacy, read-only): the pre-database session-state
+  anchor store. Nothing writes it anymore; the migration converts it into
+  the database's `anchors` table (see [migration](migration.md)), which the
+  CLI mirror reads now.
+- **the `approvals` table** (inside `turnstile.db`): the durable
+  approved-plan store. One row per record, keyed `(harness, project, key)`:
+  the plan's content key, the project scope the approval was recorded under
+  (derived from the resolved project directory), and the record JSON (the
+  plan file name, its content key, and a `scheme` tag). Two same-project
+  records whose plan content shares one content key intentionally collapse,
+  last write wins: the read path verifies a plan by its content key, so a
+  name-keyed identity would split records the read path cannot tell apart.
 
   New records carry a `scheme: "spec"` tag; the key is the plan's
   spec-region sha256. A record without the tag was written under the legacy
@@ -83,30 +86,54 @@ Claude Code, old explicit flat.
   current spec key.
 
   The first legacy match is transparently re-keyed to the current scheme:
-  in-memory, sidecar append, and one replay-inert `plan-rekey` journal row
-  with `reason: "durable-key-scheme"` (chained through the journaler on a
-  journaler-backed ledger; under per-session segmentation it routes to the
-  owning session's sink). A record matching neither key leaves
-  the plan pending with cause `durable-key-stale`: the enforcing dispatch
-  journals the blocked row with that reason and a recovery message (one
-  re-approval re-keys it) instead of the `no-plan-verdict` never-approved
-  message.
-
-  At boot the ledger loads the store. A missing file is a silent empty;
-  another read error is journaled once and degrades to empty. The in-memory
-  map is last-wins per (project, plan), capped at 256 records, and rewritten
-  on eviction.
+  the re-keyed row is upserted under the spec key, the superseded legacy
+  row is deleted, and one replay-inert `plan-rekey` journal row with
+  `reason: "durable-key-scheme"` is journaled (chained through the
+  journaler; under per-session routing it lands in the owning session's
+  family). The probe reads the table under the plan's two candidate content
+  keys (spec key first, then whole-file key), so a record is found by what
+  it verifies, not by the plan's name. A record matching neither key leaves
+  the plan pending with cause `never-approved` at the table probe; the
+  `durable-key-stale` cause (the enforcing dispatch's distinct reason and
+  recovery message) applies within the process that recorded the approval,
+  whose probe cache still remembers the record the edited plan no longer
+  matches.
 
   A record is written when a _bound_ plan-reviewer APPROVE credits the gate.
   An unbound approval records nothing: human releases, prompts naming no
   single plan, a reviewer approval whose dispatch named no resolvable plan.
 
-  A plan whose name and content key still match a record under the current
+- **the `evidence` table** (inside `turnstile.db`): the first-class evidence
+  bundle store. One row per emitted artifact bundle, keyed
+  `(harness, session_id, bundle_id)` with the content-addressed `bundle_id`
+  (the truncated sha256 of the canonical bundle document), so a re-recorded
+  identical bundle is a no-op and concurrent emitters never collide: the
+  database serializes writers and the primary key dedups. The standalone
+  `evidence` emitter records one row on every `--out` artifact write (the
+  artifact document itself, redacted by construction) and stamps `pushed_at`
+  in the same serialized write unit; a re-push of a recorded bundle stamps
+  the existing row instead of duplicating it. Stdout output, `--validate`,
+  and a degraded emit record nothing. The migration converts the legacy
+  Claude Code evidence sink into the same rows (see
+  [migration](migration.md)).
+
+  Upgrade note: the legacy `approved-plans.jsonl` sidecar converts once per
+  migration run, but the migration never treats the sidecar as finished
+  (see [migration](migration.md)): every run re-reads it, and records the
+  database does not hold yet still convert. A home that migrated while a
+  ledger version still wrote the sidecar keeps working: the approvals the
+  sidecar gained between that migration and this upgrade convert on the
+  next migration run instead of being stranded behind the meta stamp (the
+  plan gate would otherwise re-block them as never approved). Records
+  already stored count as duplicates in the report, so re-approval of an
+  unchanged plan costs nothing.
+
+  A plan whose content key still matches a record under the current
   project is not _pending_: the plan gate stays green for it even after the
-  journal's APPROVE line has aged out of the replay window and across prompt
-  resets. The exemption is re-derived from the sidecar, not the session
-  bucket. A dispatch whose resolved plan is not pending is exempt even while
-  unrelated plans stay pending.
+  journal's APPROVE row has aged out of the replay window and across prompt
+  resets. The exemption is re-derived from the durable record, not the
+  session bucket. A dispatch whose resolved plan is not pending is exempt
+  even while unrelated plans stay pending.
 
   A record restores no session bucket itself (`hasPlanVerdict` and kin
   remain replay-only). An edited or replaced plan (content-key mismatch) or

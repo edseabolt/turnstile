@@ -3,23 +3,24 @@
 When `tamperEvidence.enabled` is `true` (default `false`; the legacy
 unchained row shape stays the default so existing journal consumers are
 untouched), every journaled row carries three chain fields appended after
-the payload: `seq` (per-file monotonic counter starting at 0), `prevHash`
+the payload: `seq` (per-family monotonic counter, allocated by the storage
+port from 1), `prevHash`
 (the previous row's hash, `""` for the first), and `hash`, the SHA-256 over
 the canonical JSON (RFC 8785-style: sorted keys, no whitespace) of
 `{prevHash, ts, payload}` (`src/journal/chain.ts`, `node:crypto` only, zero runtime
 dependencies). Editing, deleting, or reordering any row breaks every hash
 after it.
 
-One class of rows is deliberately unchained, defined by origin, not
-payload: the rows written from inside the chained path itself, in
-`src/journal/journal.ts` (`journalLockError` and the degraded append's
-unchained entry) and
-`src/journal/journal-sinks.ts` (`tickRotate`'s `rotation-lock-stale:` row), when
-that path is degraded. Chaining them would recurse: the chained append is
-what failed. Ledger-side rows whose payload happens to begin with
-`journal-lock:` (for example the approval-lock error row) are NOT in this
-class: they are written from `src/state/ledger.ts` and are chained like every
-other ledger row.
+The file journaler had one deliberately unchained row class, defined by
+origin, not payload: rows written from inside the chained path itself
+while that path was degraded (the degraded append's unchained entry and
+the rotation lock's `rotation-lock-stale:` row). Chaining them would
+recurse: the chained append is what failed. The DB journaler has no such
+class: a degraded write is dropped and counted in `meta`, never written
+unchained. Ledger-side rows whose payload happens to begin with
+`journal-lock:` (for example the approval-lock error row) are not
+unchained either: they are written from `src/state/ledger.ts` and are
+chained like every other ledger row.
 
 Epochs batch the chain for verification and
 [anchoring](anchors.md). Every `epochEntries`
@@ -33,20 +34,37 @@ chain: `chain-epoch` (the commit above) and `chain-verify` (the session-end
 verdict; verification is described below, anchor sinks in
 [anchors.md](anchors.md)).
 
-**Verification.** `verifyJournalChain` (`src/journal/verify.ts`) folds every journal
-file family (shared + per-session sinks) across its rotation generations
-oldest-first, re-derives each row's hash and each epoch's Merkle root, and
-reports the first broken link (`<family>:<line>: prevHash|seq|hash mismatch`
-or an epoch root/head mismatch). Epoch indices are monotonic per family
-across rotations: a seeding or resyncing journaler continues from the max
-committed index in the surviving generations, so a `source#epoch` ref
-identity is stable for the anchor cross-check.
+**Verification.** `verifyJournalChain` (`src/journal/verify.ts`) folds the
+journal database over the storage port: every distinct `(harness, family)`
+pair folds oldest-first, the fold re-derives each row's hash and each
+epoch's Merkle root, and the report names the first broken link
+(`<harness>/<family>:<seq position>: prevHash|seq|hash mismatch` or an
+epoch root/head mismatch). Family labels are the composite
+`<harness>/<family>` (for example `opencode/shared`), so two harnesses
+sharing a family name cannot collide in the report or in the anchor
+cross-check. Epoch indices are monotonic per family, so a `source#epoch`
+ref identity is stable for the anchor cross-check.
 
-When rotation has pruned
-generations (the oldest surviving file is a numbered generation other than
-`.1`), its first chained row folds as a **trust root**: its `prevHash`
-points into a pruned generation. The prevHash continuity check is waived
-for that row only (its own hash and a plausible `seq` are still verified).
+Every database row is chained (the journaler writes no unchained rows and
+allocates `seq` from 1), so the fold has no unchained-row class. A
+family's first row folds as a **trust root** only when it carries the
+`trust_root` stamp (its `prev_hash` carries out-of-database provenance: the
+first converted row of a migrated family, or the oldest survivor after a
+retention cut). There the prevHash continuity and expected-seq checks are
+waived for that row only (its own hash and a plausible `seq` are still
+verified), and the epoch window in progress there is incomplete until the
+next committed epoch: its declared root is recorded as declared, because
+the window's earliest data rows lie outside the database. An unstamped
+first row with an empty `prev_hash` is a genuine chain start, not a trust
+root: continuity holds naturally, the expected seq is the adapter's first
+allocation (the port allocates per-family `seq` from 1), and the first
+epoch window is root-verified like any complete window — the same treatment
+the file-world fold gave fresh families. Any other first row folds broken
+(`prevHash mismatch`): deleting a prefix of rows without leaving a stamped
+boundary is detected, so truncation cannot masquerade as a legitimate
+family start. The stamp is a column, not payload, so it sits outside the
+hash; a writer able to stamp a truncated family can also re-chain rows
+wholesale, which only the external anchor sinks detect.
 
 When `tamperEvidence.verifyOnSessionEnd` is `true` (default `false`), the
 session-idle handler runs it once per session and journals the
@@ -60,52 +78,34 @@ and 2 on usage errors.
 Row-level inclusion proofs (`prov --verify --session <id>`) are described in
 [anchors.md](anchors.md).
 
-**Cross-process append locking.** Two OpenCode instances sharing a metrics
-dir append to the same journal files. Without coordination, both could read
-the same chain tail and both append, forking the chain (two rows with the
-same `seq` and `prevHash`), which the verify fold reports as broken. The
-append path closes that window (`src/journal/lockfile.ts`, `src/journal/journal.ts`):
+**Cross-process append serialization.** Two OpenCode instances sharing a
+turnstile home append to the same journal database. Without coordination,
+both could read the same chain head and both append, forking the chain (two
+rows with the same `seq` and `prevHash`), which the verify fold reports as
+broken. The append path closes that window at the database layer
+(`src/journal/db-journaler.ts` over the storage port in
+`src/journal/store.ts`):
 
-- Every chained append runs inside an advisory mkdir mutex at
-  `<journal>.lock` (`withFileLock`), and the chain head is **revalidated
-  against the disk inside the critical section**: the disk tail inside the
-  lock is the only trusted chain head; the in-process `FamilyChain` is a
-  cache, revalidated on every append. The revalidation is incremental: the
-  writer remembers the file's byte size after its last append and reads only
-  the bytes appended since then; an unchanged size is confirmed by reading
-  back the last line and comparing it with the recorded head (size alone is
-  a proxy, not identity). Anything the delta cannot decide (a missing or
-  shrank file, a malformed or non-continuing delta, a tail line that no
-  longer matches the recorded head) falls back to the full tail scan, and a
-  still unusable tail reseeds from the full generation walk.
-- **One lock at a time.** No code path holds two `<file>.lock` mutexes at
-  once: the append lock is acquired and released entirely within the
-  chained append, and rotation's lock is taken only after the append has
-  returned. No deadlock by construction.
-- **Bounds.** A lock older than 10 s (append) or 60 s (rotation) is stale
-  (its holder crashed) and is stolen once; the steal is journaled
-  (`journal-lock: stale lock stolen:` for appends,
-  `rotation-lock-stale:` for rotation). Acquisition retries are bounded
-  (1 s for appends; rotation makes a single attempt).
-- **Fail-open degradation.** When the lock cannot be acquired within the
-  bound, the append proceeds **unchained** (no `seq`/`prevHash`/`hash`, the
-  same shape as the `journal-lock:` error rows and legacy pre-chain rows)
-  and journals one `journal-lock: append lock unavailable:` error row. No
-  append is ever blocked or dropped, and the degradation is visible. Because
-  the degraded row never joins the hash chain, a concurrent writer's chain
-  stays verifiable: the tail scan and replay skip rows without a `hash`
-  when establishing the chain tail, so the next locked append continues
-  from the pre-degradation head instead of forking. The durable
-  approved-plan sidecar uses the same protocol
-  (`journal-lock: approval lock unavailable:` on degradation), with an
-  in-lock re-read that folds a concurrent host's records into both memory
-  and any compaction rewrite.
-- **Follow-up.** If a fork is ever detected in the wild (the lock protocol
-  proving insufficient: a stolen live lock, an NFS edge case), the
-  escalation path is per-writer partitioned journal files with a
-  cross-writer linkage field: that turns a fork into a detectable event
-  instead of a prevented one, at the cost of a larger replay and verify
-  change. It is deliberately not implemented now.
+- Every chained append runs inside one serialized write unit
+  (`withImmediateWrite`, rendered by SQLite as `BEGIN IMMEDIATE`): the
+  chain head is read from the `chain_heads` table, the row hash is computed,
+  the row is inserted, and the head is upserted, all inside the unit. The
+  database serializes writers; there is no file-lock machinery and no
+  in-process cache to revalidate. A concurrent writer waits (bounded by
+  `busy_timeout`) and then reads the committed head.
+- **Fail-open degradation.** When the write unit cannot commit within the
+  busy bound, or an insert fails, the write is dropped, not blocked: a
+  sticky in-process latch suppresses further write attempts behind a bounded
+  reset probe, the loss is counted in the `meta` table's dropped-write
+  counter, and the latch clears on the next successful operation. No row is
+  ever written unchained: a degraded append leaves no partial row behind,
+  so the next successful append continues from the committed head instead
+  of forking.
+- **Surviving file locks.** The `withFileLock` primitive remains only where
+  a file channel survives: the Claude Code adapter's per-session sinks
+  (until they move to the database). The journal append path itself holds
+  no file lock, and the durable approved-plan store lives in the database's
+  serialized write units.
 
 Unchained rows (tamper evidence off, the default) are not locked: the
 defect is chain forking, which only exists under tamper evidence.
@@ -172,11 +172,12 @@ Steady-state `verify` exit 0 is the expected signal; a red verify means
 either genuine truncation within retained history or a store/journal
 mismatch worth investigating.
 
-One deletion caveat remains: because pruning makes the oldest surviving
-generation's first row a trust root, deleting the oldest generations resets
-the chain root, the same trust domain as deleting the journal outright. And
-verify over an empty or wholly deleted journal with an empty anchor store
-is vacuously ok: absence of rows is not evidence of integrity. That is why
-the anchors live in a second file (or sink domain) that still names the
-epochs the deleted journal should have contained. With anchors retained,
-that deletion is exactly what the absence check reports.
+One deletion caveat remains: because a retention cut or migration stamps
+the oldest surviving row as the trust root, deleting a prefix resets the
+chain root there, the same trust domain as deleting the journal outright
+(unstamped prefix deletion, by contrast, folds broken). And verify over an
+empty or wholly deleted journal with an empty anchor store is vacuously
+ok: absence of rows is not evidence of integrity. That is why the anchors
+live in a second store (or sink domain) that still names the epochs the
+deleted journal should have contained. With anchors retained, that
+deletion is exactly what the absence check reports.

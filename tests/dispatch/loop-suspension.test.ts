@@ -214,7 +214,7 @@ async function boot(
   const setup = turnstile(h.host, {
     env: isolatedEnv(metricsDir),
     config: {
-      metricsDir,
+      home: metricsDir,
       plansDir,
       alwaysEnforce: true,
       loopGuard: {
@@ -398,7 +398,7 @@ function coreWith(config: Record<string, unknown> = {}): {
   seedPendingPlan(plansDir)
   const ctx = createHooksCore({
     env: isolatedEnv(metricsDir),
-    config: { metricsDir, plansDir, alwaysEnforce: true, ...config },
+    config: { home: metricsDir, plansDir, alwaysEnforce: true, ...config },
   })
   return { ctx, metricsDir }
 }

@@ -19,6 +19,7 @@
 
 import type { Journaler } from "../journal/journal.ts"
 import type { TurnstileConfig } from "../util/types.ts"
+import { opencodeMetricsDir } from "../config/config.ts"
 import type { BashWriteVerdict } from "./bash-write.ts"
 import type {
   BashWriteGateCapability,
@@ -390,11 +391,14 @@ export function createToolPolicy(
     ...compileDenylist(journaler, "cicdExtraPaths", config.toolPolicy.cicdExtraPaths),
   ]
   const cicdAllow = compileDenylist(journaler, "cicdAllow", config.toolPolicy.cicdAllow)
-  // The journal protected class: the resolved metrics-directory paths
-  // compiled once when `journalGuard` is set (empty otherwise, so the guard
-  // is a no-op and compiles nothing).
+  // The journal protected class: the turnstile home (the database file's
+  // directory) and the OpenCode family root, compiled once when
+  // `journalGuard` is set (empty otherwise, so the guard is a no-op and
+  // compiles nothing). The journaler no longer carries a sessionsDir; the
+  // family root derives from the resolved config the same way
+  // `opencodeMetricsDir` joins it.
   const journalDeny = config.toolPolicy.journalGuard
-    ? compileJournalPaths(journaler.journalPath, journaler.sessionsDir)
+    ? compileJournalPaths(journaler.journalPath, opencodeMetricsDir(config))
     : []
   const commitFormat = compileCommitFormat(config, journaler)
   // The compiled secret patterns: the composition site (hooks-core) compiles

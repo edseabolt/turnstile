@@ -213,8 +213,8 @@ function cachedScan(cell: PlansCacheCell, dir: string): PlansScan {
   // whole file: the leading `# Progress` section is pipeline-maintained by
   // design, so a progress-only edit must not invalidate a bound approval.
   // Capture (planApprovalBinding), reconcile (reconcileBoundStamp), and the
-  // durable sidecar compare all read this one map: one shared extractor,
-  // one key shape everywhere.
+  // durable approval store compare all read this one map: one shared
+  // extractor, one key shape everywhere.
   const pairs = entries.map((e) => ({ name: e.name, hash: hashEntry(planSpecRegion(e.bytes)) }))
   const key = plansKey(pairs)
   const scan = buildScan(key, entries, pairs)

@@ -81,11 +81,25 @@ const NUMERIC_KEYS = [
   "maxSessions",
   "readWarn",
   "readBlock",
-  "journalMaxBytes",
-  "journalMaxGenerations",
-  "journalRotateEveryEntries",
   "replayTailLines",
 ] as const
+
+/** The removed keys with their exact replacement-guidance warning. */
+const REMOVED_KEYS: Record<string, string> = {
+  metricsDir: 'config: unknown key "metricsDir" removed: set "home" instead',
+  journalMaxBytes:
+    'config: unknown key "journalMaxBytes" removed: the journal is partitioned per family; ' +
+    "configure retention with journal.retention.maxRows and journal.retention.maxAgeDays",
+  journalMaxGenerations:
+    'config: unknown key "journalMaxGenerations" removed: the journal is partitioned per family; ' +
+    "configure retention with journal.retention.maxRows and journal.retention.maxAgeDays",
+  journalArchiveGenerations:
+    'config: unknown key "journalArchiveGenerations" removed: the journal is partitioned per family; ' +
+    "configure retention with journal.retention.maxRows and journal.retention.maxAgeDays",
+  journalRotateEveryEntries:
+    'config: unknown key "journalRotateEveryEntries" removed: the journal is partitioned per family; ' +
+    "configure retention with journal.retention.maxRows and journal.retention.maxAgeDays",
+}
 
 /**
  * Asserts one merge cell: the exact warning list and the default kept.
@@ -127,9 +141,27 @@ test("non-empty-string keys reject non-strings and blanks with the exact message
   }
 })
 
-test("metricsDir rejects relative and blank values with the exact message", () => {
+test("home rejects relative and blank values with the exact message", () => {
   for (const value of ["relative/path", "", "  ", ".", 1, null]) {
-    assertCell("metricsDir", value, [`config: invalid value for "metricsDir"; keeping default`])
+    assertCell("home", value, [`config: invalid value for "home"; keeping default`])
+  }
+})
+
+test("home accepts an absolute path without warnings", () => {
+  const base = defaultConfig({})
+  const { config, warnings } = mergeConfig(base, { home: "/tmp/pinned-home" })
+  assert.deepEqual(warnings, [])
+  assert.equal(config.home, "/tmp/pinned-home")
+})
+
+test("removed keys are dropped with the exact replacement-guidance warning", () => {
+  for (const [key, warning] of Object.entries(REMOVED_KEYS)) {
+    for (const value of ["/tmp/x", 1, true, null, ""]) {
+      const base = defaultConfig({})
+      const { config, warnings } = mergeConfig(base, { [key]: value } as never)
+      assert.deepEqual(warnings, [warning], `warning for removed key ${key}`)
+      assert.equal(config[key as keyof TurnstileConfig], base[key as keyof TurnstileConfig])
+    }
   }
 })
 

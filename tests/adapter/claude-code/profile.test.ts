@@ -9,7 +9,7 @@
  */
 
 import assert from "node:assert/strict"
-import { mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs"
+import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from "node:fs"
 import { tmpdir } from "node:os"
 import { join } from "node:path"
 import { PassThrough, Writable } from "node:stream"
@@ -33,6 +33,7 @@ import { stageNamesOf } from "../../../src/adapter/claude-code/shim.ts"
 import type { ShimTelemetryRow } from "../../../src/adapter/claude-code/shim.ts"
 import type { EnforceDeps } from "../../../src/adapter/claude-code/enforce.ts"
 import { defaultConfig } from "../../../src/config/config.ts"
+import { openDatabase } from "../../../src/journal/db.ts"
 import { resolveCcConfig, runCliLive } from "../../../claude-code/bin/turnstile-hook.ts"
 
 const tempDirs: string[] = []
@@ -604,13 +605,14 @@ describe("CLI block mapping", () => {
   })
 
   test("an allow with context prints the UserPromptSubmit injection shape", async () => {
-    // Real enforcement deps over a temp metrics dir: the first admitted
-    // UserPromptSubmit prompt returns the policy head as context.
+    // Real enforcement deps over an isolated journal database: the first
+    // admitted UserPromptSubmit prompt returns the policy head as context.
     const dir = makeTempDir()
-    mkdirSync(join(dir, "metrics"), { recursive: true })
+    const db = openDatabase(join(dir, "turnstile.db"), { busyTimeoutMs: 50 })
+    tempDirs.push(dir)
     const deps: EnforceDeps = {
       journalTelemetry: () => {},
-      sinkPath: (sessionKey) => join(dir, "metrics", "sessions", `${sessionKey}.jsonl`),
+      store: db.store,
       plansDir: join(dir, "plans"),
       stopContinuationCap: 8,
       readFinalAssistantMessage: () => null,
@@ -650,10 +652,10 @@ describe("Claude Code config resolution", () => {
     const file = join(dir, "turnstile.json")
     writeFileSync(file, JSON.stringify({ planUserReview: true }))
     const prevConfig = process.env.TURNSTILE_CONFIG
-    const prevMetrics = process.env.TURNSTILE_METRICS_DIR
+    const prevMetrics = process.env.TURNSTILE_HOME
     const prevProjectDir = process.env.CLAUDE_PROJECT_DIR
     process.env.TURNSTILE_CONFIG = file
-    process.env.TURNSTILE_METRICS_DIR = join(dir, "metrics")
+    process.env.TURNSTILE_HOME = join(dir, "metrics")
     delete process.env.CLAUDE_PROJECT_DIR
     try {
       // With CLAUDE_PROJECT_DIR unset, the config walk starts at process.cwd().
@@ -662,7 +664,7 @@ describe("Claude Code config resolution", () => {
       if (prevProjectDir === undefined) delete process.env.CLAUDE_PROJECT_DIR
       else process.env.CLAUDE_PROJECT_DIR = prevProjectDir
       restoreEnv("TURNSTILE_CONFIG", prevConfig)
-      restoreEnv("TURNSTILE_METRICS_DIR", prevMetrics)
+      restoreEnv("TURNSTILE_HOME", prevMetrics)
     }
   })
 
@@ -671,25 +673,25 @@ describe("Claude Code config resolution", () => {
     const file = join(dir, "turnstile.json")
     writeFileSync(file, JSON.stringify({ planUserReview: true }))
     const prevConfig = process.env.TURNSTILE_CONFIG
-    const prevMetrics = process.env.TURNSTILE_METRICS_DIR
+    const prevMetrics = process.env.TURNSTILE_HOME
     process.env.TURNSTILE_CONFIG = file
-    process.env.TURNSTILE_METRICS_DIR = join(dir, "metrics")
+    process.env.TURNSTILE_HOME = join(dir, "metrics")
     try {
       assert.equal(resolveCcConfig().planUserReview, true)
     } finally {
       restoreEnv("TURNSTILE_CONFIG", prevConfig)
-      restoreEnv("TURNSTILE_METRICS_DIR", prevMetrics)
+      restoreEnv("TURNSTILE_HOME", prevMetrics)
     }
   })
 
-  test("a load failure journals one error row, warns on stderr once, and falls back", () => {
+  test("a load failure warns on stderr once and falls back", () => {
     const dir = makeTempDir()
     const file = join(dir, "turnstile.json")
     writeFileSync(file, JSON.stringify({ notARealKey: 1 }))
     const prevConfig = process.env.TURNSTILE_CONFIG
-    const prevMetrics = process.env.TURNSTILE_METRICS_DIR
+    const prevMetrics = process.env.TURNSTILE_HOME
     process.env.TURNSTILE_CONFIG = file
-    process.env.TURNSTILE_METRICS_DIR = join(dir, "metrics")
+    process.env.TURNSTILE_HOME = join(dir, "metrics")
     const errChunks: string[] = []
     const originalStderr = process.stderr
     const stderr = new Writable({
@@ -703,22 +705,10 @@ describe("Claude Code config resolution", () => {
       const config = resolveCcConfig()
       // The defaults carry planUserReview: false, so the fallback held.
       assert.equal(config.planUserReview, false)
-      const telemetryFile = join(
-        // The env override is absolute, so the error row lands at that home's
-        // OpenCode family root's shared journal.
-        dir,
-        "metrics",
-        "opencode",
-        "turnstile.jsonl",
-      )
-      const rows = readFileSync(telemetryFile, "utf8")
-        .split("\n")
-        .filter((line) => line.trim() !== "")
-        .map((line) => JSON.parse(line) as { type?: string; error?: string })
-      const errors = rows.filter((r) => r.type === "error" && /unknown key/.test(r.error ?? ""))
-      assert.equal(errors.length, 1)
       // One stderr line names the problem and the fallback; a second failed
-      // load in the same process stays silent (once-per-process latch).
+      // load in the same process stays silent (once-per-process latch). The
+      // load error's journaled row is covered by the shim suite, through the
+      // real journaler.
       const afterFirst = errChunks.join("")
       assert.match(afterFirst, /config load failed/)
       assert.match(afterFirst, /default configuration is in effect/)
@@ -731,7 +721,7 @@ describe("Claude Code config resolution", () => {
         configurable: true,
       })
       restoreEnv("TURNSTILE_CONFIG", prevConfig)
-      restoreEnv("TURNSTILE_METRICS_DIR", prevMetrics)
+      restoreEnv("TURNSTILE_HOME", prevMetrics)
     }
   })
 

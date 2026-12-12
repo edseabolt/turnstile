@@ -24,7 +24,6 @@ import {
   findMissingModels,
   setCommandRunner,
   main,
-  // @ts-expect-error TS7016: scripts/install.mjs is untyped JS.
 } from "../../scripts/install.mjs"
 
 const repoRoot = join(dirname(fileURLToPath(import.meta.url)), "..", "..")

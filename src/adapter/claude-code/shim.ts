@@ -2,7 +2,7 @@
  * @fileoverview Claude Code adapter shim core: translates a Claude Code hook
  * payload (PreToolUse, child result, stop) into the host-free `HarnessEvent`
  * envelope and applies the `agent_type` short-circuit. The short-circuit runs
- * before any lock or state load: an `agent_type` matching no configured name
+ * before any state load: an `agent_type` matching no configured name
  * journals an `unmatched-agent-type` telemetry row through the injected deps
  * and allows. The match is namespace-aware: a `turnstile:<stage>` type
  * (the plugin's own namespace) resolves to its configured stage first.
@@ -49,6 +49,21 @@ export interface UnmatchedAgentTypeRow {
   agentType: string
 }
 
+/**
+ * Telemetry row recorded when the shim's state cycle cannot complete within
+ * its wall-clock budget (the store's serialization wait runs under the same
+ * ceiling). The row keeps its historical name so telemetry consumers see one
+ * shape across the lock and database eras.
+ */
+export interface LockOverrunRow {
+  type: "lock-overrun"
+  /** The budget that was exceeded, in milliseconds. */
+  budgetMs: number
+  /** The failed cycle's error message, when the failure carried one (a
+   * storage fault is diagnosable; a bare give-up carries no field). */
+  error?: string
+}
+
 /** Telemetry row recording an internal error or an untranslatable payload. */
 export interface ShimErrorRow {
   type: "error"
@@ -75,7 +90,7 @@ export interface InvalidVerdictRow {
 
 /** Every telemetry row the shim can journal. */
 export type ShimTelemetryRow =
-  UnmatchedAgentTypeRow | ShimErrorRow | CaptureFallbackRow | InvalidVerdictRow
+  UnmatchedAgentTypeRow | LockOverrunRow | ShimErrorRow | CaptureFallbackRow | InvalidVerdictRow
 
 /**
  * Host-facing seams the shim depends on. Injected so tests observe journaling
@@ -94,8 +109,8 @@ export interface ShimDeps {
 
 /**
  * The agent types the pipeline configures. An `agent_type` outside this set
- * is not a pipeline child: the shim journals and allows without taking the
- * lock or loading state. This is the shipped `claude-code/agents/*.md`
+ * is not a pipeline child: the shim journals and allows without loading
+ * state. This is the shipped `claude-code/agents/*.md`
  * registration set; the short-circuit's full match set is derived by
  * {@link stageNamesOf}.
  */
@@ -252,8 +267,8 @@ export function agentTypeOf(payload: ClaudeCodePayload): string | undefined {
  * The agent-type short-circuit, shared by every enforcement path: an
  * `agent_type` matching no configured stage after namespace resolution is
  * not a pipeline child, so the payload journals the telemetry row (with the
- * raw type, so diagnosis keeps the namespace) and allows before any lock or
- * state load. Exported so the state-backed enforcement path reuses the exact
+ * raw type, so diagnosis keeps the namespace) and allows before any state
+ * load. Exported so the state-backed enforcement path reuses the exact
  * decision and row shape instead of duplicating it.
  * @param payload The host payload (lenient at the wire).
  * @param deps The injected host-facing seams.
@@ -272,8 +287,8 @@ export function shortCircuit(payload: ClaudeCodePayload, deps: ShimDeps): GateVe
 }
 
 /**
- * Enforces one payload: the `agent_type` short-circuit first (before any lock
- * or state load), then translation. This entry is the translation-only path:
+ * Enforces one payload: the `agent_type` short-circuit first (before any
+ * state load), then translation. This entry is the translation-only path:
  * callers without state seams (and the contract tests) get translate-and-
  * allow; the state-backed two-gate profile lives in `enforce.ts`.
  * @param payload The host payload (lenient at the wire).

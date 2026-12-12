@@ -22,11 +22,13 @@ import {
 } from "./delivery.ts"
 import { decisionEntry, reviewerEnsembleEntry } from "../gates/gates-common.ts"
 import { isReviewerAgent } from "../config/reviewers.ts"
-import { opencodeMetricsDir } from "../config/config.ts"
-import { readJournalEntries } from "../journal/journal.ts"
+import { entriesForSession } from "../journal/db-read.ts"
+import { closeEpochInTx } from "../journal/db-journaler.ts"
+import { applyRetention } from "../journal/retention.mjs"
 import { verifyJournalChain } from "../journal/verify.ts"
 import { provDeniedEntry, type ProvDeniedKind } from "../journal/decision-ledger.ts"
 import type { TurnstileContext } from "./hooks-core.ts"
+import type { AnchorRef } from "../util/types.ts"
 import {
   countSessionActivity,
   formatAllGreenLine,
@@ -759,9 +761,8 @@ async function runSessionEndVerify(ctx: TurnstileContext, sid: string): Promise<
   if (!ctx.config.tamperEvidence.verifyOnSessionEnd) return
   try {
     const report = await verifyJournalChain({
-      metricsDir: opencodeMetricsDir(ctx.config),
+      store: ctx.journaler.store,
       sinks: ctx.anchorSinks,
-      maxGenerations: ctx.config.journalMaxGenerations,
     })
     const broken = report.families.find((f) => f.verdict.status === "broken")
     const detail =
@@ -810,14 +811,38 @@ async function handleSessionIdle(
 }
 
 /**
+ * Runs the journal-retention maintenance step for the journaler's harness
+ * (the configured `journal.retention` bounds; the 0/0 defaults make it a
+ * no-op). The cut closes the family's open epoch inside its write unit and
+ * queues the closed epoch's ref into the journaler's fan-out, so the
+ * anchor that follows this step in the session-end sequence publishes it
+ * (a committed epoch whose ref is never published folds verify red).
+ * Fail-open: an internal error journals one `retention:` error row and
+ * never throws from the session-end path.
+ * @param ctx The shared per-setup context.
+ */
+function runSessionEndRetention(ctx: TurnstileContext): void {
+  try {
+    applyRetention(ctx.journaler.store, ctx.journaler.harness, ctx.config.journal.retention, {
+      closeEpoch: closeEpochInTx,
+      queueRefs: (refs) => ctx.journaler.queueAnchorRefs(refs as AnchorRef[]),
+    })
+  } catch (e) {
+    ctx.journaler.journal({ type: "error", error: `retention: ${String(e)}` })
+  }
+}
+
+/**
  * Runs the shared session-end sequence once per session: the dedup add
  * (bounded), the synchronous journal writes (the token-usage rollup flush
  * when `tokenUsage` is not "off", then the session-summary proof row per
- * the `sessionSummary` config), the session-end anchor, the chain verify,
- * and the best-effort summary toast. The synchronous writes precede the
- * first await so both rows survive headless hosts that exit the process
- * during the anchor/verify window; the anchor publish still precedes the
- * verify so published refs count as anchored. The trigger is `session.idle`
+ * the `sessionSummary` config), the journal-retention step, the session-end
+ * anchor, the chain verify, and the best-effort summary toast. The
+ * synchronous writes precede the first await so both rows survive headless
+ * hosts that exit the process during the anchor/verify window; the anchor
+ * publish still precedes the verify so published refs count as anchored.
+ * Retention runs before the anchor so a cut's epoch-close ref joins the
+ * pending-ref fan-out that anchor publishes. The trigger is `session.idle`
  * (hosts ≤ 2.3.x) or `session.execution.succeeded`/`session.execution.failed`
  * (hosts ≥ 2.4.x). The once-per-session dedup means the rollup and recap
  * land after the FIRST trigger per session per host process on either
@@ -837,6 +862,10 @@ async function runSessionEnd(ctx: TurnstileContext, sid: string): Promise<void> 
   // summary proof row (flush-then-read, so summary totals include tokens).
   if (ctx.config.tokenUsage !== "off") flushTokenUsageRollup(ctx, sid)
   const summaryLine = ctx.config.sessionSummary === "off" ? null : composeSessionSummary(ctx, sid)
+  // Retention precedes the anchor: a cut's epoch-close ref queues into the
+  // fan-out this anchor publishes (running it after would leave the cut's
+  // epoch committed but never anchored, a permanent verify finding).
+  runSessionEndRetention(ctx)
   // The session-end anchor trigger runs after those rows are published and its
   // publish is awaited, so refs closed/published for this session (including
   // the rollup and summary rows) count as anchored in the verify that follows
@@ -872,8 +901,8 @@ async function handleExecutionEnded(
  * Reads the session's activity and token totals from one journal read and
  * composes the recap: the all-green line for zero-activity sessions (under
  * "on"), else the recap line with the token rollup appended when the journal
- * holds token-usage rows. The journal read targets the same sink the write
- * path routes this session's rows to (see `summarySinkPath`). Journals the
+ * holds token-usage rows. The read selects the session's rows from the
+ * journal database through the storage port. Journals the
  * delivery-proof entry and returns the line, or `null` when quiet-inactive
  * (no row). Fully synchronous so the proof row survives headless process
  * exit; must run after the rollup flush so summary-mode totals include the
@@ -883,8 +912,11 @@ async function handleExecutionEnded(
  * @returns The composed summary line, or `null` when no row was journaled.
  */
 function composeSessionSummary(ctx: TurnstileContext, sid: string): string | null {
-  const sink = summarySinkPath(ctx, sid)
-  const entries = readJournalEntries(sink)
+  // The read targets the session's rows in the journal database through the
+  // storage port; the summary line names the database file (the display
+  // path the journaler carries).
+  const sink = ctx.journaler.journalPath
+  const entries = entriesForSession(ctx.journaler.store, ctx.journaler.harness, sid)
   const counts = countSessionActivity(entries, sid)
   const tokens = sessionTokenTotals(entries, sid)
   const inactive = isInactive(counts)
@@ -897,21 +929,6 @@ function composeSessionSummary(ctx: TurnstileContext, sid: string): string | nul
     text: line.slice(0, SUMMARY_TEXT_BOUND),
   })
   return line
-}
-
-/**
- * Resolves the journal file the session-end summary reads, mirroring the
- * write path's `sinkFor` routing: under `journalPerSession`, the owning
- * session's sink (the parent's file; a parent failing the replay-session
- * shape rule falls back to the shared path via `journalPathFor`), else the
- * shared journal.
- * @param ctx The shared per-setup context.
- * @param sid The idling session's ID.
- * @returns The absolute path of the journal file to read.
- */
-function summarySinkPath(ctx: TurnstileContext, sid: string): string {
-  if (!ctx.config.journalPerSession) return ctx.journaler.journalPath
-  return ctx.journaler.journalPathFor(ctx.ledger.parentOf(sid))
 }
 
 /**

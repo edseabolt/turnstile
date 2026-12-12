@@ -34,7 +34,7 @@ async function bootLoop(
   const setup = turnstile(h.host, {
     env: isolatedEnv(metricsDir),
     config: {
-      metricsDir,
+      home: metricsDir,
       alwaysEnforce: true,
       loopGuard: {
         enabled: true,

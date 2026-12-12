@@ -29,41 +29,41 @@ blocked, and waived.
 
 ## Attack surface: the journal
 
-The plugin writes telemetry outside the repo at
-`~/.local/share/opencode/metrics/` (or `$XDG_DATA_HOME/opencode/metrics`):
+The plugin writes telemetry outside the repo under the turnstile home
+`~/.turnstile` (override with `TURNSTILE_HOME` or the config `home` key), in
+one SQLite journal database per home, `<home>/turnstile.db` (plus its WAL
+side files while the database is open):
 
-- `turnstile.jsonl`: dispatch descriptions, gate/verdict markers, bash
+- the journal tables: dispatch descriptions, gate/verdict markers, bash
   command text (up to 500 chars, only when `trace` is enabled; otherwise
   journaled as `"<redacted>"`), read counts, errors
-- `gate-events.log`: human-readable event lines
+- the `trace_events` table: human-readable event rows
 
-Both files default to world-readable permissions implied by the directory
-(0755/0644). Bash commands and dispatch descriptions can contain secrets,
-hostnames, and paths. Retention is bounded at ~30 MB per journal
-(1 current + 5 rotated generations × 5 MB) plus gzip archives
-(≤ 5 pruned generations, ~2.5 MB per journal), ~65 MB worst case across the
-two files. `gate-events.log` only exists while `trace: true` (the
-default) and rotates on the same bounds, so `trace: false` roughly halves
-the footprint.
+The database file defaults to world-readable permissions implied by the
+directory (0755/0644). Bash commands and dispatch descriptions can contain
+secrets, hostnames, and paths. The legacy file journals this database
+replaced were bounded by rotation at ~30 MB per journal family (1 current +
+5 rotated generations × 5 MB) plus gzip archives, ~65 MB worst case
+across the two families.
 
 Setting `trace: false` (or `TURNSTILE_TRACE=0`) suppresses the
-human-readable trace file entirely and redacts bash command text
+`trace_events` rows entirely and redacts bash command text
 (`"<redacted>"`), dispatch descriptions (`""`), and waiver quotes
-(`"<present>"`) from the JSONL journal. The JSONL journal itself always
-writes; it is the audit trail.
+(`"<present>"`) from the journal tables. The journal tables always
+write; they are the audit trail.
 
 If the journal contents are sensitive in your environment, protect the
-metrics directory (e.g. user-only permissions) or point `metricsDir` at an
-encrypted location.
+turnstile home (e.g. user-only permissions) or point the config `home`
+key at an encrypted location.
 
 The read side treats the journal as untrusted data, not a trust root: boot
-replay shape-validates every line before applying it: session IDs failing
+replay shape-validates every row before applying it: session IDs failing
 the ID-shape check are dropped and never become state keys, out-of-range
 ensemble counts clamp, and plan identity fields that fail shape degrade to
-unbound so the existing staleness validation applies. Each dropped line is
+unbound so the existing staleness validation applies. Each dropped row is
 journaled as a replay-inert `suppressed` audit entry, so a hostile append is
-observable. A single appended line can no longer mint a session bucket or
-flip a restored gate. Protecting the metrics directory above remains the
+observable. A single appended row can no longer mint a session bucket or
+flip a restored gate. Protecting the turnstile home above remains the
 actual boundary against a local writer.
 
 ## The published summary

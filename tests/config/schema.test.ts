@@ -11,7 +11,9 @@
 
 import { test } from "node:test"
 import assert from "node:assert/strict"
-import { readFileSync } from "node:fs"
+import { mkdtempSync, readFileSync } from "node:fs"
+import { tmpdir } from "node:os"
+import * as path from "node:path"
 
 import { defaultConfig } from "../../src/config/config.ts"
 
@@ -70,12 +72,27 @@ test("schema is draft 2020-12 with additionalProperties disabled", () => {
   assert.equal(schema.additionalProperties, false)
 })
 
+/**
+ * Keys `defaultConfig()` still carries for the file-backend machinery but
+ * that are not user-configurable anymore: the schema and the shipped example
+ * drop them, and the merge layer rejects user patches for all but
+ * `journalPerSession` (still honored until the file sinks are deleted).
+ */
+const NON_USER_FACING_KEYS = [
+  "journalPerSession",
+  "journalMaxBytes",
+  "journalMaxGenerations",
+  "journalArchiveGenerations",
+  "journalRotateEveryEntries",
+]
+
 /** (9) Top-level and nested property names are exactly the `defaultConfig()`
- *  key sets (sorted compare). */
+ *  key sets (sorted compare), minus the non-user-facing journal scalars. */
 test("schema property names match the defaultConfig key sets exactly", () => {
   const cfg = defaultConfig({})
   const schemaKeys = Object.keys(schema.properties).filter((k) => k !== "$schema")
-  assert.deepEqual(schemaKeys.sort(), Object.keys(cfg).sort(), "top-level key set")
+  const runtimeKeys = Object.keys(cfg).filter((k) => !NON_USER_FACING_KEYS.includes(k))
+  assert.deepEqual(schemaKeys.sort(), runtimeKeys.sort(), "top-level key set")
   assert.deepEqual(
     Object.keys(schema.properties.agents!.properties!).sort(),
     Object.keys(cfg.agents).sort(),
@@ -146,4 +163,61 @@ test("every key in the example config exists in the schema properties", () => {
       }
     }
   }
+})
+
+/**
+ * A fake config store over one DB-layer row: the minimal reader shape
+ * `loadConfig`'s DB layer consumes.
+ * @param rows The rows to serve.
+ * @returns The reader.
+ */
+function fakeReader(rows: Array<{ key: string; value: string }>): {
+  configRows(
+    scope: string,
+  ): Array<{ scope: string; key: string; value: string; layer: string; updatedAt: string }>
+} {
+  return {
+    configRows: (scope) =>
+      scope === "user"
+        ? rows.map((r) => ({
+            scope: "user",
+            key: r.key,
+            value: r.value,
+            layer: "db",
+            updatedAt: "2026-01-01T00:00:00.000Z",
+          }))
+        : [],
+  }
+}
+
+/** (12) A `home` row in the DB config layer is a validation error, never
+ *  honored: the bootstrap-circularity pin keeps the home resolvable from the
+ *  defaults and `TURNSTILE_HOME` only. */
+test("a home row in the DB config layer is a validation error, never honored", async () => {
+  const { homeLayerWarning } = await import("../../src/config/config-validate.ts")
+  const { loadConfig } = await import("../../src/config/config.ts")
+  const root = mkdtempSync(path.join(tmpdir(), "turnstile-homepin-"))
+  const env = {
+    TURNSTILE_HOME: path.join(root, "home"),
+    TURNSTILE_CONFIG: path.join(root, "absent.json"),
+    TURNSTILE_PROJECT_CONFIG: path.join(root, "absent-project.json"),
+  }
+  // The validator's wording is the single source of the pin's message.
+  assert.match(homeLayerWarning("db"), /validation error/)
+  assert.match(homeLayerWarning("db"), /never honored/)
+  const { config, warnings } = loadConfig(
+    env,
+    undefined,
+    process.cwd(),
+    fakeReader([
+      { key: "home", value: JSON.stringify("/tmp/pinned-by-db") },
+      { key: "trace", value: "false" },
+    ]),
+  )
+  assert.equal(config.home, env.TURNSTILE_HOME, "the db home row is not honored")
+  assert.equal(config.trace, false, "the other db rows still apply")
+  assert.ok(
+    warnings.includes(homeLayerWarning("db")),
+    "the home row is flagged as a validation error",
+  )
 })

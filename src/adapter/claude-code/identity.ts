@@ -1,17 +1,19 @@
 /**
  * @fileoverview Claude Code session identity: the `sessionKey` derived from
  * the hook payload's session identity (stable across the hook invocations of
- * one session), the identity epoch bumped on the `clear`/`fork` lifecycle
- * events (persisted in the snapshot header's `epoch` field), the transcript
- * fingerprint whose change forces a full re-replay (persisted in the header's
- * `transcriptFingerprint` field; a change resets the applied-event cursor),
- * and the pending-continuation resolver matching a later stop to the stop
- * that armed it. Pure functions over injected state: the pending list is
- * held by the caller, the header by the state cycle.
+ * one session, and reused verbatim as the journal family rule), the identity
+ * epoch bumped on the `clear`/`fork` lifecycle events (persisted in the
+ * family's `cc-snapshot` entries), the transcript fingerprint whose change
+ * forces a full re-replay (persisted beside it; a change resets the
+ * applied-event cursor), and the pending-continuation resolver matching a
+ * later stop to the stop that armed it. Pure functions over injected state:
+ * the pending list is held by the caller, the snapshot by the state cycle's
+ * fold.
  */
 
 import { parseOccurrence } from "./state-cycle.ts"
-import type { CcRow, CcSnapshotHeader, StateCycleOptions } from "./state-cycle.ts"
+import type { CcRow, StateCycleOptions } from "./state-cycle.ts"
+import type { CcSnapshotHeader } from "./db-state.ts"
 import type { ClaudeCodePayload } from "./shim.ts"
 
 /** The lifecycle events that bump the identity epoch. */
@@ -118,16 +120,16 @@ export function transcriptFingerprint(transcriptPath: string, stat: TranscriptSt
 
 /**
  * Decides whether the applied-event cursor must reset: a fingerprint that
- * differs from the snapshot header's forces a full re-replay (the transcript
+ * differs from the folded snapshot's forces a full re-replay (the transcript
  * was rewritten, so the recorded cursor points into a history that no
- * longer exists). No header (first load) is not a reset.
+ * longer exists). No snapshot (first load) is not a reset.
  *
  * The reset must also fire on an epoch bump without a transcript rewrite
  * (the fingerprint is unchanged, because the fingerprint is path plus size
  * plus mtime): the wiring passes the bumped epoch's reset through this same
  * decision, so rows from the old epoch never replay into the new one.
  *
- * @param header The loaded snapshot header, or `null` on first load.
+ * @param header The folded snapshot, or `null` on first load.
  * @param fingerprint The current transcript fingerprint.
  * @returns True when the cursor must reset to the empty eventId.
  */
@@ -139,7 +141,11 @@ export function replayCursorReset(header: CcSnapshotHeader | null, fingerprint: 
  * Counts the rows the applied-event cursor marks as applied: every row
  * whose eventId occurrence is at or before the cursor's occurrence. An
  * empty cursor (the reset state) counts nothing, so a fingerprint change is
- * observable as the applied-event count dropping to zero.
+ * observable as the applied-event count dropping to zero. Occurrence
+ * ordering holds only within the seq-allocated era: a migrated family whose
+ * legacy `lastSequence` exceeded its retained row count restarts occurrence
+ * numbering at the chain sequence, so its legacy cursor can miscount rows
+ * from the seam.
  * @param rows The replayed rows, chronological.
  * @param lastAppliedEventId The cursor eventId, or "" when reset.
  * @returns The number of applied rows.
@@ -154,11 +160,11 @@ export function appliedEventCount(rows: CcRow[], lastAppliedEventId: string): nu
 }
 
 /**
- * Builds the identity overrides a state cycle stamps onto the snapshot
- * header: the epoch after the payload's lifecycle event and the current
+ * Builds the identity overrides a state cycle stamps onto the snapshot it
+ * persists: the epoch after the payload's lifecycle event and the current
  * transcript fingerprint. This is the wiring point where the identity
  * boundary meets the state cycle's persistence.
- * @param header The loaded snapshot header, or `null` on first load.
+ * @param header The folded snapshot, or `null` on first load.
  * @param source The payload's lifecycle source, or `null`.
  * @param fingerprint The current transcript fingerprint.
  * @returns The cycle options carrying the identity overrides.

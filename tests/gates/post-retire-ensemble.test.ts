@@ -18,15 +18,16 @@ import * as path from "node:path"
 import { test } from "node:test"
 import assert from "node:assert/strict"
 
-import { createLedger } from "../../src/state/ledger.ts"
 import { worktreeFingerprint } from "../../src/state/fingerprint.ts"
 import { turnstile } from "../../opencode/turnstile.ts"
 import {
+  ledgerOverJournalerRows,
   callSession,
   callTool,
   isolatedEnv,
   journalEntries,
   makeFakeHost,
+  seedJournal,
   tmpDir,
   type FakeHost,
 } from "../support/helpers.ts"
@@ -51,7 +52,7 @@ async function boot(
   process.chdir(project)
   const setup = turnstile(h.host, {
     env: isolatedEnv(metricsDir),
-    config: { metricsDir, alwaysEnforce: true, gateEvidence: "flag", ...config },
+    config: { home: metricsDir, alwaysEnforce: true, gateEvidence: "flag", ...config },
   })
   const dispose = (await setup(h.host)) as () => void
   return {
@@ -106,9 +107,7 @@ function entriesOf(metricsDir: string, type: string): Array<Record<string, any>>
 
 /** Reads a session's replayed ledger state from a boot's metrics dir. */
 function replayState(metricsDir: string, sessionID: string) {
-  return createLedger(path.join(metricsDir, "opencode", "turnstile.jsonl"), 64, 2000).state(
-    sessionID,
-  )
+  return ledgerOverJournalerRows(metricsDir).state(sessionID)
 }
 
 /** A post-retire reviewer dispatch re-arms the ensemble metering: after the
@@ -233,32 +232,27 @@ test("interrupted-review recovery is untouched when no post-retire dispatch fire
   try {
     // A journaled interrupted review: bound plan approval, green gate carrying
     // the worktree fingerprint, one counted dispatch, then the retire.
-    fs.writeFileSync(
-      path.join(metricsDir, "opencode", "turnstile.jsonl"),
-      [
-        JSON.stringify({
-          ts: "t",
-          type: "plan",
-          sessionID: "p1",
-          result: "APPROVE",
-          plan: "plan.md",
-        }),
-        JSON.stringify({
-          ts: "t",
-          type: "gate",
-          sessionID: "p1",
-          result: "PASS",
-          verified: true,
-          fp: worktreeFingerprint(process.cwd()),
-        }),
-        JSON.stringify({ ts: "t", type: "ensemble", sessionID: "p1", agent: "reviewer", count: 1 }),
-        JSON.stringify({ ts: "t", type: "task-complete", sessionID: "p1", plan: "plan.md" }),
-      ].join("\n") + "\n",
-    )
+    seedJournal(metricsDir, [
+      {
+        type: "plan",
+        sessionID: "p1",
+        result: "APPROVE",
+        plan: "plan.md",
+      },
+      {
+        type: "gate",
+        sessionID: "p1",
+        result: "PASS",
+        verified: true,
+        fp: worktreeFingerprint(process.cwd()),
+      },
+      { type: "ensemble", sessionID: "p1", agent: "reviewer", count: 1 },
+      { type: "task-complete", sessionID: "p1", plan: "plan.md" },
+    ])
     const h = makeFakeHost()
     const setup = turnstile(h.host, {
       env: isolatedEnv(metricsDir),
-      config: { metricsDir, alwaysEnforce: true, gateEvidence: "flag" },
+      config: { home: metricsDir, alwaysEnforce: true, gateEvidence: "flag" },
     })
     const dispose = (await setup(h.host)) as () => void
     // The first admitted prompt carries the interrupted review: no reviewer

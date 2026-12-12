@@ -48,7 +48,7 @@ async function boot(
   const setup = turnstile(h.host, {
     env: isolatedEnv(metricsDir),
     config: {
-      metricsDir,
+      home: metricsDir,
       alwaysEnforce: true,
       // Ask mode: these suites exercise the interactive ask latches (see
       // permission-approval bootWithPlan); the block-mode default has

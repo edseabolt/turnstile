@@ -8,9 +8,16 @@ import * as fs from "node:fs"
 import assert from "node:assert/strict"
 import * as os from "node:os"
 import * as path from "node:path"
+import { DatabaseSync } from "node:sqlite"
 import type { TestContext } from "node:test"
 import { defaultConfig, mergeConfig } from "../../src/config/config.ts"
 import { orchestratorPolicyFor } from "../../src/policy/policy.ts"
+import { createLedgerForConfig, type GateLedger } from "../../src/state/ledger.ts"
+import { createJournalerForConfig, type Journaler } from "../../src/journal/journal.ts"
+import { closeDatabase, openDatabase } from "../../src/journal/db.ts"
+import type { JournalStore } from "../../src/journal/store.ts"
+import { canonicalJson, merkleRoot, recordHash } from "../../src/journal/chain.ts"
+import type { AnchorRef } from "../../src/util/types.ts"
 import type { Host } from "../../src/util/types.ts"
 
 // Fake-host payloads are intentionally loose (typed `any`); assertions
@@ -301,6 +308,154 @@ export function makeFakeHost(opts?: {
 }
 
 /**
+ * Builds a storage-port stub for fake `Journaler` literals whose exercised
+ * paths never touch the store. Every member throws, so an accidental
+ * dereference fails the test loudly instead of silently misbehaving.
+ * @returns The stub store.
+ */
+export function stubStore(): JournalStore {
+  const unreachable = (): never => {
+    throw new Error("stubStore: the fake journaler's exercised paths never touch the store")
+  }
+  return {
+    capabilities: { fullTextSearch: false },
+    withImmediateWrite: unreachable,
+    appendTrace: unreachable,
+    recordAnchor: unreachable,
+    recordEvidence: unreachable,
+    markEvidencePushed: unreachable,
+    upsertApproval: unreachable,
+    deleteApproval: unreachable,
+    putConfigRow: unreachable,
+    setMeta: unreachable,
+    saveFollowCursor: unreachable,
+    readEntries: unreachable,
+    countEntries: unreachable,
+    readTrace: unreachable,
+    listFamilies: unreachable,
+    entriesAfterCursor: unreachable,
+    searchText: unreachable,
+    anchorsForVerify: unreachable,
+    evidenceBundles: unreachable,
+    getApproval: unreachable,
+    configRows: unreachable,
+    getMeta: unreachable,
+    getFollowCursor: unreachable,
+  }
+}
+
+/** Fixed timestamp for every row the chain seeder writes: the fold
+ *  re-derives hashes from the stored ts, so a constant keeps the seed math
+ *  simple. */
+export const SEED_TS = "2026-01-01T00:00:00.000Z"
+
+/**
+ * Seeds one chained row through the port inside a write unit: hashes the
+ * canonical payload over the running head, inserts, and advances the state.
+ * @param store The store to insert through.
+ * @param harness The harness data key.
+ * @param family The family key.
+ * @param state The running chain state (mutated: `prevHash`).
+ * @param entry The entry's data fields.
+ * @param trustRoot Stamps the trust-root marker (provenance boundary).
+ * @returns The inserted row's hash, seq, and cursor token.
+ */
+function seedRow(
+  store: JournalStore,
+  harness: string,
+  family: string,
+  state: { prevHash: string },
+  entry: Record<string, unknown>,
+  trustRoot = false,
+): { hash: string; seq: number; cursor: string } {
+  return store.withImmediateWrite((tx) => {
+    const data = { ...entry, ts: SEED_TS }
+    const hash = recordHash(state.prevHash, SEED_TS, data)
+    const inserted = tx.insertEntry({
+      harness,
+      family,
+      ts: SEED_TS,
+      type: typeof entry.type === "string" ? entry.type : "",
+      payload: canonicalJson(data),
+      prevHash: state.prevHash,
+      hash,
+      trustRoot,
+    })
+    state.prevHash = hash
+    return { hash, seq: inserted.seq, cursor: inserted.cursor }
+  })
+}
+
+/**
+ * Builds a family seeder for hand-seeded journal fixtures: chained rows
+ * plus epoch closes at the configured cadence, collecting the
+ * published-shaped refs (composite source label).
+ * @param store The store to seed through.
+ * @param harness The harness data key.
+ * @param family The family key.
+ * @param epochEvery Data rows per committed epoch (0 = never close).
+ * @returns The seeder with its collected refs and running state.
+ */
+export function chainSeeder(
+  store: JournalStore,
+  harness: string,
+  family: string,
+  epochEvery = 0,
+): {
+  refs: AnchorRef[]
+  state: { prevHash: string }
+  append: (
+    entry: Record<string, unknown>,
+    trustRoot?: boolean,
+  ) => {
+    hash: string
+    seq: number
+    cursor: string
+  }
+  closeEpoch: () => AnchorRef
+} {
+  const state = { prevHash: "" }
+  const refs: AnchorRef[] = []
+  let leaves: string[] = []
+  let epochIndex = 0
+  const closeEpoch = (): AnchorRef => {
+    const root = merkleRoot(leaves)
+    const head = leaves[leaves.length - 1]!
+    seedRow(store, harness, family, state, {
+      type: "chain-epoch",
+      source: family,
+      epoch: epochIndex,
+      count: leaves.length,
+      root,
+      head,
+    })
+    const ref: AnchorRef = {
+      sink: "",
+      source: `${harness}/${family}`,
+      epoch: epochIndex,
+      root,
+      head,
+      ts: SEED_TS,
+    }
+    refs.push(ref)
+    epochIndex += 1
+    leaves = []
+    return ref
+  }
+  return {
+    refs,
+    state,
+    append(entry, trustRoot = false) {
+      const row = seedRow(store, harness, family, state, entry, trustRoot)
+      leaves.push(row.hash)
+      if (epochEvery > 0 && leaves.length >= epochEvery) closeEpoch()
+      return { hash: row.hash, seq: row.seq, cursor: row.cursor }
+    },
+    closeEpoch,
+  }
+}
+
+/**
  * Creates a fresh temp directory for a test's metrics or project files. The
  * OpenCode family root (`opencode/`) is pre-created so tests can write
  * journal fixtures under it without a separate mkdir.
@@ -314,14 +469,32 @@ export function tmpDir(prefix = "turnstile-test-"): string {
 }
 
 /**
+ * Cripples the `entries` table of an already-initialized journal database
+ * down to the columns the open path needs (the schema stamp and the FTS
+ * backfill read only `id` and `payload`): a later open succeeds, but every
+ * full entry query fails on the missing columns. The CLI failure-path
+ * tests use this to simulate a mid-run port error after a successful open.
+ * @param dbPath The journal database path.
+ */
+export function crippleEntriesTable(dbPath: string): void {
+  const db = new DatabaseSync(dbPath)
+  try {
+    db.exec("DROP TABLE entries")
+    db.exec("CREATE TABLE entries (id INTEGER PRIMARY KEY, payload TEXT)")
+  } finally {
+    db.close()
+  }
+}
+
+/**
  * Builds an env that isolates config resolution from the developer's real
  * environment: `TURNSTILE_CONFIG` points at an empty config file in the
- * given temp dir and `TURNSTILE_METRICS_DIR` pins the temp dir itself, so
- * the real `~/.config/opencode/turnstile.json`, any real `TURNSTILE_*`
- * variables, and the real user metrics journal never leak into tests.
- * Injected wholesale via `opts.env` (which replaces `process.env`).
+ * given temp dir and `TURNSTILE_HOME` pins the temp dir itself, so the real
+ * `~/.config/opencode/turnstile.json`, any real `TURNSTILE_*` variables, and
+ * the real user journal never leak into tests. Injected wholesale via
+ * `opts.env` (which replaces `process.env`).
  * @param dir Temp directory to place the empty config file in and to pin
- *     as the metrics dir.
+ *     as the turnstile home.
  * @returns The isolated env map.
  */
 export function isolatedEnv(dir: string): Record<string, string> {
@@ -330,30 +503,236 @@ export function isolatedEnv(dir: string): Record<string, string> {
   // shared fixtures; the segmented layout is covered by
   // tests/journal-segmentation.test.ts.
   fs.writeFileSync(configPath, JSON.stringify({ journalPerSession: false }))
-  return { TURNSTILE_CONFIG: configPath, TURNSTILE_METRICS_DIR: dir }
+  return {
+    TURNSTILE_CONFIG: configPath,
+    TURNSTILE_HOME: dir,
+    // The fixture homes simulate existing installs (legacy JSONL seeds
+    // beside the database); the startup guards' escape hatch keeps those
+    // boots running. The guards themselves are covered in
+    // tests/journal/migrate.test.ts.
+    TURNSTILE_SKIP_STARTUP_GUARDS: "1",
+  }
 }
 
 /**
- * Reads and parses the JSONL journal of a metrics home's OpenCode family
- * root.
- * @param metricsDir The metrics home (the config `metricsDir` value).
+ * Reads and parses the JSON journal entries of a metrics home, oldest-first.
+ * The journaler writes to the one SQLite database per turnstile home, so the
+ * reader opens that database read-only-style (open, read, close) and returns
+ * the rows in the same parsed shape the JSONL journal files held: the
+ * payload's data fields plus the chain fields. `relative` keeps the old
+ * file-path signature: the shared journal (`turnstile.jsonl`, the default)
+ * selects every family, a `sessions/<id>.jsonl` path selects that session's
+ * family, and any other name selects the family named by the basename.
+ * @param metricsDir The metrics home (the config `home` value).
  * @param relative Journal file path relative to the family root (defaults
- *     to the shared `turnstile.jsonl`; pass `sessions/<id>.jsonl` for a
- *     per-session sink).
- * @returns Parsed journal entries (empty when the file does not exist).
+ *     to the shared `turnstile.jsonl`).
+ * @returns Parsed journal entries (empty when the database does not exist).
  */
 export function journalEntries(
   metricsDir: string,
   relative = "turnstile.jsonl",
 ): Array<Record<string, any>> {
-  const p = path.join(metricsDir, "opencode", relative)
-  if (!fs.existsSync(p)) return []
-  return fs
-    .readFileSync(p, "utf8")
-    .trim()
-    .split("\n")
-    .filter(Boolean)
-    .map((line) => JSON.parse(line))
+  return journalChainRows(metricsDir, relative).map(
+    ({ seq: _seq, prevHash: _prevHash, hash: _hash, ...entry }) => entry,
+  )
+}
+
+/**
+ * Reads the journal database rows with their chain fields attached, for the
+ * suites that assert chaining. Same read path and ordering as
+ * {@link journalEntries}.
+ * @param metricsDir The metrics home (the config `home` value).
+ * @param relative Journal file path relative to the family root (defaults
+ *     to the shared `turnstile.jsonl`).
+ * @returns Parsed rows: the payload's data fields plus `seq`, `prevHash`,
+ *     and `hash` (empty when the database does not exist).
+ */
+export function journalChainRows(
+  metricsDir: string,
+  relative = "turnstile.jsonl",
+): Array<Record<string, any>> {
+  const dbPath = path.join(metricsDir, "turnstile.db")
+  if (!fs.existsSync(dbPath)) return []
+  const opened = openDatabase(dbPath)
+  try {
+    const family = relative === "turnstile.jsonl" ? undefined : path.basename(relative, ".jsonl")
+    return opened.store.readEntries({ family }).map((row) => ({
+      ...JSON.parse(row.payload),
+      seq: row.seq,
+      prevHash: row.prevHash,
+      hash: row.hash,
+    }))
+  } finally {
+    closeDatabase(opened)
+  }
+}
+
+/**
+ * Builds a ledger whose boot replay folds the rows the journaler wrote to
+ * the metrics home's journal database: the DB-backed boot for the
+ * restart-restoration scenarios. The replay reads the database through the
+ * journaler's storage port, so the seeded rows are the whole story (no file
+ * channel to sync). The ledger and the seeding journaler share the database
+ * file, not the handle: the boot opens its own journaler over the same home.
+ * @param metricsDir The metrics home (the config `home` value).
+ * @param opts Optional ledger overrides: `maxSessions` (default 64),
+ *     `replayTailLines` (default 2000), and `verifyReplay` (default false).
+ * @returns The booted ledger.
+ */
+export function ledgerOverJournalerRows(
+  metricsDir: string,
+  opts?: {
+    maxSessions?: number
+    replayTailLines?: number
+    verifyReplay?: boolean
+  },
+): GateLedger {
+  const base = defaultConfig({})
+  const journaler = createJournalerForConfig(
+    { ...base, home: metricsDir, trace: false },
+    {},
+    "opencode",
+  )
+  return createLedgerForConfig({ ...base, home: metricsDir }, journaler, {
+    maxSessions: opts?.maxSessions,
+    replayTailLines: opts?.replayTailLines,
+    verifyReplay: opts?.verifyReplay,
+  })
+}
+
+/**
+ * Creates a DB-backed journaler over a temp turnstile home, the test-side
+ * twin of the production wiring (`createJournalerForConfig` with the OpenCode
+ * harness). The caller owns the returned home directory's lifetime.
+ * @param home The turnstile home (the database is created inside it).
+ * @param opts Optional overrides: `trace` (default false), `epochEntries`
+ *     (default 512), and `tamperEnabled` (default true).
+ * @returns The journaler.
+ */
+export function testJournaler(
+  home: string,
+  opts?: {
+    trace?: boolean
+    epochEntries?: number
+    tamperEnabled?: boolean
+    /** The harness data key the journaler stamps (default 'opencode'). */
+    harness?: string
+  },
+): Journaler {
+  const base = defaultConfig({})
+  return createJournalerForConfig(
+    {
+      ...base,
+      home,
+      trace: opts?.trace ?? false,
+      tamperEvidence: {
+        ...base.tamperEvidence,
+        enabled: opts?.tamperEnabled ?? true,
+        epochEntries: opts?.epochEntries ?? 512,
+      },
+    },
+    {},
+    opts?.harness ?? "opencode",
+  )
+}
+
+/**
+ * Seeds journal entries into a temp home's journal database through a fresh
+ * journaler, so a later boot's replay folds them (the restart-restoration
+ * fixtures). The caller owns the home directory's lifetime; the seeding
+ * journaler shares the database file, not a handle, with any later boot.
+ * @param metricsDir The metrics home (the config `home` value).
+ * @param entries The entries to journal, in append order.
+ */
+export function seedJournal(metricsDir: string, entries: Array<Record<string, unknown>>): void {
+  const journaler = testJournaler(metricsDir)
+  for (const e of entries) journaler.journal(e)
+}
+
+/**
+ * Seeds journal entries under an explicit harness value, so a test can place
+ * rows under a second harness key and the read surfaces' cross-harness
+ * visibility is exercised (the #524 shape: one database, vendor keys).
+ * @param home The turnstile home (the database is created inside it).
+ * @param entries The entries to journal, in append order.
+ * @param harness The harness data key to stamp.
+ */
+export function seedJournalHarness(
+  home: string,
+  entries: Array<Record<string, unknown>>,
+  harness: string,
+): void {
+  const journaler = testJournaler(home, { harness })
+  for (const e of entries) journaler.journal(e)
+}
+
+/**
+ * Extracts the type column a raw payload is seeded with: the payload's own
+ * `type` field when it parses to an object carrying a string, else "" (the
+ * journaler stamps the same value on journaled rows, so type-filtered reads
+ * such as the session-tree child-edge discovery see raw-seeded rows too).
+ * @param payload The raw payload text.
+ * @returns The stamped type, or "" when the payload does not name one.
+ */
+function seededPayloadType(payload: string): string {
+  try {
+    const parsed: unknown = JSON.parse(payload)
+    if (parsed !== null && typeof parsed === "object" && !Array.isArray(parsed)) {
+      const type = (parsed as Record<string, unknown>).type
+      return typeof type === "string" ? type : ""
+    }
+  } catch {
+    // Malformed payload: no type to stamp.
+  }
+  return ""
+}
+
+/**
+ * Seeds raw payload rows directly into a home's journal database: rows whose
+ * payload text is inserted verbatim (malformed JSON, non-object shapes), the
+ * fixtures the journaler API cannot produce. Chain fields are left empty:
+ * the replay and the CLI folds read the payload, and unverified reads never
+ * check them. The `type` column is stamped from the payload's `type` field
+ * (the journaler's own stamp), so column-filtered reads see raw rows too.
+ * @param home The turnstile home (the database is created inside it).
+ * @param family The family key to insert into.
+ * @param payloads The raw payload texts, in append order.
+ */
+export function seedRawPayloads(home: string, family: string, payloads: string[]): void {
+  const dbPath = path.join(home, "turnstile.db")
+  const opened = openDatabase(dbPath)
+  try {
+    opened.store.withImmediateWrite((tx) => {
+      for (const payload of payloads) {
+        tx.insertEntry({
+          harness: "opencode",
+          family,
+          ts: SEED_TS,
+          type: seededPayloadType(payload),
+          sessionID: family,
+          payload,
+          prevHash: "",
+          hash: "",
+        })
+      }
+    })
+  } finally {
+    closeDatabase(opened)
+  }
+}
+
+/**
+ * Parses raw journal seed lines into entry objects: a multi-line JSONL
+ * string splits on newlines (a string array is already one line per
+ * element), blank lines drop, and each remaining line parses as one JSON
+ * entry. The shared shape the suite-local seed wrappers delegate to, so
+ * the file-fixture seeding convention (raw JSONL text) has one parser.
+ * @param lines Raw journal lines, as one JSONL text or one line per element.
+ * @returns The parsed entries, in line order.
+ */
+export function parseSeedLines(lines: string | string[]): Array<Record<string, unknown>> {
+  const raw = typeof lines === "string" ? lines.split("\n") : lines
+  return raw.filter((l) => l.trim() !== "").map((l) => JSON.parse(l) as Record<string, unknown>)
 }
 
 /**
@@ -394,13 +773,27 @@ export async function callPermission(h: FakeHost, name: string, event: unknown):
 }
 
 /**
- * Reads the raw trace text of a metrics directory.
- * @param metricsDir The metrics directory.
- * @returns Trace file contents, or "" when the file does not exist.
+ * Reads the rendered trace text of a metrics directory: the trace rows the
+ * journaler wrote to the database, joined one line per row in the trace
+ * contract's segment order (`ts | agent | event | detail[ | sessionID]`).
+ * @param metricsDir The metrics directory (the turnstile home).
+ * @returns The rendered trace lines, or "" when the database does not exist.
  */
 export function traceText(metricsDir: string): string {
-  const p = path.join(metricsDir, "opencode", "gate-events.log")
-  return fs.existsSync(p) ? fs.readFileSync(p, "utf8") : ""
+  const dbPath = path.join(metricsDir, "turnstile.db")
+  if (!fs.existsSync(dbPath)) return ""
+  const opened = openDatabase(dbPath)
+  try {
+    return opened.store
+      .readTrace({})
+      .map(
+        (r) =>
+          `${r.ts} | ${r.agent} | ${r.event} | ${r.detail}${r.sessionID ? ` | ${r.sessionID}` : ""}`,
+      )
+      .join("\n")
+  } finally {
+    closeDatabase(opened)
+  }
 }
 
 /**
@@ -461,7 +854,7 @@ export function frozenClock(t: TestContext): FrozenClock {
  * (`mergeConfig`), so tests never re-implement config resolution or the
  * policy text itself.
  * @param overrides Injected config overrides, the same shape as a test
- *     boot's `config` patch (typically includes a temp `metricsDir`).
+ *     boot's `config` patch (typically includes a temp `home`).
  * @returns The policy text the plugin would prepend for that config.
  */
 export function expectedPolicy(overrides: Record<string, unknown> = {}): string {

@@ -11,14 +11,13 @@
  * config.
  */
 
-import * as fs from "node:fs"
-import * as path from "node:path"
 import { test } from "node:test"
 import assert from "node:assert/strict"
 
-import { createLedger } from "../../src/state/ledger.ts"
 import { turnstile } from "../../opencode/turnstile.ts"
 import {
+  ledgerOverJournalerRows,
+  seedJournal,
   callTool,
   isolatedEnv,
   journalEntries,
@@ -42,7 +41,7 @@ async function boot(
   const h = makeFakeHost()
   const setup = turnstile(h.host, {
     env: isolatedEnv(metricsDir),
-    config: { metricsDir, ...config },
+    config: { home: metricsDir, ...config },
   })
   const dispose = (await setup(h.host)) as () => void
   return { h, dispose, metricsDir }
@@ -84,9 +83,7 @@ function entriesOf(metricsDir: string, type: string): Array<Record<string, any>>
 
 /** Reads a session's replayed ledger state from a boot's metrics dir. */
 function replayState(metricsDir: string, sessionID: string) {
-  return createLedger(path.join(metricsDir, "opencode", "turnstile.jsonl"), 64, 2000).state(
-    sessionID,
-  )
+  return ledgerOverJournalerRows(metricsDir).state(sessionID)
 }
 
 /** a dormant reviewer dispatch counts toward the ensemble and credits the
@@ -158,33 +155,23 @@ test("a dormant non-reviewer dispatch does not touch the ensemble", async () => 
  *  entries — the count restores and the verdict re-credits. */
 test("replay: a pre-fix refusal stamp is cleared by post-fix dormant counts", () => {
   const metricsDir = tmpDir()
-  fs.writeFileSync(
-    path.join(metricsDir, "opencode", "turnstile.jsonl"),
-    [
-      // Pre-fix wedged state: refusal stamp at count 0, then the APPROVE
-      // verdict that was refused.
-      JSON.stringify({
-        ts: "t",
-        type: "ensemble",
-        sessionID: "p1",
-        agent: "reviewer",
-        count: 0,
-        refusedApprove: true,
-      }),
-      JSON.stringify({
-        ts: "t",
-        type: "verdict",
-        sessionID: "p1",
-        raw: "c1",
-        agent: "reviewer",
-        marker: APPROVE,
-        source: "task-result",
-      }),
-      // Post-fix: two plain dormant-arm count entries.
-      JSON.stringify({ ts: "t", type: "ensemble", sessionID: "p1", agent: "reviewer", count: 1 }),
-      JSON.stringify({ ts: "t", type: "ensemble", sessionID: "p1", agent: "reviewer", count: 2 }),
-    ].join("\n") + "\n",
-  )
+  // Seeded through the journaler so the boot replay folds the rows.
+  seedJournal(metricsDir, [
+    // Pre-fix wedged state: refusal stamp at count 0, then the APPROVE
+    // verdict that was refused.
+    { type: "ensemble", sessionID: "p1", agent: "reviewer", count: 0, refusedApprove: true },
+    {
+      type: "verdict",
+      sessionID: "p1",
+      raw: "c1",
+      agent: "reviewer",
+      marker: APPROVE,
+      source: "task-result",
+    },
+    // Post-fix: two plain dormant-arm count entries.
+    { type: "ensemble", sessionID: "p1", agent: "reviewer", count: 1 },
+    { type: "ensemble", sessionID: "p1", agent: "reviewer", count: 2 },
+  ])
   const s = replayState(metricsDir, "p1")
   assert.equal(s.reviewerDispatches, 2, "the count is restored from the plain entries")
   assert.equal(s.hasReviewApprove, true, "the refusal is cleared and the verdict re-credited")

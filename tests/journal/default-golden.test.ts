@@ -36,7 +36,7 @@ async function bootDefault(): Promise<{ h: FakeHost; dispose: () => void; metric
     // alwaysEnforce: the goldens pin the enforcement-time entry shapes and
     // block messages (the legacy always-armed behavior); the dormant default
     // lifecycle is covered by tests/engagement.test.ts.
-    config: { metricsDir, alwaysEnforce: true },
+    config: { home: metricsDir, alwaysEnforce: true },
   })
   const dispose = (await setup(h.host)) as () => void
   return { h, dispose, metricsDir }
@@ -133,7 +133,7 @@ test("golden: gate entry shape stamping flag under gateEvidence:flag", async () 
   const h = makeFakeHost()
   const setup = turnstile(h.host, {
     env: isolatedEnv(metricsDir),
-    config: { metricsDir, gateEvidence: "flag" },
+    config: { home: metricsDir, gateEvidence: "flag" },
   })
   const dispose = (await setup(h.host)) as () => void
   await callTool(h, "execute.after", {
@@ -228,7 +228,9 @@ test("golden: bash tool entry with command slice and exit extraction", async () 
   dispose()
 })
 
-/** Golden: trace lines are `YYYY-MM-DD HH:MM | agent | gate | <marker>`. */
+/** Golden: trace rows keep the segment order
+ * `ts | agent | gate | <marker> | sessionID` (the display timestamp format
+ * is rendered by the read surface). */
 test("golden: trace line format", async () => {
   const { h, dispose, metricsDir } = await bootDefault()
   await callTool(h, "execute.after", {
@@ -242,10 +244,7 @@ test("golden: trace line format", async () => {
     .split("\n")
     .find((l) => l.includes("| test-runner | gate |"))
   assert.ok(line)
-  assert.match(
-    line,
-    /^\d{4}-\d{2}-\d{2} \d{2}:\d{2} \| test-runner \| gate \| GATE: PASS tests=1 passed=1 failed=0 \| p1$/,
-  )
+  assert.match(line, /^\S+ \| test-runner \| gate \| GATE: PASS tests=1 passed=1 failed=0 \| p1$/)
   dispose()
 })
 
@@ -336,7 +335,7 @@ async function bootDefaultPlan(): Promise<{
     // Ask mode: the plan-gate ask golden exercises the evaluate ask entry,
     // which only fires under `escalation: "ask"`; the prompt-channel goldens
     // are mode-independent.
-    config: { metricsDir, alwaysEnforce: true, escalation: "ask" },
+    config: { home: metricsDir, alwaysEnforce: true, escalation: "ask" },
   })
   const dispose = (await setup(h.host)) as () => void
   return {

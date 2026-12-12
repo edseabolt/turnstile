@@ -22,8 +22,7 @@ import {
   resolveClaudeCli,
   runShim,
   versionMatches,
-  // @ts-expect-error TS7016: scripts/probe/run.mjs is untyped JS; tests import
-  // its pure exports and drive the CLI as a subprocess.
+  // Tests import the pure exports and drive the CLI as a subprocess.
 } from "../../scripts/probe/run.mjs"
 
 const repoRoot = path.resolve(path.dirname(fileURLToPath(import.meta.url)), "..", "..")
@@ -179,6 +178,7 @@ describe("live suite", () => {
       const blockProbe = PROBES.find(
         (probe: { name: string }) => probe.name === "block-reason-exit-two",
       )
+      assert.ok(blockProbe, "expected a block-reason-exit-two probe")
       const outcome = blockProbe.run({ scratchDir })
       assert.equal(outcome.ok, true, outcome.detail)
     } finally {

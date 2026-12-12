@@ -90,10 +90,10 @@ function isValidBooleanKey(key: keyof TurnstileConfig, value: unknown): boolean 
 }
 
 /**
- * Decides a string-family key: `metricsDir` must be a non-empty absolute
- * path, the marker/literal-path keys a non-empty string, and the marker
- * regex-source keys any string (an empty source is legal: it matches
- * nothing, which the breadth probe in `validateResolved` reports).
+ * Decides a string-family key: `home` must be a non-empty absolute path, the
+ * marker/literal-path keys a non-empty string, and the marker regex-source
+ * keys any string (an empty source is legal: it matches nothing, which the
+ * breadth probe in `validateResolved` reports).
  * @param key Config key being set.
  * @param value Candidate value.
  * @returns True when the value is valid for the key; false when the key is a
@@ -101,7 +101,7 @@ function isValidBooleanKey(key: keyof TurnstileConfig, value: unknown): boolean 
  *     not in the string family at all (the caller falls through).
  */
 function stringKeyResult(key: keyof TurnstileConfig, value: unknown): boolean | undefined {
-  if (key === "metricsDir") {
+  if (key === "home") {
     return typeof value === "string" && value.trim().length > 0 && path.isAbsolute(value)
   }
   if (NON_EMPTY_STRING_KEYS.includes(key)) {
@@ -146,7 +146,6 @@ function isValidNumberKey(key: keyof TurnstileConfig, value: unknown): boolean {
   if (
     key === "observeSessions" ||
     key === "agentMarkerRetry" ||
-    key === "journalArchiveGenerations" ||
     key === "questionTimeoutMinutes" ||
     key === "maxTokensPerTask"
   ) {
@@ -158,6 +157,23 @@ function isValidNumberKey(key: keyof TurnstileConfig, value: unknown): boolean {
     return typeof value === "number" && Number.isFinite(value) && value >= 0
   }
   return typeof value === "number" && Number.isInteger(value) && value > 0
+}
+
+/**
+ * The home-never-from-layers pin's warning: a `home` key in the user config
+ * file layer or the DB config layer is a validation error, never honored.
+ * Opening the database to read the config table requires knowing the home,
+ * so the home resolves from the code defaults and `TURNSTILE_HOME` only;
+ * the file layer follows the same rule so a pre-migration load and a
+ * post-migration load resolve the home identically.
+ * @param source The layer the key was found in ("config file" or "db").
+ * @returns The validation-error warning string.
+ */
+export function homeLayerWarning(source: string): string {
+  return (
+    `config: "home" in the ${source} layer is a validation error; it is never honored ` +
+    "(home resolves from the defaults and TURNSTILE_HOME only)"
+  )
 }
 
 /**
@@ -323,7 +339,7 @@ function readBudgetWarning(config: TurnstileConfig): string | undefined {
 
 /**
  * Checks the path-shaped invariants: an explicit empty `bareOutput` about to
- * be re-derived, a relative `metricsDir`, and an absolute `plansDir`.
+ * be re-derived, a relative `home`, and an absolute `plansDir`.
  * @param config The resolved config to check.
  * @returns One warning per violated path invariant, in field order.
  */
@@ -334,9 +350,9 @@ function pathWarnings(config: TurnstileConfig): string[] {
       `config: agents.bareOutput is an explicit empty list; deriving from the configured agent names (an empty list would deny every child-session marker)`,
     )
   }
-  if (!path.isAbsolute(config.metricsDir)) {
+  if (!path.isAbsolute(config.home)) {
     warnings.push(
-      `config: metricsDir "${config.metricsDir}" is relative; journaling resolves against the process cwd`,
+      `config: home "${config.home}" is relative; journaling falls back to the default turnstile home`,
     )
   }
   if (path.isAbsolute(config.plansDir)) {
@@ -393,7 +409,7 @@ function epochEntriesWarning(config: TurnstileConfig): string | undefined {
  * Called once at the end of `loadConfig` after every layer has merged, so the
  * defaults (8 < 15, absolute dir) never trip it and the golden digest stays
  * stable. Exported for tests: every merge layer forces an absolute
- * `metricsDir`, so the relative-dir warning is reachable only directly.
+ * `home`, so the relative-dir warning is reachable only directly.
  * @param config The resolved config to validate.
  * @returns One warning string per corrected/resolved invariant.
  */

@@ -15,13 +15,12 @@
 
 import { test } from "node:test"
 import assert from "node:assert/strict"
-import * as path from "node:path"
 
 import { turnstile } from "../../opencode/turnstile.ts"
 import { createHooksCore } from "../../src/hooks/hooks-core.ts"
-import { createLedger } from "../../src/state/ledger.ts"
 import type { TurnstileContext } from "../../src/hooks/hooks-core.ts"
 import {
+  ledgerOverJournalerRows,
   callTool,
   isolatedEnv,
   journalEntries,
@@ -73,9 +72,7 @@ function ensembleBlocks(metricsDir: string): Array<Record<string, any>> {
 
 /** Reads a session's replayed ledger state from a boot's metrics dir. */
 function replayState(metricsDir: string, sessionID: string) {
-  return createLedger(path.join(metricsDir, "opencode", "turnstile.jsonl"), 64, 2000).state(
-    sessionID,
-  )
+  return ledgerOverJournalerRows(metricsDir).state(sessionID)
 }
 
 /**
@@ -87,7 +84,7 @@ function coreWith(config: Record<string, any> = {}): { ctx: TurnstileContext; me
   const metricsDir = tmpDir()
   const ctx = createHooksCore({
     env: isolatedEnv(metricsDir),
-    config: { metricsDir, ...config },
+    config: { home: metricsDir, ...config },
   })
   ctx.ledger.childToParent.set("c1", "p1")
   ctx.ledger.state("p1").hasGatePass = true
@@ -272,7 +269,7 @@ async function boot(
   const h = makeFakeHost()
   const setup = turnstile(h.host, {
     env: isolatedEnv(metricsDir),
-    config: { metricsDir, alwaysEnforce: true, gateEvidence: "flag", ...config },
+    config: { home: metricsDir, alwaysEnforce: true, gateEvidence: "flag", ...config },
   })
   const dispose = (await setup(h.host)) as () => void
   return { h, dispose, metricsDir }

@@ -91,7 +91,7 @@ function runStatus(treeRoot, metricsDir, args) {
     encoding: "utf8",
     env: {
       ...process.env,
-      TURNSTILE_METRICS_DIR: metricsDir,
+      TURNSTILE_HOME: metricsDir,
       TURNSTILE_CLI_CONFIG: path.join(metricsDir, "absent-cli.json"),
     },
   })
@@ -109,7 +109,7 @@ export async function scenario(treeRoot) {
   const plugin = probe.turnstile ?? probe.default
   const metricsDir = tmpMetricsDir()
   const h = makeFakeHost()
-  const setup = plugin(h.host, { env: isolatedEnv(metricsDir), config: { metricsDir } })
+  const setup = plugin(h.host, { env: isolatedEnv(metricsDir), config: { home: metricsDir } })
   const dispose = await setup(h.host)
   // Two completed turns in the real host's payload shape, then the idle that
   // flushes one merged rollup row in summary mode (the default).

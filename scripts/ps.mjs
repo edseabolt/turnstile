@@ -16,23 +16,17 @@
 //   opencode-turnstile ps [sessionID] [--json]
 //   opencode-turnstile ps --help       This usage. Unknown flags exit 2.
 
+import { dbPathFor, openScriptsDatabase, readSessionTreeEntries, readTailEntries } from "./db.mjs"
 import {
-  dedupeSinks,
+  childIDsOf,
   finalGateState,
   inFlightChildren,
-  lastSharedSessionID,
-  newestSinkSessionID,
+  newestSessionIDOf,
   parentWaitState,
-  parseLine,
-  readFileGenerations,
   relativeAgeOf,
-  REPLAY_SESSION_RE,
   requireSessionShape,
   resolveConfig,
-  sessionSinkPaths,
-  tsKey,
-} from "./journal-read.mjs"
-import * as path from "node:path"
+} from "./journal-fold.mjs"
 import { emitJson, emitJsonError, runWithRuntimeGuard } from "./envelope.mjs"
 
 const USAGE = `Usage: opencode-turnstile ps [sessionID] [--json]
@@ -52,7 +46,7 @@ Options:
  * (log parity). Not folded into a shared arg parser with log.mjs: log's loop
  * is index-based for the value-taking `--tail <n>` flag while ps's is a flat
  * for-of, so a shared abstraction would contort one of the two surfaces (the
- * newest-sink pick they do share lives in journal-read.mjs).
+ * newest-sink pick they do share is journal-fold.mjs's `newestSessionIDOf`).
  * @param {string[]} argv Arguments after the `ps` subcommand.
  * @returns {{ sessionID: string, json: boolean, help: boolean }} Parsed args.
  */
@@ -69,61 +63,19 @@ function parsePsArgs(argv) {
 }
 
 /**
- * Resolves the session to render: an explicit positional wins (shape
- * validated); otherwise the newest per-session sink; otherwise the last
- * distinct sessionID in the shared journal's tail (the shared-file fallback
- * for `journalPerSession: false` legacy layouts, log parity); otherwise "".
- * @param {string} positional The positional sessionID argument ("" when absent).
- * @param {string} metricsDir The metrics directory.
- * @param {number} tailLines The tail bound for the shared-file fallback scan.
- * @returns {string} The session ID, or "" when nothing is recorded.
- */
-function resolveSessionID(positional, metricsDir, tailLines) {
-  if (positional !== "") return requireSessionShape(positional)
-  const newest = newestSinkSessionID(sessionSinkPaths(metricsDir))
-  if (newest !== "" && REPLAY_SESSION_RE.test(newest)) return newest
-  return lastSharedSessionID(path.join(metricsDir, "turnstile.jsonl"), tailLines)
-}
-
-/**
- * Reads the session's journal entries: the per-session sink family plus the
- * shared file filtered to the requested session and its child-keyed rows
- * (child-edge rows carry the child session ID). Merged lines are ts-ordered
- * and the global tail is kept. Fail-open: unreadable files contribute
- * nothing.
- * @param {string} metricsDir The metrics directory.
+ * Reads the session's journal entries from the tail read: the requested
+ * session's rows plus its child-keyed rows (child-edge rows carry the child
+ * session ID). The tail read is already ts-ordered; the filter keeps that
+ * order and re-applies the global tail bound.
+ * @param {Record<string, unknown>[]} tail The journal tail, oldest-first.
  * @param {string} sessionID The requested parent session ID.
- * @param {number} tailLines The global tail bound in lines.
- * @returns {Record<string, unknown>[]} The tail-bounded entries, oldest-first.
+ * @param {number} tailLines The global tail bound in rows.
+ * @returns {Record<string, unknown>[]} The session's entries, oldest-first.
  */
-function readSessionEntries(metricsDir, sessionID, tailLines) {
-  const sessionBlocks = readFileGenerations(
-    path.join(metricsDir, "sessions", `${sessionID}.jsonl`),
-    tailLines,
-  )
-  const sharedBlocks = readFileGenerations(path.join(metricsDir, "turnstile.jsonl"), tailLines)
-  const children = new Set(
-    sharedBlocks
-      .flatMap((b) => b.lines)
-      .map(parseLine)
-      .filter((e) => e !== null && e.type === "child-edge" && e.parent === sessionID)
-      .map((e) => e.sessionID)
-      .filter((id) => typeof id === "string"),
-  )
-  const keep = new Set([sessionID, ...children])
-  const sharedLines = sharedBlocks
-    .flatMap((b) => b.lines)
-    .filter((line) => {
-      const e = parseLine(line)
-      return e !== null && keep.has(e.sessionID)
-    })
-  const lines = dedupeSinks([...sessionBlocks.flatMap((b) => b.lines), ...sharedLines])
-  lines.sort((a, b) => {
-    const ka = tsKey(a)
-    const kb = tsKey(b)
-    return ka === kb ? 0 : ka < kb ? -1 : 1
-  })
-  return lines.slice(-tailLines).map(parseLine).filter(Boolean)
+function readSessionEntries(tail, sessionID, tailLines) {
+  const keep = childIDsOf(tail, sessionID)
+  keep.add(sessionID)
+  return tail.filter((e) => keep.has(e.sessionID)).slice(-tailLines)
 }
 
 /**
@@ -154,6 +106,96 @@ function renderPs(sessionID, children, waitingOn, gate) {
 }
 
 /**
+ * Resolves the session and reads its entries. A validated explicit session
+ * ID reads its own session tree through the store (the session's rows plus
+ * its child-keyed rows, wherever they live), with the tail bound applied to
+ * the session's own rows, so a quiet session's rows render even when a hot
+ * newer session fills the global tail. Without one, the global tail is read
+ * only to pick the newest session, and its entries are filtered from that
+ * tail (log parity: the newest-row pick is the database counterpart of the
+ * file readers' newest-sink and shared-tail fallbacks).
+ * @param {string | null} explicit The validated explicit session ID, or null
+ *     when absent.
+ * @param {object} db The opened journal database.
+ * @param {number} tailLines The tail bound in rows.
+ * @returns {{ sessionID: string, entries: Record<string, unknown>[] }} The
+ *     resolved session and its entries (empty when nothing is recorded).
+ */
+function resolveAndRead(explicit, db, tailLines) {
+  if (explicit !== null) {
+    return {
+      sessionID: explicit,
+      entries: readSessionTreeEntries(db.store, explicit, tailLines).entries,
+    }
+  }
+  const tail = readTailEntries(db.store, tailLines).entries
+  const sessionID = newestSessionIDOf(tail)
+  return { sessionID, entries: readSessionEntries(tail, sessionID, tailLines) }
+}
+
+/**
+ * Resolves the requested session and reads its entries from the database:
+ * a validated explicit session ID reads its own session tree, and an absent
+ * one falls back to the newest session in the global tail (see
+ * {@link resolveAndRead}). A malformed explicit ID is a usage error.
+ * @param {{ sessionID: string, json: boolean }} args The parsed args.
+ * @param {string} home The turnstile home.
+ * @param {number} tailLines The tail bound in rows.
+ * @returns {{ sessionID: string, entries: Record<string, unknown>[] } | number}
+ *     The resolved session with its entries, or the exit code for a malformed
+ *     explicit session ID (2).
+ */
+function resolveSessionAndRead(args, home, tailLines) {
+  let explicit = null
+  if (args.sessionID !== "") {
+    try {
+      explicit = requireSessionShape(args.sessionID)
+    } catch (e) {
+      const msg = e instanceof Error ? e.message : String(e)
+      if (args.json) emitJsonError("ps", "usage", msg)
+      process.stderr.write(`${msg}\n`)
+      return 2
+    }
+  }
+  const db = openScriptsDatabase(process.env, home)
+  try {
+    return resolveAndRead(explicit, db, tailLines)
+  } finally {
+    db.close()
+  }
+}
+
+/**
+ * Prints the ps result: the no-journal note (or its JSON shape) for an empty
+ * resolution, else the rendered view (or its JSON shape).
+ * @param {{ json: boolean }} args The parsed args.
+ * @param {string} home The turnstile home.
+ * @param {{ sessionID: string, entries: Record<string, unknown>[] }} resolved
+ *     The resolved session and its entries.
+ */
+function emitPs(args, home, resolved) {
+  const { sessionID, entries } = resolved
+  if (sessionID === "") {
+    if (args.json) {
+      emitJson("ps", { sessionID: "", children: [], waitingOn: null, gate: null })
+    } else {
+      process.stdout.write(
+        `No turnstile journal yet at ${dbPathFor(process.env, home)} — nothing to report.\n`,
+      )
+    }
+    return
+  }
+  const children = inFlightChildren(entries, sessionID, Date.now())
+  const waitingOn = parentWaitState(entries)
+  const gate = finalGateState(entries)
+  if (args.json) {
+    emitJson("ps", { sessionID, children, waitingOn, gate })
+  } else {
+    process.stdout.write(`${renderPs(sessionID, children, waitingOn, gate)}\n`)
+  }
+}
+
+/**
  * Entry point. Parses args, resolves the session, reads the journal, and
  * prints. Missing or unreadable journals exit 0 with a note (fail-open);
  * usage errors exit 2.
@@ -176,33 +218,10 @@ function main(argv) {
     return 0
   }
   try {
-    const { metricsDir, tailLines } = resolveConfig(process.env, null)
-    let sessionID
-    try {
-      sessionID = resolveSessionID(args.sessionID, metricsDir, tailLines)
-    } catch (e) {
-      const msg = e instanceof Error ? e.message : String(e)
-      if (args.json) emitJsonError("ps", "usage", msg)
-      process.stderr.write(`${msg}\n`)
-      return 2
-    }
-    if (sessionID === "") {
-      if (args.json) {
-        emitJson("ps", { sessionID: "", children: [], waitingOn: null, gate: null })
-      } else {
-        process.stdout.write(`No turnstile journal yet at ${metricsDir} — nothing to report.\n`)
-      }
-      return 0
-    }
-    const entries = readSessionEntries(metricsDir, sessionID, tailLines)
-    const children = inFlightChildren(entries, sessionID, Date.now())
-    const waitingOn = parentWaitState(entries)
-    const gate = finalGateState(entries)
-    if (args.json) {
-      emitJson("ps", { sessionID, children, waitingOn, gate })
-    } else {
-      process.stdout.write(`${renderPs(sessionID, children, waitingOn, gate)}\n`)
-    }
+    const { home, tailLines } = resolveConfig(process.env, null)
+    const resolved = resolveSessionAndRead(args, home, tailLines)
+    if (typeof resolved === "number") return resolved
+    emitPs(args, home, resolved)
   } catch (e) {
     const msg = e instanceof Error ? e.message : String(e)
     process.stderr.write(`ps: journal unavailable (${msg})\n`)
