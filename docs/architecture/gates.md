@@ -404,9 +404,13 @@ policy injection described in [hooks](hooks.md#claude-code-hook-surfaces).
   30 KB band is parsed directly; otherwise the gate falls back to the
   transcript's final assistant message (journaled `capture-fallback`, never
   the whole transcript, so a marker in an earlier message cannot false-PASS).
-  The stop-side demand is scoped to a marker actually owed: a child result
-  that earns no credit arms the demand (a `stop-demand` `arm` row), a
-  credited capture or a new user prompt clears it (a `stop-demand` `clear`
+  The stop-side demand is scoped to a marker actually owed and to a leg
+  that emits one: a child result of a marker-emitting leg (the test-runner,
+  plan-reviewer, reviewer, and reviewer2 legs) that earns no credit arms the
+  demand (a `stop-demand` `arm` row), a child result of a marker-less leg
+  (the requirements, planner, executor, and debugger legs, which emit no
+  marker by design) never arms it, a credited capture or a new user prompt
+  clears it (a `stop-demand` `clear`
   row), and only a stop with the demand armed consumes a stop continuation
   (re-prompt block); past the cap (`TURNSTILE_CC_STOP_CONTINUATION_CAP`,
   default 8) the block is terminal. Every armed-stop denial path reaches

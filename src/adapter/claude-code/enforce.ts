@@ -37,6 +37,7 @@ import {
 } from "./profile.ts"
 import { loadCcState, type CcRow, type CycleContext, runStateCycle } from "./state-cycle.ts"
 import {
+  CC_MARKERLESS_STAGES,
   CC_REVIEWER_AGENTS,
   agentTypeOf,
   resolveStage,
@@ -365,13 +366,16 @@ function clearStopDemand(state: CcSessionState): void {
 }
 
 /**
- * Arms the stop demand after a bare child result: a child result that
- * earned no credit leaves its marker owed, so the next marker-less stop
- * re-prompts. A stop surface, a credited capture, or an already-armed
- * demand journals nothing (mirrors `armPlanReview`). The arm row records
- * the payload's resolved agent type as the stage when it names one, for
- * diagnosis only (replay ignores it); a namespaced type resolves to the
- * bare stage, identical to the bare dispatch.
+ * Arms the stop demand after a bare child result of a marker-emitting leg:
+ * a child result that earned no credit leaves its marker owed, so the next
+ * marker-less stop re-prompts. A child result of a marker-less leg
+ * (`CC_MARKERLESS_STAGES`: requirements, planner, executor, debugger) never
+ * arms the demand, because those legs emit no marker a result could supply.
+ * A stop surface, a credited capture, or an already-armed demand journals
+ * nothing (mirrors `armPlanReview`). The arm row records the payload's
+ * resolved agent type as the stage when it names one, for diagnosis only
+ * (replay ignores it); a namespaced type resolves to the bare stage,
+ * identical to the bare dispatch.
  * @param capture The review capture (the surface is read from it).
  * @param credited True when the capture earned its marker's credit.
  * @param payload The host payload (the agent type is read from it).
@@ -385,10 +389,11 @@ function armStopDemand(
   deps: EnforceDeps,
   state: CcSessionState,
 ): void {
-  if (capture.isStop === true || credited || state.stopDemandPending) return
-  state.stopDemandPending = true
   const raw = agentTypeOf(payload)
   const stage = raw === undefined ? undefined : resolveStage(raw, deps.stageNames)
+  if (stage !== undefined && CC_MARKERLESS_STAGES.has(stage)) return
+  if (capture.isStop === true || credited || state.stopDemandPending) return
+  state.stopDemandPending = true
   state.newRows.push(
     stage === undefined
       ? { type: "stop-demand", action: "arm" }

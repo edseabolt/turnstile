@@ -3,7 +3,7 @@
  * backed two-gate path (`runHookWithState`). Covers the plan gate blocking
  * and allowing through replayed approval state, the verdict credit capturing
  * the sole decomposed plan's name, the stop demand arming on a bare child
- * result and clearing on a credit or a new prompt (the `stop-demand` rows
+ * result of a marker-emitting leg and clearing on a credit or a new prompt (the `stop-demand` rows
  * replaying across a restart), the stop-continuation counter persisting and
  * exhausting behind the owed check, the transcript fallback channels staying
  * surface-scoped, and every fail-open path (no session key, a cycle that
@@ -103,12 +103,12 @@ function taskPayload(): Record<string, unknown> {
   }
 }
 
-/** A SubagentStop payload for the executor with the given output channel. */
-function childStopPayload(output: unknown): Record<string, unknown> {
+/** A SubagentStop payload for the given stage with the given output channel. */
+function childStopPayload(output: unknown, agentType = "executor"): Record<string, unknown> {
   return {
     hook_event_name: "SubagentStop",
     session_id: "sess-1",
-    agent_type: "executor",
+    agent_type: agentType,
     tool_response: output,
   }
 }
@@ -340,47 +340,57 @@ describe("enforcement wiring: review gate", () => {
     ])
   })
 
-  test("a child result without a marker allows and arms the stop demand", () => {
+  test("a marker-less child result allows without arming the stop demand", () => {
     const { deps, store } = makeDeps()
     assert.deepEqual(runHookWithState(childStopPayload("no marker here"), deps), {
       action: "allow",
     })
-    assert.deepEqual(stateRows(store, "sess-1"), [
-      { type: "stop-demand", action: "arm", stage: "executor" },
-    ])
+    assert.deepEqual(stateRows(store, "sess-1"), [])
   })
 
-  test("a namespaced child result arms the stop demand with the bare stage", () => {
+  test("a namespaced marker-less child result arms nothing", () => {
     const { deps, store } = makeDeps()
     const payload = {
       hook_event_name: "SubagentStop",
       session_id: "sess-1",
-      agent_type: "turnstile:executor",
+      agent_type: "turnstile:requirements",
+      tool_response: "no marker",
+    }
+    assert.deepEqual(runHookWithState(payload, deps), { action: "allow" })
+    assert.deepEqual(stateRows(store, "sess-1"), [])
+  })
+
+  test("a namespaced test-runner child result arms the stop demand with the bare stage", () => {
+    const { deps, store } = makeDeps()
+    const payload = {
+      hook_event_name: "SubagentStop",
+      session_id: "sess-1",
+      agent_type: "turnstile:test-runner",
       tool_response: "no marker",
     }
     assert.deepEqual(runHookWithState(payload, deps), { action: "allow" })
     assert.deepEqual(stateRows(store, "sess-1"), [
-      { type: "stop-demand", action: "arm", stage: "executor" },
+      { type: "stop-demand", action: "arm", stage: "test-runner" },
     ])
   })
 
   test("a second bare child result while the demand is armed journals no second arm row", () => {
     const { deps, store } = makeDeps()
-    runHookWithState(childStopPayload("first bare result"), deps)
-    runHookWithState(childStopPayload("second bare result"), deps)
+    runHookWithState(childStopPayload("first bare result", "test-runner"), deps)
+    runHookWithState(childStopPayload("second bare result", "test-runner"), deps)
     assert.deepEqual(stateRows(store, "sess-1"), [
-      { type: "stop-demand", action: "arm", stage: "executor" },
+      { type: "stop-demand", action: "arm", stage: "test-runner" },
     ])
   })
 
   test("a bare child result arms the demand; the next marker-less stop re-prompts", () => {
     const { deps, store } = makeDeps({ readFinalAssistantMessage: () => "no marker" })
-    runHookWithState(childStopPayload("bare test-runner result"), deps)
+    runHookWithState(childStopPayload("bare test-runner result", "test-runner"), deps)
     const stop = runHookWithState(stopPayload({ transcript_path: "/tmp/t.jsonl" }), deps)
     assert.equal(stop.action, "block")
     if (stop.action === "block") assert.match(stop.message, /stop continuation 1 of 2/)
     assert.deepEqual(stateRows(store, "sess-1"), [
-      { type: "stop-demand", action: "arm", stage: "executor" },
+      { type: "stop-demand", action: "arm", stage: "test-runner" },
       { type: "stop-continuation", count: 1 },
     ])
   })
@@ -410,7 +420,7 @@ describe("enforcement wiring: review gate", () => {
   test("a mixed sequence counts only issued re-prompts; a prompt clears the demand", () => {
     const { deps, store } = makeDeps({ readFinalAssistantMessage: () => "no marker" })
     // Bare child: the demand arms.
-    runHookWithState(childStopPayload("bare result"), deps)
+    runHookWithState(childStopPayload("bare result", "test-runner"), deps)
     // Marker-less stop: one re-prompt is issued (count 1).
     runHookWithState(stopPayload({ transcript_path: "/tmp/t.jsonl" }), deps)
     // A new user prompt clears the demand; a benign stop then allows.
@@ -418,18 +428,18 @@ describe("enforcement wiring: review gate", () => {
     assert.deepEqual(runHookWithState(stopPayload(), deps), { action: "allow" })
     // A second bare child re-arms; the stop carrying the marker earns
     // credit, clears the demand, and allows without a continuation.
-    runHookWithState(childStopPayload("bare result again"), deps)
+    runHookWithState(childStopPayload("bare result again", "test-runner"), deps)
     assert.deepEqual(
       runHookWithState(stopPayload({ transcript_path: "/tmp/t.jsonl", output: GATE_PASS }), deps),
       { action: "allow" },
     )
     assert.deepEqual(stateRows(store, "sess-1"), [
-      { type: "stop-demand", action: "arm", stage: "executor" },
+      { type: "stop-demand", action: "arm", stage: "test-runner" },
       { type: "stop-continuation", count: 1 },
       // The prompt clears the demand and injects the policy head once.
       { type: "stop-demand", action: "clear" },
       { type: "policy", injected: true },
-      { type: "stop-demand", action: "arm", stage: "executor" },
+      { type: "stop-demand", action: "arm", stage: "test-runner" },
       { type: "gate-credit", marker: GATE_PASS },
       { type: "stop-demand", action: "clear" },
     ])
@@ -449,7 +459,7 @@ describe("enforcement wiring: review gate", () => {
     const { deps, store } = makeDeps()
     // A bare child result arms the demand; the unreadable stop then owes
     // its marker, so each stop consumes one of the two continuations.
-    runHookWithState(childStopPayload("bare result"), deps)
+    runHookWithState(childStopPayload("bare result", "test-runner"), deps)
     const first = runHookWithState(stopPayload({ transcript_path: "/tmp/t.jsonl" }), deps)
     const second = runHookWithState(stopPayload({ transcript_path: "/tmp/t.jsonl" }), deps)
     assert.equal(first.action, "block")
@@ -469,7 +479,7 @@ describe("enforcement wiring: review gate", () => {
     runHookWithState(promptPayload("status update?"), deps)
     assert.deepEqual(runHookWithState(stopPayload(), deps), { action: "allow" })
     assert.deepEqual(stateRows(store, "sess-1"), [
-      { type: "stop-demand", action: "arm", stage: "executor" },
+      { type: "stop-demand", action: "arm", stage: "test-runner" },
       { type: "stop-continuation", count: 1 },
       { type: "stop-continuation", count: 2 },
       { type: "stop-continuation", count: 3 },
@@ -523,6 +533,53 @@ describe("enforcement wiring: review gate", () => {
     )
     assert.equal(child.action, "block")
     if (child.action === "block") assert.match(child.message, /neither the payload output/)
+  })
+
+  test("a bare result of any marker-less leg arms nothing and the stop allows", () => {
+    const { deps, store } = makeDeps()
+    for (const stage of ["requirements", "planner", "executor", "debugger"]) {
+      assert.deepEqual(runHookWithState(childStopPayload("no marker", stage), deps), {
+        action: "allow",
+      })
+    }
+    assert.deepEqual(runHookWithState(stopPayload(), deps), { action: "allow" })
+    assert.deepEqual(stateRows(store, "sess-1"), [])
+  })
+
+  test("a bare test-runner result without its marker still arms", () => {
+    const { deps, store } = makeDeps()
+    // The test-runner emits a GATE: marker its result could still supply,
+    // so a bare result leaves the marker owed and arms the stop demand.
+    // The store starts empty, so the single arm row pins this stage's own
+    // arming rather than an already-armed demand.
+    runHookWithState(childStopPayload("tests ran", "test-runner"), deps)
+    assert.deepEqual(stateRows(store, "sess-1"), [
+      { type: "stop-demand", action: "arm", stage: "test-runner" },
+    ])
+  })
+
+  test("a bare reviewer or plan-reviewer result without its marker still arms", () => {
+    // The reviewer legs emit a VERDICT: marker their result could still
+    // supply, so a bare result leaves the marker owed and arms the stop
+    // demand. Each stage gets a fresh store, so the single arm row pins
+    // that stage's own arming rather than an already-armed demand.
+    for (const stage of ["reviewer", "plan-reviewer"]) {
+      const { deps, store } = makeDeps()
+      runHookWithState(childStopPayload("review notes", stage), deps)
+      assert.deepEqual(stateRows(store, "sess-1"), [{ type: "stop-demand", action: "arm", stage }])
+    }
+  })
+
+  test("a marker-less result while the demand is armed leaves the demand armed", () => {
+    const { deps, store } = makeDeps({ readFinalAssistantMessage: () => "no marker" })
+    runHookWithState(childStopPayload("bare result", "test-runner"), deps)
+    runHookWithState(childStopPayload("spec written", "requirements"), deps)
+    const stop = runHookWithState(stopPayload({ transcript_path: "/tmp/t.jsonl" }), deps)
+    assert.equal(stop.action, "block")
+    assert.deepEqual(stateRows(store, "sess-1"), [
+      { type: "stop-demand", action: "arm", stage: "test-runner" },
+      { type: "stop-continuation", count: 1 },
+    ])
   })
 })
 
