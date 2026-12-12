@@ -11,7 +11,7 @@
 
 import { defaultConfig, loadConfigLayers, type ConfigLayerBreakdown } from "./config.ts"
 import { isValidScalar } from "./config-validate.ts"
-import { thrownReason } from "../journal/migrate.ts"
+import { thrownReason } from "../journal/migrate-prune.ts"
 import {
   configStoreKeyError,
   openConfigStore,

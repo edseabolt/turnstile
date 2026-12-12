@@ -101,9 +101,11 @@ Commands:
              session; --json prints machine-readable output; --plans-dir
              overrides the plan-file directory, default .opencode/plans)
   migrate    Convert the legacy file journals into the journal database
-             (migrate [--dry-run] [--home <dir>]; --dry-run lists what would
-             convert and writes nothing; --home overrides the turnstile home,
-             absolute paths only; refuses while a legacy session is live)
+             (migrate [--dry-run] [--prune] [--home <dir>]; --dry-run lists
+             what would convert and writes nothing; --prune deletes the
+             converted sources after a clean verify, exit 4 on per-path
+             errors; --home overrides the turnstile home, absolute paths
+             only; refuses while a legacy session is live)
   config     Show or set the user-level config stored in the journal database
              (config show [--json] prints the resolved config with the layer
              breakdown; config set <key> <value> upserts a db-layer row)

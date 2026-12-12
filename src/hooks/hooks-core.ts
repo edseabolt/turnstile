@@ -17,7 +17,7 @@ import type { OpenedDatabase } from "../journal/db.ts"
 import { sha256Hex16 } from "../journal/chain.ts"
 import { createJournalerForConfig, type Journaler } from "../journal/journal.ts"
 import { runStartupGuards } from "../journal/startup-guards.ts"
-import { thrownReason } from "../journal/migrate.ts"
+import { thrownReason } from "../journal/migrate-prune.ts"
 import {
   compileMarkerRegex,
   deltaWindowFloorChars,

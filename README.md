@@ -342,9 +342,19 @@ to run while a legacy session is live, and the plugin's startup guard
 blocks a session start until an existing install has migrated (a config
 file alone, with no journal files, is enough to trip it).
 
+Pass `--prune` to delete the legacy files a verified migration already
+converted (the paths the `migration:<root>` meta rows record, plus the
+config file when its stamp attests the conversion preserved every key; a
+config that declares `home` or `metricsDir`, carries keys no config schema
+key bears, or failed to parse is kept on disk): anything else on disk
+survives, the turnstile home itself is never removed, and a broken verify
+prunes nothing. `--dry-run` lists what would be deleted; a prune with
+per-path deletion errors exits `4`.
+
     opencode-turnstile migrate --dry-run      # list what would convert, write nothing
     opencode-turnstile migrate                # convert (resolved home)
     opencode-turnstile migrate --home <dir>   # convert an explicit home (absolute path)
+    opencode-turnstile migrate --prune        # convert, verify, then delete the converted sources
 
 ### `opencode-turnstile config`
 

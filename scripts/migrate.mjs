@@ -3,9 +3,9 @@
 // source, so this spawns the TS engine entry (scripts/migrate-main.ts, which
 // forwards to src/journal/migrate.ts) with --experimental-strip-types, the
 // same driver-spawn precedent scripts/differential.mjs uses. Arguments are
-// forwarded verbatim (--dry-run, --home <dir>); stdio is inherited so the
-// engine's report and errors surface directly, and the child's exit code is
-// returned verbatim.
+// forwarded verbatim (--dry-run, --prune, --home <dir>); stdio is inherited
+// so the engine's report and errors surface directly, and the child's exit
+// code is returned verbatim.
 
 import { spawnSync } from "node:child_process"
 import { dirname, join } from "node:path"

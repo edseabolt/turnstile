@@ -10,8 +10,10 @@
  * session sink's snapshot header converts as the family's synthetic first
  * row, so the replayed state can seed from it once the header is retired.
  * The migration is
- * convert-not-move: legacy files are never deleted and existing database rows
- * are never touched. Idempotency lives in `meta` rows keyed
+ * convert-not-move: existing database rows are never touched, and legacy
+ * files are deleted only by the explicit `--prune` pass (`migrate-prune.ts`),
+ * which removes exactly the sources the meta rows record as converted, after
+ * the same run's verify folds clean. Idempotency lives in `meta` rows keyed
  * `migration:<root>`; a source recorded there is skipped on a re-run. The
  * engine refuses to run while a legacy process holds a pidfile or lock over a
  * manifest file.
@@ -28,6 +30,17 @@ import { DATABASE_FILE_NAME } from "./journal.ts"
 import { defaultConfigPath } from "../config/config.ts"
 import { absentAnchoredRefs, familyLabel, foldAllFamilies } from "./verify.ts"
 import { isKnownConfigKey } from "./config-store.ts"
+import {
+  applyPrune,
+  collectPrunePlan,
+  completedSources,
+  formatPruneLines,
+  migrationMetaKey,
+  stampConfigMeta,
+  stampMigrationMeta,
+  thrownReason,
+} from "./migrate-prune.ts"
+import type { ConfigConversionStamp, PruneReport } from "./migrate-prune.ts"
 import {
   isExplicitHome,
   legacyDefaultMetricsDir,
@@ -156,12 +169,17 @@ export interface MigrateReport {
   /** Post-conversion verify: ok when every family folds clean; live runs
    * only (null on a dry run). */
   verify: { ok: boolean; broken: string[] } | null
+  /** The prune section, or null when `--prune` was not passed. */
+  prune: PruneReport | null
 }
 
 /** Options for {@link migrateHome}. */
 export interface MigrateOptions {
   /** List what would convert without writing anything. */
   dryRun?: boolean
+  /** Delete the sources the meta rows record as converted, after the verify
+   * folds ok. */
+  prune?: boolean
   /** Absolute home override (the `--home` flag); resolved from the
    * environment when unset. */
   home?: string
@@ -1863,36 +1881,6 @@ function convertSource(
 }
 
 /**
- * Reads a root's already-migrated source paths from its `meta` row.
- * @param store The storage port to read through.
- * @param root The legacy root.
- * @returns The recorded source paths (empty when unrecorded or corrupted).
- */
-function completedSources(store: JournalStore, root: string): Set<string> {
-  const raw = store.getMeta(`migration:${root}`)
-  if (raw === null) return new Set()
-  try {
-    const v: unknown = JSON.parse(raw)
-    return Array.isArray(v)
-      ? new Set(v.filter((p): p is string => typeof p === "string"))
-      : new Set()
-  } catch {
-    return new Set()
-  }
-}
-
-/**
- * Stamps a root's `migration:<root>` meta row with the full set of
- * converted source paths (the idempotency record a re-run skips by).
- * @param store The storage port to write through.
- * @param root The legacy root.
- * @param paths Every source path converted for the root so far.
- */
-function stampMigrationMeta(store: JournalStore, root: string, paths: ReadonlySet<string>): void {
-  store.setMeta(`migration:${root}`, JSON.stringify([...paths]))
-}
-
-/**
  * Folds every family in the database after conversion and checks the
  * migrated anchors the same way the verify surface does: a broken family
  * fold or an anchored epoch the surviving journal cannot vouch for is
@@ -1984,6 +1972,7 @@ function configFilePath(env: Record<string, string | undefined>): string | null 
  * @param sources The discovered sources.
  * @param configPath The config file path, or null when absent.
  * @param env Environment for the config read.
+ * @param prune Whether the `--prune` pass runs after a clean verify.
  * @returns The migration report.
  */
 function liveMigrate(
@@ -1991,21 +1980,109 @@ function liveMigrate(
   sources: LegacySource[],
   configPath: string | null,
   env: Record<string, string | undefined>,
+  prune: boolean,
 ): MigrateReport {
   const opened = openDatabase(path.join(home, DATABASE_FILE_NAME))
   try {
     const reports = migrateAllRoots(opened.store, sources)
     const config = convertConfigMeta(opened.store, configPath, env)
+    const verify = verifyConverted(opened.store)
     return {
       dryRun: false,
       sources: reports,
       config,
       totals: totalsOf(reports, config),
-      verify: verifyConverted(opened.store),
+      verify,
+      prune: livePruneSection(opened.store, home, env, sources, configPath, prune, verify),
     }
   } finally {
     opened.close()
   }
+}
+
+/**
+ * Builds the live run's prune section: null when `--prune` was not passed, a
+ * skipped section when the verify folded broken (nothing is deleted), and
+ * otherwise the deletion pass over the meta-recorded candidates.
+ * @param store The storage port to read the stamps through.
+ * @param home The resolved home.
+ * @param env Environment for the legacy root resolution.
+ * @param sources The discovered journal sources.
+ * @param configPath The config file path, or null when absent.
+ * @param enabled Whether `--prune` was passed.
+ * @param verify The run's post-conversion verify summary.
+ * @returns The prune section, or null.
+ */
+function livePruneSection(
+  store: JournalStore,
+  home: string,
+  env: Record<string, string | undefined>,
+  sources: readonly LegacySource[],
+  configPath: string | null,
+  enabled: boolean,
+  verify: { ok: boolean; broken: string[] },
+): PruneReport | null {
+  if (!enabled) return null
+  if (!verify.ok) {
+    return {
+      dryRun: false,
+      skipped: "verify not ok; nothing deleted",
+      deleted: [],
+      gone: [],
+      kept: [],
+      dirs: [],
+      errors: [],
+    }
+  }
+  return runPrunePass(store, home, env, sources, configPath, false)
+}
+
+/**
+ * Builds the prune inputs both run modes share: the legacy roots in the same
+ * resolution order discovery walks (the full list, not just the roots that
+ * still hold files, so a re-run after a prune reads the rows of roots whose
+ * files are already gone), and the discovered source paths plus the config
+ * path.
+ * @param home The resolved home.
+ * @param env Environment for the legacy default trees.
+ * @param sources The discovered journal sources.
+ * @param configPath The config file path, or null when absent.
+ * @returns The roots and the discovered paths.
+ */
+function pruneInputs(
+  home: string,
+  env: Record<string, string | undefined>,
+  sources: readonly LegacySource[],
+  configPath: string | null,
+): { roots: string[]; discoveredPaths: string[] } {
+  const roots = [...new Set([home, oldDefaultMetricsDir(env), legacyDefaultMetricsDir(env)])]
+  const discoveredPaths = new Set(sources.map((s) => s.path))
+  if (configPath !== null) discoveredPaths.add(configPath)
+  return { roots, discoveredPaths: [...discoveredPaths] }
+}
+
+/**
+ * Collects the prune plan from the meta stamps and runs the pass over it.
+ * @param store The storage port to read the stamps through, or null when
+ *     there is no database to consult.
+ * @param home The resolved home.
+ * @param env Environment for the legacy root resolution.
+ * @param sources The discovered journal sources.
+ * @param configPath The config file path, or null when absent.
+ * @param dryRun True when the pass lists instead of deletes.
+ * @returns The prune report.
+ */
+function runPrunePass(
+  store: JournalStore | null,
+  home: string,
+  env: Record<string, string | undefined>,
+  sources: readonly LegacySource[],
+  configPath: string | null,
+  dryRun: boolean,
+): PruneReport {
+  const { roots, discoveredPaths } = pruneInputs(home, env, sources, configPath)
+  const plan = collectPrunePlan(store, roots, configPath, discoveredPaths)
+  return applyPrune(plan, { dryRun, home, roots })
 }
 
 /**
@@ -2071,13 +2148,42 @@ function migrateAllRoots(store: JournalStore, sources: LegacySource[]): SourceRe
     const completed = completedSourcesCached(store, completedByRoot, source.root)
     if (recordedAndSkippable(source, completed)) {
       reports.push({ ...emptyReport(source), already: true })
+      // A stamp written before generations were recorded names only the
+      // current file: union the generations in and re-stamp (purely
+      // additive, idempotent) so a later prune deletes them too.
+      if (unionGenerations(completed, source.generations)) {
+        stampMigrationMeta(store, source.root, completed)
+      }
       continue
     }
     reports.push(convertSource(store, source, seen, epochRoots))
     completed.add(source.path)
+    // The row is rewritten from the cache per source, so every generation
+    // path must join the cache before the stamp: a later source's stamp
+    // would otherwise drop the earlier sources' generation paths.
+    for (const g of source.generations) completed.add(g)
     stampMigrationMeta(store, source.root, completed)
   }
   return reports
+}
+
+/**
+ * Unions a source's generation paths into a root's completed set.
+ * @param completed The root's recorded source paths (mutated).
+ * @param generations The source's generation paths.
+ * @returns True when the set gained at least one path (a legacy stamp that
+ *     recorded only the current file), false when everything was already
+ *     recorded.
+ */
+function unionGenerations(completed: Set<string>, generations: readonly string[]): boolean {
+  let added = false
+  for (const g of generations) {
+    if (!completed.has(g)) {
+      completed.add(g)
+      added = true
+    }
+  }
+  return added
 }
 
 /**
@@ -2101,7 +2207,10 @@ function orderForConversion(sources: readonly LegacySource[]): LegacySource[] {
 }
 
 /**
- * Converts the config file once, guarding with its own `meta` row.
+ * Converts the config file once, guarding with its own `meta` row. The stamp
+ * records what the conversion attested (the counts of what survived and what
+ * was dropped, or a failed parse), not merely that it ran: the prune pass
+ * deletes the config file only when the counts show every key survived.
  * @param store The storage port to write through.
  * @param configPath The config file path, or null when absent.
  * @param env Environment for the config read.
@@ -2113,11 +2222,15 @@ function convertConfigMeta(
   env: Record<string, string | undefined>,
 ): ConfigReport | null {
   if (configPath === null) return null
-  if (store.getMeta(`migration:${configPath}`) !== null) {
+  if (store.getMeta(migrationMetaKey(configPath)) !== null) {
     return { path: configPath, rows: 0, skip: 0, unknown: 0, already: true }
   }
   const converted = convertConfigFile(store, env)
-  store.setMeta(`migration:${configPath}`, "1")
+  const stamp: ConfigConversionStamp =
+    converted === null
+      ? { rows: 0, skip: 0, unknown: 0, failed: true }
+      : { rows: converted.rows, skip: converted.skip, unknown: converted.unknown, failed: false }
+  stampConfigMeta(store, configPath, stamp)
   return converted === null
     ? { path: configPath, rows: 0, skip: 0, unknown: 0, already: false }
     : {
@@ -2141,6 +2254,7 @@ function convertConfigMeta(
  * @param sources The discovered sources.
  * @param configPath The config file path, or null when absent.
  * @param env Environment for the config read.
+ * @param prune Whether the `--prune` listing is built.
  * @returns The dry-run report.
  */
 function dryRunReport(
@@ -2148,11 +2262,14 @@ function dryRunReport(
   sources: LegacySource[],
   configPath: string | null,
   env: Record<string, string | undefined>,
+  prune: boolean,
 ): MigrateReport {
   const dbPath = path.join(home, DATABASE_FILE_NAME)
   const opened = isRegularFile(dbPath) ? openDatabase(dbPath, { readOnly: true }) : null
   try {
-    return dryRunAgainst(sources, configPath, env, opened?.store ?? null)
+    const store = opened?.store ?? null
+    const pruneSection = prune ? runPrunePass(store, home, env, sources, configPath, true) : null
+    return dryRunAgainst(sources, configPath, env, store, pruneSection)
   } finally {
     opened?.close()
   }
@@ -2172,6 +2289,8 @@ function dryRunReport(
  * @param env Environment for the config read.
  * @param store The read-only store to consult, or null when the home has
  *     no database yet (a fresh install's dry run).
+ * @param pruneSection The run's prune listing, or null when `--prune` was
+ *     not passed.
  * @returns The dry-run report.
  */
 function dryRunAgainst(
@@ -2179,6 +2298,7 @@ function dryRunAgainst(
   configPath: string | null,
   env: Record<string, string | undefined>,
   store: JournalStore | null,
+  pruneSection: PruneReport | null,
 ): MigrateReport {
   const seen = new Set<string>()
   const reports: SourceReport[] = []
@@ -2195,7 +2315,14 @@ function dryRunAgainst(
     reports.push(dryRunSource(store, source, seen))
   }
   const config = configPath === null ? null : dryRunConfig(configPath, env, store)
-  return { dryRun: true, sources: reports, config, totals: totalsOf(reports, config), verify: null }
+  return {
+    dryRun: true,
+    sources: reports,
+    config,
+    totals: totalsOf(reports, config),
+    verify: null,
+    prune: pruneSection,
+  }
 }
 
 /**
@@ -2214,7 +2341,7 @@ function dryRunConfig(
   env: Record<string, string | undefined>,
   store: JournalStore | null,
 ): ConfigReport | null {
-  if (store !== null && store.getMeta(`migration:${configPath}`) !== null) {
+  if (store !== null && store.getMeta(migrationMetaKey(configPath)) !== null) {
     return { path: configPath, rows: 0, skip: 0, unknown: 0, already: true }
   }
   const cfg = loadConfigFile(env)
@@ -2350,8 +2477,8 @@ export async function migrateHome(options: MigrateOptions = {}): Promise<Migrate
   const journalSources = sources.filter((s): s is LegacySource => s.kind !== "config")
   const ordered = orderForConversion(journalSources)
   return options.dryRun === true
-    ? dryRunReport(home, ordered, configPath, env)
-    : liveMigrate(home, ordered, configPath, env)
+    ? dryRunReport(home, ordered, configPath, env, options.prune === true)
+    : liveMigrate(home, ordered, configPath, env, options.prune === true)
 }
 
 /**
@@ -2396,26 +2523,18 @@ export function formatMigrateReport(report: MigrateReport): string {
         : `verify: not ok: ${report.verify.broken.join("; ")}`,
     )
   }
+  if (report.prune !== null) lines.push(...formatPruneLines(report.prune))
   return lines.join("\n")
 }
 
 /**
- * Renders a thrown value as a one-line failure reason: an Error's message,
- * or its string form for anything else. Exported because both arms are part
- * of the CLI's rendered output (the contract test exercises each).
- * @param e The thrown value.
- * @returns The reason text.
- */
-export function thrownReason(e: unknown): string {
-  return e instanceof Error ? e.message : String(e)
-}
-
-/**
- * The migrate CLI entry: parses `--dry-run` and `--home`, runs the engine,
- * prints the report to stdout, and maps failures to a stderr line plus
- * exit 1. The exit code is 3 when the conversion landed but the
+ * The migrate CLI entry: parses `--dry-run`, `--prune`, and `--home`, runs
+ * the engine, prints the report to stdout, and maps failures to a stderr
+ * line plus exit 1. The exit code is 3 when the conversion landed but the
  * post-conversion verify folded broken (the report on stdout names the
- * broken families). Unknown arguments are a usage error (exit 2).
+ * broken families), and 4 when `--prune` ran and recorded per-path deletion
+ * errors (the deleted paths are named in the report). Unknown arguments are
+ * a usage error (exit 2).
  * @param argv The arguments after the program name.
  * @returns The process exit code.
  */
@@ -2425,7 +2544,9 @@ export async function runMigrateCli(argv: readonly string[]): Promise<number> {
   try {
     const report = await migrateHome(parsed)
     process.stdout.write(`${formatMigrateReport(report)}\n`)
-    return report.verify !== null && !report.verify.ok ? 3 : 0
+    if (report.verify !== null && !report.verify.ok) return 3
+    if (report.prune !== null && !report.prune.dryRun && report.prune.errors.length > 0) return 4
+    return 0
   } catch (e) {
     process.stderr.write(`migrate: ${thrownReason(e)}\n`)
     return 1
@@ -2443,6 +2564,8 @@ function parseMigrateArgs(argv: readonly string[]): MigrateOptions | number {
     const arg = argv[i]!
     if (arg === "--dry-run") {
       options.dryRun = true
+    } else if (arg === "--prune") {
+      options.prune = true
     } else if (arg === "--home") {
       const value = argv[i + 1]
       if (value === undefined) return usageError("--home expects a directory argument")
@@ -2464,7 +2587,7 @@ function parseMigrateArgs(argv: readonly string[]): MigrateOptions | number {
  */
 function usageError(reason: string): number {
   process.stderr.write(
-    `migrate: ${reason}\nusage: opencode-turnstile migrate [--dry-run] [--home <dir>]\n`,
+    `migrate: ${reason}\nusage: opencode-turnstile migrate [--dry-run] [--prune] [--home <dir>]\n`,
   )
   return 2
 }

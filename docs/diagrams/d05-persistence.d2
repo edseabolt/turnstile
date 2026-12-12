@@ -31,7 +31,7 @@ replay -> ledger
 ledger -> enforce
 jsonl -> cli
 db -> summary: "entriesForSession\n(src/journal/db-read.ts,\nthrough the storage port)"
-migrate: "opencode-turnstile migrate\nconvert-not-move through the\nstorage port: manifest discovery\n(fixed legacy-root order),\nre-chained rows with the original\nts/payload, trust_root stamp on\neach family's first converted row,\nepoch rows re-rooted, anchors\nre-pointed, migrate-skip carriers,\nevidence/approval/config rows,\nmeta migration:<root> idempotency\nrefuses while a legacy pidfile/\nlock is live"
+migrate: "opencode-turnstile migrate\nconvert-not-move through the\nstorage port: manifest discovery\n(fixed legacy-root order),\nre-chained rows with the original\nts/payload, trust_root stamp on\neach family's first converted row,\nepoch rows re-rooted, anchors\nre-pointed, migrate-skip carriers,\nevidence/approval/config rows,\nmeta migration:<root> idempotency\nrefuses while a legacy pidfile/\nlock is live\nlegacy files deleted only by --prune"
 guards: "startup guards (once per process,\nsrc/journal/startup-guards.ts):\nmigration guard (legacy files +\nempty DB → block with the\nmigrate message) + writability\nprobe (unopenable DB → block\nnaming path + errno); dropped-\nwrites counter read then reset\nat each start (window notice)\nTURNSTILE_SKIP_STARTUP_GUARDS=1\nbypasses both"
 jsonl -> migrate: "legacy manifest files\n(archives and generations\noldest-first)"
 migrate -> db

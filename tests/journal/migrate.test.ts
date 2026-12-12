@@ -31,8 +31,8 @@ import {
   pidIsAlive,
   readHolderPid,
   runMigrateCli,
-  thrownReason,
 } from "../../src/journal/migrate.ts"
+import { applyPrune, migrationMetaKey, thrownReason } from "../../src/journal/migrate-prune.ts"
 import { loadCcState } from "../../src/adapter/claude-code/state-cycle.ts"
 import { runStartupGuards } from "../../src/journal/startup-guards.ts"
 import { defaultConfig } from "../../src/config/config.ts"
@@ -109,20 +109,104 @@ function openMigrated(home: string): ReturnType<typeof openDatabase> {
  */
 function wipeMigrationMeta(home: string): void {
   const db = openMigrated(home)
-  db.store.setMeta(`migration:${home}`, "[]")
+  db.store.setMeta(migrationMetaKey(home), "[]")
   closeDatabase(db)
 }
 
 /**
  * Stamps the fixture config file's migration meta row: the record a real
  * `migrate` run leaves for the config source the guard discovers, so a
- * guard-exercising fixture simulates a migrated config.
+ * guard-exercising fixture simulates a migrated config. The fixture config
+ * is `{}`, whose conversion preserves every key (zero dropped), so the stamp
+ * is the counts JSON a real run writes.
  * @param env The fixture env (its `TURNSTILE_CONFIG` names the file).
  */
 function stampConfigMeta(env: Record<string, string | undefined>): void {
   const db = openMigrated(env.TURNSTILE_HOME!)
-  db.store.setMeta(`migration:${env.TURNSTILE_CONFIG}`, "1")
+  db.store.setMeta(
+    migrationMetaKey(env.TURNSTILE_CONFIG!),
+    JSON.stringify({ rows: 0, skip: 0, unknown: 0, failed: false }),
+  )
   closeDatabase(db)
+}
+
+/**
+ * Rewrites a root's migration meta row raw, replacing whatever the engine
+ * stamped: the state a corrupted or hand-edited row leaves behind.
+ * @param home The fixture home (its database holds the row).
+ * @param root The legacy root the row is keyed by.
+ * @param paths The recorded paths to write.
+ */
+function setRootMeta(home: string, root: string, paths: string[]): void {
+  const db = openMigrated(home)
+  db.store.setMeta(migrationMetaKey(root), JSON.stringify(paths))
+  closeDatabase(db)
+}
+
+/**
+ * Appends paths to a root's migration meta row raw, keeping what the engine
+ * stamped: the state a hand-edited row carrying extra entries leaves behind.
+ * @param home The fixture home (its database holds the row).
+ * @param root The legacy root the row is keyed by.
+ * @param extra The paths to append.
+ */
+function appendRootMeta(home: string, root: string, extra: string[]): void {
+  const db = openMigrated(home)
+  const raw = db.store.getMeta(migrationMetaKey(root))
+  closeDatabase(db)
+  const recorded: string[] = raw === null ? [] : JSON.parse(raw)
+  setRootMeta(home, root, [...recorded, ...extra])
+}
+
+/**
+ * Reads a root's migration meta row as the recorded path array.
+ * @param home The fixture home (its database holds the row).
+ * @param root The legacy root the row is keyed by.
+ * @returns The recorded paths (empty when unrecorded).
+ */
+function readRootMeta(home: string, root: string): string[] {
+  const db = openMigrated(home)
+  const raw = db.store.getMeta(migrationMetaKey(root))
+  closeDatabase(db)
+  return raw === null ? [] : JSON.parse(raw)
+}
+
+/**
+ * Deletes the fixture config file's migration meta row raw through SQLite:
+ * the state a stamp lost after the conversion leaves behind.
+ * @param home The fixture home (its database holds the row).
+ * @param configPath The config file path the row is keyed by.
+ */
+function deleteConfigStamp(home: string, configPath: string): void {
+  const raw = new DatabaseSync(path.join(home, "turnstile.db"))
+  raw.prepare("DELETE FROM meta WHERE key = ?").run(migrationMetaKey(configPath))
+  raw.close()
+}
+
+/**
+ * Runs `fn` with `process.env` pinned to the fixture env for the duration:
+ * `runMigrateCli` consults `process.env` directly, so the home, config, and
+ * legacy default trees must be pinned for the call. Every touched key is
+ * restored afterwards.
+ * @param env The env to pin.
+ * @param fn The call to make.
+ * @returns Whatever `fn` returns.
+ */
+async function withPinnedEnv<T>(env: Record<string, string>, fn: () => Promise<T>): Promise<T> {
+  const touched: Array<[string, string | undefined]> = []
+  for (const [key, value] of Object.entries(env)) {
+    touched.push([key, process.env[key]])
+    if (value === undefined) delete process.env[key]
+    else process.env[key] = value
+  }
+  try {
+    return await fn()
+  } finally {
+    for (const [key, prev] of touched) {
+      if (prev === undefined) delete process.env[key]
+      else process.env[key] = prev
+    }
+  }
 }
 
 /**
@@ -648,12 +732,15 @@ test("refuses while a legacy pidfile or lock is live; lists blocking keys", asyn
   const sink = writeLegacy(home, "opencode/sessions/p1.jsonl", [
     row("2026-01-01T10:00:00.000Z", { type: "prompt", sessionID: "p1" }),
   ])
-  // A live holder (this process) blocks the migration, naming the key.
+  // A live holder (this process) blocks the migration, naming the key. The
+  // refusal precedes everything, `--prune` included: nothing is deleted.
   fs.writeFileSync(`${sink}.pidlock`, JSON.stringify({ pid: process.pid }))
   await assert.rejects(
-    () => migrateHome({ env }),
+    () => migrateHome({ env, prune: true }),
     /refusing to migrate while legacy sessions are live: p1 \(.*p1\.jsonl\.pidlock\)/,
   )
+  assert.equal(fs.existsSync(sink), true, "the live-blocked legacy file survives")
+  assert.equal(fs.existsSync(env.TURNSTILE_CONFIG!), true, "the config survives")
   // A dead holder is stealable and does not block.
   const dead = spawnSync(process.execPath, ["-e", ""])
   fs.writeFileSync(`${sink}.pidlock`, JSON.stringify({ pid: dead.pid }))
@@ -1382,19 +1469,9 @@ test("a tampered converted family is reported broken by the post-conversion veri
   // The CLI exits with the distinct converted-but-broken code so a broken
   // post-conversion verify never looks like a clean run. process.env is
   // pinned to the fixture for the call (runMigrateCli consults it directly).
-  const touched: Array<[string, string | undefined]> = []
-  for (const [key, value] of Object.entries(env)) {
-    touched.push([key, process.env[key]])
-    process.env[key] = value
-  }
-  try {
+  await withPinnedEnv(env, async () => {
     assert.equal(await runMigrateCli(["--home", home]), 3)
-  } finally {
-    for (const [key, prev] of touched) {
-      if (prev === undefined) delete process.env[key]
-      else process.env[key] = prev
-    }
-  }
+  })
 })
 
 test("the dry-run listing matches what a live run converts and writes nothing", async () => {
@@ -1712,17 +1789,7 @@ test("the CLI parses arguments and reports failures in-process", async () => {
   // runMigrateCli consults process.env: pin the home and the legacy default
   // trees to the fixture's paths for the duration, so discovery sees only
   // what this test wrote, then restore every touched key.
-  const touched: Array<[string, string | undefined]> = []
-  const swap = (key: string, value: string | undefined): void => {
-    touched.push([key, process.env[key]])
-    if (value === undefined) delete process.env[key]
-    else process.env[key] = value
-  }
-  swap("TURNSTILE_HOME", home)
-  swap("TURNSTILE_CONFIG", env.TURNSTILE_CONFIG)
-  swap("HOME", env.HOME)
-  swap("XDG_DATA_HOME", env.XDG_DATA_HOME)
-  try {
+  await withPinnedEnv(env, async () => {
     // Unknown argument and a missing --home value are usage errors (exit 2).
     assert.equal(await runMigrateCli(["--bogus"]), 2)
     assert.equal(await runMigrateCli(["--home"]), 2)
@@ -1733,12 +1800,7 @@ test("the CLI parses arguments and reports failures in-process", async () => {
     assert.equal(await runMigrateCli(["--dry-run", `--home=${home}`]), 0)
     assert.equal(await runMigrateCli(["--home", home]), 0)
     assert.equal(fs.existsSync(path.join(home, "turnstile.db")), true)
-  } finally {
-    for (const [key, prev] of touched) {
-      if (prev === undefined) delete process.env[key]
-      else process.env[key] = prev
-    }
-  }
+  })
 })
 
 test("migrateHome falls back to process.env and the dry run tolerates an unreadable config", async () => {
@@ -2012,4 +2074,494 @@ test("an EPERM kill failure still implies a live process", () => {
   assert.equal(isAliveErrno({ code: "EPERM" }), true)
   assert.equal(isAliveErrno({ code: "ESRCH" }), false)
   assert.equal(isAliveErrno({}), false)
+})
+
+// --- The `--prune` pass (migrate-prune.ts): gated deletion of the
+// --- meta-recorded sources.
+
+test("prune deletes exactly the meta-recorded sources and leaves foreign files", async () => {
+  const { home, env } = fixtureEnv()
+  writeLegacy(home, "opencode/turnstile.jsonl", [
+    row("2026-01-01T10:00:00.000Z", { type: "gate", sessionID: "p1" }),
+  ])
+  writeLegacy(home, "opencode/sessions/p1.jsonl", [
+    row("2026-01-01T11:00:00.000Z", { type: "prompt", sessionID: "p1" }),
+  ])
+  // A foreign file the manifest never discovers: invisible to the pass and
+  // still on disk afterwards. It lives in a sibling subtree so the emptied
+  // `opencode/` tree can be removed around it.
+  const foreign = writeLegacy(home, "claude-code/notes.txt", ["keep me"])
+  const report = await migrateHome({ env, prune: true })
+  assert.equal(report.prune!.skipped, null)
+  assert.ok(report.prune!.deleted.some((p) => p.endsWith("opencode/turnstile.jsonl")))
+  assert.ok(report.prune!.deleted.some((p) => p.endsWith("sessions/p1.jsonl")))
+  assert.ok(report.prune!.deleted.includes(path.resolve(env.TURNSTILE_CONFIG!)))
+  assert.equal(fs.existsSync(foreign), true)
+  assert.ok(fs.existsSync(home), "the resolved home is never removed")
+  assert.equal(fs.existsSync(path.join(home, "opencode")), false, "emptied subtree removed")
+  assert.equal(fs.existsSync(env.TURNSTILE_CONFIG!), false, "stamped config deleted")
+  assert.equal(report.prune!.kept.length, 0)
+  // Bottom-up removal: the session sink's directory goes before its parent.
+  assert.deepEqual(report.prune!.dirs, [
+    path.join(home, "opencode", "sessions"),
+    path.join(home, "opencode"),
+  ])
+  // The walk for the first deleted file fails silently (the session sink is
+  // still on disk), so the failure arm leaves no entry in dirs.
+  assert.match(formatMigrateReport(report), /prune: deleted 3 files, removed 2 empty directories/)
+})
+
+test("a broken verify prunes nothing and the CLI exits 3", async () => {
+  const { home, env } = fixtureEnv()
+  const legacy = writeLegacy(home, "opencode/turnstile.jsonl", [
+    row("2026-01-01T10:00:00.000Z", { type: "gate", sessionID: "p1" }),
+  ])
+  await migrateHome({ env })
+  const raw = new DatabaseSync(path.join(home, "turnstile.db"))
+  raw.exec('UPDATE entries SET payload = \'{"type":"gate","ts":"x"}\'')
+  raw.close()
+  const report = await migrateHome({ env, prune: true })
+  assert.equal(report.verify!.ok, false)
+  assert.match(report.prune!.skipped!, /verify not ok/)
+  assert.equal(report.prune!.deleted.length, 0)
+  assert.equal(fs.existsSync(legacy), true)
+  assert.match(formatMigrateReport(report), /prune: skipped \(verify not ok; nothing deleted\)/)
+  await withPinnedEnv(env, async () => {
+    assert.equal(await runMigrateCli(["--prune", "--home", home]), 3)
+  })
+})
+
+test("a prune with per-path errors exits 4 and keeps the failed path", async () => {
+  const { home, env } = fixtureEnv()
+  writeLegacy(home, "opencode/turnstile.jsonl", [
+    row("2026-01-01T10:00:00.000Z", { type: "gate", sessionID: "p1" }),
+  ])
+  await migrateHome({ env })
+  // A directory stamped into the meta row raw: the pass reports it per path
+  // and never deletes it recursively.
+  const stampedDir = path.join(home, "opencode", "sessions")
+  fs.mkdirSync(stampedDir)
+  appendRootMeta(home, home, [stampedDir])
+  const report = await migrateHome({ env, prune: true })
+  assert.deepEqual(report.prune!.errors, [
+    { path: stampedDir, detail: "not a regular file; skipped" },
+  ])
+  assert.equal(fs.existsSync(stampedDir), true)
+  assert.match(formatMigrateReport(report), /prune error .*not a regular file/)
+  await withPinnedEnv(env, async () => {
+    assert.equal(await runMigrateCli(["--prune", "--home", home]), 4)
+  })
+})
+
+test("prune after a prior verified run prunes the recorded paths, and a re-run reports them gone", async () => {
+  const { home, env } = fixtureEnv()
+  const legacy = writeLegacy(home, "opencode/turnstile.jsonl", [
+    row("2026-01-01T10:00:00.000Z", { type: "gate", sessionID: "p1" }),
+  ])
+  await migrateHome({ env })
+  const report = await migrateHome({ env, prune: true })
+  assert.ok(report.sources.every((s) => s.already))
+  assert.ok(report.prune!.deleted.length > 0)
+  assert.equal(fs.existsSync(legacy), false)
+  // A second prune run: every recorded path is already absent, reported as
+  // gone (never an error), and the run stays clean. The deleted config file
+  // is not rediscovered (its file gate is the file's existence), so gone
+  // carries the journal root's recorded paths.
+  const again = await migrateHome({ env, prune: true })
+  assert.deepEqual(again.prune!.deleted, [])
+  assert.deepEqual(again.prune!.gone, [path.resolve(legacy)])
+  assert.equal(again.prune!.errors.length, 0)
+  assert.match(formatMigrateReport(again), /prune: deleted 0 files$/)
+  await withPinnedEnv(env, async () => {
+    assert.equal(await runMigrateCli(["--prune", "--home", home]), 0)
+  })
+})
+
+test("a rotated generation and a gzip archive are recorded and pruned", async () => {
+  const { home, env } = fixtureEnv()
+  // Two family files under one root, each with a `.1` rotation and a gzip
+  // archive: a later source's stamp must not drop the earlier source's
+  // generation paths, so the meta row has to carry all six.
+  const shared = writeLegacy(home, "opencode/turnstile.jsonl", [
+    row("2026-01-01T10:00:00.000Z", { type: "gate", sessionID: "p1" }),
+  ])
+  fs.writeFileSync(
+    `${shared}.1`,
+    row("2026-01-01T09:00:00.000Z", { type: "gate", sessionID: "p1" }),
+  )
+  const sink = writeLegacy(home, "opencode/sessions/p1.jsonl", [
+    row("2026-01-01T11:00:00.000Z", { type: "prompt", sessionID: "p1" }),
+  ])
+  fs.writeFileSync(
+    `${sink}.1`,
+    row("2026-01-01T10:30:00.000Z", { type: "prompt", sessionID: "p1" }),
+  )
+  const archive = path.join(home, "opencode", "archive")
+  fs.mkdirSync(archive)
+  const sinkArchive = path.join(home, "opencode", "sessions", "archive")
+  fs.mkdirSync(sinkArchive)
+  const sharedGz = path.join(archive, "turnstile.jsonl.20260101.gz")
+  const sinkGz = path.join(sinkArchive, "p1.jsonl.20260101.gz")
+  fs.writeFileSync(
+    sharedGz,
+    zlib.gzipSync(Buffer.from(row("2026-01-01T08:00:00.000Z", { type: "gate", sessionID: "p1" }))),
+  )
+  fs.writeFileSync(
+    sinkGz,
+    zlib.gzipSync(
+      Buffer.from(row("2026-01-01T10:15:00.000Z", { type: "prompt", sessionID: "p1" })),
+    ),
+  )
+  await migrateHome({ env })
+  const recorded = readRootMeta(home, home)
+  assert.equal(recorded.length, 6)
+  assert.ok(recorded.includes(`${shared}.1`))
+  assert.ok(recorded.includes(sharedGz))
+  assert.ok(recorded.includes(`${sink}.1`))
+  assert.ok(recorded.includes(sinkGz))
+  const report = await migrateHome({ env, prune: true })
+  // The six recorded generation paths plus the stamped config file.
+  assert.equal(report.prune!.deleted.length, 7)
+  for (const p of recorded) assert.equal(fs.existsSync(p), false, `${p} pruned`)
+  assert.equal(fs.existsSync(path.join(home, "opencode")), false, "emptied tree removed")
+  assert.ok(fs.existsSync(home), "the resolved home is never removed")
+})
+
+test("a non-absolute recorded path is an error, never a deletion", async () => {
+  const { home, env } = fixtureEnv()
+  const legacy = writeLegacy(home, "opencode/turnstile.jsonl", [
+    row("2026-01-01T10:00:00.000Z", { type: "gate", sessionID: "p1" }),
+  ])
+  await migrateHome({ env })
+  // A valid-JSON row holding a relative path alongside the recorded absolute
+  // one: the raw string is rejected before any normalization, so nothing is
+  // resolved against the working directory and deleted.
+  appendRootMeta(home, home, ["relative/path"])
+  const report = await migrateHome({ env, prune: true })
+  assert.deepEqual(report.prune!.errors, [
+    { path: "relative/path", detail: "not an absolute path; skipped" },
+  ])
+  assert.equal(fs.existsSync(legacy), false, "the absolute recorded paths still pruned")
+  assert.equal(fs.existsSync(path.resolve(process.cwd(), "relative/path")), false)
+  await withPinnedEnv(env, async () => {
+    assert.equal(await runMigrateCli(["--prune", "--home", home]), 4)
+  })
+})
+
+test("an un-normalized --home (trailing slash) still bounds the dir walk", async () => {
+  const { home, env } = fixtureEnv()
+  const legacy = writeLegacy(home, "opencode/turnstile.jsonl", [
+    row("2026-01-01T10:00:00.000Z", { type: "gate", sessionID: "p1" }),
+  ])
+  const slashed = `${home}${path.sep}`
+  await migrateHome({ env, home: slashed })
+  const report = await migrateHome({ env, home: slashed, prune: true })
+  assert.ok(report.prune!.deleted.includes(path.resolve(legacy)))
+  assert.equal(fs.existsSync(legacy), false)
+  assert.equal(fs.existsSync(path.join(home, "opencode")), false)
+  assert.ok(fs.existsSync(home), "the resolved home is never removed")
+  assert.equal(report.prune!.dirs.includes(home), false)
+  assert.ok(report.prune!.dirs.every((d) => d === home || d.startsWith(home + path.sep)))
+})
+
+test("dry-run prune on a home with no database lists nothing and exits clean", async () => {
+  const { home, env } = fixtureEnv()
+  const legacy = writeLegacy(home, "opencode/turnstile.jsonl", [
+    row("2026-01-01T10:00:00.000Z", { type: "gate", sessionID: "p1" }),
+  ])
+  // No config file either: the null-config arm of the prune input builder.
+  const noConfig = { ...env, TURNSTILE_CONFIG: `${env.TURNSTILE_CONFIG}.missing` }
+  const report = await migrateHome({ env: noConfig, dryRun: true, prune: true })
+  assert.deepEqual(report.prune!.deleted, [])
+  assert.deepEqual(report.prune!.kept, [legacy])
+  assert.equal(fs.existsSync(legacy), true)
+  assert.equal(fs.existsSync(path.join(home, "turnstile.db")), false)
+  await withPinnedEnv(noConfig, async () => {
+    assert.equal(await runMigrateCli(["--dry-run", "--prune", "--home", home]), 0)
+  })
+})
+
+test("dry-run prune lists what a live prune would delete and deletes nothing", async () => {
+  const { home, env } = fixtureEnv()
+  const legacy = writeLegacy(home, "opencode/turnstile.jsonl", [
+    row("2026-01-01T10:00:00.000Z", { type: "gate", sessionID: "p1" }),
+  ])
+  await migrateHome({ env })
+  const dry = await migrateHome({ env, dryRun: true, prune: true })
+  assert.equal(dry.prune!.dryRun, true)
+  assert.deepEqual(dry.prune!.deleted, [path.resolve(legacy), path.resolve(env.TURNSTILE_CONFIG!)])
+  assert.equal(fs.existsSync(legacy), true)
+  assert.equal(fs.existsSync(env.TURNSTILE_CONFIG!), true)
+  assert.match(formatMigrateReport(dry), /prune \(dry run\): would delete 2 files$/)
+  const live = await migrateHome({ env, prune: true })
+  assert.deepEqual(dry.prune!.deleted, live.prune!.deleted)
+  assert.equal(fs.existsSync(legacy), false)
+})
+
+test("the config file is deleted only when its stamp is present", async () => {
+  // A clean migrate stamps the config even at zero converted keys, so the
+  // prune deletes it.
+  const stamped = fixtureEnv()
+  writeLegacy(stamped.home, "opencode/turnstile.jsonl", [
+    row("2026-01-01T10:00:00.000Z", { type: "gate", sessionID: "p1" }),
+  ])
+  await migrateHome({ env: stamped.env })
+  const stampedReport = await migrateHome({ env: stamped.env, prune: true })
+  assert.ok(stampedReport.prune!.deleted.includes(path.resolve(stamped.env.TURNSTILE_CONFIG!)))
+  assert.equal(fs.existsSync(stamped.env.TURNSTILE_CONFIG!), false)
+  // A fixture whose config stamp row is deleted raw: a dry run re-stamps
+  // nothing, so the config has no stamp, survives, and is listed as kept.
+  const unstamped = fixtureEnv()
+  writeLegacy(unstamped.home, "opencode/turnstile.jsonl", [
+    row("2026-01-01T10:00:00.000Z", { type: "gate", sessionID: "p1" }),
+  ])
+  await migrateHome({ env: unstamped.env })
+  deleteConfigStamp(unstamped.home, unstamped.env.TURNSTILE_CONFIG!)
+  const unstampedReport = await migrateHome({ env: unstamped.env, dryRun: true, prune: true })
+  assert.equal(fs.existsSync(unstamped.env.TURNSTILE_CONFIG!), true)
+  assert.deepEqual(unstampedReport.prune!.kept, [path.resolve(unstamped.env.TURNSTILE_CONFIG!)])
+  assert.equal(
+    unstampedReport.prune!.deleted.includes(path.resolve(unstamped.env.TURNSTILE_CONFIG!)),
+    false,
+  )
+})
+
+test("a config that declares home survives prune and is listed as kept", async () => {
+  const { home, env } = fixtureEnv()
+  // The home-resolving key never converts (the database layer never carries
+  // it), so the stamp records the drop and the prune keeps the file.
+  fs.writeFileSync(env.TURNSTILE_CONFIG!, JSON.stringify({ home }))
+  writeLegacy(home, "opencode/turnstile.jsonl", [
+    row("2026-01-01T10:00:00.000Z", { type: "gate", sessionID: "p1" }),
+  ])
+  await migrateHome({ env })
+  const report = await migrateHome({ env, prune: true })
+  assert.equal(
+    report.prune!.deleted.includes(path.resolve(env.TURNSTILE_CONFIG!)),
+    false,
+    "the config is never a candidate",
+  )
+  assert.deepEqual(report.prune!.kept, [path.resolve(env.TURNSTILE_CONFIG!)])
+  assert.equal(fs.existsSync(env.TURNSTILE_CONFIG!), true, "the config survives on disk")
+})
+
+test("a config that fails to parse survives prune", async () => {
+  const { home, env } = fixtureEnv()
+  fs.writeFileSync(env.TURNSTILE_CONFIG!, "{not json")
+  writeLegacy(home, "opencode/turnstile.jsonl", [
+    row("2026-01-01T10:00:00.000Z", { type: "gate", sessionID: "p1" }),
+  ])
+  await migrateHome({ env })
+  const report = await migrateHome({ env, prune: true })
+  assert.equal(report.prune!.deleted.includes(path.resolve(env.TURNSTILE_CONFIG!)), false)
+  assert.deepEqual(report.prune!.kept, [path.resolve(env.TURNSTILE_CONFIG!)])
+  assert.equal(fs.existsSync(env.TURNSTILE_CONFIG!), true, "the config survives on disk")
+})
+
+test("a config carrying an unknown key survives prune", async () => {
+  const { home, env } = fixtureEnv()
+  // A key no config-schema key bears is dropped by the conversion, so the
+  // stamp does not attest full preservation.
+  fs.writeFileSync(env.TURNSTILE_CONFIG!, JSON.stringify({ noSuchKey: true }))
+  writeLegacy(home, "opencode/turnstile.jsonl", [
+    row("2026-01-01T10:00:00.000Z", { type: "gate", sessionID: "p1" }),
+  ])
+  await migrateHome({ env })
+  const report = await migrateHome({ env, prune: true })
+  assert.equal(report.prune!.deleted.includes(path.resolve(env.TURNSTILE_CONFIG!)), false)
+  assert.deepEqual(report.prune!.kept, [path.resolve(env.TURNSTILE_CONFIG!)])
+  assert.equal(fs.existsSync(env.TURNSTILE_CONFIG!), true, "the config survives on disk")
+})
+
+test("a config stamp that does not attest preservation keeps the config", async () => {
+  // Stamps a real run never writes for a preserved conversion: the legacy
+  // `"1"` (the pre-counts format), a JSON null, and a corrupt row. The
+  // already-migrated guard arm never re-stamps, so each raw value survives
+  // the run and the prune reads it as not preserved.
+  for (const raw of ["1", "null", "not json"]) {
+    const { home, env } = fixtureEnv()
+    writeLegacy(home, "opencode/turnstile.jsonl", [
+      row("2026-01-01T10:00:00.000Z", { type: "gate", sessionID: "p1" }),
+    ])
+    const db = openMigrated(home)
+    db.store.setMeta(migrationMetaKey(env.TURNSTILE_CONFIG!), raw)
+    closeDatabase(db)
+    const report = await migrateHome({ env, prune: true })
+    assert.equal(
+      report.prune!.deleted.includes(path.resolve(env.TURNSTILE_CONFIG!)),
+      false,
+      `stamp ${raw}: the config is never a candidate`,
+    )
+    assert.equal(fs.existsSync(env.TURNSTILE_CONFIG!), true, `stamp ${raw}: config survives`)
+  }
+})
+
+test("a legacy path-only meta stamp gains its generations and prunes them", async () => {
+  const { home, env } = fixtureEnv()
+  const legacy = writeLegacy(home, "opencode/turnstile.jsonl", [
+    row("2026-01-01T10:00:00.000Z", { type: "gate", sessionID: "p1" }),
+  ])
+  // A rotated generation on disk that the old-format stamp does not name.
+  const gen = writeLegacy(home, "opencode/turnstile.jsonl.1", [
+    row("2026-01-01T09:00:00.000Z", { type: "gate", sessionID: "p0" }),
+  ])
+  setRootMeta(home, home, [legacy])
+  await migrateHome({ env })
+  // The skip arm unioned the generation into the stamp, so a prune can see it.
+  const stamped = readRootMeta(home, home)
+  assert.deepEqual(stamped, [legacy, gen])
+  // A second run: the complete stamp is already additive-complete, so the
+  // re-stamp is skipped and the row is unchanged.
+  await migrateHome({ env })
+  assert.deepEqual(readRootMeta(home, home), stamped)
+  await migrateHome({ env, prune: true })
+  assert.equal(fs.existsSync(legacy), false, "the current file pruned")
+  assert.equal(fs.existsSync(gen), false, "the generation pruned")
+})
+
+test("a recorded path in a sibling directory never empties that sibling", async () => {
+  const { home, env } = fixtureEnv()
+  // A sibling directory whose name extends the home root's, holding a
+  // recorded file (deleted: the record names it) and a ghost recorded path
+  // beside a foreign file (already absent). Neither sibling lies inside the
+  // real root, so no emptied-dir walk may touch either.
+  const evilDir = `${home}-evil`
+  const evilFile = path.join(evilDir, "turnstile.jsonl")
+  fs.mkdirSync(evilDir, { recursive: true })
+  fs.writeFileSync(evilFile, row("2026-01-01T10:00:00.000Z", { type: "gate", sessionID: "p1" }))
+  const ghostDir = `${home}-ghost`
+  const ghost = path.join(ghostDir, "nested", "ghost.jsonl")
+  fs.mkdirSync(path.dirname(ghost), { recursive: true })
+  const foreign = path.join(ghostDir, "keep.txt")
+  fs.writeFileSync(foreign, "foreign content")
+  setRootMeta(home, home, [evilFile, ghost])
+  const report = await migrateHome({ env, prune: true })
+  assert.ok(report.prune!.deleted.includes(evilFile), "the recorded file is deleted")
+  assert.ok(report.prune!.gone.includes(ghost), "the ghost path is reported gone")
+  assert.deepEqual(
+    report.prune!.dirs,
+    [],
+    "nothing outside the real root appears in the removed dirs",
+  )
+  assert.equal(fs.existsSync(evilDir), true, "the empty sibling directory survives")
+  assert.equal(fs.existsSync(foreign), true, "the foreign file survives")
+  assert.equal(fs.existsSync(path.join(ghostDir, "nested")), true, "the ghost's directory survives")
+})
+
+test("applyPrune routes a relative candidate to the error arm, never a deletion", () => {
+  const home = fs.mkdtempSync(path.join(os.tmpdir(), "turnstile-prune-"))
+  // A hand-built plan (the collector routes non-absolute paths to invalid,
+  // so only a plan built by hand can carry one as a candidate).
+  const report = applyPrune(
+    { candidates: ["relative/never-created.jsonl"], kept: [], invalid: [] },
+    { dryRun: false, home, roots: [home] },
+  )
+  assert.deepEqual(report.errors, [
+    { path: "relative/never-created.jsonl", detail: "not an absolute path; skipped" },
+  ])
+  assert.equal(report.deleted.length, 0)
+  assert.equal(fs.existsSync("relative/never-created.jsonl"), false)
+})
+
+test("prune keeps a source the dry-run listing has no stamp for", async () => {
+  const { home, env } = fixtureEnv()
+  const legacy = writeLegacy(home, "opencode/turnstile.jsonl", [
+    row("2026-01-01T10:00:00.000Z", { type: "gate", sessionID: "p1" }),
+  ])
+  await migrateHome({ env })
+  // A source added after the migration: a dry run stamps nothing, so the
+  // new file has no meta record and lands in kept, on disk.
+  const fresh = writeLegacy(home, "opencode/sessions/p2.jsonl", [
+    row("2026-01-01T11:00:00.000Z", { type: "prompt", sessionID: "p2" }),
+  ])
+  const report = await migrateHome({ env, dryRun: true, prune: true })
+  assert.deepEqual(report.prune!.kept, [fresh])
+  assert.equal(fs.existsSync(fresh), true)
+  assert.ok(report.prune!.deleted.includes(path.resolve(legacy)))
+})
+
+test("a failed deletion is a per-path error and the run never throws", async () => {
+  const { home, env } = fixtureEnv()
+  const legacy = writeLegacy(home, "opencode/turnstile.jsonl", [
+    row("2026-01-01T10:00:00.000Z", { type: "gate", sessionID: "p1" }),
+  ])
+  await migrateHome({ env })
+  // A read-only parent directory makes the delete fail (EPERM) without
+  // touching the file: the pass reports the failure per path and carries on.
+  // The directory stays read-only through the CLI run so its delete fails
+  // the same way, and is restored afterwards.
+  fs.chmodSync(path.join(home, "opencode"), 0o555)
+  try {
+    const report = await migrateHome({ env, prune: true })
+    assert.equal(report.prune!.errors.length, 1)
+    assert.equal(report.prune!.errors[0]!.path, path.resolve(legacy))
+    assert.equal(fs.existsSync(legacy), true)
+    await withPinnedEnv(env, async () => {
+      assert.equal(await runMigrateCli(["--prune", "--home", home]), 4)
+    })
+  } finally {
+    fs.chmodSync(path.join(home, "opencode"), 0o755)
+  }
+})
+
+test("a recorded path whose stat fails with a non-ENOENT error is a per-path error", async () => {
+  const { home, env } = fixtureEnv()
+  writeLegacy(home, "opencode/turnstile.jsonl", [
+    row("2026-01-01T10:00:00.000Z", { type: "gate", sessionID: "p1" }),
+  ])
+  await migrateHome({ env })
+  // A path whose parent component is a regular file: the stat fails with
+  // ENOTDIR (not ENOENT), so the path is an error, not a gone entry. The
+  // parent is a foreign file the pass never deletes, so the failure does not
+  // depend on the deletion order.
+  const foreign = writeLegacy(home, "opencode/notes.txt", ["keep me"])
+  const blocked = path.join(foreign, "nested.jsonl")
+  appendRootMeta(home, home, [blocked])
+  const report = await migrateHome({ env, prune: true })
+  assert.equal(report.prune!.errors.length, 1)
+  assert.equal(report.prune!.errors[0]!.path, blocked)
+  assert.match(report.prune!.errors[0]!.detail, /ENOTDIR/)
+  assert.equal(report.prune!.gone.length, 0)
+  await withPinnedEnv(env, async () => {
+    assert.equal(await runMigrateCli(["--prune", "--home", home]), 4)
+  })
+})
+
+test("a dry-run prune lists a non-regular candidate as an error and still exits clean", async () => {
+  const { home, env } = fixtureEnv()
+  writeLegacy(home, "opencode/turnstile.jsonl", [
+    row("2026-01-01T10:00:00.000Z", { type: "gate", sessionID: "p1" }),
+  ])
+  await migrateHome({ env })
+  const stampedDir = path.join(home, "opencode", "sessions")
+  fs.mkdirSync(stampedDir)
+  appendRootMeta(home, home, [stampedDir])
+  const report = await migrateHome({ env, dryRun: true, prune: true })
+  assert.equal(report.prune!.errors.length, 1)
+  assert.equal(report.prune!.errors[0]!.detail, "not a regular file; skipped")
+  assert.equal(fs.existsSync(stampedDir), true)
+  // A dry run never exits 4: its listing is ungated and per-path errors do
+  // not affect the exit code.
+  await withPinnedEnv(env, async () => {
+    assert.equal(await runMigrateCli(["--dry-run", "--prune", "--home", home]), 0)
+  })
+})
+
+test("the emptied legacy root itself is removed when it is not the home", async () => {
+  const { home, env } = fixtureEnv()
+  // The pre-upgrade default tree ($XDG_DATA_HOME/turnstile) is a legacy root
+  // distinct from the home, so the walk may remove the root itself and must
+  // stop above it.
+  const xdgRoot = path.join(env.XDG_DATA_HOME!, "turnstile")
+  const legacy = writeLegacy(home, "../xdg/turnstile/opencode/turnstile.jsonl", [
+    row("2026-01-01T10:00:00.000Z", { type: "gate", sessionID: "p1" }),
+  ])
+  await migrateHome({ env })
+  const report = await migrateHome({ env, prune: true })
+  assert.ok(report.prune!.deleted.includes(path.resolve(legacy)))
+  assert.equal(fs.existsSync(legacy), false)
+  assert.deepEqual(report.prune!.dirs, [path.join(xdgRoot, "opencode"), xdgRoot])
+  assert.equal(fs.existsSync(xdgRoot), false, "the non-home legacy root is removed")
+  assert.equal(fs.existsSync(env.XDG_DATA_HOME!), true, "nothing above the root is removed")
+  assert.ok(fs.existsSync(home), "the resolved home is never removed")
 })

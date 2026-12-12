@@ -16,8 +16,9 @@ import * as path from "node:path"
 
 import { openDatabase } from "./db.ts"
 import { droppedWrites } from "./db-journaler.ts"
-import { discoverLegacySources, thrownReason } from "./migrate.ts"
+import { discoverLegacySources } from "./migrate.ts"
 import type { DiscoveredSource } from "./migrate.ts"
+import { migrationMetaKey, thrownReason } from "./migrate-prune.ts"
 import { DATABASE_FILE_NAME, resolveDbHome } from "./journal.ts"
 import type { JournalStore } from "./store.ts"
 import type { TurnstileConfig } from "../util/types.ts"
@@ -171,7 +172,7 @@ function migrationMessage(sources: readonly DiscoveredSource[]): string {
 function allRootsMigrated(store: JournalStore, sources: readonly DiscoveredSource[]): boolean {
   const roots = new Set(sources.map((s) => s.root))
   for (const root of roots) {
-    if (store.getMeta(`migration:${root}`) === null) return false
+    if (store.getMeta(migrationMetaKey(root)) === null) return false
   }
   return true
 }
