@@ -15,10 +15,12 @@ import { openDatabase, type OpenedDatabase } from "../../../src/journal/db.ts"
 import { createDbJournaler } from "../../../src/journal/db-journaler.ts"
 import type { Journaler } from "../../../src/journal/journal.ts"
 import { loadCcState } from "../../../src/adapter/claude-code/state-cycle.ts"
+import { runHookWithState, type EnforceDeps } from "../../../src/adapter/claude-code/enforce.ts"
 import { applyVerdictRow } from "../../../src/adapter/claude-code/profile.ts"
 import type { VerdictApplierDeps } from "../../../src/adapter/claude-code/profile.ts"
 import { reviewGate } from "../../../src/adapter/claude-code/profile.ts"
-import type { ShimTelemetryRow } from "../../../src/adapter/claude-code/shim.ts"
+import { stageNamesOf, type ShimTelemetryRow } from "../../../src/adapter/claude-code/shim.ts"
+import { defaultConfig } from "../../../src/config/config.ts"
 import { STOP_CONTINUATION_CAP_DEFAULT } from "../../../src/adapter/claude-code/profile.ts"
 
 const opened: OpenedDatabase[] = []
@@ -77,6 +79,13 @@ function applierDeps(): VerdictApplierDeps & {
   }
 }
 
+/** Builds a temp directory cleaned up after the suite. */
+function makeTempDir(): string {
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), "turnstile-cc-journaling-"))
+  tempDirs.push(dir)
+  return dir
+}
+
 describe("telemetry rows vs the replay family", () => {
   test("telemetry rows stay outside the per-session replay family", () => {
     const journaler = makeJournaler()
@@ -109,6 +118,41 @@ describe("telemetry rows vs the replay family", () => {
       shared.map((row) => row.type),
       ["unmatched-agent-type", "lock-overrun"],
     )
+  })
+})
+
+describe("in-cycle telemetry persistence", () => {
+  test("capture-fallback telemetry journals after the cycle's write unit commits", () => {
+    const journaler = makeJournaler()
+    const deps: EnforceDeps = {
+      journalTelemetry: (row) => journaler.journal(row as unknown as Record<string, unknown>),
+      store: journaler.store,
+      plansDir: path.join(makeTempDir(), "plans"),
+      stopContinuationCap: 2,
+      readFinalAssistantMessage: (p) =>
+        p === "/tmp/child.jsonl" ? "VERDICT: APPROVE crit=0 high=0 med=0 low=0" : null,
+      transcriptStat: () => ({ size: 10, mtimeMs: 1 }),
+      lockBudgetMs: 5000,
+      config: defaultConfig({}),
+      stageNames: stageNamesOf(defaultConfig({})),
+    }
+    const payload = {
+      hook_event_name: "SubagentStop",
+      session_id: "sess-1",
+      agent_type: "plan-reviewer",
+      tool_response: undefined,
+      agent_transcript_path: "/tmp/child.jsonl",
+    }
+    runHookWithState(payload as never, deps)
+    // The capture-fallback row lands in the shared family: before the
+    // deferral fix it was journaled inside the cycle's write unit, the nested
+    // append failed, and the row was silently lost.
+    const shared = journaler.store.readEntries({ harness: "claude-code", family: "shared" })
+    assert.ok(shared.some((r) => r.type === "capture-fallback"))
+    // The failed nested append used to latch the degradation tracker.
+    assert.equal(journaler.store.getMeta("degraded"), null)
+    // The cycle's own state rows persist intact.
+    assert.ok(loadCcState(journaler.store, "sess-1").rows.some((r) => r.type === "verdict"))
   })
 })
 

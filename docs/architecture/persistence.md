@@ -109,7 +109,12 @@ the OpenCode plugin runs.
   `lock-overrun`, `capture-fallback`, `invalid-verdict`, `error`,
   `leg-already-credited`) journal as
   ordinary chained rows through the journaler into the `claude-code/shared`
-  family, the same journaled-telemetry surface the OpenCode side uses. They
+  family, the same journaled-telemetry surface the OpenCode side uses. Rows
+  emitted while the state cycle's write unit is open are queued and journal
+  through the same seam after the unit commits or fails: a journal append
+  inside the unit would nest a second `BEGIN IMMEDIATE` on the same
+  connection, which fails and drops the row. The cycle's own `lock-overrun`
+  row journals after the flush, so it reads last. They
   never enter a session family, so the state fold never sees them. The
   `lock-overrun` row keeps its historical name: it now records a state
   cycle that could not run (a busy-timeout give-up under the shim's

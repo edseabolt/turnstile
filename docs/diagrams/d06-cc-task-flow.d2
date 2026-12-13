@@ -21,6 +21,7 @@ flow: {
   profile -> profile: "planner dispatch arms the pause;\nunwaived reviewer dispatch journals\nthe ensemble count (max-wins replay)"
   profile -> enforce: "GateVerdict out (allow may carry\nthe policy head as context)"
   enforce -> sinks: "earned rows persist\nbefore the verdict returns"
+  enforce -> sinks: "in-cycle telemetry rows (capture-fallback,\nleg-already-credited, error) queue during\nthe unit and journal after it commits"
   enforce -> sinks: "token-usage harvest (usage.ts, in the\nfinally): reads the transcript from the\npath's newest cc-usage-cursor, journals\ntoken-usage rows (fail-open, never\naffects the verdict)"
   enforce -> shim: "verdict"
   shim -> cc: "verdict JSON; block = exit 2\n({\"decision\":\"block\",\"reason\":…});\nallow + context →\nhookSpecificOutput.additionalContext;\ninternal error fails open (exit 0)"
