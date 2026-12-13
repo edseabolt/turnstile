@@ -924,6 +924,8 @@ export function createDbStore(db, options) {
     recordEvidence: (bundle) => recordEvidence(prepare, bundle),
     markEvidencePushed: (harness, sessionID, bundleID, pushedAt) =>
       markEvidencePushed(prepare, harness, sessionID, bundleID, pushedAt),
+    getMeta: (key) => getMeta(prepare, key),
+    setMeta: (key, value) => setMeta(prepare, key, value),
   }
   return {
     capabilities: { fullTextSearch },

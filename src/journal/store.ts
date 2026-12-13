@@ -237,6 +237,14 @@ export interface WriteTx {
   /** Stamps the push time on one evidence bundle inside the caller's write
    * unit: the same update the standalone `markEvidencePushed` member runs. */
   markEvidencePushed(harness: string, sessionID: string, bundleID: string, pushedAt: string): void
+  /** Reads one `meta` row inside the caller's write unit (null when
+   * absent): the same read the standalone `getMeta` member runs, scoped so
+   * a read-decide-write over a meta value stays inside one serialized
+   * unit. */
+  getMeta(key: string): string | null
+  /** Upserts one `meta` row inside the caller's write unit: the same write
+   * the standalone `setMeta` member runs. */
+  setMeta(key: string, value: string): void
 }
 
 /** The storage port. Every persistence consumer depends on this type only;

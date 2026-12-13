@@ -72,7 +72,13 @@ blocks a start whose database cannot take writes. A persisted dropped-writes
 counter is read at each start and reset after the re-announcement is
 delivered, so a degraded session is re-announced once with the window since
 the last announcement (a crash before the reset repeats the announcement
-rather than losing it). These are
+rather than losing it). The reset and the counter's flush each run inside
+one serialized write unit, and the reset stamps a timestamp that discards
+pending drops from the announced window, so a concurrent process's stale
+flush cannot resurrect the counter. A transient lock-contention failure
+(SQLITE_BUSY/SQLITE_LOCKED) counts the dropped write without latching
+degradation; only non-contention failures latch (see
+[journal/chain.md](../journal/chain.md)). These are
 the plugin's only fail-closed paths; every hook body stays fail-open.
 
 The full catalog lives in [journal/entry-types.md](../journal/entry-types.md). It lists every entry

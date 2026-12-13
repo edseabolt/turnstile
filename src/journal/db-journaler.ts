@@ -12,7 +12,13 @@
  * survives a restart); while latched, writes are no-ops behind a bounded
  * reset probe, and the latch is seeded from `meta` at creation so a restart
  * does not hide a degraded window. Only the deliberate
- * `BLOCKED by turnstile:` messages ever throw, and none live here.
+ * `BLOCKED by turnstile:` messages ever throw, and none live here. A
+ * transient lock-contention failure (SQLITE_BUSY/SQLITE_LOCKED after the
+ * busy timeout) counts the dropped write but does not latch: the next
+ * write retries from scratch. Only non-contention failures latch, and the
+ * counter's flush and the startup reset each run inside one serialized
+ * write unit with a reset-timestamp gate, so a degraded window is
+ * announced once.
  */
 
 import { publishRefs } from "./anchor.ts"
@@ -45,6 +51,37 @@ const DROPPED_WRITES_KEY = "droppedWrites"
  * first dropped write until the next successful operation clears it, so a
  * restart does not hide a degraded window. */
 const DEGRADED_KEY = "degraded"
+
+/** The `meta` key carrying the timestamp of the last counter reset. A flush
+ * discards pending drops stamped at or before it: those belong to the
+ * already-announced window, so a stale flush cannot resurrect the counter
+ * a concurrent reset just zeroed. */
+const RESET_TS_KEY = "droppedWritesResetTs"
+
+/** One queued dropped write: the loss count and the `now()` stamp the
+ * reset-timestamp gate compares against. */
+interface PendingDrop {
+  n: number
+  at: string
+}
+
+/**
+ * Classifies an error as transient lock contention (SQLITE_BUSY or
+ * SQLITE_LOCKED): such a failure counts the dropped write but must not
+ * latch degradation, because the next write retries from scratch and the
+ * busy timeout already spaced it out. The node:sqlite `errcode` decides
+ * first (5 = SQLITE_BUSY, 6 = SQLITE_LOCKED); the message fallback covers
+ * engines that do not stamp `errcode` and never overrides it, so a
+ * non-busy node:sqlite error stays non-busy even when its message mentions
+ * busy or locked.
+ * @param e The error thrown by a write unit.
+ * @returns True when the error is transient lock contention.
+ */
+export function isTransientBusy(e: unknown): boolean {
+  const err = e as { code?: string; errcode?: number; message?: string } | null
+  if (err?.code === "ERR_SQLITE_ERROR") return err.errcode === 5 || err.errcode === 6
+  return typeof err?.message === "string" && /busy|locked/i.test(err.message)
+}
 
 /**
  * Resolves the family key one journal entry routes to: the entry's session
@@ -97,20 +134,34 @@ function persistLatch(store: JournalStore, value: "1" | "0"): boolean {
 }
 
 /**
- * Flushes the pending dropped-write increment into the persisted counter.
- * The read-modify-write is not atomic across journaler instances: two
- * processes flushing concurrently can lose an increment. The counter is an
- * advisory audit figure, so a rare lost increment is acceptable and the
- * port gains no merge operation for it.
+ * Flushes the pending dropped-write increments into the persisted counter
+ * inside one serialized write unit, so a concurrent reset either lands
+ * fully before or fully after the flush. The unit reads the reset
+ * timestamp and discards pending drops stamped at or before it: those
+ * belong to the window the startup announcement already counted, and
+ * without the gate a stale read-modify-write would resurrect the counter a
+ * reset just zeroed. Both the pending stamps and the reset stamp come from
+ * the one canonical `now()` helper, so the lexical ISO comparison is
+ * well-defined across processes.
  * @param store The storage port to write through.
- * @param pending The in-memory drop count not yet persisted.
- * @returns The drops still pending (0 when the flush landed).
+ * @param pending The in-memory drops not yet persisted.
+ * @returns The drops still pending (empty when the flush landed).
  */
-function flushDrops(store: JournalStore, pending: number): number {
-  if (pending === 0) return 0
+function flushDrops(store: JournalStore, pending: PendingDrop[]): PendingDrop[] {
+  if (pending.length === 0) return []
   try {
-    store.setMeta(DROPPED_WRITES_KEY, String(readDroppedWrites(store) + pending))
-    return 0
+    store.withImmediateWrite((tx) => {
+      const resetTs = tx.getMeta(RESET_TS_KEY)
+      const sum = pending
+        .filter((d) => resetTs === null || d.at > resetTs)
+        .reduce((total, d) => total + d.n, 0)
+      if (sum > 0) {
+        const raw = tx.getMeta(DROPPED_WRITES_KEY)
+        const base = raw !== null && /^\d+$/.test(raw) ? Number.parseInt(raw, 10) : 0
+        tx.setMeta(DROPPED_WRITES_KEY, String(base + sum))
+      }
+    })
+    return []
   } catch {
     return pending // still unwritable: the count stays pending
   }
@@ -133,10 +184,11 @@ function probeHealed(store: JournalStore): boolean {
 
 /** The degradation state machine behind the fail-open contract: the sticky
  * latch (seeded from the persisted `meta` value), the pending dropped-write
- * count, and the bounded reset probe. */
+ * queue, and the bounded reset probe. */
 interface DegradationTracker {
-  /** Counts one loss already known to be undeliverable (a latched no-op):
-   * queues the counter increment without touching the database. */
+  /** Counts one loss already known to be undeliverable (a latched no-op,
+   * or a transient busy failure): queues the counter increment without
+   * touching the database and without latching. */
   countDropped(): void
   /** Records one dropped write: latches (the first failure in a window
    * persists the latch row) and queues the loss for the counter. */
@@ -161,28 +213,28 @@ interface DegradationTracker {
  */
 function createDegradationTracker(store: JournalStore): DegradationTracker {
   let degraded = readDegradedLatch(store)
-  let pendingDrops = 0
+  let pending: PendingDrop[] = []
   // Whether the persisted latch row may still read "1": seeded from `meta`
   // and set by every drop, cleared only by a landed reset write, so a reset
   // whose meta write failed is retried by a later success.
   let latchDirty = degraded
   return {
     countDropped(): void {
-      pendingDrops += 1
+      pending.push({ n: 1, at: now() })
     },
     recordDrop(): void {
       const first = !degraded
       degraded = true
       latchDirty = true
-      pendingDrops += 1
+      pending.push({ n: 1, at: now() })
       if (first) persistLatch(store, "1")
-      pendingDrops = flushDrops(store, pendingDrops)
+      pending = flushDrops(store, pending)
     },
     admit(): boolean {
       return !degraded || probeHealed(store)
     },
     clearAfterSuccess(): void {
-      pendingDrops = flushDrops(store, pendingDrops)
+      pending = flushDrops(store, pending)
       degraded = false
       if (latchDirty) latchDirty = !persistLatch(store, "0")
     },
@@ -580,8 +632,12 @@ function guardedWrite(degradation: DegradationTracker, write: () => void): void 
   try {
     write()
     degradation.clearAfterSuccess()
-  } catch {
-    degradation.recordDrop()
+  } catch (e) {
+    // Transient lock contention counts the loss without latching: the next
+    // write retries from scratch instead of no-op'ing behind a probe that
+    // itself re-contends for the same lock.
+    if (isTransientBusy(e)) degradation.countDropped()
+    else degradation.recordDrop()
   }
 }
 
@@ -634,9 +690,17 @@ export function droppedWrites(store: JournalStore): number {
 }
 
 /** Exposed for the startup dropped-writes re-announcement: resets the
- * persisted dropped-write counter to zero, so the next announcement counts
- * the window since this reset, not the all-time total.
+ * persisted dropped-write counter to zero and stamps the reset timestamp,
+ * both inside one serialized write unit, so the next announcement counts
+ * the window since this reset and a concurrent journaler's stale pending
+ * flush (drops stamped at or before the reset) is discarded rather than
+ * resurrecting the counter. The reset stamp comes from the same canonical
+ * `now()` helper the pending drops are stamped with, so the flush gate's
+ * lexical comparison is well-defined across processes.
  * @param store The storage port to write through. */
 export function resetDroppedWrites(store: JournalStore): void {
-  store.setMeta(DROPPED_WRITES_KEY, "0")
+  store.withImmediateWrite((tx) => {
+    tx.setMeta(DROPPED_WRITES_KEY, "0")
+    tx.setMeta(RESET_TS_KEY, now())
+  })
 }
