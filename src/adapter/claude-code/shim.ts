@@ -127,6 +127,13 @@ export interface CcUsageCursorRow {
   fingerprint: string
 }
 
+/** Telemetry row recorded when a re-fired child result names a leg already credited. */
+export interface LegAlreadyCreditedRow {
+  type: "leg-already-credited"
+  /** The child transcript path that identifies the credited leg. */
+  leg: string
+}
+
 /**
  * Every row the shim can journal (telemetry, usage capture, and cursor state).
  */
@@ -138,6 +145,7 @@ export type ShimTelemetryRow =
   | InvalidVerdictRow
   | CcTokenUsageRow
   | CcUsageCursorRow
+  | LegAlreadyCreditedRow
 
 /**
  * Host-facing seams the shim depends on. Injected so tests observe journaling

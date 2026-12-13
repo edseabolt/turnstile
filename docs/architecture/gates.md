@@ -412,7 +412,15 @@ policy injection described in [hooks](hooks.md#claude-code-hook-surfaces).
   marker by design) never arms it, a credited capture or a new user prompt
   clears it (a `stop-demand` `clear`
   row), and only a stop with the demand armed consumes a stop continuation
-  (re-prompt block); past the cap (`TURNSTILE_CC_STOP_CONTINUATION_CAP`,
+  (re-prompt block). A re-fired child result for a leg whose capture already
+  earned credit (the same `agent_transcript_path`) is recognized as
+  satisfied: it allows without re-running the marker parse, arms nothing, and
+  journals a `leg-already-credited` telemetry row, so a host that delivers
+  the SubagentStop surface twice for one credited leg cannot re-arm the
+  demand, re-prompt, or consume a stop continuation. The credit rows
+  (`gate-credit`, `verdict`) carry the leg as an optional `leg` field when
+  the payload names one, and replay restores the credited-leg set, so the
+  recognition survives a restart. Past the cap (`TURNSTILE_CC_STOP_CONTINUATION_CAP`,
   default 8) the block is terminal. Every armed-stop denial path reaches
   that terminal block, including a stop whose capture channels are
   unreadable, so an armed session can never continue silently. A new user

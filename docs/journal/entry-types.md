@@ -64,11 +64,15 @@ to reconcile once the running host's shape is confirmed.
 
 ## Claude Code adapter rows
 
-The Claude Code adapter writes its own row set into its family's sinks
+The Claude Code adapter writes its own state rows into its family's sinks
 (under `<home>/claude-code/`, see [file layout](file-layout.md)): `plan`,
 `verdict`, `gate-credit`, `ensemble`, `waiver`, `policy`, `plan-review`,
-`stop-demand`, `stop-continuation`, and `cc-usage-cursor`. Every row carries the
+`stop-demand`, and `stop-continuation`. Every state row carries the
 `sessionID`/`ts` stamps the adapter's state cycle applies at append time.
+Two further rows are telemetry-family rows, journaled through the telemetry
+seam into the `claude-code/shared` family and never through the state cycle:
+the `cc-usage-cursor` transcript-harvest cursor and the
+`leg-already-credited` re-fire recognition row.
 The evidence fold reads the `plan`, `verdict`, `gate-credit`, `ensemble`,
 and `waiver` types (a `gate-credit` row with the canonical `GATE: PASS`
 marker restores the gate PASS and its marker; a `waiver` row counts into
