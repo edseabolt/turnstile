@@ -106,7 +106,8 @@ the OpenCode plugin runs.
   allocated from the family's chain sequence inside the write unit, never
   from row count.
 - **Telemetry rows**: the shim's rows (`unmatched-agent-type`,
-  `lock-overrun`, `capture-fallback`, `invalid-verdict`, `error`) journal as
+  `lock-overrun`, `capture-fallback`, `invalid-verdict`, `error`,
+  `leg-already-credited`) journal as
   ordinary chained rows through the journaler into the `claude-code/shared`
   family, the same journaled-telemetry surface the OpenCode side uses. They
   never enter a session family, so the state fold never sees them. The

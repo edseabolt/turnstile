@@ -4,10 +4,11 @@
  * prompt admission and policy injection). One hook payload becomes one
  * read-replay-modify-write cycle over the session's journal family in the
  * database: the replayed rows rebuild the session's gate state (the approved
- * plan and verdict credit, stop continuations, the stop-demand pending flag,
- * the plan-review pause, the waiver scope, the ensemble count, the
- * policy-injection latch), the profile gate or the admission runs against
- * it, and the rows earned persist before the verdict returns. Every failure
+ * plan and verdict credit, the credited legs, stop continuations, the
+ * stop-demand pending flag, the plan-review pause, the waiver scope, the
+ * ensemble count, the policy-injection latch), the profile gate or the
+ * admission runs against it, and the rows earned persist before the verdict
+ * returns. Every failure
  * path fails open: a null session key or a cycle that cannot run allows,
  * with the cycle's overrun journaled as its own telemetry row.
  */
@@ -20,6 +21,7 @@ import { ALLOW } from "../core.ts"
 import type { JournalStore } from "../../journal/store.ts"
 import { CC_SINK_BOUNDS } from "./db-state.ts"
 import {
+  childKeyOf,
   deriveSessionKey,
   identityCycleOpts,
   lifecycleSourceOf,
@@ -34,6 +36,7 @@ import {
   reviewGate,
   soleDecomposedPlan,
   type ReviewCapture,
+  type ReviewGateDeps,
 } from "./profile.ts"
 import { loadCcState, type CcRow, type CycleContext, runStateCycle } from "./state-cycle.ts"
 import {
@@ -89,6 +92,8 @@ interface CcSessionState extends CcAdmissionState {
   stopContinuations: number
   /** True while a child result awaits its credited marker. */
   stopDemandPending: boolean
+  /** The child transcript paths whose captures already earned credit; a re-fired result for one of these legs is recognized as satisfied. */
+  creditedLegs: Set<string>
   /** The rows this cycle's gate earned. */
   newRows: CcRow[]
   /**
@@ -155,24 +160,19 @@ function captureOf(payload: ClaudeCodePayload): ReviewCapture {
  * without the captured plan name (the applier calls the credit seam only
  * for APPROVE rows, so a BLOCK verdict row restores nothing); a
  * stop-continuation row restores the counter (max-wins, so a partial tail
- * cannot lower it); a stop-demand row restores the armed demand; the
- * admission row families restore the pause flag, the approval, the waiver
- * scope, the ensemble count, and the policy latch. Unknown row types carry
- * no gate state (forward-compatible replay); every arm is lenient at the
- * wire, so a wrong-typed field is ignored.
+ * cannot lower it); a stop-demand row restores the armed demand; a
+ * gate-credit row restores only its credited leg (its marker needs no gate
+ * state beyond the leg set); the admission row families restore the pause
+ * flag, the approval, the waiver scope, the ensemble count, and the policy
+ * latch. Unknown row types carry no gate state (forward-compatible replay);
+ * every arm is lenient at the wire, so a wrong-typed field is ignored.
  * @param row The replayed row (lenient at the wire).
  * @param deps The enforcement deps.
  * @param state The session state being rebuilt.
  */
 function replayRow(row: CcRow, deps: EnforceDeps, state: CcSessionState): void {
   if (row.type === "verdict") {
-    applyVerdictRow(row, {
-      recordCredit: () => {
-        state.hasPlanVerdict = true
-      },
-      journalTelemetry: deps.journalTelemetry,
-    })
-    if (typeof row.plan === "string" && row.plan !== "") state.approvedPlan = row.plan
+    replayVerdictRow(row, deps, state)
     return
   }
   if (row.type === "stop-continuation" && typeof row.count === "number") {
@@ -184,11 +184,48 @@ function replayRow(row: CcRow, deps: EnforceDeps, state: CcSessionState): void {
     else if (row.action === "clear") state.stopDemandPending = false
     return
   }
+  if (row.type === "gate-credit") {
+    restoreCreditedLeg(row, state)
+    return
+  }
   if (row.type === "plan-review") replayPlanReviewRow(row, state)
   else if (row.type === "plan") replayPlanApprovalRow(row, state)
   else if (row.type === "waiver") replayWaiverRow(row, state)
   else if (row.type === "ensemble") replayEnsembleRow(row, state)
   else if (row.type === "policy") replayPolicyRow(row, state)
+}
+
+/**
+ * Restores one credit row's leg into the credited-leg set: a non-empty
+ * string leg marks that leg credited; anything else (an absent or empty
+ * field, a hostile row) restores nothing.
+ * @param row The credit row (lenient at the wire).
+ * @param state The session state being rebuilt.
+ */
+function restoreCreditedLeg(row: CcRow, state: CcSessionState): void {
+  const leg = row.leg
+  if (typeof leg === "string" && leg !== "") state.creditedLegs.add(leg)
+}
+
+/**
+ * Replays one `verdict` row through the shared applier: the credit seam
+ * restores the verdict credit and the row's credited leg (the applier calls
+ * the seam only for a marker-valid APPROVE row, so a BLOCK or malformed
+ * verdict row restores neither), and a non-empty captured plan name
+ * restores the approved plan.
+ * @param row The replayed row (lenient at the wire).
+ * @param deps The enforcement deps.
+ * @param state The session state being rebuilt.
+ */
+function replayVerdictRow(row: CcRow, deps: EnforceDeps, state: CcSessionState): void {
+  applyVerdictRow(row, {
+    recordCredit: () => {
+      state.hasPlanVerdict = true
+      restoreCreditedLeg(row, state)
+    },
+    journalTelemetry: deps.journalTelemetry,
+  })
+  if (typeof row.plan === "string" && row.plan !== "") state.approvedPlan = row.plan
 }
 
 /**
@@ -312,11 +349,12 @@ function enforceEvent(
 }
 
 /**
- * The review-gate arm of {@link enforceEvent}: runs the review gate over the
- * payload's capture with the stop demand passed as the owed flag. A credit
- * earned in the gate clears the armed demand; a bare child result (no
- * credit) arms it, so the next marker-less stop re-prompts while a benign
- * stop allows.
+ * The review-gate arm of {@link enforceEvent}: a re-fired child result for
+ * an already-credited leg is recognized as satisfied before the gate runs;
+ * everything else runs the review gate over the payload's capture with the
+ * stop demand passed as the owed flag. A credit earned in the gate clears
+ * the armed demand; a bare child result (no credit) arms it, so the next
+ * marker-less stop re-prompts while a benign stop allows.
  * @param payload The host payload (the review capture channels).
  * @param deps The enforcement deps.
  * @param state The session state (the demand flag is read and mutated).
@@ -328,20 +366,62 @@ function reviewEvent(
   state: CcSessionState,
 ): GateVerdict {
   const capture = captureOf(payload)
-  let credited = false
-  const verdict = reviewGate(capture, {
+  const leg = childKeyOf(payload)
+  const recognized = refireVerdict(capture, leg, deps, state)
+  if (recognized !== null) return recognized
+  const credited = { earned: false }
+  const verdict = reviewGate(capture, reviewGateSeams(leg, deps, state, credited))
+  armStopDemand(capture, credited.earned, payload, deps, state)
+  return verdict
+}
+
+/**
+ * The re-fire recognition: a child result whose leg already earned credit
+ * is satisfied, whatever its capture now carries. Returns the allow verdict
+ * for a recognized re-fire, null when the gate must run (a Stop surface, an
+ * unattributable leg, a leg with no credit). The recognition journals a
+ * `leg-already-credited` telemetry row so the suppressed re-fire stays
+ * diagnosable.
+ * @param capture The review capture (the surface is read from it).
+ * @param leg The payload's child leg key (`childKeyOf`), null when unattributable.
+ * @param deps The enforcement deps (the telemetry seam).
+ * @param state The session state (the credited-leg set is read).
+ * @returns The allow verdict, or null when the gate must run.
+ */
+function refireVerdict(
+  capture: ReviewCapture,
+  leg: string | null,
+  deps: EnforceDeps,
+  state: CcSessionState,
+): GateVerdict | null {
+  if (capture.isStop === true) return null
+  if (leg === null || !state.creditedLegs.has(leg)) return null
+  deps.journalTelemetry({ type: "leg-already-credited", leg })
+  return ALLOW
+}
+
+/**
+ * Builds the review gate's seams over the enforcement deps: the credit seam
+ * records the leg with the credit and clears the armed demand, the
+ * continuation seam journals the counter row, and the credited holder
+ * carries the credit outcome back to {@link reviewEvent} for the arming
+ * decision.
+ * @param leg The payload's child leg key (`childKeyOf`), null when unattributable.
+ * @param deps The enforcement deps.
+ * @param state The session state (rows are pushed, the demand is cleared).
+ * @param credited The holder the credit seam sets.
+ * @returns The review-gate deps.
+ */
+function reviewGateSeams(
+  leg: string | null,
+  deps: EnforceDeps,
+  state: CcSessionState,
+  credited: { earned: boolean },
+): ReviewGateDeps {
+  return {
     readFinalAssistantMessage: deps.readFinalAssistantMessage,
     stopMarkerOwed: state.stopDemandPending,
-    recordCredit: (kind, marker) => {
-      credited = true
-      if (kind === "verdict") state.hasPlanVerdict = true
-      state.newRows.push(
-        kind === "verdict"
-          ? { type: "verdict", marker, plan: soleDecomposedPlan(deps.plansDir) }
-          : { type: "gate-credit", marker },
-      )
-      clearStopDemand(state)
-    },
+    recordCredit: (kind, marker) => recordCredit(kind, marker, leg, deps, state, credited),
     bumpStopContinuations: () => {
       state.stopContinuations += 1
       state.newRows.push({ type: "stop-continuation", count: state.stopContinuations })
@@ -349,9 +429,42 @@ function reviewEvent(
     },
     stopContinuationCap: deps.stopContinuationCap,
     journalTelemetry: deps.journalTelemetry,
-  })
-  armStopDemand(capture, credited, payload, deps, state)
-  return verdict
+  }
+}
+
+/**
+ * The review gate's credit seam: records the credit, journals the credit
+ * row (carrying the payload's child leg when it names an attributable one,
+ * so replay can restore the credited-leg set), and clears the armed stop
+ * demand.
+ * @param kind The credit kind ("gate" for a GATE marker, "verdict" for an APPROVE).
+ * @param marker The credited marker text.
+ * @param leg The payload's child leg key (`childKeyOf`), null when unattributable.
+ * @param deps The enforcement deps (the plans dir for the verdict row's plan capture).
+ * @param state The session state (rows are pushed, the demand is cleared).
+ * @param credited The holder the seam sets for the arming decision.
+ */
+function recordCredit(
+  kind: "gate" | "verdict",
+  marker: string,
+  leg: string | null,
+  deps: EnforceDeps,
+  state: CcSessionState,
+  credited: { earned: boolean },
+): void {
+  credited.earned = true
+  if (kind === "verdict") state.hasPlanVerdict = true
+  state.newRows.push(
+    kind === "verdict"
+      ? {
+          type: "verdict",
+          marker,
+          plan: soleDecomposedPlan(deps.plansDir),
+          ...(leg === null ? {} : { leg }),
+        }
+      : { type: "gate-credit", marker, ...(leg === null ? {} : { leg }) },
+  )
+  clearStopDemand(state)
 }
 
 /**
@@ -549,6 +662,7 @@ function enforceWithState(
     reviewerDispatches: 0,
     stopContinuations: 0,
     stopDemandPending: false,
+    creditedLegs: new Set<string>(),
     newRows: [],
     verdict: ALLOW,
   }
