@@ -14,7 +14,12 @@ import * as path from "node:path"
 import { test } from "node:test"
 
 import { openDatabase, type OpenedDatabase } from "../../src/journal/db.ts"
-import { createDbJournaler, droppedWrites } from "../../src/journal/db-journaler.ts"
+import {
+  createDbJournaler,
+  droppedWrites,
+  isTransientBusy,
+  resetDroppedWrites,
+} from "../../src/journal/db-journaler.ts"
 import { createJournalerForConfig, DATABASE_FILE_NAME } from "../../src/journal/journal.ts"
 import { defaultConfig } from "../../src/config/config.ts"
 import type { JournalStore, WriteTx } from "../../src/journal/store.ts"
@@ -216,22 +221,25 @@ test("anchor closes the partial epoch and publishes refs to the bound sinks", as
   }
 })
 
-test("busy timeout drops the write, latches, counts in meta, never throws", () => {
+test("busy contention counts the drop without latching", () => {
   const dir = scratch()
   const jOpened = openDatabase(dbPath(dir), { busyTimeoutMs: 50 })
   const j = createDbJournaler(journalerOptions(jOpened.store, jOpened.path))
   const holder = openDatabase(dbPath(dir), { busyTimeoutMs: 50 })
   try {
     // Hold the write lock on a second connection; the journaler's write unit
-    // cannot take the lock and fails after its busy timeout. While the lock
-    // is held nothing can be written, so the drop count stays pending.
+    // cannot take the lock and fails after its busy timeout. A busy failure
+    // counts the drop but never latches: no `degraded` row is written while
+    // the lock is held.
     holder.store.withImmediateWrite(() => {
       assert.doesNotThrow(() => j.journal({ type: "gate", sessionID: "p1" }))
       assert.doesNotThrow(() => j.journal({ type: "gate", sessionID: "p1", n: 1 }))
+      assert.equal(jOpened.store.getMeta("degraded"), null, "busy never latches")
     })
     assert.equal(jOpened.store.readEntries({ harness: "opencode" }).length, 0)
-    // With the lock released the next append lands, flushes the counted
-    // drops, and clears the latch: the loss is counted, never thrown.
+    // With the lock released the next append lands without a probe
+    // round-trip and flushes the counted drops: the loss is counted, the
+    // latch row never existed.
     j.journal({ type: "gate", sessionID: "p1", n: 2 })
     assert.deepEqual(
       jOpened.store
@@ -241,7 +249,7 @@ test("busy timeout drops the write, latches, counts in meta, never throws", () =
       [2],
     )
     assert.equal(droppedWrites(jOpened.store), 2)
-    assert.equal(jOpened.store.getMeta("degraded"), "0")
+    assert.equal(jOpened.store.getMeta("degraded"), null)
   } finally {
     cleanup(jOpened, dir)
     holder.close()
@@ -251,13 +259,20 @@ test("busy timeout drops the write, latches, counts in meta, never throws", () =
 test("an insert failure persists the latch and counter immediately", () => {
   const dir = scratch()
   const opened = openDatabase(dbPath(dir), { busyTimeoutMs: 50 })
-  // A port whose write unit always fails while its meta writes still work
-  // (the constraint-failure shape: the entry is lost, the counters land).
+  // A port whose insert always fails while the unit machinery (and its meta
+  // writes, including the counter flush) still work: the entry is lost, the
+  // counters land.
   const store: JournalStore = {
     ...opened.store,
-    withImmediateWrite: () => {
-      throw new Error("insert failed")
-    },
+    withImmediateWrite: <T>(fn: (tx: WriteTx) => T): T =>
+      opened.store.withImmediateWrite((tx) =>
+        fn({
+          ...tx,
+          insertEntry: () => {
+            throw new Error("insert failed")
+          },
+        }),
+      ),
   }
   const j = createDbJournaler(journalerOptions(store, opened.path))
   try {
@@ -368,24 +383,33 @@ test("a trace insert during a busy window drops and counts without throwing", ()
 test("the latch reset survives a failing meta write", () => {
   const dir = scratch()
   const opened = openDatabase(dbPath(dir), { busyTimeoutMs: 50 })
+  let failUnits = 0
   let failClears = 0
   const store: JournalStore = {
     ...opened.store,
+    withImmediateWrite: <T>(fn: (tx: WriteTx) => T): T => {
+      if (failUnits > 0) {
+        failUnits -= 1
+        throw new Error("db down")
+      }
+      return opened.store.withImmediateWrite(fn)
+    },
     setMeta(key: string, value: string): void {
       if (key === "degraded" && value === "0" && failClears > 0) throw new Error("meta down")
       opened.store.setMeta(key, value)
     },
   }
   const j = createDbJournaler(journalerOptions(store, opened.path))
-  const holder = openDatabase(dbPath(dir), { busyTimeoutMs: 50 })
   try {
-    // The busy window drops the write and latches; the next success's probe
-    // heals (the latch row re-stamps), the append lands, and the latch
-    // reset's meta write fails once and is swallowed (the append itself
-    // landed, and the drop counter still flushed).
-    holder.store.withImmediateWrite(() => {
-      j.journal({ type: "gate" })
-    })
+    // A non-busy write-unit failure drops the write, latches, and flushes
+    // the counter (the flush unit succeeds: the one failing unit is spent).
+    failUnits = 1
+    j.journal({ type: "gate" })
+    assert.equal(droppedWrites(opened.store), 1)
+    assert.equal(opened.store.getMeta("degraded"), "1")
+    // The next success's probe heals (the latch row re-stamps), the append
+    // lands, and the latch reset's meta write fails once and is swallowed
+    // (the append itself landed, and the drop counter still flushed).
     failClears = 1
     j.journal({ type: "gate", n: 1 })
     assert.equal(droppedWrites(opened.store), 1)
@@ -403,7 +427,6 @@ test("the latch reset survives a failing meta write", () => {
     )
   } finally {
     cleanup(opened, dir)
-    holder.close()
   }
 })
 
@@ -528,16 +551,17 @@ test("a latched journaler skips the write unit until the probe heals", () => {
   }
   const j = createDbJournaler(journalerOptions(store, opened.path))
   try {
-    // The first failure latches; the second journal and the trace event are
-    // latched no-ops: no write unit is attempted while the probe fails.
+    // The first failure latches (its counter flush also runs a unit and
+    // fails); the second journal and the trace event are latched no-ops:
+    // no write unit is attempted while the probe fails.
     j.journal({ type: "gate", n: 0 })
     j.journal({ type: "gate", n: 1 })
     j.traceEvent("agent", "gate", "d")
-    assert.equal(writeAttempts, 1, "the latched writes never reached the write unit")
+    assert.equal(writeAttempts, 2, "the latched writes never reached the write unit")
     // Once the database heals, the probe succeeds and the append lands.
     healthy = true
     j.journal({ type: "gate", n: 2 })
-    assert.equal(writeAttempts, 1, "the healing append went through the real write unit")
+    assert.equal(writeAttempts, 2, "the healing append went through the real write unit")
     assert.equal(opened.store.getMeta("degraded"), "0")
     assert.equal(droppedWrites(opened.store), 3, "the latched no-ops were counted")
     assert.equal(
@@ -546,6 +570,149 @@ test("a latched journaler skips the write unit until the probe heals", () => {
         .filter((r) => r.type !== "chain-epoch").length,
       1,
     )
+  } finally {
+    cleanup(opened, dir)
+  }
+})
+
+test("isTransientBusy classifies by errcode first, message fallback second", () => {
+  // A real node:sqlite busy failure shape: errcode 5 decides, regardless of
+  // the message.
+  assert.equal(
+    isTransientBusy(Object.assign(new Error("db"), { code: "ERR_SQLITE_ERROR", errcode: 5 })),
+    true,
+  )
+  assert.equal(
+    isTransientBusy(Object.assign(new Error("db"), { code: "ERR_SQLITE_ERROR", errcode: 6 })),
+    true,
+  )
+  // The message fallback covers engines that do not stamp errcode.
+  assert.equal(isTransientBusy(new Error("database is locked")), true)
+  assert.equal(isTransientBusy(new Error("database table is busy")), true)
+  // A non-busy node:sqlite error stays non-busy even when its message
+  // mentions busy or locked: the errcode check outranks the message
+  // fallback, so the failure still latches.
+  assert.equal(
+    isTransientBusy(
+      Object.assign(new Error("database is busy"), { code: "ERR_SQLITE_ERROR", errcode: 19 }),
+    ),
+    false,
+  )
+  assert.equal(isTransientBusy(new Error("insert failed")), false)
+})
+
+test("a message-only busy failure counts the drop without latching", () => {
+  const dir = scratch()
+  const opened = openDatabase(dbPath(dir), { busyTimeoutMs: 50 })
+  let fail = true
+  const store: JournalStore = {
+    ...opened.store,
+    withImmediateWrite: <T>(fn: (tx: WriteTx) => T): T => {
+      if (fail) throw new Error("database is locked")
+      return opened.store.withImmediateWrite(fn)
+    },
+  }
+  const j = createDbJournaler(journalerOptions(store, opened.path))
+  try {
+    // The synthetic busy-shaped error counts the drop (queued, flushed on
+    // the next success); no latch row is ever written, and the next write
+    // after the failure clears runs unguarded.
+    j.journal({ type: "gate", sessionID: "p1" })
+    assert.equal(opened.store.getMeta("degraded"), null, "busy never latches")
+    fail = false
+    j.journal({ type: "gate", sessionID: "p1", n: 1 })
+    assert.equal(droppedWrites(opened.store), 1)
+    assert.equal(opened.store.getMeta("degraded"), null)
+  } finally {
+    cleanup(opened, dir)
+  }
+})
+
+test("a non-busy errcode with a busy message still latches", () => {
+  const dir = scratch()
+  const opened = openDatabase(dbPath(dir), { busyTimeoutMs: 50 })
+  let fail = true
+  const store: JournalStore = {
+    ...opened.store,
+    withImmediateWrite: <T>(fn: (tx: WriteTx) => T): T => {
+      if (fail) {
+        throw Object.assign(new Error("database is busy"), {
+          code: "ERR_SQLITE_ERROR",
+          errcode: 19,
+        })
+      }
+      return opened.store.withImmediateWrite(fn)
+    },
+  }
+  const j = createDbJournaler(journalerOptions(store, opened.path))
+  try {
+    // The message fallback must not override the errcode ordering: a
+    // non-busy node:sqlite error latches like any other failure (its
+    // counter flush stays pending until the port heals).
+    j.journal({ type: "gate", sessionID: "p1" })
+    assert.equal(opened.store.getMeta("degraded"), "1", "non-busy errcode latches")
+    fail = false
+    j.journal({ type: "gate", sessionID: "p1", n: 1 })
+    assert.equal(droppedWrites(opened.store), 1)
+  } finally {
+    cleanup(opened, dir)
+  }
+})
+
+/** A journaler over a port whose write units fail with a plain (non-busy)
+ * error until `healthy` flips, so drops stay pending unflushed. */
+function failingUntilHealthy(opened: OpenedDatabase, healthy: { value: boolean }) {
+  const store: JournalStore = {
+    ...opened.store,
+    withImmediateWrite: <T>(fn: (tx: WriteTx) => T): T => {
+      if (!healthy.value) throw new Error("db down")
+      return opened.store.withImmediateWrite(fn)
+    },
+  }
+  return createDbJournaler(journalerOptions(store, opened.path))
+}
+
+test("a reset discards pending drops from the announced window", () => {
+  const dir = scratch()
+  const opened = openDatabase(dbPath(dir), { busyTimeoutMs: 50 })
+  const healthy = { value: false }
+  const j = failingUntilHealthy(opened, healthy)
+  try {
+    // The drop stays pending (the flush unit fails with the write unit).
+    j.journal({ type: "gate", sessionID: "p1" })
+    assert.equal(droppedWrites(opened.store), 0)
+    // The startup reset stamps the reset timestamp after the drop was
+    // queued, so the pending drop belongs to the announced window.
+    resetDroppedWrites(opened.store)
+    // Healing flushes the pending drop: the reset-timestamp gate discards
+    // it, so the counter stays at zero and the next start announces nothing.
+    healthy.value = true
+    j.journal({ type: "gate", sessionID: "p1", n: 1 })
+    assert.equal(droppedWrites(opened.store), 0, "the stale pending drop was discarded")
+    assert.equal(opened.store.getMeta("degraded"), "0")
+  } finally {
+    cleanup(opened, dir)
+  }
+})
+
+test("flush after the reset still counts new drops", async () => {
+  const dir = scratch()
+  const opened = openDatabase(dbPath(dir), { busyTimeoutMs: 50 })
+  const healthy = { value: false }
+  const j = failingUntilHealthy(opened, healthy)
+  try {
+    // A drop queued before the reset (stale) and one queued after it (must
+    // count): the flush keeps only the post-reset drop. The sleep separates
+    // the stamps beyond `now()`'s millisecond precision, since a same-
+    // millisecond post-reset drop would be discarded by the strict gate
+    // (an accepted under-count, never a resurrection).
+    j.journal({ type: "gate", sessionID: "p1" })
+    resetDroppedWrites(opened.store)
+    await new Promise((resolve) => setTimeout(resolve, 5))
+    j.journal({ type: "gate", sessionID: "p1", n: 1 })
+    healthy.value = true
+    j.journal({ type: "gate", sessionID: "p1", n: 2 })
+    assert.equal(droppedWrites(opened.store), 1, "only the post-reset drop counted")
   } finally {
     cleanup(opened, dir)
   }

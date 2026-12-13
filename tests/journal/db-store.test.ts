@@ -720,6 +720,20 @@ test("meta set and get, with null before the first set", () => {
   }
 })
 
+test("the write unit's tx view reads and writes meta rows", () => {
+  const { opened, dir } = openedStore()
+  try {
+    opened.store.withImmediateWrite((tx) => {
+      assert.equal(tx.getMeta("k"), null)
+      tx.setMeta("k", "v1")
+      assert.equal(tx.getMeta("k"), "v1", "the tx read sees its own write")
+    })
+    assert.equal(opened.store.getMeta("k"), "v1", "the unit committed the meta row")
+  } finally {
+    cleanup(opened, dir)
+  }
+})
+
 test("follow cursors save, update, and read per (name, harness)", () => {
   const { opened, dir } = openedStore()
   try {

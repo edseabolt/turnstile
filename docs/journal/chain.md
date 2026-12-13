@@ -94,13 +94,26 @@ broken. The append path closes that window at the database layer
   in-process cache to revalidate. A concurrent writer waits (bounded by
   `busy_timeout`) and then reads the committed head.
 - **Fail-open degradation.** When the write unit cannot commit within the
-  busy bound, or an insert fails, the write is dropped, not blocked: a
-  sticky in-process latch suppresses further write attempts behind a bounded
-  reset probe, the loss is counted in the `meta` table's dropped-write
-  counter, and the latch clears on the next successful operation. No row is
-  ever written unchained: a degraded append leaves no partial row behind,
-  so the next successful append continues from the committed head instead
-  of forking.
+  busy bound, or an insert fails, the write is dropped, not blocked. A
+  transient lock-contention failure (SQLITE_BUSY or SQLITE_LOCKED after
+  the busy timeout) counts the dropped write but does not latch: the next
+  write retries from scratch, so one busy blip cannot amplify into a
+  sustained degraded window. Only non-contention failures latch: a sticky
+  in-process latch suppresses further write attempts behind a bounded
+  reset probe, and the latch clears on the next successful operation. No
+  row is ever written unchained: a degraded append leaves no partial row
+  behind, so the next successful append continues from the committed head
+  instead of forking.
+- **Serialized dropped-writes counter.** The counter's flush and the
+  startup reset each run inside one `withImmediateWrite` unit (the
+  transaction view exposes `getMeta`/`setMeta`), so a concurrent flush and
+  reset serialize at the database level. The reset stamps a reset
+  timestamp (both stamps come from the one canonical `now()` helper, so
+  the lexical comparison is well-defined across processes), and a later
+  flush discards pending drops stamped at or before it: those belong to
+  the window the startup announcement already counted, so a degraded
+  window is announced once instead of resurrecting the counter at every
+  session start.
 - **Surviving file locks.** The `withFileLock` primitive remains only where
   a file channel survives: the Claude Code adapter's per-session sinks
   (until they move to the database). The journal append path itself holds

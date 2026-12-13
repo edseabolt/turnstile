@@ -14,12 +14,26 @@ import * as path from "node:path"
 import { test } from "node:test"
 
 import { openDatabase, type OpenedDatabase } from "../../src/journal/db.ts"
-import { createDbJournaler } from "../../src/journal/db-journaler.ts"
+import {
+  createDbJournaler,
+  droppedWrites,
+  resetDroppedWrites,
+} from "../../src/journal/db-journaler.ts"
 import type { Journaler } from "../../src/journal/journal.ts"
 
 /** Busy timeout for the interleave: short enough to fail fast, long enough
  * for the loser's wait to be scheduled deterministically. */
 const BUSY_MS = 50
+
+/** Spins until the millisecond clock has advanced at least one tick past
+ * whatever `now()` stamp was current when the caller last observed time,
+ * so a drop recorded afterwards carries a strictly later stamp. */
+function tickPastResetStamp(): void {
+  const before = new Date().toISOString()
+  while (new Date().toISOString() === before) {
+    // busy-wait one millisecond boundary
+  }
+}
 
 /** Creates an isolated temp directory for one test's database. */
 function scratch(): string {
@@ -108,6 +122,42 @@ test("the reversed interleave produces the same single chain", () => {
       assert.equal(row.prevHash, prev, `row ${row.seq} continues the chain`)
       prev = row.hash
     }
+  } finally {
+    cleanup(a, dir)
+    b.close()
+  }
+})
+
+test("reset and flush serialize: a stale flush cannot resurrect the counter", () => {
+  const dir = scratch()
+  const a = openDatabase(path.join(dir, "t.db"), { busyTimeoutMs: BUSY_MS })
+  const b = openDatabase(path.join(dir, "t.db"), { busyTimeoutMs: BUSY_MS })
+  const ja = journalerOn(a)
+  try {
+    // A busy-drops against a lock held on B's connection (the drop is
+    // busy-classified, so it queues without latching and without
+    // flushing); B (the announcing process) then resets the counter and
+    // stamps the reset timestamp. When A heals, its flush runs inside one
+    // serialized unit and the reset-timestamp gate discards the stale
+    // pending drop: the counter stays 0 instead of being resurrected.
+    b.store.withImmediateWrite(() => {
+      assert.doesNotThrow(() => ja.journal({ type: "gate", sessionID: "p1", writer: "a" }))
+    })
+    resetDroppedWrites(b.store)
+    assert.equal(droppedWrites(b.store), 0)
+    // The stamps have millisecond resolution and the gate discards drops
+    // stamped at or before the reset, so wait for the clock to tick past
+    // the reset stamp before the post-reset drop: otherwise a drop landing
+    // in the reset's own millisecond is indistinguishable from a stale one.
+    tickPastResetStamp()
+    ja.journal({ type: "gate", sessionID: "p1", writer: "a-retry" })
+    assert.equal(droppedWrites(b.store), 0, "the stale pending drop was discarded")
+    // A drop recorded after the reset still counts once its flush lands.
+    b.store.withImmediateWrite(() => {
+      assert.doesNotThrow(() => ja.journal({ type: "gate", sessionID: "p1", writer: "a2" }))
+    })
+    ja.journal({ type: "gate", sessionID: "p1", writer: "a2-retry" })
+    assert.equal(droppedWrites(b.store), 1, "the post-reset drop counted")
   } finally {
     cleanup(a, dir)
     b.close()

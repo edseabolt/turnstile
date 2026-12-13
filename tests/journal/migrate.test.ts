@@ -2017,7 +2017,7 @@ test("a failed dropped-writes reset is journaled and never blocks the surface", 
     journaler: {
       journal: (entry: Record<string, unknown>) => journaled.push(entry),
       store: {
-        setMeta: () => {
+        withImmediateWrite: () => {
           throw new Error("db wedged")
         },
       },
