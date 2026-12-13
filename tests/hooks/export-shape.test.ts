@@ -135,7 +135,9 @@ test("plan-gate-status.ts exposes the status factory and helpers", async () => {
   assert.deepEqual(Object.keys(mod).sort(), [
     "createPlanGateStatus",
     "decompFallback",
+    "issuePlanMatches",
     "planGateStages",
+    "promptIssueNumbers",
     "promptPlanNames",
     "referencedPlans",
   ])

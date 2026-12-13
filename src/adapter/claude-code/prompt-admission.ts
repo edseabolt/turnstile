@@ -18,7 +18,8 @@ import type { PromptHookProperties } from "../../util/types.ts"
 import type { TurnstileConfig } from "../../util/types.ts"
 import { promptTextOf } from "../../hooks/delivery.ts"
 import { parseWaiverScope } from "../../markers/markers.ts"
-import { promptPlanNames } from "../../gates/plan-gate-status.ts"
+import { issuePlanMatches, referencedPlans } from "../../gates/plan-gate-status.ts"
+import type { PlansScan } from "../../gates/plans-scan.ts"
 import { ccPolicyHeadFor } from "../../policy/policy.ts"
 import { soleDecomposedPlan, plansScan } from "./profile.ts"
 import { CONFIGURED_AGENT_NAMES, type ClaudeCodePayload } from "./shim.ts"
@@ -34,6 +35,8 @@ export interface CcAdmissionState {
   planReviewPending: boolean
   /** The approved plan file name ("" when nothing is approved). */
   approvedPlan: string
+  /** True while the session has seen an approval literal that bound to no plan. */
+  unboundApproval: boolean
   /** True while the session holds a credited plan-reviewer verdict approval. */
   hasPlanVerdict: boolean
   /**
@@ -52,8 +55,9 @@ export interface AdmissionOutcome {
   /** The sink rows the captures earned, in capture order. */
   rows: CcRow[]
   /**
-   * The policy head to inject via `additionalContext`, present only on the
-   * prompt that fires the once-per-session injection.
+   * The context to inject via `additionalContext`: the once-per-session
+   * policy head, plus the unbound-approval notice when this prompt's
+   * approval literal bound to nothing.
    */
   context?: string
 }
@@ -83,19 +87,24 @@ function agentNamesOf(config: TurnstileConfig): readonly unknown[] {
 }
 
 /**
- * Resolves the plan name a human approval binds: the prompt's `*.md`
- * candidates intersected with the current plans-dir scan; exactly one
- * distinct existing candidate binds it, else the sole decomposed plan binds
- * (zero or multiple decomposed plans yield "", so the approval stays unnamed
- * and the plan gate stays red rather than guessing).
+ * Resolves the plan name a human approval binds, by the first rule that
+ * resolves: the prompt's `*.md` mentions resolved against the current
+ * plans-dir scan (a unique existing mention binds), else the issue number
+ * the literal names when exactly one decomposed plan's filename carries it,
+ * else the sole decomposed plan. Zero or multiple candidates at every rule
+ * yield "", so the approval stays unnamed and the plan gate stays red
+ * rather than guessing.
  * @param text The prompt text scanned for candidates.
- * @param plansDir The plans directory to resolve against.
+ * @param scan The current plans-dir scan the caller fetched.
+ * @param plansDir The plans directory the sole-plan fallback resolves.
  * @returns The bound plan name, or "" when nothing binds.
  */
-function boundPlanName(text: string, plansDir: string): string {
-  const scan = plansScan.get(plansDir)
-  const hits = [...new Set(promptPlanNames(text))].filter((n) => scan.names.includes(n))
-  return hits.length === 1 ? hits[0]! : soleDecomposedPlan(plansDir)
+function boundPlanName(text: string, scan: PlansScan, plansDir: string): string {
+  const hits = referencedPlans(text, scan)
+  if (hits.length === 1) return hits[0]!
+  const issueHits = issuePlanMatches(text, scan)
+  if (issueHits.length === 1) return issueHits[0]!
+  return soleDecomposedPlan(plansDir)
 }
 
 /**
@@ -126,31 +135,69 @@ function injectPolicyBody(
 }
 
 /**
+ * Builds the additionalContext notice for an approval literal that bound
+ * to no plan: it names the re-statement shape and the decomposed plan
+ * files the literal could have named.
+ * @param deps The admission deps (the plans dir and the marker).
+ * @param scan The plans-dir scan the caller already fetched.
+ * @returns The notice text.
+ */
+function unboundApprovalNotice(deps: AdmissionDeps, scan: PlansScan): string {
+  const marker = deps.config.approvalMarker
+  const names = [...scan.decomp].sort()
+  if (names.length === 0) {
+    return (
+      `Turnstile: the approval marker in this prompt (${marker}) did not bind to any ` +
+      `plan file, and no decomposed plan exists under ${deps.plansDir}. Re-state the ` +
+      `approval naming the plan file once the plan is written.`
+    )
+  }
+  return (
+    `Turnstile: the approval marker in this prompt (${marker}) did not bind to any plan ` +
+    `file, so the plan gate stays red. Re-state the approval naming the plan file, for ` +
+    `example: ${marker} ${names[0]}. Decomposed plans under ${deps.plansDir}: ` +
+    `${names.join(", ")}.`
+  )
+}
+
+/**
  * The human plan-approval capture: on the approval marker the plan name
- * binds into the session state and an APPROVE row journals. A prompt binding
- * nothing (zero or multiple decomposed plans, no unique existing mention)
- * mutates nothing and still journals the row with `plan: ""`: the capture is
- * recorded, the plan gate stays red, and any prior binding stays live (the
- * same no-op-for-scope rule as the OpenCode admission). A coercion that
- * throws journals and is swallowed.
+ * binds into the session state and an APPROVE row journals. A prompt
+ * binding nothing (zero or multiple candidates at every binding rule)
+ * records the unbound-approval flag, journals the row with `plan: ""`, and
+ * returns the additionalContext notice naming the re-statement shape: the
+ * capture is recorded, the plan gate stays red, and any prior binding stays
+ * live (the same no-op-for-scope rule as the OpenCode admission). A
+ * coercion that throws journals and is swallowed.
  * @param text The prompt text.
- * @param state The session state (the approved plan is set).
+ * @param state The session state (the approved plan and the unbound flag
+ *     are set).
  * @param deps The admission deps.
  * @param rows The outcome's row list (the approval row is appended).
+ * @returns The unbound-approval notice, or undefined when nothing is due.
  */
 function captureApprovalBody(
   text: string,
   state: CcAdmissionState,
   deps: AdmissionDeps,
   rows: CcRow[],
-): void {
+): string | undefined {
   try {
-    if (text.indexOf(deps.config.approvalMarker) === -1) return
-    const plan = boundPlanName(text, deps.plansDir)
-    if (plan !== "") state.approvedPlan = plan
-    rows.push({ type: "plan", result: "APPROVE", plan, source: "session-prompt" })
+    if (text.indexOf(deps.config.approvalMarker) === -1) return undefined
+    const scan = plansScan.get(deps.plansDir)
+    const plan = boundPlanName(text, scan, deps.plansDir)
+    if (plan !== "") {
+      state.approvedPlan = plan
+      state.unboundApproval = false
+      rows.push({ type: "plan", result: "APPROVE", plan, source: "session-prompt" })
+      return undefined
+    }
+    state.unboundApproval = true
+    rows.push({ type: "plan", result: "APPROVE", plan: "", source: "session-prompt" })
+    return unboundApprovalNotice(deps, scan)
   } catch (e) {
     deps.journalTelemetry({ type: "error", error: `approval capture: ${String(e)}` })
+    return undefined
   }
 }
 
@@ -218,6 +265,7 @@ function capturePlanReviewBody(
     state.hasPlanVerdict = false
     state.policyInjected = false
     state.reviewerDispatches = 0
+    state.unboundApproval = false
     rows.push({ type: "plan-review", action: "reject" })
   } catch (e) {
     deps.journalTelemetry({ type: "error", error: `plan-review capture: ${String(e)}` })
@@ -251,10 +299,12 @@ export function admitPrompt(
     return { rows: [] }
   }
   const rows: CcRow[] = []
-  const context = injectPolicyBody(state, deps, rows)
-  captureApprovalBody(text, state, deps, rows)
+  const head = injectPolicyBody(state, deps, rows)
+  const notice = captureApprovalBody(text, state, deps, rows)
   captureWaiverBody(text, state, deps, rows)
   capturePlanReviewBody(text, state, deps, rows)
+  const parts = [head, notice].filter((s) => s !== undefined)
+  const context = parts.length > 0 ? parts.join("\n\n") : undefined
   return context === undefined ? { rows } : { rows, context }
 }
 

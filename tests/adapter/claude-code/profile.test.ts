@@ -76,10 +76,12 @@ function planDeps(
   targetAgent = "executor",
   hasPlanVerdict = false,
   prompt = "",
+  unboundApproval = false,
 ): PlanGateDeps {
   return {
     plansDir,
     approvedPlan,
+    unboundApproval,
     targetAgent,
     hasPlanVerdict,
     prompt,
@@ -214,6 +216,26 @@ describe("plan gate", () => {
     assert.deepEqual(planGate(dispatchEvent("Agent"), depsWithRows), { action: "allow" })
     assert.equal(rows.length, 1)
     assert.match(rows[0]!.type === "error" ? rows[0]!.error : "", /^claude-code plan gate:/)
+  })
+
+  test("the block message names the binding requirement after an unbound approval", () => {
+    const plansDir = makePlansDir("## Decomposition\n")
+    const verdict = planGate(
+      dispatchEvent("Agent"),
+      planDeps(plansDir, "", "executor", false, "", true),
+    )
+    assert.equal(verdict.action, "block")
+    if (verdict.action === "block") {
+      assert.match(verdict.message, /bound to nothing/)
+      assert.match(verdict.message, /PLAN APPROVED: <plan-file>\.md/)
+    }
+  })
+
+  test("the block message is unchanged without an unbound approval", () => {
+    const plansDir = makePlansDir("## Decomposition\n")
+    const verdict = planGate(dispatchEvent("Agent"), planDeps(plansDir))
+    assert.equal(verdict.action, "block")
+    if (verdict.action === "block") assert.doesNotMatch(verdict.message, /bound to nothing/)
   })
 })
 
