@@ -268,7 +268,9 @@ function defaultModeScalars(): DefaultModeScalars {
     // Token-usage journaling: "summary" journals one token-usage rollup row
     // per session at session.idle (in-memory accumulation, bounded journal
     // volume); "per-message" journals one row per completed assistant turn;
-    // "off" disables the surface entirely.
+    // "off" disables the surface entirely. On the Claude Code adapter the
+    // same switch governs the transcript harvest (see
+    // src/adapter/claude-code/usage.ts).
     tokenUsage: "summary",
     // Escalation ladder: on a retried landing/hands-on attempt BOTH modes
     // arm the one-shot ask latch and raise the permission ask; the

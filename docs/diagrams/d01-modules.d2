@@ -23,6 +23,7 @@ adapter: "src/adapter/ — host-facing seam" {
   ccdbstate: "claude-code/db-state.ts\nport plumbing: harness/family keys,\ncc-snapshot append/read helpers,\nsink-size policy shape"
   ccstate: "claude-code/state-cycle.ts\nfull-family replay fold (newest\ncc-snapshot seeds first),\nread-replay-modify-write in one\nwithImmediateWrite unit, seq-seeded\nevent-id allocation"
   ccidentity: "claude-code/identity.ts\nsessionKey derivation (the family\nrule), epoch, transcript\nfingerprint, pending continuations"
+  ccusage: "claude-code/usage.ts\ntranscript JSONL harvest (Stop /\nSubagentStop, after the enforcement\nbody): message.usage → shared\nTokenUsageTotals, incremental from\nthe path's newest cc-usage-cursor,\nper the tokenUsage switch; fail-open"
 }
 
 core: "src/ — one concern per boundary" {
@@ -136,10 +137,16 @@ adapter.ccprofile -> adapter.ccstate
 adapter.ccprofile -> core.markers: "canonical regexes"
 adapter.ccprofile -> core.plansscan: "shared plans-dir scan"
 adapter.ccshim -> adapter.ccidentity
+adapter.ccshim -> adapter.ccusage: "enforce.ts runs the harvest\nin runHookWithState's finally"
+adapter.ccusage -> adapter.ccidentity: "sessionKey + transcript fingerprint"
+adapter.ccusage -> adapter.ccdbstate: "readCcFamily"
+adapter.ccusage -> adapter.ccshim: "row types (type-only)"
+adapter.ccusage -> core.tokenusage: "shared totals shape + num guard"
 adapter.ccstate -> adapter.ccdbstate
 adapter.ccdbstate -> core.dbjournaler: "shared chained-append helper"
 adapter.ccstate -> persist.db: "session family rows"
 adapter.ccshim -> persist.ccshared: "telemetry rows via the journaler"
+adapter.ccusage -> persist.ccshared: "token-usage + cc-usage-cursor\nrows via the journal seam"
 
 host.session-hook -> entry
 host.tool-hook -> entry

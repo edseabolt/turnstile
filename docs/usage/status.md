@@ -82,7 +82,10 @@ omit the segment. `status --json` carries the same rollup in a `tokenUsage`
 key, with each record's rate as `cacheHitRate` (`null` when there is no cache
 activity). Sessions that
 journaled per-message rows and later flushed a session rollup are counted
-once, from the rollup. With no `token-usage` rows in the journal (tokenUsage
+once, from the rollup. Claude Code sessions feed the same rollup from their
+transcript-harvest rows; their cost component is always 0 (transcripts carry
+no cost), so their lines show `$0.0000`. With no `token-usage` rows in the
+journal (tokenUsage
 `"off"`, or an older journal), the rollup is omitted and the output is
 unchanged.
 

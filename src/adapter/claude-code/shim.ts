@@ -88,9 +88,56 @@ export interface InvalidVerdictRow {
   marker: string
 }
 
-/** Every telemetry row the shim can journal. */
+/** Token-usage row harvested from a session or child transcript. */
+export interface CcTokenUsageRow {
+  type: "token-usage"
+  /** Present on the summary-mode per-harvest rollup row. */
+  event?: "session-rollup"
+  /** The session family key (also the journal family rule). */
+  sessionID: string
+  /** The session key itself: CC has no childToParent ledger. */
+  parentID: string
+  /** The assistant message ID (per-message mode only). */
+  messageID?: string
+  /** The model identifier from the transcript (per-message mode only). */
+  modelID?: string
+  /** Always empty: the transcript names no provider. */
+  providerID?: string
+  tokens: {
+    input: number
+    output: number
+    reasoning: number
+    cacheRead: number
+    cacheWrite: number
+  }
+  /** Always 0: the transcript carries no cost. */
+  cost: number
+}
+
+/** The transcript-harvest cursor: the next harvest resumes from byteOffset. */
+export interface CcUsageCursorRow {
+  type: "cc-usage-cursor"
+  /** The session family key (also the journal family rule). */
+  sessionID: string
+  /** The transcript path the offset points into. */
+  transcriptPath: string
+  /** The byte offset just past the last harvested complete line. */
+  byteOffset: number
+  /** The transcript fingerprint at harvest time (path+size+mtime). */
+  fingerprint: string
+}
+
+/**
+ * Every row the shim can journal (telemetry, usage capture, and cursor state).
+ */
 export type ShimTelemetryRow =
-  UnmatchedAgentTypeRow | LockOverrunRow | ShimErrorRow | CaptureFallbackRow | InvalidVerdictRow
+  | UnmatchedAgentTypeRow
+  | LockOverrunRow
+  | ShimErrorRow
+  | CaptureFallbackRow
+  | InvalidVerdictRow
+  | CcTokenUsageRow
+  | CcUsageCursorRow
 
 /**
  * Host-facing seams the shim depends on. Injected so tests observe journaling
@@ -98,7 +145,11 @@ export type ShimTelemetryRow =
  * enforcement grows.
  */
 export interface ShimDeps {
-  /** Appends one telemetry row to the family-wide telemetry sink (telemetry.jsonl). */
+  /**
+   * Appends one row to the family-wide telemetry sink (telemetry.jsonl),
+   * including the usage capture and cursor rows the token-usage harvest
+   * journals.
+   */
   journalTelemetry(row: ShimTelemetryRow): void
   /**
    * The stage names the short-circuit matches against; absent falls back
