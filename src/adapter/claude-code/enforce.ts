@@ -38,7 +38,13 @@ import {
   type ReviewCapture,
   type ReviewGateDeps,
 } from "./profile.ts"
-import { loadCcState, type CcRow, type CycleContext, runStateCycle } from "./state-cycle.ts"
+import {
+  loadCcState,
+  type CcRow,
+  type CycleContext,
+  type StateCycleOptions,
+  runStateCycle,
+} from "./state-cycle.ts"
 import {
   CC_MARKERLESS_STAGES,
   CC_REVIEWER_AGENTS,
@@ -541,11 +547,9 @@ function admitEvent(
     state.newRows.push(...outcome.rows)
     return outcome.context === undefined ? ALLOW : { action: "allow", context: outcome.context }
   } catch (e) {
-    try {
-      deps.journalTelemetry({ type: "error", error: `claude-code admission: ${String(e)}` })
-    } catch {
-      // fail-open: a dead telemetry seam never breaks the admission backstop
-    }
+    // The seam here is the cycle's deferred queue (it cannot throw); the
+    // guarded flush is where a dead telemetry seam is contained.
+    deps.journalTelemetry({ type: "error", error: `claude-code admission: ${String(e)}` })
     return ALLOW
   }
 }
@@ -614,6 +618,68 @@ function fingerprintOf(payload: ClaudeCodePayload, deps: EnforceDeps): string {
 }
 
 /**
+ * Builds the cycle's deps with telemetry deferred: rows journaled while the
+ * state cycle's write unit is open are queued (a journal append inside the
+ * unit would nest a second BEGIN IMMEDIATE on the same connection and fail),
+ * and `flush` emits them through the real seam after the unit commits or
+ * fails. The queue is per enforcement call. The flush is guarded per row:
+ * the journal-internal-errors contract never lets a telemetry fault escape
+ * enforcement (the production seam's guarded write never throws, but a
+ * hostile injected seam can, and the enforcement entry is a try/finally with
+ * no catch of its own).
+ * @param deps The enforcement deps (the real telemetry seam).
+ * @returns The wrapped deps for the cycle body and the flush step.
+ */
+function deferredCycleTelemetry(deps: EnforceDeps): { deps: EnforceDeps; flush: () => void } {
+  const queue: ShimTelemetryRow[] = []
+  // The wrapped copy skips the original seam instead of spreading it: a
+  // hostile injected seam can throw on property read, and only the guarded
+  // flush may ever touch it.
+  const wrapped = { journalTelemetry: (row: ShimTelemetryRow) => void queue.push(row) }
+  for (const key of Object.keys(deps)) {
+    if (key === "journalTelemetry") continue
+    ;(wrapped as unknown as Record<string, unknown>)[key] = (
+      deps as unknown as Record<string, unknown>
+    )[key]
+  }
+  return {
+    deps: wrapped as EnforceDeps,
+    flush: () => {
+      for (const row of queue) {
+        try {
+          deps.journalTelemetry(row)
+        } catch {
+          // The seam is the error reporter; a seam that throws has nowhere
+          // safer to report to, so the row's loss stays silent (fail-open).
+        }
+      }
+    },
+  }
+}
+
+/**
+ * Creates the empty session state one enforcement cycle rebuilds and extends:
+ * every field starts at its fail-open or neutral default (the allow verdict,
+ * no pending demand, no credited legs).
+ * @returns The fresh session state.
+ */
+function freshCcState(): CcSessionState {
+  return {
+    planReviewPending: false,
+    approvedPlan: "",
+    hasPlanVerdict: false,
+    waiverStages: null,
+    policyInjected: false,
+    reviewerDispatches: 0,
+    stopContinuations: 0,
+    stopDemandPending: false,
+    creditedLegs: new Set<string>(),
+    newRows: [],
+    verdict: ALLOW,
+  }
+}
+
+/**
  * Journals the state cycle's overrun: a cycle that could not run within the
  * shim's wall-clock budget (the store's serialization wait gives up under
  * the same ceiling) fails open with this row, carrying the caught error's
@@ -625,6 +691,30 @@ function fingerprintOf(payload: ClaudeCodePayload, deps: EnforceDeps): string {
 function journalCycleOverrun(deps: EnforceDeps, error: unknown): void {
   const detail = error instanceof Error ? error.message : String(error)
   deps.journalTelemetry({ type: "lock-overrun", budgetMs: deps.lockBudgetMs, error: detail })
+}
+
+/**
+ * Computes the enforcement cycle's identity options from an advisory
+ * pre-cycle load (the cycle re-loads inside its write unit; the race only
+ * affects the rare clear/fork epoch bump), stamping the capabilities digest.
+ * @param payload The host payload (lenient at the wire).
+ * @param deps The enforcement deps.
+ * @param sessionKey The payload's session key.
+ * @returns The cycle options carrying the identity overrides and digest.
+ */
+function cycleOptsOf(
+  payload: ClaudeCodePayload,
+  deps: EnforceDeps,
+  sessionKey: string,
+): StateCycleOptions {
+  const loaded = loadCcState(deps.store, sessionKey)
+  const opts = identityCycleOpts(
+    loaded.snapshot,
+    lifecycleSourceOf(payload),
+    fingerprintOf(payload, deps),
+  )
+  opts.capabilitiesDigest = CC_CAPABILITIES_DIGEST
+  return opts
 }
 
 /**
@@ -646,37 +736,21 @@ function enforceWithState(
 ): GateVerdict {
   const sessionKey = deriveSessionKey(payload)
   if (sessionKey === null) return ALLOW
-  const loaded = loadCcState(deps.store, sessionKey)
-  const opts = identityCycleOpts(
-    loaded.snapshot,
-    lifecycleSourceOf(payload),
-    fingerprintOf(payload, deps),
-  )
-  opts.capabilitiesDigest = CC_CAPABILITIES_DIGEST
-  const state: CcSessionState = {
-    planReviewPending: false,
-    approvedPlan: "",
-    hasPlanVerdict: false,
-    waiverStages: null,
-    policyInjected: false,
-    reviewerDispatches: 0,
-    stopContinuations: 0,
-    stopDemandPending: false,
-    creditedLegs: new Set<string>(),
-    newRows: [],
-    verdict: ALLOW,
-  }
+  const cycle = deferredCycleTelemetry(deps)
+  const state = freshCcState()
+  const opts = cycleOptsOf(payload, deps, sessionKey)
   let cycleError: unknown = null
   const result = runStateCycle(
     deps.store,
     sessionKey,
     opts,
-    (ctx: CycleContext) => cycleApply(ctx, payload, event, deps, state),
+    (ctx: CycleContext) => cycleApply(ctx, payload, event, cycle.deps, state),
     CC_SINK_BOUNDS,
     (error: unknown) => {
       cycleError = error
     },
   )
+  cycle.flush()
   if (result === null) {
     journalCycleOverrun(deps, cycleError)
     return ALLOW

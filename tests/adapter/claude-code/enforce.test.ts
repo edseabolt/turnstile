@@ -784,6 +784,38 @@ describe("enforcement wiring: fail-open paths", () => {
     assert.deepEqual(telemetry, [{ type: "lock-overrun", budgetMs: 5000, error: "disk gone" }])
   })
 
+  test("queued telemetry flushes before the overrun row when the cycle faults", () => {
+    const { deps, telemetry } = makeDeps({
+      readFinalAssistantMessage: (p) =>
+        p === "/tmp/child.jsonl" ? "VERDICT: APPROVE crit=0 high=0 med=0 low=0" : null,
+    })
+    // The write unit commits, then faults: the cycle returns null, so the
+    // queued in-cycle rows must still flush (before the overrun row, which
+    // journals last) even though the state they describe rolled back.
+    const real = deps.store.withImmediateWrite.bind(deps.store)
+    const broken: EnforceDeps = {
+      ...deps,
+      store: {
+        ...deps.store,
+        withImmediateWrite: (fn) => {
+          real(fn)
+          throw new Error("post-commit fault")
+        },
+      },
+    }
+    assert.deepEqual(
+      runHookWithState(
+        childStopPayload(undefined, "plan-reviewer", { agent_transcript_path: "/tmp/child.jsonl" }),
+        broken,
+      ),
+      { action: "allow" },
+    )
+    assert.deepEqual(telemetry, [
+      { type: "capture-fallback", reason: "no payload output" },
+      { type: "lock-overrun", budgetMs: 5000, error: "post-commit fault" },
+    ])
+  })
+
   test("an unmatched agent type short-circuits before any state load", () => {
     const seen: string[] = []
     const real = makeStore()
