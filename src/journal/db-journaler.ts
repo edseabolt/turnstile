@@ -104,7 +104,18 @@ function familyFor(entry: Record<string, unknown>): string {
  * @returns The persisted count, or 0 when absent or unparseable.
  */
 function readDroppedWrites(store: JournalStore): number {
-  const raw = store.getMeta(DROPPED_WRITES_KEY)
+  return parseDroppedWrites(store.getMeta(DROPPED_WRITES_KEY))
+}
+
+/**
+ * Parses a dropped-write counter value, tolerating a missing or corrupted
+ * value (a non-numeric stamp counts as zero rather than poisoning the
+ * counter). The one parse rule for both the plain read and the in-unit
+ * flush base.
+ * @param raw The stored meta value, or null when absent.
+ * @returns The parsed count, or 0 when absent or unparseable.
+ */
+function parseDroppedWrites(raw: string | null): number {
   return raw !== null && /^\d+$/.test(raw) ? Number.parseInt(raw, 10) : 0
 }
 
@@ -156,8 +167,7 @@ function flushDrops(store: JournalStore, pending: PendingDrop[]): PendingDrop[] 
         .filter((d) => resetTs === null || d.at > resetTs)
         .reduce((total, d) => total + d.n, 0)
       if (sum > 0) {
-        const raw = tx.getMeta(DROPPED_WRITES_KEY)
-        const base = raw !== null && /^\d+$/.test(raw) ? Number.parseInt(raw, 10) : 0
+        const base = parseDroppedWrites(tx.getMeta(DROPPED_WRITES_KEY))
         tx.setMeta(DROPPED_WRITES_KEY, String(base + sum))
       }
     })
