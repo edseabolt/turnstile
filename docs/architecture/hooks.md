@@ -392,6 +392,24 @@ default 5000 ms, capped at 60000), which funds the journal database's
 serialization wait; a cycle that gives up within it fails open with a
 journaled `lock-overrun` row. The stop-continuation cap is
 `TURNSTILE_CC_STOP_CONTINUATION_CAP` (default 8).
+
+**Token-usage harvest** (`usage.ts`): the Stop and SubagentStop surfaces
+also capture token usage, after the enforcement body and independent of
+the `agent_type` short-circuit, so every CC session journals `token-usage`
+rows under the `claude-code` harness. The carrier is the session's
+transcript JSONL (the hook payloads carry no usage data): each harvest
+reads the transcript incrementally from that transcript path's newest
+`cc-usage-cursor` byte offset (a family harvesting both a parent and a
+child transcript keeps one cursor per path, so alternating surfaces do
+not reset each other; the offset resets to 0 when a rewrite left the
+recorded offset past the file's end), maps each assistant
+record's `message.usage` onto the shared token-usage shape (absent fields
+journal 0; cost is always 0, the transcript carries none), and journals per
+the `tokenUsage` switch: one `session-rollup` row per harvest in `summary`
+mode, one row per assistant message in `per-message` mode, nothing under
+`off`. The harvest is fail-open: an internal error journals an `error` row
+and never affects the verdict.
+
 The end-to-end CC sequence is diagrammed in
 [d06](../images/d06-cc-task-flow.svg).
 

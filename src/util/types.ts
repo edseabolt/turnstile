@@ -1220,7 +1220,12 @@ export interface TurnstileConfig {
    * journals one row per completed assistant turn as it completes;
    * `off` disables the surface entirely (no rows, no accumulation). See
    * `src/dispatch/token-usage.ts` and the `message.updated` / `session.idle`
-   * handlers in `src/hooks/event-stream-handlers.ts`.
+   * handlers in `src/hooks/event-stream-handlers.ts`. On the Claude Code
+   * adapter the same switch governs the transcript harvest
+   * (`src/adapter/claude-code/usage.ts`): `summary` journals one rollup row
+   * per Stop/SubagentStop harvest covering the transcript slice since the
+   * last one, `per-message` journals one row per assistant message, `off`
+   * disables the harvest.
    */
   tokenUsage: "off" | "summary" | "per-message"
   /**

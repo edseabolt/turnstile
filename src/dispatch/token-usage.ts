@@ -57,11 +57,12 @@ export function zeroTotals(): TokenUsageTotals {
 /**
  * Reads a numeric field, falling back to 0 for absent or non-number values
  * (partial data is still useful; a non-number cost journals 0 rather than
- * dropping the row).
+ * dropping the row). Exported as the shared finite-number guard: the Claude
+ * Code transcript harvest maps its usage fields through the same rule.
  * @param value The raw field value.
  * @returns The value when a finite number, else 0.
  */
-function num(value: unknown): number {
+export function num(value: unknown): number {
   return typeof value === "number" && Number.isFinite(value) ? value : 0
 }
 

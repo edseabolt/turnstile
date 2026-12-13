@@ -46,6 +46,7 @@ import {
   type ClaudeCodePayload,
   type ShimTelemetryRow,
 } from "./shim.ts"
+import { harvestTokenUsage } from "./usage.ts"
 
 /**
  * The host-facing seams enforcement needs beyond the shim's: which journal
@@ -596,11 +597,30 @@ function cycleApply(
  * The enforcement entry: the agent-type short-circuit first (before any
  * state load), then translation, then the state-backed profile gates. An
  * unrecognized surface journals and allows (the shim's fail-open contract).
+ * The token-usage transcript harvest runs in the `finally`, after the
+ * enforcement body, so it captures usage on every path the entry takes
+ * (the short-circuit allow and a deliberate block included); being
+ * internally fail-open, it can neither throw nor mask the verdict.
  * @param payload The host payload (lenient at the wire).
  * @param deps The enforcement deps.
  * @returns The enforcement verdict.
  */
 export function runHookWithState(payload: ClaudeCodePayload, deps: EnforceDeps): GateVerdict {
+  try {
+    return enforceHook(payload, deps)
+  } finally {
+    harvestTokenUsage(payload, deps)
+  }
+}
+
+/**
+ * The enforcement body {@link runHookWithState} wraps: short-circuit,
+ * translation, then the state-backed profile gates.
+ * @param payload The host payload (lenient at the wire).
+ * @param deps The enforcement deps.
+ * @returns The enforcement verdict.
+ */
+function enforceHook(payload: ClaudeCodePayload, deps: EnforceDeps): GateVerdict {
   const shorted = shortCircuit(payload, deps)
   if (shorted !== null) return shorted
   const event = translatePayload(payload)
