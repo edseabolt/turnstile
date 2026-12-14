@@ -268,6 +268,7 @@ test("git-side guards journal their internal failure when the sink throws", () =
     recordBlock: (): void => {},
     escalate: (): boolean => true,
     isEmptyDiff: (): boolean => false,
+    evidenceStale: (): boolean => false,
   }
   assert.doesNotThrow(() => policy.guardCommitMessage("bash", 'git commit -m "garbage"', "p1"))
   assert.doesNotThrow(() => policy.observeLanding("p1", "git push origin main"))

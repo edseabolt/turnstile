@@ -31,6 +31,7 @@ import { isPushLanding } from "../tool-policy/tool-policy.ts"
 import { planImpactAdvisory } from "../policy/policy.ts"
 import { resolvePlansDir } from "../gates/plans-scan.ts"
 import { asSessionID } from "./delivery.ts"
+import { evidenceStaleFor } from "./evidence-freshness.ts"
 import { writeEditSecretPayload, writeEditTargets } from "./tool-normalize.ts"
 import type { OverrideAdjacency } from "./override-adjacency.ts"
 import * as path from "node:path"
@@ -672,6 +673,11 @@ function bashWriteGateHandles(
  * coverage decision (`reviewerWaiverCovers` over the effective reviewer
  * set), so a covered waiver releases the landing gate exactly where the
  * reviewer dispatch gate would admit it.
+ * `evidenceStale` reports whether the task's evidence bundle is stale (a
+ * journaled gate-state change after the last `event:"emit"` row; see
+ * `evidenceStaleFor` in `evidence-freshness.ts`): guardLanding consults it
+ * only for an approved push under `gitGates.evidenceFreshGate`, so a fresh
+ * emit is demanded before the release lands.
  * @param st The bash-write-guard state.
  * @param s The parent's gate-state bucket.
  * @param parent The parent session (the latch's key).
@@ -694,6 +700,7 @@ function landingGateHandles(
     },
     escalate: (): boolean => st.armLandingAsk(parent),
     isEmptyDiff: (command: string): boolean => isEmptyDiffPush(command, st.currentProjectDir(sid)),
+    evidenceStale: (): boolean => evidenceStaleFor(st, s, parent),
   }
 }
 

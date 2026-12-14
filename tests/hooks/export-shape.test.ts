@@ -315,6 +315,7 @@ test("permission-evaluate.ts exposes the permission evaluate body", async () => 
 test("tool-policy-guards.ts exposes the guard creators and helpers", async () => {
   const mod = await import("../../src/tool-policy/tool-policy-guards.ts")
   assert.deepEqual(Object.keys(mod).sort(), [
+    "EVIDENCE_REQUIREMENT",
     "HANDSON_REQUIREMENT",
     "LANDING_REQUIREMENT",
     "compileCommitFormat",
@@ -444,6 +445,15 @@ test("dispatch-guard.ts exposes only createDispatchGuard at runtime", async () =
 test("bash-write-guard.ts exposes only createBashWriteGuard at runtime", async () => {
   const mod = await import("../../src/hooks/bash-write-guard.ts")
   assert.deepEqual(Object.keys(mod).sort(), ["createBashWriteGuard"])
+})
+
+/**
+ * The evidence-freshness module must expose exactly the stale-evidence
+ * check at runtime (the gate-state and journaler types are erased).
+ */
+test("evidence-freshness.ts exposes only evidenceStaleFor at runtime", async () => {
+  const mod = await import("../../src/hooks/evidence-freshness.ts")
+  assert.deepEqual(Object.keys(mod).sort(), ["evidenceStaleFor"])
 })
 
 /**
