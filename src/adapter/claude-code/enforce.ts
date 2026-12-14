@@ -239,8 +239,10 @@ function replayVerdictRow(row: CcRow, deps: EnforceDeps, state: CcSessionState):
  * accept arm clears it, and the reject arm retires the task scope (the
  * approved plan and the verdict credit clear so a rejected task cannot keep
  * its approval, the policy-injection latch clears so the next task's
- * first prompt re-injects the head, and the ensemble counter resets, the
- * OpenCode retired-task re-arm analog).
+ * first prompt re-injects the head, the ensemble counter resets, the
+ * OpenCode retired-task re-arm analog, and the unbound-approval flag clears
+ * so a retired task's unbound history does not color the next task's block
+ * message).
  * @param row The replayed row (lenient at the wire).
  * @param state The session state being rebuilt.
  */
@@ -259,19 +261,28 @@ function replayPlanReviewRow(row: CcRow, state: CcSessionState): void {
     state.hasPlanVerdict = false
     state.policyInjected = false
     state.reviewerDispatches = 0
+    state.unboundApproval = false
   }
 }
 
 /**
  * Replays one human-approval `plan` row: an APPROVE row with a non-empty
- * plan name restores the approved plan; anything else restores nothing (the
- * capture is journaled, the gate stays red).
+ * plan name restores the approved plan and clears the unbound-approval
+ * flag; an APPROVE row with no plan name sets the flag (the capture was
+ * seen but bound to nothing, so the plan gate's block message names the
+ * binding requirement). Anything else restores nothing. Last-wins over the
+ * chronological row order, so a later binding approval clears the flag.
  * @param row The replayed row (lenient at the wire).
  * @param state The session state being rebuilt.
  */
 function replayPlanApprovalRow(row: CcRow, state: CcSessionState): void {
   if (row.result !== "APPROVE") return
-  if (typeof row.plan === "string" && row.plan !== "") state.approvedPlan = row.plan
+  if (typeof row.plan === "string" && row.plan !== "") {
+    state.approvedPlan = row.plan
+    state.unboundApproval = false
+    return
+  }
+  state.unboundApproval = true
 }
 
 /**
@@ -342,6 +353,7 @@ function enforceEvent(
     return planGate(event, {
       plansDir: deps.plansDir,
       approvedPlan: state.approvedPlan,
+      unboundApproval: state.unboundApproval,
       targetAgent: subagentTypeOf(payload, deps.stageNames),
       hasPlanVerdict: state.hasPlanVerdict,
       prompt: dispatchPromptOf(payload),
@@ -667,6 +679,7 @@ function freshCcState(): CcSessionState {
   return {
     planReviewPending: false,
     approvedPlan: "",
+    unboundApproval: false,
     hasPlanVerdict: false,
     waiverStages: null,
     policyInjected: false,

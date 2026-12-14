@@ -1247,6 +1247,39 @@ describe("enforcement wiring: replay leniency", () => {
     )
   })
 
+  test("an unbound APPROVE row sets the flag; a later bound row clears it", () => {
+    const plansDir = makePlansDir("## Decomposition\n")
+    // The unbound row alone leaves the flag set, so the executor block
+    // message names the binding requirement.
+    const unbound = makeDeps({ plansDir })
+    seedRows(unbound.store, "sess-1", [{ type: "plan", result: "APPROVE", plan: "" }])
+    const blocked = runHookWithState(dispatchPayload("executor"), unbound.deps)
+    assert.equal(blocked.action, "block")
+    if (blocked.action === "block") assert.match(blocked.message, /bound to nothing/)
+    // A later bound row clears the flag and restores the approved plan, so
+    // the same executor dispatch greens the gate after a restart.
+    const bound = makeDeps({ plansDir })
+    seedRows(bound.store, "sess-1", [
+      { type: "plan", result: "APPROVE", plan: "" },
+      { type: "plan", result: "APPROVE", plan: "plan-a.md" },
+    ])
+    assert.deepEqual(runHookWithState(dispatchPayload("executor"), bound.deps), {
+      action: "allow",
+    })
+  })
+
+  test("a replayed plan-review reject clears the unbound flag", () => {
+    const plansDir = makePlansDir("## Decomposition\n")
+    const { deps, store } = makeDeps({ plansDir })
+    seedRows(store, "sess-1", [
+      { type: "plan", result: "APPROVE", plan: "" },
+      { type: "plan-review", action: "reject" },
+    ])
+    const verdict = runHookWithState(dispatchPayload("executor"), deps)
+    assert.equal(verdict.action, "block")
+    if (verdict.action === "block") assert.doesNotMatch(verdict.message, /bound to nothing/)
+  })
+
   test("a non-numeric stop-continuation count stays ignored under an armed demand", () => {
     const { deps, store } = makeDeps({
       readFinalAssistantMessage: () => "no marker",

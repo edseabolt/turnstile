@@ -428,12 +428,19 @@ shapes (the CC rows land in the session's journal family):
   latched once per session (a `policy` row restores the latch on replay) and
   re-armed when a plan-review reject retires the task scope; CC has no
   per-task boundary signal the minimal profile could reset the latch on.
-- _Human plan approval._ A `PLAN APPROVED:` prompt binds the plan name the
-  same way the OpenCode admission does: the prompt's `*.md` mentions
-  resolved against the plans dir (a unique existing mention binds), else the
-  sole decomposed plan; zero or multiple decomposed plans keep the approval
-  unnamed and the plan gate red. The `plan` APPROVE row replays into the
-  approved-plan state.
+- _Human plan approval._ A `PLAN APPROVED:` prompt binds the plan name by
+  the first rule that resolves: the prompt's `*.md` mentions resolved
+  against the plans dir (a unique existing mention binds), else the issue
+  number the literal names (`#545`, `issue 545`, `issue-545`) when exactly
+  one decomposed plan's filename carries that number, else the sole
+  decomposed plan. Zero or multiple decomposed plans keep the approval
+  unnamed and the plan gate red. An unnamed approval is loud: the same
+  prompt injects an `additionalContext` notice naming the decomposed plan
+  files and the re-statement shape, and the session records the unbound
+  approval (the `unboundApproval` flag, restored on replay), so the plan
+  gate's block message names the binding requirement instead of only asking
+  for a reviewer round. The `plan` APPROVE row replays into the
+  approved-plan state and the unbound flag.
 - _Waiver capture._ A `USER WAIVER:` prompt parses its scope with the shared
   `parseWaiverScope` against the configured agent names and journals a
   `waiver` row. On CC the waiver is session-scoped (recorded once, restored

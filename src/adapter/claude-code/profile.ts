@@ -54,6 +54,12 @@ export interface PlanGateDeps {
   plansDir: string
   /** The approved plan file name, or "" when no approval is recorded. */
   approvedPlan: string
+  /**
+   * True while the session has seen an approval literal that bound to no
+   * plan (the block message names the binding requirement); absent or false
+   * leaves the message unchanged.
+   */
+  unboundApproval?: boolean
   /** The dispatch's target subagent type ("" when the payload names none). */
   targetAgent: string
   /** True while the session holds a credited plan-reviewer verdict approval. */
@@ -153,16 +159,29 @@ function planReviewPendingMessage(deps: PlanGateDeps): string {
  * Builds the no-approval block message: the same prose the decision body
  * carried before the credit channels were added (the OpenCode plan gate's
  * block prose, `src/gates/plan-gate-enforce.ts`, `blockPlanGate`, is the
- * second source of the wording).
- * @param deps The plan-gate deps (the plans dir is read from them).
+ * second source of the wording). After an unbound approval the message
+ * appends the binding clause naming the re-statement shape. The clause's
+ * example names the default `PLAN APPROVED:` literal, unlike the
+ * approval-time notice, which uses the configured `approvalMarker`: the
+ * deps carry no marker today and widening their surface for prose is not
+ * worth the coupling, consistent with the default verdict-marker prose the
+ * base message already hardcodes.
+ * @param deps The plan-gate deps (the plans dir and the unbound flag are
+ *     read from them).
  * @returns The block message.
  */
 function noPlanApprovalMessage(deps: PlanGateDeps): string {
-  return (
+  const base =
     "BLOCKED by turnstile: no plan approval for the decomposed plan(s) in " +
     `${deps.plansDir}. Dispatch the plan-reviewer subagent first; proceed with ` +
     "executor only after its first line is " +
     "`VERDICT: APPROVE crit=<n> high=<n> med=<n> low=<n>`."
+  if (deps.unboundApproval !== true) return base
+  return (
+    base +
+    ` An approval literal was captured earlier, but it named no plan file under ` +
+    `${deps.plansDir}, so it bound to nothing. Re-state the approval with the plan ` +
+    `filename, for example: PLAN APPROVED: <plan-file>.md.`
   )
 }
 

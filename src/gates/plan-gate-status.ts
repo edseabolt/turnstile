@@ -90,6 +90,41 @@ export function referencedPlans(prompt: string, scan: PlansScan): string[] {
 }
 
 /**
+ * Extracts the issue numbers a text names (`#545`, `issue 545`, `issue-545`,
+ * case-insensitive) as deduped digit strings. A number embedded in a longer
+ * digit run does not match. Capped at the last five numbers (mirroring
+ * `promptPlanNames`'s cap) so a hostile or pathological prompt stays
+ * bounded. Pure text: no fs.
+ * @param text The text scanned for issue numbers.
+ * @returns The deduped issue numbers, in first-occurrence order, at most
+ *     five.
+ */
+export function promptIssueNumbers(text: string): string[] {
+  const found = [
+    ...new Set([...text.matchAll(/(?:#|\bissue[- ]?)(\d{1,6})(?!\d)/gi)].map((m) => m[1]!)),
+  ]
+  return found.slice(-5)
+}
+
+/**
+ * The decomposed plans whose filenames carry one of the text's issue
+ * numbers (the digits bounded by non-digits on both sides, so `545` does
+ * not match `issue-5450-x.md`). Pure text over the scan; callers bind only
+ * a unique match.
+ * @param text The text scanned for issue numbers.
+ * @param scan The current plans-dir scan.
+ * @returns The matching decomposed plan names, scan order, deduped.
+ */
+export function issuePlanMatches(text: string, scan: PlansScan): string[] {
+  const numbers = promptIssueNumbers(text)
+  if (numbers.length === 0) return []
+  const hits = [...scan.decomp].filter((name) =>
+    numbers.some((n) => new RegExp(`(?:^|\\D)${n}(?!\\d)`).test(name)),
+  )
+  return [...new Set(hits)]
+}
+
+/**
  * The pending plan names of a scan: the plans whose durable approval
  * (project-scoped, content-verified under either key scheme) no longer
  * covers the file on disk. A plan whose durable record is `live` (the

@@ -1,8 +1,9 @@
 /**
  * @fileoverview Tests for the Claude Code prompt admission: the capture
  * order (policy injection, approval, waiver, plan-review), the approval
- * binding rules (unique existing mention, sole decomposed plan, unnamed),
- * the waiver scope parsing, the plan-review last-wins and nothing-pending
+ * binding rules (unique existing mention, issue number, sole decomposed
+ * plan, unnamed with its notice and unbound flag), the waiver scope
+ * parsing, the plan-review last-wins and nothing-pending
  * arms, the once-per-session policy latch and its reject re-arm, the
  * unresolvable-prompt telemetry, and every fail-open capture guard.
  */
@@ -45,6 +46,7 @@ function freshState(overrides: Partial<CcAdmissionState> = {}): CcAdmissionState
   return {
     planReviewPending: false,
     approvedPlan: "",
+    unboundApproval: false,
     hasPlanVerdict: false,
     waiverStages: null,
     policyInjected: false,
@@ -168,6 +170,109 @@ describe("prompt admission: approval capture", () => {
     const { deps } = makeDeps()
     const out = admitPrompt(promptPayload("plain words"), freshState(), deps)
     assert.deepEqual(out.rows, [{ type: "policy", injected: true }])
+  })
+
+  test("an approval naming an issue number binds the one decomposed plan carrying it", () => {
+    const plansDir = makePlansDir({
+      "issue-545-cc-capture.md": "## Decomposition\n",
+      "issue-550-handback.md": "## Decomposition\n",
+    })
+    const { deps } = makeDeps({ plansDir })
+    const state = freshState()
+    const out = admitPrompt(promptPayload("PLAN APPROVED: proceed with issue 545"), state, deps)
+    assert.equal(state.approvedPlan, "issue-545-cc-capture.md")
+    assert.equal(state.unboundApproval, false)
+    assert.deepEqual(out.rows.slice(1), [
+      {
+        type: "plan",
+        result: "APPROVE",
+        plan: "issue-545-cc-capture.md",
+        source: "session-prompt",
+      },
+    ])
+  })
+
+  test("an ambiguous issue number binds nothing and the prompt carries the notice", () => {
+    const plansDir = makePlansDir({
+      "issue-545-a.md": "## Decomposition\n",
+      "issue-545-b.md": "## Decomposition\n",
+    })
+    const { deps } = makeDeps({ plansDir })
+    const state = freshState()
+    const out = admitPrompt(promptPayload("PLAN APPROVED: go #545"), state, deps)
+    assert.equal(state.approvedPlan, "")
+    assert.equal(state.unboundApproval, true)
+    assert.match(out.context ?? "", /did not bind/)
+    assert.match(out.context ?? "", /issue-545-a\.md, issue-545-b\.md/)
+  })
+
+  test("an issue number inside a longer digit run does not bind", () => {
+    // A second decomposed plan keeps the sole-plan fallback out of the way,
+    // so the digit-run boundary of the issue-number rule is what decides.
+    const plansDir = makePlansDir({
+      "issue-5450-x.md": "## Decomposition\n",
+      "other.md": "## Decomposition\n",
+    })
+    const { deps } = makeDeps({ plansDir })
+    const state = freshState({ policyInjected: true })
+    const out = admitPrompt(promptPayload("PLAN APPROVED: issue 545"), state, deps)
+    assert.equal(state.approvedPlan, "")
+    assert.equal(state.unboundApproval, true)
+    // The head is already injected, so the context is the notice alone.
+    assert.match(out.context ?? "", /^Turnstile:.*did not bind/)
+  })
+
+  test("a unique mention outranks the issue-number rule", () => {
+    const plansDir = makePlansDir({
+      "issue-545-a.md": "## Decomposition\n",
+      "issue-546-b.md": "## Decomposition\n",
+    })
+    const { deps } = makeDeps({ plansDir })
+    const state = freshState()
+    const out = admitPrompt(
+      promptPayload("PLAN APPROVED: take issue-546-b.md for issue 545"),
+      state,
+      deps,
+    )
+    assert.equal(state.approvedPlan, "issue-546-b.md")
+    assert.equal(state.unboundApproval, false)
+    assert.deepEqual(out.rows.slice(1), [
+      { type: "plan", result: "APPROVE", plan: "issue-546-b.md", source: "session-prompt" },
+    ])
+  })
+
+  test("a binding approval clears a prior unbound flag and injects no notice", () => {
+    const plansDir = makePlansDir({ "a.md": "## Decomposition\n", "b.md": "## Decomposition\n" })
+    const { deps } = makeDeps({ plansDir })
+    const state = freshState()
+    const first = admitPrompt(promptPayload("PLAN APPROVED: go"), state, deps)
+    assert.equal(state.unboundApproval, true)
+    assert.match(first.context ?? "", /did not bind/)
+    const second = admitPrompt(promptPayload("PLAN APPROVED: see a.md"), state, deps)
+    assert.equal(state.approvedPlan, "a.md")
+    assert.equal(state.unboundApproval, false)
+    assert.equal(second.context, undefined)
+  })
+
+  test("a zero-decomposed unbound approval notices the empty plans dir", () => {
+    const plansDir = makePlansDir({ "a.md": "no decomposition\n" })
+    const { deps } = makeDeps({ plansDir })
+    const state = freshState({ policyInjected: true })
+    const out = admitPrompt(promptPayload("PLAN APPROVED: go"), state, deps)
+    assert.equal(state.approvedPlan, "")
+    assert.equal(state.unboundApproval, true)
+    assert.match(out.context ?? "", /no decomposed plan exists under/)
+  })
+
+  test("a live plan-review reject clears a prior unbound flag", () => {
+    const plansDir = makePlansDir({ "a.md": "## Decomposition\n", "b.md": "## Decomposition\n" })
+    const reject = defaultConfig({}).planReviewRejectMarker
+    const { deps } = makeDeps({ plansDir, config: { planUserReview: true } })
+    const state = freshState({ planReviewPending: true })
+    admitPrompt(promptPayload("PLAN APPROVED: go"), state, deps)
+    assert.equal(state.unboundApproval, true)
+    admitPrompt(promptPayload(`${reject} start over`), state, deps)
+    assert.equal(state.unboundApproval, false)
   })
 
   test("a hostile prompt value is journaled and swallowed (fail-open)", () => {

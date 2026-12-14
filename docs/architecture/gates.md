@@ -474,7 +474,9 @@ Wiring: the profile gates run inside the state cycle
 (`src/adapter/claude-code/enforce.ts`). Each hook payload is one locked
 read-replay-modify-write cycle over the per-`sessionKey` sink: the replayed
 rows rebuild the session's gate state (the approved plan name from verdict
-and human-approval rows, the stop-continuation counter max-wins, the
+and human-approval rows, the unbound-approval flag (an approval row with no
+plan name sets it, a bound row or a plan-review reject clears it), the
+stop-continuation counter max-wins, the
 stop-demand pending flag, the
 plan-review pause flag, the waiver scope, the ensemble count max-wins, the
 policy-injection latch), the gate or the admission runs against that state,
