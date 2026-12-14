@@ -248,9 +248,11 @@ skips the write when the badge is still fresh and the on-disk artifact
 still matches the fresh document's substantive projection, so re-running it
 after every head-moving operation is safe and cannot loop; the skip still
 journals the emit row, which is what clears the landing gate's freshness
-flag. The shipped
-`scripts/git-hooks/post-commit` hook invokes it after every commit and
-stacks an evidence-only refresh commit only when the badge changed. The CI
+flag. The shipped git hooks (activate once per clone with `npm run hooks`)
+invoke it after every head-moving operation: `post-commit` after a commit,
+`post-merge` after a pull or merge, and `post-rewrite` after a rebase or
+amend. Each stacks an evidence-only refresh commit only when the badge
+changed. The CI
 walk-back is the API-based mirror of this canonical local rule (the publish
 job has no checkout, so it cannot run the script); the shared parameters
 are pinned together by `tests/cli/script-defaults.test.ts`.
@@ -260,3 +262,12 @@ comment posts from a trusted `pull_request_target` run; GitHub asks a
 maintainer to approve that run for a first-time contributor's fork PR, so an
 outside contributor's first badge can sit pending. The alternative is a job
 that executes contributor code holding a write token.
+
+Post-emit journal rows are not staleness. The emit itself appends rows
+(the emit event and the evidence bundle), and ordinary activity keeps
+advancing the live journal afterward, so the artifact's `journal.head` is
+always the head at emit time. The staleness rule is commit-based by
+design: the posting job has no journal access, and the local fresh-skip's
+substantive projection deliberately excludes the journal block, so this
+drift never forces a re-emit. The re-affirmation emit row, not the
+journal head, is the freshness signal the landing gate reads.

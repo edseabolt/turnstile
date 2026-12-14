@@ -113,6 +113,12 @@ export function spawnInstaller(
   args: string[],
   { home }: { home: string },
 ): SpawnSyncReturns<string> {
+  // The installer's check mode reports an unset `core.hooksPath` as drift
+  // when the repo's own manifest is checked. A .gitconfig in the temp HOME
+  // (git's global config under the pinned HOME) models a clone that has
+  // activated the shipped hook family, so installer-mechanics tests stay
+  // independent of whether the working clone itself has activated it.
+  writeFileSync(join(home, ".gitconfig"), "[core]\n\thooksPath = scripts/git-hooks\n")
   return spawnNode("scripts/install.mjs", args, { home })
 }
 

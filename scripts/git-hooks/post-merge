@@ -1,0 +1,9 @@
+#!/bin/sh
+# turnstile evidence auto-refresh; the body lives in the repo tree. The
+# three shims are intentionally identical: the logic is single-sourced in
+# refresh-evidence.sh, only the hook name git invokes differs.
+root=$(git rev-parse --show-toplevel 2>/dev/null) || exit 0
+# Fail open: without an executable shared body the hook refreshes nothing
+# rather than erroring out of the git operation that just finished.
+[ -x "$root/scripts/git-hooks/refresh-evidence.sh" ] || exit 0
+exec "$root/scripts/git-hooks/refresh-evidence.sh"

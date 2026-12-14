@@ -1194,6 +1194,59 @@ async function reportEntryDrift(links, mode, ledger, version, repairMode) {
 }
 
 /**
+ * Verifies that this clone's `core.hooksPath` points at the shipped hook
+ * family. The evidence auto-refresh hooks live in the repo tree
+ * (`scripts/git-hooks/`) and activate per clone with `npm run hooks`; a
+ * clone that has not activated them silently misses badge re-emits after
+ * head-moving git operations, so check mode reports that as drift. There is
+ * deliberately no repair surface: the fix is the one documented command,
+ * and this probe must never mutate git config on its own. When git context
+ * is absent (an extracted package tree, or git itself unavailable) neither
+ * the finding nor its fix can apply, so the probe reports a skip instead of
+ * drift and does not fail the check. An unset value and a divergent value
+ * are reported separately: a divergent `core.hooksPath` means the clone
+ * points the hook slot somewhere else, so replacing it with `npm run hooks`
+ * would disable whatever hooks framework is configured there, and the
+ * finding names that consequence; an unset value keeps the short finding.
+ * @returns {boolean} True when the hooks path is set, or when the check cannot apply.
+ */
+function checkHooksPath() {
+  // `git config --get` exits 1 both outside a repository and for an unset
+  // key, so git context is probed separately: rev-parse fails outside a
+  // repository, where neither the finding nor its fix can apply. Both probes
+  // pin the cwd to this repo so the check reads this clone's config, not the
+  // invoking process's cwd.
+  const ctx = spawnSync("git", ["rev-parse", "--is-inside-work-tree"], {
+    cwd: repoRoot,
+    encoding: "utf8",
+  })
+  if (ctx.error || ctx.status !== 0) {
+    console.log("check: hooksPath not checked (git unavailable or not a repository)")
+    return true
+  }
+  const res = spawnSync("git", ["config", "--get", "core.hooksPath"], {
+    cwd: repoRoot,
+    encoding: "utf8",
+  })
+  // An exit-1 (unset key) and an exit-0 empty value (set to the empty
+  // string) both mean no hooks path is configured, so both collapse to the
+  // unset finding.
+  const observed = res.status === 0 ? res.stdout.trim() : ""
+  if (observed === "scripts/git-hooks") {
+    console.log("check: hooksPath scripts/git-hooks")
+    return true
+  }
+  if (observed !== "") {
+    console.error(
+      `check: hooksPath is "${observed}", not scripts/git-hooks (run: npm run hooks to replace it; this disables any hooks framework configured there)`,
+    )
+    return false
+  }
+  console.error("check: hooksPath not set to scripts/git-hooks (run: npm run hooks)")
+  return false
+}
+
+/**
  * Runs the installer in check mode: reports drift, writes nothing.
  * A ledger record whose version is older than the current package version
  * is reported as a warning and does not fail the check. The stamp is
@@ -1211,12 +1264,20 @@ async function reportEntryDrift(links, mode, ledger, version, repairMode) {
  * entry would restore; a broken graph unrelated to repairable drift is still
  * fatal. The per-entry drift pass is identical in both modes — only the
  * `verify` probe's repair-mode handling differs.
+ * After those passes, the clone's `core.hooksPath` is verified against the
+ * shipped hook family (see `checkHooksPath`): an unset or divergent value
+ * fails the check, and a context without git reports a skip instead. That
+ * probe runs only when the repo's own default manifest is checked (the
+ * `npm run ci:installed` path); an explicit `--manifest` points at a
+ * synthetic or foreign manifest whose surrounding clone is not what the
+ * finding (`run: npm run hooks`) is about.
  * @param {{mode: "link"|"copy", ledgerPath: string, links: Array<{src: string, dest: string}>, retired: string[], verify: string[]}} manifest Validated manifest.
  * @param {string} version Current package version.
  * @param {boolean} [repairMode] When true, report repairable drift as `would repair` rather than failing.
+ * @param {boolean} [defaultManifest] When true, also verify the clone's hooksPath.
  * @returns {Promise<boolean>} True when no unrepairable drift was found.
  */
-async function check(manifest, version, repairMode = false) {
+async function check(manifest, version, repairMode = false, defaultManifest = true) {
   const ledger = loadLedger(manifest.ledgerPath)
   const { ok: driftOk, repairableDests } = await reportEntryDrift(
     manifest.links,
@@ -1243,6 +1304,7 @@ async function check(manifest, version, repairMode = false) {
       console.error(`check: retired link still present: ${dest}`)
     } else console.log(`check: OK ${dest}${result.note ? ` — ${result.note}` : ""}`)
   }
+  if (defaultManifest) ok = checkHooksPath() && ok
   return ok
 }
 
@@ -1274,11 +1336,22 @@ async function main(argv = process.argv) {
     return true
   }
 
+  // A relative --manifest path resolves against the repo root, so an
+  // explicit `--manifest install.json` reads the same file and hits the same
+  // default-manifest gate (the hooksPath check) as the no-flag invocation,
+  // regardless of the invoking process's cwd.
+  args.manifest = resolve(repoRoot, args.manifest)
   const manifest = readManifest(args.manifest, args.mode)
   console.log(
     `install: mode=${manifest.mode} (${manifest.mode === "link" ? "checkout" : "package"})`,
   )
-  if (args.check) return await check(manifest, pkgVersion, args.repair)
+  if (args.check)
+    return await check(
+      manifest,
+      pkgVersion,
+      args.repair,
+      args.manifest === join(repoRoot, "install.json"),
+    )
   if (args.repair) {
     const { ok, changed } = await repair(manifest, args)
     if (changed) console.log("restart OpenCode sessions to pick up changes.")
