@@ -7,10 +7,13 @@
   landing gate's evidence-freshness check reads the journal through a
   fail-open port, so a read failure degrades to "no emit rows found", which
   keeps the dirty flag standing and blocks the push (fail-toward-strict,
-  the same direction as the landing ladder's host-reject path). The block
-  text names the escape (`gitGates.evidenceFreshGate: false`) for a
-  journal-unwritable window, where the emit row cannot land and the flag
-  cannot clear.
+  the same direction as the landing ladder's host-reject path). A
+  degraded-write window leans the same way: a state-change row the journaler
+  drops still stamps the flag, and the stamp self-heals on the next emit.
+  In that window the emit row itself cannot land and the flag cannot clear,
+  so the block text routes the escape through the human: the agent reports
+  the block and stops, and the user may set
+  `gitGates.evidenceFreshGate: false`.
 - **Parent-keyed state.** Reads, round counts, and gate flags count against
   the parent, resolved asynchronously via `childToParent`; unresolved edges
   journal a fallback signal rather than mis-keying.

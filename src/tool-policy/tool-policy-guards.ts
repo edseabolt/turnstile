@@ -45,12 +45,13 @@ export const LANDING_REQUIREMENT =
  * The arm has no human-ask ladder: the fix is mechanical (re-run the
  * emit), so a repeat attempt re-blocks with the same message instead of
  * escalating. Stamped after `BLOCKED by turnstile:`. The closing sentence
- * is the kill switch: during a journal-unwritable window the emit row
- * cannot land, so the flag cannot clear, and the block text must name the
- * escape.
+ * routes the degraded-database escape through the human: during a
+ * journal-unwritable window the emit row cannot land, so the flag cannot
+ * clear, and the agent must report and stop rather than flip the kill
+ * switch itself; only the user may set `gitGates.evidenceFreshGate: false`.
  */
 export const EVIDENCE_REQUIREMENT =
-  "pushing requires a fresh evidence bundle: the journal recorded gate state after the last evidence emit; run `evidence --task latest --out .turnstile/evidence.json --emit-if-stale` (it writes the sibling .md), commit both files with the pushed change set, and push again; if the emit reports noTask, report this block to the user and stop; `gitGates.evidenceFreshGate: false` disables this check if the emit cannot journal"
+  "pushing requires a fresh evidence bundle: the journal recorded gate state after the last evidence emit; run `evidence --task latest --out .turnstile/evidence.json --emit-if-stale` (it writes the sibling .md), commit both files with the pushed change set, and push again; if the emit reports noTask, report this block to the user and stop; if the emit cannot journal (a degraded database window), report this block to the user and stop; the user may set `gitGates.evidenceFreshGate: false`"
 
 /**
  * Core hands-on-gate text (enforce throw + ask message share it, so the two
