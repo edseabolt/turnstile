@@ -112,6 +112,10 @@ re-prompted once (bounded by the shared marker-retry budget) to cite the
 verified gate pass or test run it rests on. Once credited, the landing gate
 releases `git push`.
 A provably no-op push is exempt by default (`emptyDiffExempt`).
+An approved push also requires a fresh evidence bundle: a journaled
+gate-state change after the last emit blocks the push until
+`evidence --emit-if-stale` runs again (`evidenceFreshGate`, default true;
+`false` also disables the check when the emit cannot journal).
 
 Enforcement is dormant until engaged: turnstile arms when your prompt
 provides a plan or asks to run the planner/pipeline, and sleeps again on task
@@ -644,9 +648,13 @@ The emitter can decide staleness itself: add `--emit-if-stale` and the write
 happens only when the committed badge is older than the latest non-evidence
 commit (the same walk-back rule CI applies: evidence-only commits are
 skipped, the walk is bounded at 100 commits, and every undecidable case
-conservatively emits). A still-fresh badge is a byte-preserving no-op, so
-running the command after every head-moving operation (a new commit, a
-rebase, a merge from base, a force-push) is safe and cannot loop:
+conservatively emits). A still-fresh badge is a byte-preserving no-op that
+still journals the re-affirmation emit row (the signal that clears the
+landing gate's freshness flag); if the journal's substantive state moved
+after the last emit, the on-disk artifact no longer matches the fresh
+projection and the full write runs instead. Running the command after every
+head-moving operation (a new commit, a rebase, a merge from base, a
+force-push) is safe and cannot loop:
 
     npx opencode-turnstile evidence --task latest --out .turnstile/evidence.json --emit-if-stale
 

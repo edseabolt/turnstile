@@ -43,6 +43,7 @@ import { compileJournalPaths, createJournalGuards } from "./journal-guard.ts"
 import { compileSecretPatterns } from "../util/secret-patterns.ts"
 
 export {
+  EVIDENCE_REQUIREMENT,
   HANDSON_REQUIREMENT,
   LANDING_REQUIREMENT,
   describeCommitMismatch,

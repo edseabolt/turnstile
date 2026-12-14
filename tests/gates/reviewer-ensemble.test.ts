@@ -14,10 +14,13 @@
 
 import { test } from "node:test"
 import assert from "node:assert/strict"
+import { spawnSync } from "node:child_process"
 import * as fs from "node:fs"
+import * as os from "node:os"
 import * as path from "node:path"
+import { fileURLToPath } from "node:url"
 
-import { LANDING_REQUIREMENT } from "../../src/tool-policy/tool-policy.ts"
+import { EVIDENCE_REQUIREMENT, LANDING_REQUIREMENT } from "../../src/tool-policy/tool-policy.ts"
 import { turnstile } from "../../opencode/turnstile.ts"
 import {
   ledgerOverJournalerRows,
@@ -55,6 +58,11 @@ async function boot(
     // and with the default-on exemption the probe would consult the live
     // repo's git state at process.cwd() (nondeterministic). The dedicated
     // empty-diff tests opt back in explicitly.
+    // evidenceFreshGate is pinned false for the same reason: these tests
+    // exercise the ensemble credit and ask ladder, and a credited verdict
+    // row marks the evidence dirty, so the default-on freshness arm would
+    // block the approved pushes these tests release. The freshness arm has
+    // dedicated guard-level and hook-side tests.
     config: {
       home: metricsDir,
       alwaysEnforce: true,
@@ -63,7 +71,7 @@ async function boot(
       // dedicated guard-level tests.
       escalation: "ask" as const,
       ...config,
-      gitGates: { emptyDiffExempt: false, ...config.gitGates },
+      gitGates: { emptyDiffExempt: false, evidenceFreshGate: false, ...config.gitGates },
     },
   })
   const dispose = (await setup(h.host)) as () => void
@@ -1233,3 +1241,132 @@ function ledgerState(
   const ledger = ledgerOverJournalerRows(metricsDir)
   return { hasReviewApprove: ledger.state(sessionID).hasReviewApprove }
 }
+
+const repoRoot = path.join(path.dirname(fileURLToPath(import.meta.url)), "..", "..")
+const evidenceScript = path.join(repoRoot, "scripts", "evidence.mjs")
+
+/**
+ * Creates a git repo with one non-evidence commit, so the emitter's
+ * `--emit-if-stale` walk-back has a decidable comparison point that predates
+ * every journal row the test writes afterwards.
+ * @param dir The directory to turn into a repo.
+ */
+function gitRepoWithCommit(dir: string): void {
+  const run = (args: string) => {
+    const r = spawnSync("git", args.split(" "), { cwd: dir, encoding: "utf8" })
+    assert.equal(r.status, 0, `git ${args} failed: ${r.stderr}`)
+  }
+  run("init")
+  run("config user.name test")
+  run("config user.email test@example.com")
+  fs.writeFileSync(path.join(dir, "code.txt"), "hello\n")
+  run("add code.txt")
+  run("commit -m initial")
+}
+
+/**
+ * Runs the evidence emitter the block text prescribes, scoped to this test's
+ * temp home (the same env the plugin booted under).
+ * @param metricsDir The temp turnstile home the plugin runs against.
+ * @param cwd The child's working directory (the `--emit-if-stale` git walk
+ *     runs there).
+ * @param out The artifact output path.
+ * @returns The spawn result with stdout/stderr coerced to string.
+ */
+function runEmitter(
+  metricsDir: string,
+  cwd: string,
+  out: string,
+): { status: number | null; stdout: string; stderr: string } {
+  return spawnSync(
+    process.execPath,
+    [evidenceScript, "--task", "p1", "--out", out, "--emit-if-stale"],
+    {
+      cwd,
+      env: {
+        ...process.env,
+        OPENCODE_SESSION_ID: "",
+        TURNSTILE_HOME: metricsDir,
+        TURNSTILE_CONFIG: path.join(metricsDir, "empty-config.json"),
+      },
+      encoding: "utf8",
+    },
+  )
+}
+
+/** The shipped-default freshness arm, end to end: a credited verdict stamps
+ *  the bucket dirty, the approved push blocks on the stale bundle (the
+ *  `evidence-stale` arm, not the approval ladder), the emitter the block text
+ *  prescribes journals the emit row that clears the flag (a full emit here:
+ *  the verdict moved the journal's substantive state after the last emit, so
+ *  the fresh-skip's projection guard falls through to the write), and the
+ *  same push is then allowed. `evidenceFreshGate` is pinned to its shipped
+ *  default (`true`) explicitly because the shared boot above pins it off for
+ *  the ask-ladder tests. */
+test("a credited verdict at the shipped freshness default blocks the push until the emitter re-affirms", async () => {
+  const { h, dispose, metricsDir } = await boot({
+    gateEvidence: "flag",
+    reviewEnsemble: "enforce",
+    gitGates: { evidenceFreshGate: true },
+  })
+  const cwd = fs.mkdtempSync(path.join(os.tmpdir(), "turnstile-ensemble-fresh-"))
+  try {
+    gitRepoWithCommit(cwd)
+    await greenGate(h, "p1")
+    await dispatchReviewers(h, "p1")
+    await callTool(h, "execute.after", {
+      tool: "task",
+      sessionID: "p1",
+      input: { agent: "reviewer", prompt: "review it" },
+      result: { output: `${APPROVE}\n` },
+    })
+    assert.equal(
+      ledgerState(metricsDir, "p1").hasReviewApprove,
+      true,
+      "the complete ensemble credits the verdict",
+    )
+    // The approved push withholds on the stale bundle.
+    await assert.rejects(
+      () =>
+        callTool(h, "execute.before", {
+          tool: "bash",
+          sessionID: "p1",
+          input: { command: "git push origin main" },
+        }),
+      (e: unknown) => {
+        assert.ok(
+          String(e).includes(EVIDENCE_REQUIREMENT),
+          `the block is the freshness arm: ${String(e)}`,
+        )
+        return true
+      },
+    )
+    assert.ok(
+      journalEntries(metricsDir).some((e) => e.type === "blocked" && e.reason === "evidence-stale"),
+      "the freshness arm journaled the evidence-stale block",
+    )
+    // The prescribed recovery command clears the flag: with no artifact yet
+    // (and, in general, whenever the journal's substantive state moved after
+    // the last emit) the run takes the full emit, which journals the emit
+    // row the freshness arm reads and writes the current artifact.
+    const out = path.join(cwd, ".turnstile", "evidence.json")
+    const res = runEmitter(metricsDir, cwd, out)
+    assert.equal(res.status, 0, `the emitter exited 0: ${res.stderr}`)
+    assert.ok(
+      journalEntries(metricsDir).some((e) => e.type === "evidence" && e.event === "emit"),
+      "the recovery journaled the emit row that clears the flag",
+    )
+    assert.equal(fs.existsSync(out), true, "the recovery wrote the artifact")
+    // The same push is now allowed.
+    assert.doesNotThrow(() =>
+      callTool(h, "execute.before", {
+        tool: "bash",
+        sessionID: "p1",
+        input: { command: "git push origin main" },
+      }),
+    )
+  } finally {
+    dispose()
+    fs.rmSync(cwd, { recursive: true, force: true })
+  }
+})

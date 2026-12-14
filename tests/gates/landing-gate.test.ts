@@ -101,6 +101,7 @@ function recordingCapability(opts?: {
   credited?: boolean
   waiver?: boolean
   emptyDiff?: boolean
+  evidenceStale?: boolean
   escalateReturns?: boolean
   throwIn?: keyof LandingGateCapability
 }): { gate: LandingGateCapability; log: Record<string, number | boolean> } {
@@ -110,6 +111,7 @@ function recordingCapability(opts?: {
     escalated: false,
     blockCount: opts?.prior ?? 0,
     emptyDiff: 0,
+    evidenceStale: 0,
   }
   const throwAt = opts?.throwIn
   const gate: LandingGateCapability = {
@@ -145,6 +147,11 @@ function recordingCapability(opts?: {
       log.emptyDiff = (log.emptyDiff as number) + 1
       return opts?.emptyDiff ?? false
     },
+    evidenceStale: () => {
+      if (throwAt === "evidenceStale") throw new Error("evidenceStale boom")
+      log.evidenceStale = (log.evidenceStale as number) + 1
+      return opts?.evidenceStale ?? false
+    },
   }
   return { gate, log }
 }
@@ -152,6 +159,11 @@ function recordingCapability(opts?: {
 /** The block entries of reason `no-landing-approval`. */
 function landingBlocks(entries: any[]): any[] {
   return entries.filter((e) => e.type === "blocked" && e.reason === "no-landing-approval")
+}
+
+/** The block entries of reason `evidence-stale` (the freshness arm). */
+function evidenceBlocks(entries: any[]): any[] {
+  return entries.filter((e) => e.type === "blocked" && e.reason === "evidence-stale")
 }
 
 /**
@@ -263,6 +275,96 @@ test("guardLanding: approval releases the gate", () => {
   assert.deepEqual(landingBlocks(entries), [], "approval emits no block")
   assert.equal(log.recordBlock, 0)
   assert.equal(log.emptyDiff, 0, "the exemption clause sits after the approval release")
+})
+
+/**
+ * The evidence-freshness arm: with approval, `evidenceFreshGate` on (the
+ * default), and a stale bundle, the push throws the deliberate block naming
+ * the evidence requirement and journals exactly one `evidence-stale` block.
+ * The arm never increments the landing-block counter and never arms the ask
+ * latch: the escalation ladder is for human decisions, and this block's fix
+ * is a command run.
+ */
+test("guardLanding: an approved push blocks while evidence is stale", () => {
+  const { policy, entries } = makePolicy()
+  const { gate, log } = recordingCapability({ approval: true, evidenceStale: true })
+  assert.throws(
+    () => policy.guardLanding("bash", "git push origin main", "s1", gate),
+    (e: Error) => e instanceof BlockError && e.message.includes("fresh evidence bundle"),
+  )
+  assert.equal(evidenceBlocks(entries).length, 1, "one evidence-stale block row")
+  assert.equal(log.recordBlock, 0, "the freshness arm never increments landingBlocks")
+  assert.equal(log.escalate, 0, "the freshness arm never arms the ask latch")
+  assert.equal(log.emptyDiff, 0, "the freshness arm sits before the exemption probe")
+})
+
+/** A fresh bundle under the same approval releases the push unchanged: the
+ *  freshness check runs and reports not stale. */
+test("guardLanding: an approved push with fresh evidence allows", () => {
+  const { policy, entries } = makePolicy()
+  const { gate, log } = recordingCapability({ approval: true, evidenceStale: false })
+  allows(() => policy.guardLanding("bash", "git push origin main", "s1", gate))
+  assert.deepEqual(evidenceBlocks(entries), [], "a fresh bundle blocks nothing")
+  assert.equal(log.evidenceStale, 1, "the freshness check ran once")
+})
+
+/** The kill switch: `evidenceFreshGate: false` disables the arm, so a stale
+ *  bundle never blocks an approved push and the check is never consulted. */
+test("guardLanding: evidenceFreshGate false bypasses the freshness arm", () => {
+  const { policy, entries } = makePolicy({ gitGates: { evidenceFreshGate: false } })
+  const { gate, log } = recordingCapability({ approval: true, evidenceStale: true })
+  allows(() => policy.guardLanding("bash", "git push origin main", "s1", gate))
+  assert.deepEqual(evidenceBlocks(entries), [], "the disabled arm blocks nothing")
+  assert.equal(log.evidenceStale, 0, "the check is never consulted while off")
+})
+
+/**
+ * A covered waiver releases the push without a freshness check even when the
+ * bundle is stale: the waiver arm sits below the approval branch, and a
+ * human decision outranks badge staleness. The same holds for a proven
+ * empty diff, and an unapproved push takes the existing ladder (the arm is
+ * unreached there).
+ */
+test("guardLanding: waiver and empty-diff releases are not freshness-gated", () => {
+  {
+    const { policy, entries } = makePolicy()
+    const { gate } = recordingCapability({ approval: false, waiver: true, evidenceStale: true })
+    allows(() => policy.guardLanding("bash", "git push origin main", "s1", gate))
+    const ex = entries.find((e) => e.exempt === "waiver")
+    assert.ok(ex, "the waiver release is journaled despite staleness")
+    assert.deepEqual(evidenceBlocks(entries), [], "the waiver arm never freshness-blocks")
+  }
+  {
+    const { policy, entries } = makePolicy()
+    const { gate } = recordingCapability({
+      approval: false,
+      emptyDiff: true,
+      evidenceStale: true,
+    })
+    allows(() => policy.guardLanding("bash", "git push origin main", "s1", gate))
+    const ex = entries.find((e) => e.exempt === "empty-diff")
+    assert.ok(ex, "the empty-diff release is journaled despite staleness")
+    assert.deepEqual(evidenceBlocks(entries), [], "the exemption arm never freshness-blocks")
+  }
+  {
+    const { policy, entries } = makePolicy()
+    const { gate, log } = recordingCapability({ approval: false, evidenceStale: true })
+    blocks(() => policy.guardLanding("bash", "git push origin main", "s1", gate))
+    assert.equal(landingBlocks(entries).length, 1, "no approval: the existing ladder fires")
+    assert.equal(log.evidenceStale, 0, "the freshness arm is unreached without approval")
+  }
+})
+
+/** An `evidenceStale` capability error fails open: journaled, never thrown. */
+test("guardLanding: an evidenceStale capability error fails open", () => {
+  const { policy, entries } = makePolicy()
+  const { gate } = recordingCapability({ approval: true, throwIn: "evidenceStale" })
+  allows(() => policy.guardLanding("bash", "git push origin main", "s1", gate))
+  const errs = entries.filter(
+    (e) => e.type === "error" && /tool policy guard/.test(String(e.error)),
+  )
+  assert.equal(errs.length, 1)
+  assert.deepEqual(evidenceBlocks(entries), [], "a failing check blocks nothing")
 })
 
 /**

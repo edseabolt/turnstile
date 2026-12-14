@@ -260,7 +260,13 @@ test("a restart replays the restored bucket identically", () => {
   ])
   const before = ledgerOverJournalerRows(metricsDir).peek("p1")
   const second = ledgerOverJournalerRows(metricsDir)
-  assert.deepEqual(second.peek("p1"), before, "the second boot restores the bucket identically")
+  // The evidence-dirty stamp is a fresh Date.now() per boot (the conservative
+  // replay rule re-marks restored credit dirty), so it is normalized away
+  // before the identity compare; every other field must re-fold identically.
+  const { evidenceDirtyAt: _before, ...beforeRest } = before!
+  const { evidenceDirtyAt: _second, ...secondRest } = second.peek("p1")!
+  assert.ok(_before > 0 && _second > 0, "both boots restored the bucket dirty")
+  assert.deepEqual(secondRest, beforeRest, "the second boot restores the bucket identically")
   assertMixedBucket(second, "p1")
 })
 

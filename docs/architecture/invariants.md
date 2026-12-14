@@ -3,7 +3,18 @@
 - **Fail-open vs BLOCKED.** Enforcement is fail-open: every hook body journals
   internal errors and proceeds, and the plugin always loads. Only `BlockError`
   reaches the host, and only from deliberate gate decisions, which throw
-  `BLOCKED by turnstile:`.
+  `BLOCKED by turnstile:`. One enforcement input nuances the direction: the
+  landing gate's evidence-freshness check reads the journal through a
+  fail-open port, so a read failure degrades to "no emit rows found", which
+  keeps the dirty flag standing and blocks the push (fail-toward-strict,
+  the same direction as the landing ladder's host-reject path). A
+  degraded-write window leans the same way: a state-change row the journaler
+  drops still stamps the flag, and the stamp self-heals on the next emit.
+  In that window the emit row itself cannot land and the flag cannot
+  clear; the fresh-skip run signals the drop with exit 1, and the block
+  text routes the escape through the human: the agent reports
+  the block and stops, and the user may set
+  `gitGates.evidenceFreshGate: false`.
 - **Parent-keyed state.** Reads, round counts, and gate flags count against
   the parent, resolved asynchronously via `childToParent`; unresolved edges
   journal a fallback signal rather than mis-keying.
@@ -27,10 +38,12 @@
   naming a configured reviewer) releases `git push` before the empty-diff
   probe and journals the `tool` row with `exempt:"waiver"`; the landing
   permission arm is inert under the same coverage. An out-of-scope or
-  consumed waiver falls through to the ladder. Human origination is
-  preserved either way: a waiver exists only in the user's own prompt, so
-  code lands only on a human signal (waiver, plan approval, permission
-  reply) or a credited reviewer verdict.
+  consumed waiver falls through to the ladder. Waiver and empty-diff
+  releases sit below the approval branch, so neither is freshness-gated:
+  a human decision and a provable no-op outrank evidence staleness. Human
+  origination is preserved either way: a waiver exists only in the user's
+  own prompt, so code lands only on a human signal (waiver, plan approval,
+  permission reply) or a credited reviewer verdict.
 
 - **Latest-wins markers.** A `GATE: FAIL` un-greens an earlier PASS, within
   and across texts; dedup is per parent with first-sight provenance;

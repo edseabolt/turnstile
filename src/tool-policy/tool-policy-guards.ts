@@ -41,6 +41,20 @@ export const LANDING_REQUIREMENT =
   "pushing requires a reviewer VERDICT: APPROVE before landing — report this block to the user and stop; the gate releases only on the user's explicit approval (waiver) or an earned reviewer verdict"
 
 /**
+ * Core evidence-freshness text for the landing gate's dirty-evidence arm.
+ * The arm has no human-ask ladder: the fix is mechanical (re-run the
+ * emit), so a repeat attempt re-blocks with the same message instead of
+ * escalating. Stamped after `BLOCKED by turnstile:`. The closing sentence
+ * routes the degraded-database escape through the human: during a
+ * journal-unwritable window the emit row cannot land, so the flag cannot
+ * clear (the fresh-skip run signals the drop with exit 1), and the agent
+ * must report and stop rather than flip the kill
+ * switch itself; only the user may set `gitGates.evidenceFreshGate: false`.
+ */
+export const EVIDENCE_REQUIREMENT =
+  "pushing requires a fresh evidence bundle: the journal recorded gate state after the last evidence emit; run `evidence --task latest --out .turnstile/evidence.json --emit-if-stale` (it writes the sibling .md), commit both files with the pushed change set, and push again; if the emit reports noTask, report this block to the user and stop; if the emit cannot journal (a degraded database window; the command exits 1), report this block to the user and stop; the user may set `gitGates.evidenceFreshGate: false`"
+
+/**
  * Core hands-on-gate text (enforce throw + ask message share it, so the two
  * never drift). Stamped after `BLOCKED by turnstile:` (the ask message is
  * `turnstile: ${HANDSON_REQUIREMENT}`, prefixed with
@@ -133,6 +147,17 @@ export interface LandingGateCapability {
    * `gitGates.emptyDiffExempt` on.
    */
   isEmptyDiff(command: string): boolean
+  /**
+   * True when the task's evidence bundle is stale: the gate state carries an
+   * `evidenceDirtyAt` timestamp with no journaled `event:"emit"` evidence row
+   * at or after it. Self-clearing: a found emit clears the timestamp, so the
+   * next attempt skips the read. A read failure degrades to "no emit rows
+   * found" (`entriesForSession` is fail-open and returns []), which keeps the
+   * flag standing: fail-toward-strict, the same direction as the landing
+   * ladder's host-reject path. Consulted only for an approved push under
+   * `gitGates.evidenceFreshGate`.
+   */
+  evidenceStale(): boolean
 }
 
 /**
@@ -996,8 +1021,18 @@ function guardLanding(
     if (requireCommandText(state, text, sessionID, "landing gate", "command", "command or cmd"))
       return
     if (!isPushLanding(text)) return
-    // Approval releases the gate: allow, no journal noise beyond telemetry.
-    if (gate.hasApproval()) return
+    // Approval releases the verdict requirement, but a journaled state change
+    // after the last emit withholds the release until the bundle is
+    // regenerated. A covered waiver and a proven empty diff release below are
+    // deliberately not freshness-gated: a human decision and a provable no-op
+    // outrank badge staleness.
+    if (gate.hasApproval()) {
+      if (state.config.gitGates.evidenceFreshGate && gate.evidenceStale()) {
+        journalGateBlock(state, tool, sessionID, "evidence-stale")
+        throw new BlockError(`BLOCKED by turnstile: ${EVIDENCE_REQUIREMENT}`)
+      }
+      return
+    }
     if (allowWaiver(state, tool, sessionID, gate)) return
     if (allowEmptyDiff(state, tool, sessionID, text, gate)) return
     landingLadder(state, tool, sessionID, gate)

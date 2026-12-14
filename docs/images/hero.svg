@@ -155,8 +155,9 @@
   </g>
   <use href="#turnstile-arm" transform="translate(1956 325)" stroke="#F9E2AF"/>
   <text x="2047" y="313" text-anchor="middle" font-family="ui-monospace, SFMono-Regular, Menlo, monospace" font-size="21" font-weight="700" fill="#F9E2AF">landing gate</text>
-  <text x="2047" y="341" text-anchor="middle" font-family="ui-monospace, SFMono-Regular, Menlo, monospace" font-size="15" fill="#CDD6F4">reviewer approved</text>
-  <text x="2047" y="363" text-anchor="middle" font-family="ui-monospace, SFMono-Regular, Menlo, monospace" font-size="13" fill="#A6ADC8">git push gated</text>
+  <text x="2047" y="337" text-anchor="middle" font-family="ui-monospace, SFMono-Regular, Menlo, monospace" font-size="15" fill="#CDD6F4">reviewer approved</text>
+  <text x="2047" y="357" text-anchor="middle" font-family="ui-monospace, SFMono-Regular, Menlo, monospace" font-size="13" fill="#A6ADC8">evidence fresh</text>
+  <text x="2047" y="377" text-anchor="middle" font-family="ui-monospace, SFMono-Regular, Menlo, monospace" font-size="13" fill="#A6ADC8">git push gated</text>
 
 
   <!-- red blocked stubs: every gate can stop the flow -->

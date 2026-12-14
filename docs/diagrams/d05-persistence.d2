@@ -49,7 +49,7 @@ anchors -> verify: "verify refs against sinks"
 verify -> sinks: "session idle: anchorAsync\n(session-end) publishes first,\nthen the verify runs"
 ccwriters: "CC adapter writers\n(shim + profile + state cycle)"
 
-emitter: "evidence emitter\n(scripts/evidence.mjs)\n--out artifact write:\none content-addressed bundle row\n+ push stamp (one\nwithImmediateWrite unit);\nstdout journals nothing"
+emitter: "evidence emitter\n(scripts/evidence.mjs)\n--out artifact write:\none chained emit row +\none content-addressed bundle row\n+ push stamp (one\nwithImmediateWrite unit);\n--emit-if-stale fresh skip:\nthe emit row only (the\nfreshness re-affirmation);\nstdout journals nothing"
 
 ccfamilies: "claude-code families in\nturnstile.db: one family per\nsession key + shared (telemetry)" {
   shape: cylinder

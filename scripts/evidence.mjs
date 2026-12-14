@@ -58,9 +58,14 @@
 // of the latest non-evidence commit, found by walking back from HEAD (bounded
 // at 100 commits) to the first commit touching anything outside `.turnstile/`
 // — the same rule the CI posting job applies over the GitHub API. A fresh
-// badge is a no-op (one stdout line, nothing written or journaled), so
-// re-running after every head-moving operation is safe and the emit's own
-// evidence-only commit cannot loop. Every undecidable case (git absent or
+// badge skips the write only when the artifact on disk still carries the
+// fresh document's substantive projection; a journal state change after the
+// last emit (a post-emit gate row, say) makes the projections differ and
+// forces the full re-emit even though the badge reads fresh. The skip still
+// journals the re-affirmation emit row, and a degraded window that drops
+// that row exits 1 (the success path exits 0), so re-running after every
+// head-moving operation is safe and the emit's own evidence-only commit
+// cannot loop. Every undecidable case (git absent or
 // failing, no parseable timestamp, a walk exhausted on evidence-only
 // commits) conservatively emits.
 
@@ -87,7 +92,10 @@ const USAGE = `Usage: opencode-turnstile evidence [--task <session|latest>] [--f
 
 Emit a shareable evidence summary for one task. An artifact write (--out)
 appends one chained emit event and one evidence bundle row to the journal;
-stdout output is read-only.
+a --emit-if-stale run whose badge reads fresh and whose on-disk artifact
+still matches the fresh document's substantive projection skips the write
+but still appends the emit event (the freshness re-affirmation); stdout
+output is read-only.
 The summary is a whitelist projection — derived counts,
 canonical marker lines, and shas; session IDs, prompts, and command text never
 appear.
@@ -103,8 +111,12 @@ Options:
   --validate <path>        Re-check a committed artifact, write nothing
   --emit-if-stale          With --out: write only when the badge is stale
                            (newest journaled timestamp older than the latest
-                           non-evidence commit); a fresh badge is a no-op.
-                           Conflicts with --validate
+                           non-evidence commit) or the artifact on disk no
+                           longer matches the fresh document's substantive
+                           projection; a fresh badge with a matching artifact
+                           is a no-op that journals the re-affirmation emit
+                           row (exit 1 when that row cannot land). Conflicts
+                           with --validate
   --help                   Show this help`
 
 const SCHEMA = "turnstile-evidence/v1"
@@ -1064,6 +1076,25 @@ function harnessOfTask(store, sessionID) {
 }
 
 /**
+ * Resolves a task's harness data key, degrading to null: a closed database
+ * or an unreadable store yields a harness-less emit, which journals and
+ * records nothing (the same fail-open shape the emit path's inline lookup
+ * had before the fresh-skip path needed the lookup too).
+ * @param {object | null} db The opened journal database (null when the open
+ *     failed).
+ * @param {string} sessionID The task's parent session ID.
+ * @returns {string | null} The harness data key, or null when unresolvable.
+ */
+function harnessOfTaskOrNull(db, sessionID) {
+  if (db === null) return null
+  try {
+    return harnessOfTask(db.store, sessionID)
+  } catch {
+    return null
+  }
+}
+
+/**
  * Records one evidence bundle row for an artifact write: the row shape and
  * the content addressing are the plain-JS twin of
  * src/journal/evidence-store.ts (scripts cannot import TS); the convention
@@ -1259,6 +1290,112 @@ function badgeIsFresh(doc, cwd) {
 }
 
 /**
+ * The journal-head clause `render` appends to its third line, and the only
+ * rendered text that drifts between a committed artifact and a fresh build
+ * (each re-affirmation emit row moves the head without an artifact rewrite).
+ */
+const RENDERED_HEAD_CLAUSE = / · journal head `sha256:[0-9a-f]{12}`/
+
+/**
+ * Copies a document without its volatile fields: `generatedAt` is the write's
+ * wall clock, and `emittedAt` plus the journal head/lines advance with every
+ * re-affirmation emit row the skip path itself appends (each run's row moves
+ * them without an artifact rewrite, so comparing them would re-emit on every
+ * other run). What remains is the substantive projection a committed
+ * artifact must match for the fresh-skip to be truthful.
+ * @param {Record<string, unknown>} doc The document to project.
+ * @returns {Record<string, unknown>} The substantive projection.
+ */
+function substantiveProjection(doc) {
+  const rest = { ...doc }
+  delete rest.generatedAt
+  delete rest.emittedAt
+  delete rest.journal
+  return rest
+}
+
+/**
+ * Masks the rendered journal-head clause on both sides of a markdown
+ * comparison, so the volatile head cannot force a re-emit.
+ * @param {string} text The rendered body (or the file's bytes).
+ * @returns {string} The text without the head clause.
+ */
+function stripRenderedHead(text) {
+  return text.replace(RENDERED_HEAD_CLAUSE, "")
+}
+
+/**
+ * Compares a fresh document's substantive projection against a parsed JSON
+ * artifact. Field-by-field via the canonical form, so a key-order difference
+ * never reads as drift.
+ * @param {Record<string, unknown>} doc The freshly built document.
+ * @param {string} text The artifact file's bytes.
+ * @returns {boolean | null} True/false on a decided comparison, null when
+ *     the artifact does not parse to an object (the caller re-emits).
+ */
+function jsonArtifactMatches(doc, text) {
+  try {
+    const onDisk = JSON.parse(text)
+    if (onDisk === null || typeof onDisk !== "object" || Array.isArray(onDisk)) return null
+    return (
+      canonicalJson(substantiveProjection(doc)) === canonicalJson(substantiveProjection(onDisk))
+    )
+  } catch {
+    return null // an unparseable artifact fails toward a full re-emit
+  }
+}
+
+/**
+ * Decides whether the artifact at `out` already carries the fresh document's
+ * substantive projection, so the `--emit-if-stale` skip is truthful: the
+ * re-affirmation row it journals asserts the on-disk bundle reflects the
+ * journal's current state, not just git freshness. A `.json` artifact is
+ * parsed and projected; any other artifact is compared against the fresh
+ * render with the volatile journal-head clause masked on both sides. A
+ * missing, unreadable, or unparseable artifact fails toward a full re-emit,
+ * never toward a skip.
+ * @param {Record<string, unknown>} doc The freshly built document.
+ * @param {string} out The artifact path (--out).
+ * @returns {boolean} True when the artifact matches and the skip may stand.
+ */
+function artifactMatchesProjection(doc, out) {
+  let text
+  try {
+    text = fs.readFileSync(out, "utf8")
+  } catch {
+    return false // missing or unreadable: re-emit
+  }
+  if (out.endsWith(".json")) {
+    return jsonArtifactMatches(doc, text) === true
+  }
+  const expected = render({ ...doc, journal: { ...doc.journal, head: null } })
+  return stripRenderedHead(text) === stripRenderedHead(expected)
+}
+
+/**
+ * The fresh-skip path: the on-disk artifact already carries the journal's
+ * substantive state, so the write is skipped and one re-affirmation emit row
+ * is journaled (the signal the landing gate's freshness arm reads). The row
+ * is the path's entire effect, so a degraded window that drops it must be
+ * checkable: the command exits 1 after the append's own stderr note, while
+ * the success path exits 0.
+ * @param {object | null} db The opened journal database.
+ * @param {string} home The turnstile home.
+ * @param {string} taskSid The task's parent session ID.
+ * @param {number} epochEntries The configured epoch-close cadence.
+ * @param {string | null} harness The task rows' harness data key.
+ * @returns {number} 0 when the re-affirmation row landed, 1 when it did not.
+ */
+function reaffirmSkip(db, home, taskSid, epochEntries, harness) {
+  if (journalEmit(db, home, taskSid, epochEntries, harness) !== null) return 0
+  process.stderr.write(
+    "evidence: the re-affirmation emit row could not be journaled " +
+      "(a degraded database window); the artifact was left unchanged\n",
+  )
+  return 1
+}
+
+/**
  * Entry point. Parses args, resolves the journal, selects the task, folds and
  * renders the document, and prints or writes it (or validates, when given).
  * @param {string[]} argv Arguments after the `evidence` subcommand.
@@ -1335,7 +1472,16 @@ async function main(argv) {
  * journals one emit event, then the tree is re-read so the emit row is
  * inside the folded window and `journal.head` reflects the post-append tail;
  * a re-read that comes back empty keeps the pre-append window (fail-open).
- * A successful artifact write also records one content-addressed evidence
+ * A `--emit-if-stale` run whose badge reads fresh skips the artifact write
+ * only when the on-disk artifact still carries the fresh document's
+ * substantive projection (a journal state change after the last emit makes
+ * the projections differ and falls through to the full re-emit below, so the
+ * re-affirmation row lands only when the committed bundle really reflects
+ * current journal state). The skip still journals the emit event: the row is
+ * the re-affirmation signal
+ * the landing gate's freshness arm reads, so a state change journaled after
+ * the last real emit is clearable by the prescribed recovery command. A
+ * successful artifact write also records one content-addressed evidence
  * bundle row (the document as written, push-stamped in the same write unit);
  * the stdout path journals nothing.
  * @param {{ out: string | null, emitIfStale: boolean, format: string }} flags
@@ -1351,14 +1497,13 @@ async function main(argv) {
  */
 async function emitTaskWindow(flags, db, home, taskSid, window, bar, epochEntries) {
   if (flags.out !== null) {
-    if (flags.emitIfStale && badgeIsFresh(buildDoc(window, taskSid), process.cwd())) return 0
-    let harness = null
-    if (db !== null) {
-      try {
-        harness = harnessOfTask(db.store, taskSid)
-      } catch {
-        // fail-open: an unreadable database is a harness-less emit, which
-        // journals and records nothing
+    const harness = harnessOfTaskOrNull(db, taskSid)
+    if (flags.emitIfStale) {
+      const fresh = buildDoc(window, taskSid)
+      // Projection first: a mismatch must fall through to the full re-emit
+      // before badgeIsFresh prints its "not re-emitting" line.
+      if (artifactMatchesProjection(fresh, flags.out) && badgeIsFresh(fresh, process.cwd())) {
+        return reaffirmSkip(db, home, taskSid, epochEntries, harness)
       }
     }
     const mirrorDir = journalEmit(db, home, taskSid, epochEntries, harness)

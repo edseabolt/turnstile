@@ -44,6 +44,11 @@ A typical enforced run:
 7. `git push` is blocked until reviewer approval exists; the interactive
    landing ask arms immediately when the session carries a credited reviewer
    APPROVE that the prompt reset just dropped, and on a repeat push otherwise.
+   With `evidenceFreshGate` on (default), an approved push is additionally
+   withheld while the evidence bundle is stale (a journaled gate-state change
+   after the last emit) until the emit is re-run.
    The policy text also instructs the executor to refresh the evidence bundle
    (re-emit and commit the .turnstile/ pair) before every push that adds
-   commits to an open PR; this is prose enforcement, not a gate.
+   commits to an open PR; the freshness arm enforces the journal side of
+   that rule mechanically, while the committed-badge side stays prose
+   enforcement.

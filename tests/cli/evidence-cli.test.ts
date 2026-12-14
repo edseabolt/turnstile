@@ -20,7 +20,8 @@
  *    skipped or degraded);
  *  - the journal-head sha's stability;
  *  - the chained emit row (one `event:"emit"` row per artifact write, in the
- *    task's family, under the task rows' harness);
+ *    task's family, under the task rows' harness; a `--emit-if-stale` run
+ *    whose badge reads fresh journals the same row without the write);
  *  - the evidence bundle row (one content-addressed row per artifact write,
  *    push-stamped, deduped by the primary key; stdout, `--validate`, and a
  *    degraded emit record none);
@@ -39,6 +40,7 @@ import * as crypto from "node:crypto"
 import { test } from "node:test"
 import assert from "node:assert/strict"
 import { spawnSync } from "node:child_process"
+import { DatabaseSync } from "node:sqlite"
 import { mkdtempSync, mkdirSync, rmSync, readFileSync, writeFileSync, existsSync } from "node:fs"
 import { tmpdir } from "node:os"
 import { dirname, join } from "node:path"
@@ -46,11 +48,14 @@ import { fileURLToPath } from "node:url"
 
 import { closeDatabase, openDatabase } from "../../src/journal/db.ts"
 import { canonicalJson, sha256Hex16 } from "../../src/journal/chain.ts"
+import { evidenceStaleFor } from "../../src/hooks/evidence-freshness.ts"
+import { newState } from "../../src/state/state.ts"
 import {
   journalEntries,
   seedJournal,
   seedJournalHarness,
   seedRawPayloads,
+  testJournaler,
 } from "../support/helpers.ts"
 
 const repoRoot = join(dirname(fileURLToPath(import.meta.url)), "..", "..")
@@ -2426,7 +2431,9 @@ test("evidence: --emit-if-stale emits when a non-evidence commit postdates the b
 test("evidence: --emit-if-stale is a byte-preserving no-op after the evidence commit", () => {
   // docstring: after emitting and committing the evidence pair, the
   // evidence-only commit is skipped by the walk-back, so the badge reads
-  // fresh: nothing is rewritten and no new emit row is journaled (loop guard).
+  // fresh: the artifact is not rewritten (loop guard) but the skip still
+  // journals one emit row, the re-affirmation signal the landing gate's
+  // freshness arm reads.
   const dir = metricsDir()
   const cwd = gitRepo()
   try {
@@ -2449,7 +2456,168 @@ test("evidence: --emit-if-stale is a byte-preserving no-op after the evidence co
       beforeMd,
       "the .md is byte-unchanged",
     )
-    assert.equal(emitRows(journalEntries(dir)).length, 1, "no new emit row was journaled")
+    assert.equal(
+      emitRows(journalEntries(dir)).length,
+      2,
+      "the skip journaled one re-affirmation emit row",
+    )
+    const bundles = openDatabase(join(dir, "turnstile.db"))
+    try {
+      assert.equal(
+        bundles.store.evidenceBundles().length,
+        1,
+        "the skip records no bundle row (only the first emit's)",
+      )
+    } finally {
+      closeDatabase(bundles)
+    }
+  } finally {
+    rmSync(dir, { recursive: true, force: true })
+    rmSync(cwd, { recursive: true, force: true })
+  }
+})
+
+test("evidence: a fresh badge with a drifted artifact takes the full re-emit, not the skip", () => {
+  // docstring: the re-affirmation row asserts the on-disk bundle reflects
+  // current journal state, so a journal state change after the last emit (a
+  // post-emit gate FAIL row, the exact case a green badge cannot see through
+  // its git comparison) must fall through to the full re-emit even though
+  // the badge reads fresh. The artifact on disk is rewritten red and the
+  // re-emit journals its own emit row and bundle row.
+  const dir = metricsDir()
+  const cwd = gitRepo()
+  try {
+    seedDatedRows(dir, greenTask("sp-drift"))
+    const out = join(cwd, ".turnstile", "evidence.json")
+    const first = runEvidence(dir, ["--task", "sp-drift", "--out", out, "--emit-if-stale"], { cwd })
+    assert.equal(code(first), 0)
+    git(cwd, "add .turnstile/evidence.json .turnstile/evidence.md")
+    git(cwd, "commit -m evidence")
+    // A state change after the emit: the journaler stamps the wall-clock
+    // time, so the row's ts postdates the evidence commit and the badge (the
+    // max of emittedAt, plan.at, tests.at) still reads fresh.
+    seedJournal(dir, [
+      {
+        type: "gate",
+        sessionID: "sp-drift",
+        result: "FAIL",
+        marker: "GATE: FAIL tests=1 passed=0 failed=1",
+      },
+    ])
+    const second = runEvidence(dir, ["--task", "sp-drift", "--out", out, "--emit-if-stale"], {
+      cwd,
+    })
+    assert.equal(code(second), 0)
+    assert.doesNotMatch(second.stdout, /not re-emitting/, "the drifted artifact forbids the skip")
+    const redoc = JSON.parse(readFileSync(out, "utf8")) as {
+      green: boolean
+      tests: { result: string | null }
+    }
+    assert.equal(redoc.green, false, "the artifact was rewritten red")
+    assert.equal(redoc.tests.result, "FAIL", "the artifact carries the post-emit gate row")
+    assert.equal(emitRows(journalEntries(dir)).length, 2, "the re-emit journaled its own emit row")
+    const bundles = openDatabase(join(dir, "turnstile.db"))
+    try {
+      assert.equal(bundles.store.evidenceBundles().length, 2, "the re-emit records a bundle row")
+    } finally {
+      closeDatabase(bundles)
+    }
+  } finally {
+    rmSync(dir, { recursive: true, force: true })
+    rmSync(cwd, { recursive: true, force: true })
+  }
+})
+
+test("evidence: a fresh-skip whose re-affirmation row cannot journal exits 1", () => {
+  // docstring: the re-affirmation row is the skip path's entire effect, so a
+  // degraded database window that drops it must be checkable from the
+  // command's outcome, not just one stderr line: the run exits 1 (the
+  // success path exits 0), the artifact stays byte-unchanged, and no
+  // re-affirmation row lands.
+  const dir = metricsDir()
+  const cwd = gitRepo()
+  try {
+    seedDatedRows(dir, greenTask("sp-degraded"))
+    const out = join(cwd, ".turnstile", "evidence.json")
+    const first = runEvidence(dir, ["--task", "sp-degraded", "--out", out, "--emit-if-stale"], {
+      cwd,
+    })
+    assert.equal(code(first), 0)
+    git(cwd, "add .turnstile/evidence.json .turnstile/evidence.md")
+    git(cwd, "commit -m evidence")
+    // Cripple writes only: a BEFORE INSERT trigger aborts every append while
+    // reads still work, so the badge reads fresh, the projection matches,
+    // and the skip path runs into the dropped write.
+    const cripple = new DatabaseSync(join(dir, "turnstile.db"))
+    try {
+      cripple.exec(
+        "CREATE TRIGGER block_entry_inserts BEFORE INSERT ON entries " +
+          "BEGIN SELECT RAISE(ABORT, 'writes disabled'); END",
+      )
+    } finally {
+      cripple.close()
+    }
+    const before = readFileSync(out, "utf8")
+    const second = runEvidence(dir, ["--task", "sp-degraded", "--out", out, "--emit-if-stale"], {
+      cwd,
+    })
+    assert.equal(code(second), 1, "the degraded re-affirmation exits 1")
+    assert.match(second.stderr, /could not journal the emit event/)
+    assert.equal(readFileSync(out, "utf8"), before, "the artifact is byte-unchanged")
+    assert.equal(emitRows(journalEntries(dir)).length, 1, "no re-affirmation row landed")
+  } finally {
+    rmSync(dir, { recursive: true, force: true })
+    rmSync(cwd, { recursive: true, force: true })
+  }
+})
+
+test("evidence: the fresh-skip re-affirmation clears a stamped evidence-dirty bucket", () => {
+  // docstring: the recovery scenario the landing gate's block text prescribes,
+  // end to end: a state change journaled after the last emit stamps the
+  // bucket dirty and withholds an approved push; the recovery command
+  // (`--emit-if-stale` on a git-fresh badge) skips the artifact write but
+  // journals the emit row, so the freshness check finds a row at or after
+  // the stamp and clears the flag. Without the skip-path row the command
+  // would exit 0 with nothing journaled and the push would stay blocked.
+  const dir = metricsDir()
+  const cwd = gitRepo()
+  try {
+    seedDatedRows(dir, greenTask("sp-dirty"))
+    const out = join(cwd, ".turnstile", "evidence.json")
+    // First emit plus the evidence-only commit: the badge on disk is
+    // current, so the next prescribed run takes the fresh-skip path.
+    const first = runEvidence(dir, ["--task", "sp-dirty", "--out", out, "--emit-if-stale"], { cwd })
+    assert.equal(code(first), 0)
+    git(cwd, "add .turnstile/evidence.json .turnstile/evidence.md")
+    git(cwd, "commit -m evidence")
+    // A state change after the emit stamps the bucket dirty (the journaler
+    // listener does this in production; the test stamps the value directly).
+    const firstEmit = emitRows(journalEntries(dir))[0]
+    assert.ok(firstEmit, "the first emit journaled its emit row")
+    const j = testJournaler(dir)
+    const s = newState()
+    s.evidenceDirtyAt = Date.parse(String(firstEmit.ts)) + 5
+    assert.equal(
+      evidenceStaleFor({ journaler: j }, s, "sp-dirty"),
+      true,
+      "pre: the bucket is stale with no emit at or after the stamp",
+    )
+    const second = runEvidence(dir, ["--task", "sp-dirty", "--out", out, "--emit-if-stale"], {
+      cwd,
+    })
+    assert.equal(code(second), 0)
+    assert.match(
+      second.stdout,
+      /not re-emitting/,
+      "the badge read fresh, so the artifact write was skipped",
+    )
+    assert.equal(
+      emitRows(journalEntries(dir)).length,
+      2,
+      "the skip journaled the re-affirmation emit row",
+    )
+    assert.equal(evidenceStaleFor({ journaler: j }, s, "sp-dirty"), false, "the check clears")
+    assert.equal(s.evidenceDirtyAt, 0, "the flag self-cleared on the found emit")
   } finally {
     rmSync(dir, { recursive: true, force: true })
     rmSync(cwd, { recursive: true, force: true })

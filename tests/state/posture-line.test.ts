@@ -60,6 +60,19 @@ test("a consumed unscoped waiver renders none(consumed)", () => {
   assert.match(formatPostureLine(s, "armed"), /waiver=none\(consumed\)/)
 })
 
+/** A fresh bucket renders the evidence token as bare satisfaction. */
+test("a fresh bucket renders evidence=FRESH", () => {
+  assert.match(formatPostureLine(newState(), "armed"), /evidence=FRESH$/)
+})
+
+/** A stamped evidence-dirty bucket renders the STALE token the landing
+ *  gate's freshness arm enforces. */
+test("a stamped bucket renders evidence=STALE", () => {
+  const s = newState()
+  s.evidenceDirtyAt = Date.now()
+  assert.match(formatPostureLine(s, "armed"), /evidence=STALE$/)
+})
+
 test("the posture line is a single line and never parses as a marker", () => {
   const line = formatPostureLine(newState(), "armed")
   assert.ok(!line.includes("\n"))

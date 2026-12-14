@@ -1988,6 +1988,36 @@ test("newState initializes the loop-cap counters", () => {
   assert.equal(s.reviewerDispatches, 0)
 })
 
+/** The evidence-freshness stamp starts at 0 (a fresh bundle is never stale):
+ *  only a journaled state change or a replay restore stamps it. */
+test("newState initializes evidenceDirtyAt to 0", () => {
+  assert.equal(newState().evidenceDirtyAt, 0)
+})
+
+/** The evidence-dirty stamp is restart-sticky like the gate flags: a stamped
+ *  bucket survives the one-prompt grace carry (mergeAfterReplay), and a
+ *  non-carried reset drops it with the rest of the task scope. */
+test("grace carry keeps the evidence-dirty stamp; a non-carried reset drops it", () => {
+  const metricsDir = tmpDir()
+  // A journaled plan APPROVE arms the one-prompt grace and stamps the
+  // bucket dirty through the restore loop.
+  seedJournal(
+    metricsDir,
+    `${JSON.stringify({ ts: "t", type: "plan", sessionID: "p1", result: "APPROVE" })}\n`,
+  )
+  const ledger = ledgerOverJournalerRows(metricsDir)
+  const s = ledger.state("p1")
+  assert.ok(s.evidenceDirtyAt > 0, "replay restored the bucket dirty")
+  // Grace prompt: the carry keeps the stamp so the landing gate still reads
+  // a freshness demand after the reset.
+  ledger.resetState("p1")
+  const afterGrace = ledger.state("p1")
+  assert.ok(afterGrace.evidenceDirtyAt > 0, "the grace carry keeps the stamp")
+  // A non-carried reset (no armed grace) rebuilds fresh: the stamp drops.
+  ledger.clearState("p1")
+  assert.equal(ledger.state("p1").evidenceDirtyAt, 0, "a non-carried reset drops the stamp")
+})
+
 /**
  * Landing-gate flag lifecycle: only a delivery-attributed reviewer
  * `VERDICT: APPROVE` (task-result) sets `hasReviewApprove`; a streamed verdict

@@ -91,7 +91,9 @@ badge is still fresh). If it wrote, `git add .turnstile/evidence.json
 moves the branch head after an emit (a rebase, a merge from base, a
 force-push, or a new commit), run the same command once more; a fresh
 result is a no-op. CI flags a stale committed badge; treat a stale notice
-like a red gate. With the session id
+like a red gate. The landing gate enforces this mechanically: a journaled
+gate-state change after the last emit blocks an approved push until the emit
+is re-run. With the session id
 in the environment, `latest` is this session's own task, so a concurrent
 checkout's journal activity cannot be emitted.
 

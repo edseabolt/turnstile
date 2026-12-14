@@ -229,7 +229,9 @@ export type PostureMode = "armed" | "dormant" | "suspended"
  * A pure read of `GateState` plus the caller-resolved mode; never journals,
  * mints, or throws, so it is safe on the context hook. Every status word is
  * a non-marker token (same rule as `formatPipelineStatus`), so an echoed
- * copy never parses as a `GATE:`/`VERDICT:` marker.
+ * copy never parses as a `GATE:`/`VERDICT:` marker. `evidence=STALE` names
+ * the dirty flag the landing gate enforces; `FRESH` renders bare
+ * satisfaction.
  * @param s The gate state bucket to render (from `ledger.peek`; a fresh
  *     bucket when the session has none).
  * @param mode The enforcement mode the caller resolved (suspension is
@@ -242,5 +244,6 @@ export function formatPostureLine(s: GateState, mode: PostureMode): string {
   const review = s.hasReviewApprove
     ? "APPROVED"
     : `PENDING ${s.reviewerDispatches}/${REVIEW_ENSEMBLE_SIZE}(need reviewer APPROVE)`
-  return `turnstile posture: ${mode} plan=${plan} tests=${tests} review=${review} waiver=${waiverWord(s)}`
+  const evidence = s.evidenceDirtyAt !== 0 ? "STALE" : "FRESH"
+  return `turnstile posture: ${mode} plan=${plan} tests=${tests} review=${review} waiver=${waiverWord(s)} evidence=${evidence}`
 }

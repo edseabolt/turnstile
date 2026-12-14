@@ -163,9 +163,29 @@ function rowOf(type: string, payload = "{}", hash = "a"): EntryRow {
   }
 }
 
-test("the referenced-row rule names evidence rows, plan approvals, and cited gate/verdict rows", () => {
+test("the referenced-row rule names non-emit evidence rows, plan approvals, and cited gate/verdict rows", () => {
   const citations = new Set([headDigest("a")])
   assert.equal(rowIsReferenced(rowOf("evidence"), citations), true)
+  assert.equal(
+    rowIsReferenced(rowOf("evidence", canonicalJson({ event: "observed", exit: 0 })), citations),
+    true,
+    "an observed hit row replays into the evidence tracker and stays protected",
+  )
+  assert.equal(
+    rowIsReferenced(rowOf("evidence", canonicalJson({ event: "emit" })), citations),
+    false,
+    "an emit row is replay-inert and deletable",
+  )
+  assert.equal(
+    rowIsReferenced(rowOf("evidence", "not json"), citations),
+    true,
+    "an unparseable evidence payload keeps the conservative protection",
+  )
+  assert.equal(
+    rowIsReferenced(rowOf("evidence", "null"), citations),
+    true,
+    "a payload that parses to a non-object keeps the conservative protection",
+  )
   assert.equal(
     rowIsReferenced(rowOf("plan", canonicalJson({ result: "APPROVE" })), citations),
     true,
@@ -271,6 +291,63 @@ test("carve-out clamps the boundary before the oldest referenced row", () => {
     const kept = opened.store.readEntries({ harness: "opencode", family: "shared" })
     assert.equal(kept.length, 7)
     assert.equal(kept[0]!.seq, 2, "the referenced approval row survives")
+  } finally {
+    cleanup(opened, dir)
+  }
+})
+
+test("a cut deletes emit rows in its window instead of halting on them", () => {
+  // docstring: the shipped post-commit hook journals one emit row per run,
+  // so a family that kept every emit row protected would clamp every cut at
+  // its oldest emit row and never shrink (the clamp-halt the retention doc
+  // warns about). Emit rows are replay-inert, so the cut deletes them like
+  // any other unreferenced row.
+  const { opened, dir } = openedStore()
+  try {
+    seedFamily(opened.store, "shared", [
+      { type: "evidence", event: "emit", sessionID: "p1" },
+      { type: "evidence", event: "emit", sessionID: "p1" },
+      { n: 2 },
+      { n: 3 },
+      { n: 4 },
+    ])
+    const cuts = applyRetention(opened.store, "opencode", { maxRows: 3, maxAgeDays: 0 })
+    assert.equal(cuts.length, 1, "the cut proceeds past the emit rows")
+    assert.equal(cuts[0]!.clampCursor, null, "no emit row clamps the boundary")
+    assert.equal(cuts[0]!.deleted, 2)
+    const kept = opened.store.readEntries({ harness: "opencode", family: "shared" })
+    assert.equal(kept.length, 3)
+    assert.equal(
+      kept.some((r) => JSON.parse(r.payload).event === "emit"),
+      false,
+      "the old emit rows are gone",
+    )
+  } finally {
+    cleanup(opened, dir)
+  }
+})
+
+test("a cut leaves the family's newest emit row in place", () => {
+  // docstring: the freshness signal is the newest emit row, and a cut never
+  // targets the family's last row, so an emit row sitting at the top of the
+  // family survives while it is the clear signal.
+  const { opened, dir } = openedStore()
+  try {
+    const rows = seedFamily(opened.store, "shared", [
+      { n: 0 },
+      { n: 1 },
+      { n: 2 },
+      { type: "evidence", event: "emit", sessionID: "p1" },
+    ])
+    const cuts = applyRetention(opened.store, "opencode", { maxRows: 2, maxAgeDays: 0 })
+    assert.equal(cuts.length, 1)
+    assert.equal(cuts[0]!.deleted, 2)
+    const kept = opened.store.readEntries({ harness: "opencode", family: "shared" })
+    assert.deepEqual(
+      kept.map((r) => r.cursor),
+      [rows[2]!.cursor, rows[3]!.cursor],
+    )
+    assert.equal(JSON.parse(kept[1]!.payload).event, "emit", "the newest emit row survives the cut")
   } finally {
     cleanup(opened, dir)
   }

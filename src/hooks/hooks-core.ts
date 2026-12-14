@@ -2021,6 +2021,15 @@ function buildCoreFlags(st: CoreState): void {
 function buildCoreLedger(st: CoreState): void {
   st.ledger = createLedgerForConfig(st.config, st.journaler)
 
+  // Evidence-dirty wiring: a journaled gate/plan/verdict row marks the parent
+  // task's evidence bundle stale, so the landing gate's freshness arm can
+  // demand one fresh emit before the next approved push. The listener fires
+  // outside the write unit and must not throw or journal (the journaler's
+  // listener contract); markEvidenceDirty is a pure bucket stamp.
+  st.journaler.onStateChange = (sessionID: string): void => {
+    st.ledger.markEvidenceDirty(sessionID)
+  }
+
   // Evidence tracker: correlates a GATE: PASS against journaled exit-0
   // bash/shell test executions attributed to the parent. Owns only the
   // *evidence* dimension; marker authority is separate. The boot replay's

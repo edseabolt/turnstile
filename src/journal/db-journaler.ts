@@ -58,6 +58,21 @@ const DEGRADED_KEY = "degraded"
  * a concurrent reset just zeroed. */
 const RESET_TS_KEY = "droppedWritesResetTs"
 
+/**
+ * The journal entry types whose append makes the parent task's evidence
+ * bundle stale: the three dimensions the bundle's green rule reads. Count-only
+ * telemetry (dispatches, waivers, blocks) deliberately never sets the flag:
+ * it would be permanently set mid-task and lose its signal. One canonical
+ * source; the wiring registers the listener.
+ *
+ * Cross-reference: `TRANSITION_ENTRY_TYPES` in `src/hooks/posture.ts` is the
+ * larger set whose append arms a pending posture line. The deliberate
+ * membership difference: `plan-review` arms a posture but is not a
+ * green-rule dimension, so it never stamps the evidence flag; every type
+ * here is also a transition type there.
+ */
+export const STATE_CHANGE_ENTRY_TYPES: ReadonlySet<string> = new Set(["gate", "plan", "verdict"])
+
 /** One queued dropped write: the loss count and the `now()` stamp the
  * reset-timestamp gate compares against. */
 interface PendingDrop {
@@ -652,6 +667,32 @@ function guardedWrite(degradation: DegradationTracker, write: () => void): void 
 }
 
 /**
+ * Notifies the optional state-change listener after an append whose entry
+ * type is one of the state-changing families: the wiring marks the parent
+ * task's evidence bundle dirty with it. Shape-guarded: a row without a
+ * string entry type, without a listener, or without a non-empty string
+ * `sessionID` notifies nothing. Runs outside the write unit, so a slow
+ * listener never holds the database lock. The listener's contract is to
+ * never throw, and a violation is contained here: the throw is journaled as
+ * an `error` row (not a state-change type, so no recursion) and the append
+ * itself is never lost. Mirrors the posture wrap's arm-failure pattern.
+ * @param journaler The journaler whose optional listener is notified.
+ * @param entry The appended journal entry.
+ */
+function notifyStateChange(journaler: Journaler, entry: Record<string, unknown>): void {
+  const type = typeof entry.type === "string" ? entry.type : ""
+  if (!STATE_CHANGE_ENTRY_TYPES.has(type)) return
+  if (!journaler.onStateChange) return
+  const sid = typeof entry.sessionID === "string" ? entry.sessionID : ""
+  if (sid === "") return
+  try {
+    journaler.onStateChange(sid)
+  } catch (e) {
+    journaler.journal({ type: "error", error: `state-change listener: ${e}` })
+  }
+}
+
+/**
  * Creates a `Journaler` over the storage port. The returned writer keeps the
  * seam the state, gate, and wiring layers depend on; everything below it is
  * the database.
@@ -672,6 +713,7 @@ export function createDbJournaler(options: DbJournalerOptions): Journaler {
         anchors.queueRefs(appended.refs)
         anchors.noteFamily(appended.family)
       })
+      notifyStateChange(journaler, entry)
     },
     bindAnchorSinks: (sinks: AnchorSink[]) => anchors.bind(sinks),
     queueAnchorRefs: (refs: ReadonlyArray<AnchorRef>) => anchors.queueRefs([...refs]),

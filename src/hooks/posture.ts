@@ -16,6 +16,13 @@ import type { Journaler } from "../journal/journal.ts"
  * credit, loop-guard suspension, engagement flips, dispatch blocks, and task
  * completion. Error entries are deliberately absent (no recursion when the
  * arm failure path journals).
+ *
+ * Cross-reference: `STATE_CHANGE_ENTRY_TYPES` in `src/journal/db-journaler.ts`
+ * is the smaller set whose append stamps the parent's evidence bundle dirty
+ * (the three green-rule dimensions). The deliberate membership difference:
+ * `plan-review` arms a posture here but is not a green-rule dimension, so it
+ * never stamps the evidence flag; every state-change type is also a
+ * transition type.
  */
 export const TRANSITION_ENTRY_TYPES: ReadonlySet<string> = new Set([
   "gate",
@@ -104,5 +111,12 @@ export function wrapJournalerForPosture(
     anchor: (trigger, sessionID) => journaler.anchor(trigger, sessionID),
     anchorAsync: (trigger, sessionID) => journaler.anchorAsync(trigger, sessionID),
     queueAnchorRefs: (refs) => journaler.queueAnchorRefs(refs),
+    // The state-change listener forwards to the wrapped journaler: the
+    // wiring binds the listener after this wrap (on the wrapper), and the
+    // wrapped journaler's append path is what invokes it. Without the
+    // forwarding setter a listener set on the wrap would never fire.
+    set onStateChange(listener: ((sessionID: string) => void) | undefined) {
+      journaler.onStateChange = listener
+    },
   }
 }

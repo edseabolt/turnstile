@@ -169,6 +169,10 @@ export function defaultGitGates(): TurnstileGitGates {
     // push blocks pass this key explicitly (false) so they stay
     // deterministic against the live repo's git state.
     emptyDiffExempt: true,
+    // Default on: an approved push also demands a fresh evidence bundle (a
+    // journaled gate-state change after the last emit re-blocks until the
+    // emit runs again). Set false to disable the freshness check.
+    evidenceFreshGate: true,
     // Blind-retry escalation for the commit lint: after this many failed
     // attempts for the same session within the window, the block message
     // appends a full canonical example (see src/tool-policy-guards.ts).
@@ -573,11 +577,17 @@ function mergeGitGateKey(
     warnings.push(
       'config: unknown key "gitGates.mode" removed — commit lint and the landing gate are always enforced when their boolean keys are true; use TURNSTILE OFF: to suspend',
     )
-  } else if (gk === "commitMessages" || gk === "landingGate" || gk === "emptyDiffExempt") {
+  } else if (
+    gk === "commitMessages" ||
+    gk === "landingGate" ||
+    gk === "emptyDiffExempt" ||
+    gk === "evidenceFreshGate"
+  ) {
     if (typeof gv === "boolean") {
       if (gk === "commitMessages") merged.commitMessages = gv
       else if (gk === "landingGate") merged.landingGate = gv
-      else merged.emptyDiffExempt = gv
+      else if (gk === "emptyDiffExempt") merged.emptyDiffExempt = gv
+      else merged.evidenceFreshGate = gv
     } else {
       warnings.push(`config: gitGates.${gk} must be a boolean; keeping default`)
     }

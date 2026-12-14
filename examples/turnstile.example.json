@@ -103,6 +103,7 @@
     "commitFormat": "(?:feat|fix|docs|style|refactor|perf|test|build|ci|chore|revert)(?:\\([^)]*\\))?(?:[!]:?|:) [^\\r\\n]{1,72}(?:(?:\\r?\\n){1,2}[^\\r\\n]*)?",
     "landingGate": true,
     "emptyDiffExempt": true,
+    "evidenceFreshGate": true,
     "commitRetryThreshold": 3,
     "commitRetryWindowMs": 60000
   },

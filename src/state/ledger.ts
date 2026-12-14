@@ -91,6 +91,15 @@ export interface GateLedger {
    */
   peek(sessionID: string): GateState | undefined
   /**
+   * Stamps the parent's bucket with the epoch ms of a journaled gate-state
+   * change: the evidence-dirty marker the landing gate's freshness arm
+   * compares against the newest journaled `event:"emit"` evidence row.
+   * Minting the bucket is intended: the session just journaled a state
+   * change, so it is active.
+   * @param sessionID The parent session ID whose evidence went stale.
+   */
+  markEvidenceDirty(sessionID: string): void
+  /**
    * Resets a session's gate state for a task-scope change (a plan-approval
    * binding a different plan, a task retire, or a planless worktree
    * change: a same-scope prompt never reaches it). The first prompt after a
@@ -1636,6 +1645,18 @@ function graceBucket(states: Map<string, GateState>, sessionID: string): GateSta
 }
 
 /**
+ * Re-marks a restored bucket's evidence dirty. Replay never clears the
+ * flag: the fold does not compare the restored state's timestamp against
+ * the last emit row's, so a restart conservatively demands one fresh emit
+ * before the next approved push (`--emit-if-stale` makes that a no-op when
+ * the bundle is already current). Fail-toward-strict by design.
+ * @param s The restored bucket to stamp.
+ */
+function markRestoredEvidenceDirty(s: GateState): void {
+  s.evidenceDirtyAt = Date.now()
+}
+
+/**
  * Restores the last flipping `GATE: PASS` per session (a trailing
  * `GATE: FAIL` keeps the gate red), tagging each bucket with replay grace.
  * A PASS whose fold recorded a task fingerprint stamps it onto the bucket,
@@ -1655,6 +1676,7 @@ function restoreGatePasses(
     if (result !== "PASS") continue
     const s = graceBucket(states, sessionID)
     s.hasGatePass = true
+    markRestoredEvidenceDirty(s)
     const fp = lastGateFp.get(sessionID) ?? ""
     if (fp !== "") s.taskFingerprint = fp
   }
@@ -1677,6 +1699,7 @@ function restorePlanVerdicts(
     if (entry.result !== "APPROVE") continue
     const s = graceBucket(states, sessionID)
     s.hasPlanVerdict = true
+    markRestoredEvidenceDirty(s)
     s.approvedPlan = sanitizePlanName(entry.plan)
     s.approvedPlanKey = sanitizePlanKey(entry.planKey)
     s.plansSignature = sanitizePlansSig(entry.sig)
@@ -1716,7 +1739,9 @@ function restoreReviewApprovals(
     if (result !== "APPROVE") continue
     if (lastRefusedApprove.get(sessionID) === true) continue
     if (lastVerdictAgent.get(sessionID) !== reviewerAgent) continue
-    graceBucket(states, sessionID).hasReviewApprove = true
+    const s = graceBucket(states, sessionID)
+    s.hasReviewApprove = true
+    markRestoredEvidenceDirty(s)
     creditedApprovals.set(sessionID, Date.now())
   }
 }
@@ -1739,7 +1764,9 @@ function restoreHumanGrants(
 ): void {
   for (const [sessionID, refused] of lastRefusedApprove) {
     if (refused !== false) continue
-    graceBucket(states, sessionID).hasReviewApprove = true
+    const s = graceBucket(states, sessionID)
+    s.hasReviewApprove = true
+    markRestoredEvidenceDirty(s)
     creditedApprovals.set(sessionID, Date.now())
   }
 }
@@ -1782,8 +1809,10 @@ function restoreScopeFolds(
     if (row.kind === "plan") {
       s.hasPlanVerdict = true
       s.humanApproval = true
+      markRestoredEvidenceDirty(s)
     } else if (row.kind === "landing") {
       s.hasReviewApprove = true
+      markRestoredEvidenceDirty(s)
       creditedApprovals.set(sessionID, Date.now())
     } else if (row.kind === "hands-on") {
       s.handsOnRelease = true
@@ -2533,7 +2562,7 @@ function resetStateIn(st: BucketStoreState, sessionID: string, merge?: boolean):
  */
 function createBucketStore(
   deps: BucketStoreState,
-): Pick<GateLedger, "state" | "peek" | "resetState" | "clearState"> {
+): Pick<GateLedger, "state" | "peek" | "markEvidenceDirty" | "resetState" | "clearState"> {
   const st = deps
   return {
     state: (sessionID) => stateOf(st, sessionID),
@@ -2546,6 +2575,9 @@ function createBucketStore(
      */
     peek(sessionID: string): GateState | undefined {
       return st.states.get(sessionID)
+    },
+    markEvidenceDirty: (sessionID) => {
+      stateOf(st, sessionID).evidenceDirtyAt = Date.now()
     },
     resetState: (sessionID, merge) => resetStateIn(st, sessionID, merge),
     /**

@@ -372,6 +372,13 @@ export interface TurnstileGitGates {
   /** Whether a statically-provable empty-diff `git push` (ref-equal to upstream) skips the landing gate (default true; `false` is the strict opt-out). */
   emptyDiffExempt: boolean
   /**
+   * Whether the landing gate additionally requires a fresh evidence bundle:
+   * a journaled gate-state change (`gate`/`plan`/`verdict`) after the last
+   * `event:"emit"` evidence row blocks an approved push until the emit is
+   * re-run (default true; `false` disables the freshness check).
+   */
+  evidenceFreshGate: boolean
+  /**
    * Blind-retry escalation: failed `invalid-commit-message` attempts for the
    * same session within `commitRetryWindowMs` before the block message appends
    * a full canonical example (default 3).
@@ -978,6 +985,17 @@ export interface GateState {
    * `questionPending`.
    */
   questionOpenedAt: number
+  /**
+   * Epoch ms of the journaled gate-state change that currently makes the
+   * task's evidence bundle stale (a `gate`, `plan`, or `verdict` journal row
+   * appended after the last `event:"emit"` evidence row); 0 while the bundle
+   * is fresh. Set by the journaler's state-change listener and by the replay
+   * restore loops (replay never clears it); cleared only by the landing
+   * gate's freshness arm, which verifies a journaled emit at or after this
+   * timestamp. Task-scoped: fresh 0 on every task-scope reset, carried one
+   * prompt through `mergeAfterReplay` like the restart-sticky gate flags.
+   */
+  evidenceDirtyAt: number
 }
 
 /** One first-sight marker observation returned by the marker parser. */
