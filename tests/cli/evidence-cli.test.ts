@@ -1701,11 +1701,11 @@ test("evidence: each task's emit row lands in that task's own family", () => {
 })
 
 test("evidence: an --out emit records one content-addressed evidence bundle row", () => {
-  // docstring: the artifact write is the push: the emitted document lands in
-  // the evidence table under the task rows' harness, addressed by the
+  // docstring: the artifact write is the record: the emitted document lands
+  // in the evidence table under the task rows' harness, addressed by the
   // truncated sha256 of the canonical document (the migration's convention,
-  // recomputed here through src/journal/chain.ts), with the push stamped and
-  // nothing committed.
+  // recomputed here through src/journal/chain.ts), with the write time
+  // stamped and no git lifecycle recorded.
   const dir = metricsDir()
   try {
     seedJournal(dir, greenTask("sp-bundle"))
@@ -1719,8 +1719,7 @@ test("evidence: an --out emit records one content-addressed evidence bundle row"
       assert.equal(bundles[0]!.harness, "opencode")
       assert.equal(bundles[0]!.bundleID, sha256Hex16(canonicalJson(doc)))
       assert.equal(bundles[0]!.doc, canonicalJson(doc))
-      assert.equal(bundles[0]!.committedAt, null)
-      assert.match(bundles[0]!.pushedAt ?? "", /^\d{4}-\d{2}-\d{2}T/)
+      assert.match(bundles[0]!.recordedAt ?? "", /^\d{4}-\d{2}-\d{2}T/)
       assert.equal(bundles[0]!.createdAt, doc.generatedAt)
     } finally {
       closeDatabase(opened)

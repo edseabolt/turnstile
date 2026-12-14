@@ -50,6 +50,27 @@ test("fresh open applies the DDL and stamps the schema version", () => {
   }
 })
 
+test("a fresh database's evidence table records the emit, not a git lifecycle", () => {
+  const dir = scratch()
+  const file = path.join(dir, "turnstile.db")
+  closeDatabase(openDatabase(file))
+  const db = new DatabaseSync(file, { readOnly: true })
+  try {
+    const cols = db.prepare("PRAGMA table_info(evidence)").all() as { name: string }[]
+    assert.deepEqual(cols.map((c) => c.name).sort(), [
+      "bundle_id",
+      "created_at",
+      "doc",
+      "harness",
+      "recorded_at",
+      "session_id",
+    ])
+  } finally {
+    db.close()
+    fs.rmSync(dir, { recursive: true, force: true })
+  }
+})
+
 test("open creates the database file's parent directory", () => {
   const dir = scratch()
   const nested = path.join(dir, "a", "b", "turnstile.db")

@@ -2,11 +2,11 @@
  * @fileoverview Tests for the evidence writer over the storage port
  * (`src/journal/evidence-store.ts`): the content addressing (the bundle ID
  * is the truncated sha256 of the canonical document, the migration's
- * convention), the same-bundle re-record no-op, the push composition (the
- * insert and the push stamp inside one serialized write unit, rolled back
- * together), and the two-connection concurrent push (a held write lock
- * delays the second connection's push, which then lands collision-free on
- * the primary key).
+ * convention), the same-bundle re-record no-op, the record-and-stamp
+ * composition (the insert and the record stamp inside one serialized write
+ * unit, rolled back together), and the two-connection concurrent record (a
+ * held write lock delays the second connection's record, which then lands
+ * collision-free on the primary key).
  */
 
 import assert from "node:assert/strict"
@@ -18,11 +18,7 @@ import { test } from "node:test"
 import { canonicalJson, sha256Hex16 } from "../../src/journal/chain.ts"
 import { closeDatabase, openDatabase } from "../../src/journal/db.ts"
 import type { OpenedDatabase } from "../../src/journal/db.ts"
-import {
-  evidenceBundleRow,
-  pushEvidence,
-  recordEvidence,
-} from "../../src/journal/evidence-store.ts"
+import { evidenceBundleRow, recordEvidence } from "../../src/journal/evidence-store.ts"
 import type { JournalStore, WriteTx } from "../../src/journal/store.ts"
 
 /** Busy timeout for the two-connection interleave: short enough to fail
@@ -55,7 +51,7 @@ test("recordEvidence content-addresses the bundle and a re-record is a no-op", (
     const row = recordEvidence(opened.store, "opencode", "s1", DOC)
     assert.equal(row.bundleID, sha256Hex16(canonicalJson(DOC)))
     assert.equal(row.createdAt, "2026-01-01T00:00:00.000Z")
-    assert.equal(row.pushedAt, null)
+    assert.equal(row.recordedAt, null)
     const bundles = opened.store.evidenceBundles()
     assert.equal(bundles.length, 1)
     assert.equal(bundles[0]?.bundleID, row.bundleID)
@@ -81,7 +77,7 @@ test("evidenceBundleRow falls back to the current time without a generatedAt", (
   assert.equal(row.bundleID, sha256Hex16(canonicalJson({ plan: "approved" })))
 })
 
-test("pushEvidence records and stamps inside one serialized write unit", () => {
+test("recordEvidence stamps inside one serialized write unit when given a time", () => {
   const { opened, dir } = openedStore()
   try {
     let units = 0
@@ -92,25 +88,25 @@ test("pushEvidence records and stamps inside one serialized write unit", () => {
         return opened.store.withImmediateWrite(fn)
       },
     }
-    const row = pushEvidence(store, "opencode", "s1", DOC, "2026-01-02T00:00:00.000Z")
-    assert.equal(units, 1, "the insert and the push stamp share one write unit")
+    const row = recordEvidence(store, "opencode", "s1", DOC, "2026-01-02T00:00:00.000Z")
+    assert.equal(units, 1, "the insert and the record stamp share one write unit")
     const bundles = opened.store.evidenceBundles()
     assert.equal(bundles.length, 1)
-    assert.equal(bundles[0]?.pushedAt, "2026-01-02T00:00:00.000Z")
+    assert.equal(bundles[0]?.recordedAt, "2026-01-02T00:00:00.000Z")
     assert.equal(bundles[0]?.bundleID, row.bundleID)
-    // Re-pushing an already-recorded bundle stamps the existing row instead
-    // of adding a second one.
-    pushEvidence(store, "opencode", "s1", DOC, "2026-01-03T00:00:00.000Z")
+    // Re-recording an already-recorded bundle re-stamps the existing row
+    // instead of adding a second one.
+    recordEvidence(store, "opencode", "s1", DOC, "2026-01-03T00:00:00.000Z")
     const after = opened.store.evidenceBundles()
     assert.equal(after.length, 1)
-    assert.equal(after[0]?.pushedAt, "2026-01-03T00:00:00.000Z")
+    assert.equal(after[0]?.recordedAt, "2026-01-03T00:00:00.000Z")
     assert.equal(after[0]?.doc, canonicalJson(DOC))
   } finally {
     cleanup(opened, dir)
   }
 })
 
-test("a failed push stamp rolls the insert back with it", () => {
+test("a failed record stamp rolls the insert back with it", () => {
   const { opened, dir } = openedStore()
   try {
     const store: JournalStore = {
@@ -119,45 +115,45 @@ test("a failed push stamp rolls the insert back with it", () => {
         opened.store.withImmediateWrite((tx) =>
           fn({
             ...tx,
-            markEvidencePushed: () => {
+            markEvidenceRecorded: () => {
               throw new Error("stamp failed")
             },
           }),
         ),
     }
-    assert.throws(() => pushEvidence(store, "opencode", "s1", DOC, "2026-01-02T00:00:00.000Z"))
+    assert.throws(() => recordEvidence(store, "opencode", "s1", DOC, "2026-01-02T00:00:00.000Z"))
     assert.equal(opened.store.evidenceBundles().length, 0, "the insert rolled back")
   } finally {
     cleanup(opened, dir)
   }
 })
 
-test("a contended push never interleaves: it fails loudly on expiry and lands collision-free after release", () => {
+test("a contended record never interleaves: it fails loudly on expiry and lands collision-free after release", () => {
   const dir = scratch()
   const file = path.join(dir, "t.db")
   const a = openDatabase(file, { busyTimeoutMs: BUSY_MS })
   const b = openDatabase(file, { busyTimeoutMs: BUSY_MS })
   try {
-    // A records the bundle first; B's push of the same bundle then runs to
+    // A records the bundle first; B's record of the same bundle then runs to
     // its busy wait inside A's held write unit and times out there (the
     // serialized write refuses a second writer, it never interleaves).
-    pushEvidence(a.store, "opencode", "s1", DOC, "2026-01-02T00:00:00.000Z")
+    recordEvidence(a.store, "opencode", "s1", DOC, "2026-01-02T00:00:00.000Z")
     a.store.withImmediateWrite(() => {
       assert.throws(
-        () => pushEvidence(b.store, "opencode", "s1", DOC, "2026-01-03T00:00:00.000Z"),
+        () => recordEvidence(b.store, "opencode", "s1", DOC, "2026-01-03T00:00:00.000Z"),
         /locked/,
       )
     })
     // After release, B's retry lands on the primary key: the row is not
     // duplicated and the recorded document is never clobbered.
-    pushEvidence(b.store, "opencode", "s1", DOC, "2026-01-03T00:00:00.000Z")
+    recordEvidence(b.store, "opencode", "s1", DOC, "2026-01-03T00:00:00.000Z")
     const bundles = a.store.evidenceBundles()
     assert.equal(bundles.length, 1)
     assert.equal(bundles[0]?.doc, canonicalJson(DOC))
-    assert.equal(bundles[0]?.pushedAt, "2026-01-03T00:00:00.000Z")
-    // Different bundles pushed from both connections coexist.
-    pushEvidence(a.store, "opencode", "s1", { ...DOC, n: 1 }, "2026-01-05T00:00:00.000Z")
-    pushEvidence(b.store, "opencode", "s1", { ...DOC, n: 2 }, "2026-01-06T00:00:00.000Z")
+    assert.equal(bundles[0]?.recordedAt, "2026-01-03T00:00:00.000Z")
+    // Different bundles recorded from both connections coexist.
+    recordEvidence(a.store, "opencode", "s1", { ...DOC, n: 1 }, "2026-01-05T00:00:00.000Z")
+    recordEvidence(b.store, "opencode", "s1", { ...DOC, n: 2 }, "2026-01-06T00:00:00.000Z")
     assert.equal(a.store.evidenceBundles().length, 3)
   } finally {
     closeDatabase(a)

@@ -155,8 +155,7 @@ function evidenceFromRow(row) {
     sessionID: row.session_id,
     bundleID: row.bundle_id,
     createdAt: row.created_at,
-    committedAt: row.committed_at,
-    pushedAt: row.pushed_at,
+    recordedAt: row.recorded_at,
     doc: row.doc,
   }
 }
@@ -540,32 +539,31 @@ function anchorsForVerify(prepare) {
  */
 function recordEvidence(prepare, bundle) {
   prepare(
-    "INSERT OR IGNORE INTO evidence (harness, session_id, bundle_id, created_at, committed_at, pushed_at, doc)" +
-      " VALUES (?, ?, ?, ?, ?, ?, ?)",
+    "INSERT OR IGNORE INTO evidence (harness, session_id, bundle_id, created_at, recorded_at, doc)" +
+      " VALUES (?, ?, ?, ?, ?, ?)",
   ).run(
     bundle.harness,
     bundle.sessionID,
     bundle.bundleID,
     bundle.createdAt,
-    bundle.committedAt === undefined ? null : bundle.committedAt,
-    bundle.pushedAt === undefined ? null : bundle.pushedAt,
+    bundle.recordedAt === undefined ? null : bundle.recordedAt,
     bundle.doc,
   )
 }
 
 /**
- * Stamps the push time on one evidence bundle.
+ * Stamps the record time on one evidence bundle.
  * @param {Prepare} prepare The prepare-once cache.
  * @param {string} harness The harness value.
  * @param {string} sessionID The session ID.
  * @param {string} bundleID The content-addressed bundle ID.
- * @param {string} pushedAt The ISO push timestamp.
+ * @param {string} recordedAt The ISO record timestamp.
  * @returns {void}
  */
-function markEvidencePushed(prepare, harness, sessionID, bundleID, pushedAt) {
+function markEvidenceRecorded(prepare, harness, sessionID, bundleID, recordedAt) {
   prepare(
-    "UPDATE evidence SET pushed_at = ? WHERE harness = ? AND session_id = ? AND bundle_id = ?",
-  ).run(pushedAt, harness, sessionID, bundleID)
+    "UPDATE evidence SET recorded_at = ? WHERE harness = ? AND session_id = ? AND bundle_id = ?",
+  ).run(recordedAt, harness, sessionID, bundleID)
 }
 
 /**
@@ -577,7 +575,7 @@ function markEvidencePushed(prepare, harness, sessionID, bundleID, pushedAt) {
 function evidenceBundles(prepare, filter) {
   const { where, params } = rowWhere(filter)
   return prepare(
-    "SELECT harness, session_id, bundle_id, created_at, committed_at, pushed_at, doc" +
+    "SELECT harness, session_id, bundle_id, created_at, recorded_at, doc" +
       ` FROM evidence${whereSql(where)} ORDER BY created_at, bundle_id`,
   )
     .all(...params)
@@ -866,8 +864,8 @@ function writeMembers(prepare) {
     appendTrace: (row) => appendTrace(prepare, row),
     recordAnchor: (ref) => recordAnchor(prepare, ref),
     recordEvidence: (bundle) => recordEvidence(prepare, bundle),
-    markEvidencePushed: (harness, sessionID, bundleID, pushedAt) =>
-      markEvidencePushed(prepare, harness, sessionID, bundleID, pushedAt),
+    markEvidenceRecorded: (harness, sessionID, bundleID, recordedAt) =>
+      markEvidenceRecorded(prepare, harness, sessionID, bundleID, recordedAt),
     upsertApproval: (row) => upsertApproval(prepare, row),
     deleteApproval: (harness, project, key) => deleteApproval(prepare, harness, project, key),
     putConfigRow: (row) => putConfigRow(prepare, row),
@@ -922,8 +920,8 @@ export function createDbStore(db, options) {
     deleteEntriesThrough: (harness, family, through) =>
       deleteEntriesThrough(prepare, harness, family, through),
     recordEvidence: (bundle) => recordEvidence(prepare, bundle),
-    markEvidencePushed: (harness, sessionID, bundleID, pushedAt) =>
-      markEvidencePushed(prepare, harness, sessionID, bundleID, pushedAt),
+    markEvidenceRecorded: (harness, sessionID, bundleID, recordedAt) =>
+      markEvidenceRecorded(prepare, harness, sessionID, bundleID, recordedAt),
     getMeta: (key) => getMeta(prepare, key),
     setMeta: (key, value) => setMeta(prepare, key, value),
   }

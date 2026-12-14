@@ -22,7 +22,7 @@ machinery no longer sets any bound. `replayTailLines` (default 2000)
 bounds the boot window.
 The standalone `evidence` emitter is the one external writer: each
 artifact write appends one chained `event:"emit"` row, records one
-content-addressed bundle row in the `evidence` table (push-stamped in the
+content-addressed bundle row in the `evidence` table (record-stamped in the
 same write unit), and mirrors the artifact to
 `sessions/<parentID>/evidence.json` beside the session's sink
 (best-effort, fail-open).

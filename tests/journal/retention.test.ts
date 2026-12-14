@@ -135,8 +135,7 @@ function seedEvidenceCitation(store: JournalStore, harness: string, citedHash: s
     sessionID: "p1",
     bundleID: head.slice(7),
     createdAt: "2026-01-01T00:00:00.000Z",
-    committedAt: null,
-    pushedAt: null,
+    recordedAt: null,
     doc: canonicalJson({ journal: { head } }),
   })
 }
@@ -841,8 +840,7 @@ test("evidence bundles with malformed documents cite nothing", () => {
       sessionID: "p1",
       bundleID: "b1",
       createdAt: "t",
-      committedAt: null,
-      pushedAt: null,
+      recordedAt: null,
       doc: "not json",
     })
     opened.store.recordEvidence({
@@ -850,8 +848,7 @@ test("evidence bundles with malformed documents cite nothing", () => {
       sessionID: "p1",
       bundleID: "b2",
       createdAt: "t",
-      committedAt: null,
-      pushedAt: null,
+      recordedAt: null,
       doc: canonicalJson("a bare string"),
     })
     opened.store.recordEvidence({
@@ -859,8 +856,7 @@ test("evidence bundles with malformed documents cite nothing", () => {
       sessionID: "p1",
       bundleID: "b3",
       createdAt: "t",
-      committedAt: null,
-      pushedAt: null,
+      recordedAt: null,
       doc: canonicalJson({ journal: {} }),
     })
     opened.store.recordEvidence({
@@ -868,8 +864,7 @@ test("evidence bundles with malformed documents cite nothing", () => {
       sessionID: "p1",
       bundleID: "b4",
       createdAt: "t",
-      committedAt: null,
-      pushedAt: null,
+      recordedAt: null,
       doc: canonicalJson({ journal: { head: "sha256:nothex" } }),
     })
     seedFamily(
