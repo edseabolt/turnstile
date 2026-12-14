@@ -112,6 +112,10 @@ re-prompted once (bounded by the shared marker-retry budget) to cite the
 verified gate pass or test run it rests on. Once credited, the landing gate
 releases `git push`.
 A provably no-op push is exempt by default (`emptyDiffExempt`).
+An approved push also requires a fresh evidence bundle: a journaled
+gate-state change after the last emit blocks the push until
+`evidence --emit-if-stale` runs again (`evidenceFreshGate`, default true;
+`false` also disables the check when the emit cannot journal).
 
 Enforcement is dormant until engaged: turnstile arms when your prompt
 provides a plan or asks to run the planner/pipeline, and sleeps again on task
