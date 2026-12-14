@@ -63,7 +63,7 @@ green -> planok: "GATE: FAIL (latest-wins)" {
   style.stroke-dash: 4
 }
 green -> reviewed: "reviewer APPROVE ×2 (reviewEnsemble=enforce) | permission landing 'always'\n(dormant-arm reviewer dispatches count too:\ncountReviewerEnsemble journals the plain entry)"
-reviewed -> reviewed: "git push allowed"
+reviewed -> reviewed: "git push allowed\n(evidenceFreshGate: an approved push is\nwithheld while evidenceDirtyAt stands —\na journaled gate/plan/verdict row after\nthe last emit — until the emit re-runs)"
 green -> end: "next prompt: review credited or no reviewer dispatch yet"
 green -> green: "next prompt with an interrupted\nreview (green gate, dispatches ≥ 1\nor a waived round, no credited\napproval) — recovery carry" {
   style.stroke-dash: 4
@@ -90,7 +90,7 @@ planok-note: "bound approval (dispatch-named plan):\nname + per-file key;\nbound
   style.stroke-dash: 4
   shape: parallelogram
 }
-reviewed-note: "pendingOnceGrant.landing releases exactly one push.\nemptyDiffExempt: a push whose every refspec is ref-equal\nto its upstream is allowed without approval\n(no force flags; journaled exempt:empty-diff)."
+reviewed-note: "pendingOnceGrant.landing releases exactly one push.\nemptyDiffExempt: a push whose every refspec is ref-equal\nto its upstream is allowed without approval\n(no force flags; journaled exempt:empty-diff).\nevidenceDirtyAt (GateState): stamped by the journaler's\nstate-change listener on a gate/plan/verdict row and by\nevery replay restore that re-credits earned credit\n(replay never clears it); cleared only by the landing\ngate's freshness arm on a journaled evidence emit row\nat or after the stamp. Waiver and empty-diff releases\nare not freshness-gated; evidenceFreshGate: false\ndisables the arm."
 handson-note: "hands-on gate (parent write/edit only):\ntask-scoped handsOnBlocks arms the ask on a repeat\nin both escalation modes (the block-throw is the\nno-human fallback) — release via\nUSER WAIVER: or an earned reviewer verdict only;\nhandsOnRelease (permission 'always') or an executor-\nscoped USER WAIVER: releases; pendingOnceGrant.handsOn\nreleases exactly one edit. Plan approval does not release.\nWhile a plan is bound, an overlapping parent write/edit\nor gate-tier bash write is ALLOWED with a journaled\nplan-impact row + one-shot advisory instead of the block\n(planImpactStrict restores the block for structural\noverlap only; no plan bound ⇒ ladder unchanged).\nhandsOnBlocks and pendingOnceGrant.handsOn are prompt-reset\nand dropped by mergeAfterReplay (a restart re-arms —\nfail-toward-strict); handsOnRelease is restart-sticky\n(carried through mergeAfterReplay and restored by replay)." {
   style.stroke-dash: 4
   shape: parallelogram
