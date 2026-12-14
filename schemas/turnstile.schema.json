@@ -346,6 +346,10 @@
           "type": "boolean",
           "description": "Whether a statically-provable empty-diff git push (every refspec ref-equal to its upstream; no force flags) skips the landing gate (default true; false is the strict opt-out)."
         },
+        "evidenceFreshGate": {
+          "type": "boolean",
+          "description": "Whether the landing gate additionally requires a fresh evidence bundle: a journaled gate-state change after the last evidence emit blocks an approved push until the emit is re-run (default true)."
+        },
         "commitRetryThreshold": {
           "type": "number",
           "description": "Failed commit-message attempts within commitRetryWindowMs before the block message appends a canonical example (default 3)."

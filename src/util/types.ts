@@ -372,6 +372,13 @@ export interface TurnstileGitGates {
   /** Whether a statically-provable empty-diff `git push` (ref-equal to upstream) skips the landing gate (default true; `false` is the strict opt-out). */
   emptyDiffExempt: boolean
   /**
+   * Whether the landing gate additionally requires a fresh evidence bundle:
+   * a journaled gate-state change (`gate`/`plan`/`verdict`) after the last
+   * `event:"emit"` evidence row blocks an approved push until the emit is
+   * re-run (default true; `false` disables the freshness check).
+   */
+  evidenceFreshGate: boolean
+  /**
    * Blind-retry escalation: failed `invalid-commit-message` attempts for the
    * same session within `commitRetryWindowMs` before the block message appends
    * a full canonical example (default 3).

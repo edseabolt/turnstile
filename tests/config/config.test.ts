@@ -1218,6 +1218,25 @@ test("gitGates.emptyDiffExempt defaults true and keeps the default on a non-bool
   )
 })
 
+/** gitGates.evidenceFreshGate defaults true (an approved push demands a
+ *  fresh evidence bundle), accepts a boolean override, and keeps the default
+ *  with a warning on a non-boolean. */
+test("gitGates.evidenceFreshGate defaults true, merges booleans, warns otherwise", () => {
+  assert.equal(defaultConfig({}).gitGates.evidenceFreshGate, true)
+  const on = mergeConfig(defaultConfig({}), { gitGates: { evidenceFreshGate: false } })
+  assert.equal(on.config.gitGates.evidenceFreshGate, false, "a boolean override is kept")
+  assert.deepEqual(on.warnings, [], "a boolean override warns nothing")
+  const { config, warnings } = mergeConfig(defaultConfig({}), {
+    gitGates: { evidenceFreshGate: "no" },
+  })
+  assert.equal(config.gitGates.evidenceFreshGate, true)
+  assert.ok(
+    warnings.some(
+      (w) => w === "config: gitGates.evidenceFreshGate must be a boolean; keeping default",
+    ),
+  )
+})
+
 /** A non-compiling commitFormat is dropped with a warning; the default survives. */
 test("mergeConfig rejects a non-compiling gitGates.commitFormat", () => {
   const base = defaultConfig({})
