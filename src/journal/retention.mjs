@@ -12,10 +12,14 @@
  *
  * The carve-out keeps rows that durable approval and
  * evidence state still references: a row inside the cut window is referenced
- * when it is a journaled evidence row (`type:"evidence"`), a journaled plan
- * approval (`type:"plan"` with `result:"APPROVE"`), or a gate/verdict row an
- * evidence bundle cites (the bundle document's `journal.head` names the
- * truncated sha256 of the cited row's chain hash). The boundary clamps to
+ * when it is a journaled evidence row other than the emitter's `event:"emit"`
+ * emit row, a journaled plan approval (`type:"plan"` with
+ * `result:"APPROVE"`), or a gate/verdict row an evidence bundle cites (the
+ * bundle document's `journal.head` names the truncated sha256 of the cited
+ * row's chain hash). An emit row is deliberately not protected: it is
+ * replay-inert (the replay fold reads only `event:"observed"` evidence
+ * rows), and the freshness signal needs only an emit row at or after the
+ * dirty stamp, which re-running the prescribed emit re-appends. The boundary clamps to
  * before the oldest referenced row in the window; rows behind the clamp
  * survive until a later cut finds them unreferenced. The delete decision
  * re-reads the citations inside the cut's write unit (where the write lock
@@ -133,6 +137,21 @@ function headDigest(hash) {
 }
 
 /**
+ * Parses one entry row's payload into an object, or null when the payload
+ * does not parse to one (unparseable, a literal, an array).
+ * @param {import("./store.ts").EntryRow} row The row to read.
+ * @returns {Record<string, unknown> | null} The payload object, or null.
+ */
+function payloadObject(row) {
+  try {
+    const payload = JSON.parse(row.payload)
+    return payload !== null && typeof payload === "object" ? payload : null
+  } catch {
+    return null
+  }
+}
+
+/**
  * Decides whether one entry row inside a cut window is referenced by
  * durable approval/evidence state and must survive the cut (the
  * approval/evidence carve-out). See the module doc comment for the reference rule.
@@ -141,14 +160,9 @@ function headDigest(hash) {
  * @returns {boolean} True when the row is referenced.
  */
 export function rowIsReferenced(row, citations) {
-  if (row.type === "evidence") return true
+  if (row.type === "evidence") return payloadObject(row)?.event !== "emit"
   if (row.type === "plan") {
-    try {
-      const payload = JSON.parse(row.payload)
-      return payload !== null && typeof payload === "object" && payload.result === "APPROVE"
-    } catch {
-      return false // an unparseable payload is not an identifiable approval
-    }
+    return payloadObject(row)?.result === "APPROVE"
   }
   if (row.type === "gate" || row.type === "verdict") return citations.has(headDigest(row.hash))
   return false

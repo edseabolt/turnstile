@@ -40,18 +40,25 @@ epoch, which verify treats as a pruned prefix.
 ## The approval/evidence carve-out
 
 Rows that durable approval and evidence state still references survive a
-cut: a journaled evidence row (`type:"evidence"`), a journaled plan
-approval (`type:"plan"` with `result:"APPROVE"`), and the gate/verdict rows
-an evidence bundle cites (the bundle document's `journal.head` names the
-truncated sha256 of the cited row's chain hash). Because the delete is a
+cut: a journaled evidence row other than the emitter's `event:"emit"` emit
+row, a journaled plan approval (`type:"plan"` with `result:"APPROVE"`), and
+the gate/verdict rows an evidence bundle cites (the bundle document's
+`journal.head` names the truncated sha256 of the cited row's chain hash).
+An emit row is deliberately not protected: it is replay-inert (the replay
+fold reads only `event:"observed"` evidence rows), and the freshness check
+only needs an emit row at or after the dirty stamp, which re-running the
+prescribed emit re-appends. A bundle's `journal.head` may name an emit row
+a later cut prunes; the head is shape-validated and never resolved against
+the journal, so the pruning loses nothing. Because the delete is a
 prefix delete, the carve-out clamps the boundary to before the oldest
 referenced row in the cut window; rows behind the clamp survive until a
 later cut finds them unreferenced. Unreferenced rows before the clamp are
 still deleted: the clamp moves the boundary, it does not cancel the cut.
 
-One consequence of the clamp: a referenced oldest row (an evidence row or
-an approved-plan citation) halts that family's cuts indefinitely until the
-reference is removed, because the boundary can never move below it.
+One consequence of the clamp: a referenced oldest row (an observed evidence
+row or an approved-plan citation) halts that family's cuts indefinitely
+until the reference is removed, because the boundary can never move below
+it.
 Retention on evidence-heavy families may therefore not bound the database.
 A citation removed between the plan and the apply relaxes the clamp only to
 the plan's boundary: the cut deletes through the plan's clamped boundary, a
