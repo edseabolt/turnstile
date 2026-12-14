@@ -182,6 +182,11 @@ test("the referenced-row rule names non-emit evidence rows, plan approvals, and 
     "an unparseable evidence payload keeps the conservative protection",
   )
   assert.equal(
+    rowIsReferenced(rowOf("evidence", "null"), citations),
+    true,
+    "a payload that parses to a non-object keeps the conservative protection",
+  )
+  assert.equal(
     rowIsReferenced(rowOf("plan", canonicalJson({ result: "APPROVE" })), citations),
     true,
   )
@@ -342,11 +347,7 @@ test("a cut leaves the family's newest emit row in place", () => {
       kept.map((r) => r.cursor),
       [rows[2]!.cursor, rows[3]!.cursor],
     )
-    assert.equal(
-      JSON.parse(kept[1]!.payload).event,
-      "emit",
-      "the newest emit row survives the cut",
-    )
+    assert.equal(JSON.parse(kept[1]!.payload).event, "emit", "the newest emit row survives the cut")
   } finally {
     cleanup(opened, dir)
   }
