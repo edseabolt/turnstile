@@ -55,6 +55,11 @@ async function boot(
     // and with the default-on exemption the probe would consult the live
     // repo's git state at process.cwd() (nondeterministic). The dedicated
     // empty-diff tests opt back in explicitly.
+    // evidenceFreshGate is pinned false for the same reason: these tests
+    // exercise the ensemble credit and ask ladder, and a credited verdict
+    // row marks the evidence dirty, so the default-on freshness arm would
+    // block the approved pushes these tests release. The freshness arm has
+    // dedicated guard-level and hook-side tests.
     config: {
       home: metricsDir,
       alwaysEnforce: true,
@@ -63,7 +68,7 @@ async function boot(
       // dedicated guard-level tests.
       escalation: "ask" as const,
       ...config,
-      gitGates: { emptyDiffExempt: false, ...config.gitGates },
+      gitGates: { emptyDiffExempt: false, evidenceFreshGate: false, ...config.gitGates },
     },
   })
   const dispose = (await setup(h.host)) as () => void

@@ -106,7 +106,14 @@ test("replay keeps buckets without restored green-rule credit fresh", () => {
     { ts: "t", type: "ensemble", sessionID: "pCount", agent: "reviewer", count: 2 },
     // A refusal-stamped verdict is not re-credited, so nothing green restores.
     verdictEntry("pRefused"),
-    { ts: "t", type: "ensemble", sessionID: "pRefused", agent: "reviewer", count: 2, refusedApprove: true },
+    {
+      ts: "t",
+      type: "ensemble",
+      sessionID: "pRefused",
+      agent: "reviewer",
+      count: 2,
+      refusedApprove: true,
+    },
     // Waiver and hands-on sticky releases are not green-rule dimensions.
     stickyEntry("pWaiver", "waiver"),
     stickyEntry("pHandsOn", "hands-on"),

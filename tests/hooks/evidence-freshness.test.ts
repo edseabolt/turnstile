@@ -10,11 +10,12 @@ import { test } from "node:test"
 import assert from "node:assert/strict"
 
 import { evidenceStaleFor } from "../../src/hooks/evidence-freshness.ts"
+import { createHooksCore } from "../../src/hooks/hooks-core.ts"
 import type { GateState } from "../../src/util/types.ts"
 import type { Journaler, JournalEntry } from "../../src/journal/journal.ts"
 import type { JournalStore } from "../../src/journal/store.ts"
 import { newState } from "../../src/state/state.ts"
-import { seedJournal, stubStore, testJournaler, tmpDir } from "../support/helpers.ts"
+import { isolatedEnv, seedJournal, stubStore, testJournaler, tmpDir } from "../support/helpers.ts"
 
 /**
  * A journaler whose store returns the given parsed entries for any session
@@ -107,4 +108,15 @@ test("the newest emit wins and non-evidence rows never clear the flag", () => {
   s.evidenceDirtyAt = Date.now() - 30_000
   assert.equal(evidenceStaleFor({ journaler: j }, s, "p1"), false)
   assert.equal(s.evidenceDirtyAt, 0, "the newest emit cleared the flag")
+})
+
+/** The production wiring stamps the parent bucket dirty: the core's
+ *  journaler listener is bound to the ledger's markEvidenceDirty, so a
+ *  journaled gate row marks the parent's evidence stale with no test-side
+ *  wiring. */
+test("the hooks-core wiring stamps the bucket dirty on a state-change row", () => {
+  const metricsDir = tmpDir()
+  const ctx = createHooksCore({ env: isolatedEnv(metricsDir), config: { home: metricsDir } })
+  ctx.journaler.journal({ type: "gate", sessionID: "p1", result: "PASS" })
+  assert.ok((ctx.ledger.peek("p1")?.evidenceDirtyAt ?? 0) > 0, "the wiring stamped the bucket")
 })

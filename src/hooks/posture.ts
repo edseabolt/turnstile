@@ -104,5 +104,12 @@ export function wrapJournalerForPosture(
     anchor: (trigger, sessionID) => journaler.anchor(trigger, sessionID),
     anchorAsync: (trigger, sessionID) => journaler.anchorAsync(trigger, sessionID),
     queueAnchorRefs: (refs) => journaler.queueAnchorRefs(refs),
+    // The state-change listener forwards to the wrapped journaler: the
+    // wiring binds the listener after this wrap (on the wrapper), and the
+    // wrapped journaler's append path is what invokes it. Without the
+    // forwarding setter a listener set on the wrap would never fire.
+    set onStateChange(listener: ((sessionID: string) => void) | undefined) {
+      journaler.onStateChange = listener
+    },
   }
 }

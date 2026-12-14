@@ -65,11 +65,7 @@ const RESET_TS_KEY = "droppedWritesResetTs"
  * it would be permanently set mid-task and lose its signal. One canonical
  * source; the wiring registers the listener.
  */
-export const STATE_CHANGE_ENTRY_TYPES: ReadonlySet<string> = new Set([
-  "gate",
-  "plan",
-  "verdict",
-])
+export const STATE_CHANGE_ENTRY_TYPES: ReadonlySet<string> = new Set(["gate", "plan", "verdict"])
 
 /** One queued dropped write: the loss count and the `now()` stamp the
  * reset-timestamp gate compares against. */
