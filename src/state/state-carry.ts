@@ -25,6 +25,7 @@ function freshFlags(): Pick<
   | "planReviewPending"
   | "questionPending"
   | "questionOpenedAt"
+  | "evidenceDirtyAt"
   | "policyInjected"
   | "suppressedPending"
   | "readWarned"
@@ -49,6 +50,9 @@ function freshFlags(): Pick<
     // Restart-sticky (see carryStickyFlags).
     questionPending: "",
     questionOpenedAt: 0,
+    // Evidence freshness: a fresh bundle is never stale (0 = no outstanding
+    // dirty stamp). Restart-sticky (see carryStickyFlags).
+    evidenceDirtyAt: 0,
     policyInjected: false,
     suppressedPending: 0,
     readWarned: false,
@@ -252,9 +256,11 @@ export function newState(): GateState {
 /**
  * Carries the restart-sticky flag bundle into the grace-prompt bucket:
  * `hasGatePass`, `engaged`, `hasPlanVerdict`, `humanApproval`,
- * `hasReviewApprove`, `handsOnRelease`, `stickyRelease`, and the ensemble
+ * `hasReviewApprove`, `handsOnRelease`, `stickyRelease`, the ensemble
  * dispatch count (restart-sticky *paired with* hasReviewApprove: journaled
- * dispatches and the credited review must agree across a restart).
+ * dispatches and the credited review must agree across a restart), the
+ * question pause pair, and the evidence-dirty stamp the landing gate's
+ * freshness arm reads.
  * @param s The grace-prompt bucket to mutate.
  * @param prior The replayed or continuation-carry bucket being reset.
  */
@@ -298,6 +304,10 @@ function carryStickyFlags(s: GateState, prior: GateState): void {
   // restart does not reset the timeout.
   s.questionPending = prior.questionPending
   s.questionOpenedAt = prior.questionOpenedAt
+  // The evidence-freshness demand travels with the earned credit it guards,
+  // so a replay-grace or continuation prompt cannot drop it before the
+  // landing gate reads it.
+  s.evidenceDirtyAt = prior.evidenceDirtyAt
 }
 
 /**

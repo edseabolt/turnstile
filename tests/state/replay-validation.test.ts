@@ -652,7 +652,13 @@ test("replay stores no raw bytes for a regex-metacharacter verdict marker", () =
   assert.ok(!serialized.includes(hostile), "no bucket field echoes the raw marker")
   assert.ok(!serialized.includes(".*+"), "no bucket field echoes the metacharacters")
   const secondBoot = ledgerOverJournalerRows(metricsDir)
-  assert.deepEqual(secondBoot.peek("p1"), bucket, "a second boot re-folds identically")
+  // The evidence-dirty stamp is a fresh Date.now() per boot (the conservative
+  // replay rule re-marks restored credit dirty), so it is normalized away
+  // before the identity compare; every other field must re-fold identically.
+  const { evidenceDirtyAt: _first, ...firstRest } = bucket
+  const { evidenceDirtyAt: _second, ...secondRest } = secondBoot.peek("p1")!
+  assert.ok(firstRest !== undefined && _first > 0 && _second > 0)
+  assert.deepEqual(secondRest, firstRest, "a second boot re-folds identically")
 })
 
 /** Verdict replay is agent-attributed: only a verdict the configured reviewer
