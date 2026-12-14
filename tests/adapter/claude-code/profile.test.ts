@@ -507,6 +507,177 @@ describe("transcript final-assistant-message parser", () => {
     ]
     assert.equal(finalAssistantMessage(lines.join("\r\n")), `final\n${GATE_PASS}`)
   })
+
+  // Branch-to-test mapping for the handback rendering (both sides of every
+  // new decision point must be exercised for the 100% branch gate):
+  // - block is a SubagentHandback tool_use: "input's string fields are
+  //   rendered" (true) vs "array content with no text blocks" and the Bash
+  //   no-fallback test (false)
+  // - handback input carries string fields: "input's string fields are
+  //   rendered" (true) vs "input with no string fields" (false)
+  // - final message hasHandback: the two window tests (true) vs the Bash
+  //   no-fallback test (false)
+  // - preceding assistant message exists: the shape-2 window test (true) vs
+  //   "handback-only transcript" (false)
+  // - both rendered texts null on a handback turn: the empty-input case of
+  //   "input with no string fields" (true) vs the window tests (false)
+  // - window depth is exactly one message: "does not reach past the
+  //   immediately preceding assistant message" (true) vs the shape-2 window
+  //   test (false)
+
+  test("a SubagentHandback tool_use input's string fields are rendered", () => {
+    const line = JSON.stringify({
+      message: {
+        role: "assistant",
+        content: [
+          {
+            type: "tool_use",
+            id: "h1",
+            name: "SubagentHandback",
+            input: { message: VERDICT_APPROVE },
+          },
+        ],
+      },
+    })
+    assert.match(finalAssistantMessage(line)!, /VERDICT: APPROVE/)
+  })
+
+  test("a handback-only final turn also renders the preceding assistant message's text", () => {
+    const lines = [
+      JSON.stringify({ message: { role: "assistant", content: VERDICT_APPROVE } }),
+      JSON.stringify({
+        message: {
+          role: "assistant",
+          content: [{ type: "tool_use", name: "SubagentHandback", input: { message: "done" } }],
+        },
+      }),
+    ]
+    assert.match(finalAssistantMessage(lines.join("\n"))!, /VERDICT: APPROVE/)
+  })
+
+  test("a handback final turn does not reach past the immediately preceding assistant message", () => {
+    const lines = [
+      JSON.stringify({ message: { role: "assistant", content: VERDICT_APPROVE } }),
+      JSON.stringify({ message: { role: "assistant", content: "plain" } }),
+      JSON.stringify({
+        message: {
+          role: "assistant",
+          content: [{ type: "tool_use", name: "SubagentHandback", input: { message: "done" } }],
+        },
+      }),
+    ]
+    // The window is exactly one message: the marker two assistant turns back
+    // stays out, and the join is chronological (preceding text first, so the
+    // last marker regex match is the newest).
+    assert.equal(finalAssistantMessage(lines.join("\n")), "plain\ndone")
+  })
+
+  test("a newer handback marker outranks an older quoted marker in the preceding prose", () => {
+    const quotedBlock = "VERDICT: BLOCK crit=1 high=0 med=0 low=0"
+    const freshApprove = "VERDICT: APPROVE crit=0 high=0 med=1 low=2"
+    const lines = [
+      JSON.stringify({
+        message: {
+          role: "assistant",
+          content: `the previous round said\n\`${quotedBlock}\`\nso more work is needed`,
+        },
+      }),
+      JSON.stringify({
+        message: {
+          role: "assistant",
+          content: [
+            { type: "tool_use", name: "SubagentHandback", input: { message: freshApprove } },
+          ],
+        },
+      }),
+    ]
+    // Marker parsing takes the last regex match, and the chronological join
+    // puts the handback text last, so the fresh APPROVE wins over the older
+    // BLOCK quoted (backticked) in the preceding prose.
+    assert.equal(
+      finalAssistantMessage(lines.join("\n")),
+      `the previous round said\n\`${quotedBlock}\`\nso more work is needed\n${freshApprove}`,
+    )
+  })
+
+  test("a handback block with an empty input still opens the window on the preceding prose", () => {
+    const lines = [
+      JSON.stringify({ message: { role: "assistant", content: "prose" } }),
+      JSON.stringify({
+        message: {
+          role: "assistant",
+          content: [{ type: "tool_use", name: "SubagentHandback", input: {} }],
+        },
+      }),
+    ]
+    // The window opens on the handback block's presence, not on whether its
+    // input rendered any text: the preceding prose is still the turn text.
+    assert.equal(finalAssistantMessage(lines.join("\n")), "prose")
+  })
+
+  test("an intervening assistant message with no renderable text stops the window", () => {
+    const lines = [
+      JSON.stringify({ message: { role: "assistant", content: VERDICT_APPROVE } }),
+      JSON.stringify({
+        message: {
+          role: "assistant",
+          content: [{ type: "tool_use", name: "Bash", input: { command: "ls" } }],
+        },
+      }),
+      JSON.stringify({
+        message: {
+          role: "assistant",
+          content: [{ type: "tool_use", name: "SubagentHandback", input: { message: "done" } }],
+        },
+      }),
+    ]
+    // The window reaches exactly one message back: the Bash tool_use-only
+    // turn renders no text, so the marker two turns back stays out.
+    assert.equal(finalAssistantMessage(lines.join("\n")), "done")
+  })
+
+  test("a handback input with no string fields contributes nothing", () => {
+    const handback = (input: unknown, extra: unknown[] = []): string =>
+      JSON.stringify({
+        message: {
+          role: "assistant",
+          content: [...extra, { type: "tool_use", name: "SubagentHandback", input }],
+        },
+      })
+    // Empty input on a lone handback turn: nothing renders anywhere, so the
+    // handback shape itself yields null rather than falling back.
+    assert.equal(finalAssistantMessage(handback({})), null)
+    // A non-object input and a missing input contribute nothing.
+    assert.equal(finalAssistantMessage(handback("str")), null)
+    assert.equal(finalAssistantMessage(handback(undefined)), null)
+    // Non-string input values are skipped, and non-object blocks are ignored.
+    assert.equal(finalAssistantMessage(handback({ count: 1 }, ["junk", null])), null)
+  })
+
+  test("a handback-only transcript with no preceding assistant text yields the input text alone", () => {
+    const line = JSON.stringify({
+      message: {
+        role: "assistant",
+        content: [{ type: "tool_use", name: "SubagentHandback", input: { message: "done" } }],
+      },
+    })
+    assert.equal(finalAssistantMessage(line), "done")
+  })
+
+  test("a text-plus-handback final turn joins with a newline separator", () => {
+    const line = JSON.stringify({
+      message: {
+        role: "assistant",
+        content: [
+          { type: "text", text: "before" },
+          { type: "tool_use", name: "SubagentHandback", input: { message: VERDICT_APPROVE } },
+        ],
+      },
+    })
+    // The "\n" join keeps the line-anchored marker regex matching across the
+    // text-block and handback-input pieces.
+    assert.equal(finalAssistantMessage(line), `before\n${VERDICT_APPROVE}`)
+  })
 })
 
 describe("CLI block mapping", () => {

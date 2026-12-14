@@ -405,6 +405,12 @@ policy injection described in [hooks](hooks.md#claude-code-hook-surfaces).
   30 KB band is parsed directly; otherwise the gate falls back to the
   transcript's final assistant message (journaled `capture-fallback`, never
   the whole transcript, so a marker in an earlier message cannot false-PASS).
+  The final assistant message's rendering includes the string fields of a
+  `SubagentHandback` tool_use input, and when the final message carries such
+  a block the immediately preceding assistant message's text is joined
+  before it, so the newest marker in the joined text wins: the subagent
+  handback harness delivers the leg's final prose one assistant turn before
+  the handback call. Outside that shape the no-fallback rule holds.
   The stop-side demand is scoped to a marker actually owed and to a leg
   that emits one: a child result of a marker-emitting leg (the test-runner,
   plan-reviewer, reviewer, and reviewer2 legs) that earns no credit arms the

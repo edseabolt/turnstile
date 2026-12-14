@@ -549,25 +549,53 @@ export function applyVerdictRow(row: unknown, deps: VerdictApplierDeps): boolean
 }
 
 /**
- * Extracts the final assistant message's text from a CC transcript's JSONL
+ * Extracts the final assistant turn's text from a CC transcript's JSONL
  * contents: the last line whose `message.role` is `assistant`, with its
- * `content` rendered (a string as-is; an array as its text blocks joined).
- * Only the final assistant message is returned, so a marker in an earlier
- * message can never be credited: a final assistant message with no
- * renderable text (for example a tool_use-only turn) yields null rather
- * than falling back to an earlier assistant message. Malformed lines are
- * skipped; a transcript with no assistant message yields null.
+ * `content` rendered (a string as-is; an array as its text blocks joined,
+ * plus the string fields of any `SubagentHandback` tool_use input). When
+ * that final message carries a `SubagentHandback` tool_use block, the
+ * immediately preceding assistant message's text is appended: the handback
+ * harness delivers the leg's final prose one assistant turn before the
+ * handback call, so that turn is part of the same final turn for capture.
+ * Any other final assistant message with no renderable text (for example a
+ * Bash tool_use-only turn) yields null rather than falling back to an
+ * earlier assistant message: a marker in an earlier message can never be
+ * credited outside the handback shape. Malformed lines are skipped; a
+ * transcript with no assistant message yields null.
  * @param transcriptJsonl The transcript file contents (JSONL).
- * @returns The final assistant message text, or null when none.
+ * @returns The final assistant turn text, or null when there is none.
  */
 export function finalAssistantMessage(transcriptJsonl: string): string | null {
-  let last: { text: string | null } | null = null
+  let last: RenderedAssistant | null = null
+  let prev: RenderedAssistant | null = null
   for (const line of transcriptJsonl.split("\n")) {
     if (line.trim() === "") continue
     const parsed = assistantTextOf(line)
-    if (parsed !== null) last = parsed
+    if (parsed !== null) {
+      prev = last
+      last = parsed
+    }
   }
-  return last === null ? null : last.text
+  if (last === null) return null
+  if (!last.hasHandback) return last.text
+  return handbackTurnText(last, prev)
+}
+
+/**
+ * Joins a handback final turn's rendered texts in chronological order: the
+ * immediately preceding assistant message's text first, then the handback
+ * message's own text. The marker parsing takes the last regex match, so
+ * this order makes the newest marker win over an older one quoted in the
+ * preceding prose. Pieces join with "\n" so the line-anchored marker
+ * regexes keep matching; when neither message rendered any text the result
+ * is null.
+ * @param last The final assistant message's rendering (handback-bearing).
+ * @param prev The preceding assistant message's rendering, or null.
+ * @returns The joined turn text, or null when both texts are null.
+ */
+function handbackTurnText(last: RenderedAssistant, prev: RenderedAssistant | null): string | null {
+  const parts = [prev === null ? null : prev.text, last.text].filter((t): t is string => t !== null)
+  return parts.length > 0 ? parts.join("\n") : null
 }
 
 /**
@@ -577,9 +605,10 @@ export function finalAssistantMessage(transcriptJsonl: string): string | null {
  * content; "not an assistant line" and "assistant with no text" stay
  * distinct so the caller can stop its scan at the last assistant line.
  * @param line The transcript line to parse.
- * @returns The message shape (`{text}`), or null when not an assistant line.
+ * @returns The message shape (`{text, hasHandback}`), or null when not an
+ * assistant line.
  */
-function assistantTextOf(line: string): { text: string | null } | null {
+function assistantTextOf(line: string): RenderedAssistant | null {
   try {
     const v: unknown = JSON.parse(line)
     if (typeof v !== "object" || v === null) return null
@@ -587,22 +616,75 @@ function assistantTextOf(line: string): { text: string | null } | null {
     if (typeof message !== "object" || message === null) return null
     const m = message as { role?: unknown; content?: unknown }
     if (m.role !== "assistant") return null
-    return { text: contentText(m.content) }
+    return renderContent(m.content)
   } catch {
     return null
   }
 }
 
+/** One assistant message's rendering: its text and its handback presence. */
+interface RenderedAssistant {
+  /** The rendered text, or null when nothing rendered. */
+  text: string | null
+  /** True when the content carries a `SubagentHandback` tool_use block. */
+  hasHandback: boolean
+}
+
 /**
  * Renders one assistant message's content: a string as-is; an array as its
- * `{type: "text", text}` blocks joined; anything else (or an array with no
- * text blocks) as null.
+ * `{type: "text", text}` blocks joined, plus the string fields of any
+ * `SubagentHandback` tool_use input; anything else as null. Both rendering
+ * concerns (text blocks and handback inputs) live here so a handback
+ * report's marker text reaches the capture path without changing marker
+ * syntax.
  * @param content The message content (lenient at the wire).
- * @returns The rendered text, or null when there is none.
+ * @returns The rendering with the text (possibly null) and the handback flag.
  */
-function contentText(content: unknown): string | null {
-  if (typeof content === "string") return content
-  if (!Array.isArray(content)) return null
+function renderContent(content: unknown): RenderedAssistant {
+  if (typeof content === "string") return { text: content, hasHandback: false }
+  if (!Array.isArray(content)) return { text: null, hasHandback: false }
+  return renderBlocks(content)
+}
+
+/**
+ * Renders an array content's blocks: the text blocks' joined text and the
+ * handback inputs' joined text are combined when both exist, joined with
+ * "\n" so the line-anchored marker regexes keep matching. `hasHandback`
+ * tracks the block's presence, not whether its input rendered anything: a
+ * handback block with an empty input still opens the one-message window,
+ * because the leg's prose may live in the preceding assistant turn alone.
+ * @param content The message content blocks (lenient at the wire).
+ * @returns The rendering with the text (possibly null) and the handback flag.
+ */
+function renderBlocks(content: unknown[]): RenderedAssistant {
+  const text = textBlocksText(content)
+  const handback = handbackInputsText(content)
+  const hasHandback = content.some((block) => isHandbackBlock(block))
+  if (text === null) return { text: handback, hasHandback }
+  if (handback === null) return { text, hasHandback }
+  return { text: `${text}\n${handback}`, hasHandback: true }
+}
+
+/**
+ * Decides whether one content block is a `SubagentHandback` tool_use block.
+ * The exact tool name match keeps the false-positive surface minimal: a
+ * `Bash` command string that quotes a marker is never rendered.
+ * @param block The content block to check (lenient at the wire).
+ * @returns True when the block is a `SubagentHandback` tool_use block.
+ */
+function isHandbackBlock(block: unknown): boolean {
+  if (typeof block !== "object" || block === null) return false
+  const b = block as { type?: unknown; name?: unknown }
+  return b.type === "tool_use" && b.name === "SubagentHandback"
+}
+
+/**
+ * Collects an array content's text blocks: each block's `text` string when
+ * the block is an object with `type` "text".
+ * @param content The message content blocks (lenient at the wire).
+ * @returns The text blocks joined, or null when there are none.
+ */
+function textBlocksText(content: unknown[]): string | null {
   const parts = content
     .map((block) =>
       typeof block === "object" &&
@@ -614,4 +696,25 @@ function contentText(content: unknown): string | null {
     )
     .filter((t): t is string => t !== null)
   return parts.length > 0 ? parts.join("") : null
+}
+
+/**
+ * Collects the own string-valued properties of every `SubagentHandback`
+ * tool_use input in an array content. A handback block with a missing or
+ * non-object input contributes nothing.
+ * @param content The message content blocks (lenient at the wire).
+ * @returns The handback input strings joined with "\n", or null when there
+ * are none.
+ */
+function handbackInputsText(content: unknown[]): string | null {
+  const parts: string[] = []
+  for (const block of content) {
+    if (!isHandbackBlock(block)) continue
+    const input = (block as { input?: unknown }).input
+    if (typeof input !== "object" || input === null) continue
+    for (const value of Object.values(input)) {
+      if (typeof value === "string") parts.push(value)
+    }
+  }
+  return parts.length > 0 ? parts.join("\n") : null
 }
