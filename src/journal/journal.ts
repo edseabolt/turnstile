@@ -140,7 +140,9 @@ export interface Journaler {
    * in `STATE_CHANGE_ENTRY_TYPES` (the `gate`/`plan`/`verdict` families the
    * evidence bundle's green rule reads). The wiring marks the parent task's
    * evidence bundle dirty with it. Contract: must not throw and must not
-   * journal (the caller is mid-append); invoked outside the write unit, so
+   * journal (the caller is mid-append); a violated no-throw contract is
+   * contained by the caller (the throw is journaled as an `error` row and
+   * the append itself is never lost). Invoked outside the write unit, so
    * a slow listener never holds the database lock.
    */
   onStateChange?: (sessionID: string) => void
