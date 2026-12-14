@@ -75,6 +75,19 @@ test("an emit older than the stamp leaves the flag standing", () => {
   assert.equal(evidenceStaleFor({ journaler: j }, s, "p1"), true)
 })
 
+test("an emit at exactly the stamp's millisecond clears the flag", () => {
+  // docstring: the comparison is same-millisecond tolerant (`>=`), like the
+  // evidence-tracker windows: an emit stamped in the same millisecond as the
+  // dirty stamp counts as at-or-after it, so the flag clears (the `>=` false
+  // side, a strict `>` would keep it standing).
+  const ts = new Date().toISOString()
+  const j = journalerReading([{ type: "evidence", event: "emit", sessionID: "p1", ts }])
+  const s = newState()
+  s.evidenceDirtyAt = Date.parse(ts)
+  assert.equal(evidenceStaleFor({ journaler: j }, s, "p1"), false)
+  assert.equal(s.evidenceDirtyAt, 0, "the same-millisecond emit cleared the flag")
+})
+
 test("non-emit evidence rows and unusable ts shapes are skipped", () => {
   const j = journalerReading([
     // An evidence row of another event: fold-relevant, never a clear signal.
