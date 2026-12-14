@@ -648,9 +648,11 @@ The emitter can decide staleness itself: add `--emit-if-stale` and the write
 happens only when the committed badge is older than the latest non-evidence
 commit (the same walk-back rule CI applies: evidence-only commits are
 skipped, the walk is bounded at 100 commits, and every undecidable case
-conservatively emits). A still-fresh badge is a byte-preserving no-op, so
-running the command after every head-moving operation (a new commit, a
-rebase, a merge from base, a force-push) is safe and cannot loop:
+conservatively emits). A still-fresh badge is a byte-preserving no-op that
+still journals the re-affirmation emit row (the signal that clears the
+landing gate's freshness flag), so running the command after every
+head-moving operation (a new commit, a rebase, a merge from base, a
+force-push) is safe and cannot loop:
 
     npx opencode-turnstile evidence --task latest --out .turnstile/evidence.json --emit-if-stale
 

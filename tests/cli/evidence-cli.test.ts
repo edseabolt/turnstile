@@ -20,7 +20,8 @@
  *    skipped or degraded);
  *  - the journal-head sha's stability;
  *  - the chained emit row (one `event:"emit"` row per artifact write, in the
- *    task's family, under the task rows' harness);
+ *    task's family, under the task rows' harness; a `--emit-if-stale` run
+ *    whose badge reads fresh journals the same row without the write);
  *  - the evidence bundle row (one content-addressed row per artifact write,
  *    push-stamped, deduped by the primary key; stdout, `--validate`, and a
  *    degraded emit record none);
@@ -46,11 +47,14 @@ import { fileURLToPath } from "node:url"
 
 import { closeDatabase, openDatabase } from "../../src/journal/db.ts"
 import { canonicalJson, sha256Hex16 } from "../../src/journal/chain.ts"
+import { evidenceStaleFor } from "../../src/hooks/evidence-freshness.ts"
+import { newState } from "../../src/state/state.ts"
 import {
   journalEntries,
   seedJournal,
   seedJournalHarness,
   seedRawPayloads,
+  testJournaler,
 } from "../support/helpers.ts"
 
 const repoRoot = join(dirname(fileURLToPath(import.meta.url)), "..", "..")
@@ -2426,7 +2430,9 @@ test("evidence: --emit-if-stale emits when a non-evidence commit postdates the b
 test("evidence: --emit-if-stale is a byte-preserving no-op after the evidence commit", () => {
   // docstring: after emitting and committing the evidence pair, the
   // evidence-only commit is skipped by the walk-back, so the badge reads
-  // fresh: nothing is rewritten and no new emit row is journaled (loop guard).
+  // fresh: the artifact is not rewritten (loop guard) but the skip still
+  // journals one emit row, the re-affirmation signal the landing gate's
+  // freshness arm reads.
   const dir = metricsDir()
   const cwd = gitRepo()
   try {
@@ -2449,7 +2455,64 @@ test("evidence: --emit-if-stale is a byte-preserving no-op after the evidence co
       beforeMd,
       "the .md is byte-unchanged",
     )
-    assert.equal(emitRows(journalEntries(dir)).length, 1, "no new emit row was journaled")
+    assert.equal(
+      emitRows(journalEntries(dir)).length,
+      2,
+      "the skip journaled one re-affirmation emit row",
+    )
+  } finally {
+    rmSync(dir, { recursive: true, force: true })
+    rmSync(cwd, { recursive: true, force: true })
+  }
+})
+
+test("evidence: the fresh-skip re-affirmation clears a stamped evidence-dirty bucket", () => {
+  // docstring: the recovery scenario the landing gate's block text prescribes,
+  // end to end: a state change journaled after the last emit stamps the
+  // bucket dirty and withholds an approved push; the recovery command
+  // (`--emit-if-stale` on a git-fresh badge) skips the artifact write but
+  // journals the emit row, so the freshness check finds a row at or after
+  // the stamp and clears the flag. Without the skip-path row the command
+  // would exit 0 with nothing journaled and the push would stay blocked.
+  const dir = metricsDir()
+  const cwd = gitRepo()
+  try {
+    seedDatedRows(dir, greenTask("sp-dirty"))
+    const out = join(cwd, ".turnstile", "evidence.json")
+    // First emit plus the evidence-only commit: the badge on disk is
+    // current, so the next prescribed run takes the fresh-skip path.
+    const first = runEvidence(dir, ["--task", "sp-dirty", "--out", out, "--emit-if-stale"], { cwd })
+    assert.equal(code(first), 0)
+    git(cwd, "add .turnstile/evidence.json .turnstile/evidence.md")
+    git(cwd, "commit -m evidence")
+    // A state change after the emit stamps the bucket dirty (the journaler
+    // listener does this in production; the test stamps the value directly).
+    const firstEmit = emitRows(journalEntries(dir))[0]
+    assert.ok(firstEmit, "the first emit journaled its emit row")
+    const j = testJournaler(dir)
+    const s = newState()
+    s.evidenceDirtyAt = Date.parse(String(firstEmit.ts)) + 5
+    assert.equal(
+      evidenceStaleFor({ journaler: j }, s, "sp-dirty"),
+      true,
+      "pre: the bucket is stale with no emit at or after the stamp",
+    )
+    const second = runEvidence(dir, ["--task", "sp-dirty", "--out", out, "--emit-if-stale"], {
+      cwd,
+    })
+    assert.equal(code(second), 0)
+    assert.match(
+      second.stdout,
+      /not re-emitting/,
+      "the badge read fresh, so the artifact write was skipped",
+    )
+    assert.equal(
+      emitRows(journalEntries(dir)).length,
+      2,
+      "the skip journaled the re-affirmation emit row",
+    )
+    assert.equal(evidenceStaleFor({ journaler: j }, s, "sp-dirty"), false, "the check clears")
+    assert.equal(s.evidenceDirtyAt, 0, "the flag self-cleared on the found emit")
   } finally {
     rmSync(dir, { recursive: true, force: true })
     rmSync(cwd, { recursive: true, force: true })

@@ -87,7 +87,9 @@ const USAGE = `Usage: opencode-turnstile evidence [--task <session|latest>] [--f
 
 Emit a shareable evidence summary for one task. An artifact write (--out)
 appends one chained emit event and one evidence bundle row to the journal;
-stdout output is read-only.
+a --emit-if-stale run whose badge reads fresh skips the write but still
+appends the emit event (the freshness re-affirmation); stdout output is
+read-only.
 The summary is a whitelist projection — derived counts,
 canonical marker lines, and shas; session IDs, prompts, and command text never
 appear.
@@ -1064,6 +1066,25 @@ function harnessOfTask(store, sessionID) {
 }
 
 /**
+ * Resolves a task's harness data key, degrading to null: a closed database
+ * or an unreadable store yields a harness-less emit, which journals and
+ * records nothing (the same fail-open shape the emit path's inline lookup
+ * had before the fresh-skip path needed the lookup too).
+ * @param {object | null} db The opened journal database (null when the open
+ *     failed).
+ * @param {string} sessionID The task's parent session ID.
+ * @returns {string | null} The harness data key, or null when unresolvable.
+ */
+function harnessOfTaskOrNull(db, sessionID) {
+  if (db === null) return null
+  try {
+    return harnessOfTask(db.store, sessionID)
+  } catch {
+    return null
+  }
+}
+
+/**
  * Records one evidence bundle row for an artifact write: the row shape and
  * the content addressing are the plain-JS twin of
  * src/journal/evidence-store.ts (scripts cannot import TS); the convention
@@ -1335,7 +1356,11 @@ async function main(argv) {
  * journals one emit event, then the tree is re-read so the emit row is
  * inside the folded window and `journal.head` reflects the post-append tail;
  * a re-read that comes back empty keeps the pre-append window (fail-open).
- * A successful artifact write also records one content-addressed evidence
+ * A `--emit-if-stale` run whose badge reads fresh skips the artifact write
+ * but still journals the emit event: the row is the re-affirmation signal
+ * the landing gate's freshness arm reads, so a state change journaled after
+ * the last real emit is clearable by the prescribed recovery command. A
+ * successful artifact write also records one content-addressed evidence
  * bundle row (the document as written, push-stamped in the same write unit);
  * the stdout path journals nothing.
  * @param {{ out: string | null, emitIfStale: boolean, format: string }} flags
@@ -1351,15 +1376,16 @@ async function main(argv) {
  */
 async function emitTaskWindow(flags, db, home, taskSid, window, bar, epochEntries) {
   if (flags.out !== null) {
-    if (flags.emitIfStale && badgeIsFresh(buildDoc(window, taskSid), process.cwd())) return 0
-    let harness = null
-    if (db !== null) {
-      try {
-        harness = harnessOfTask(db.store, taskSid)
-      } catch {
-        // fail-open: an unreadable database is a harness-less emit, which
-        // journals and records nothing
-      }
+    const harness = harnessOfTaskOrNull(db, taskSid)
+    if (flags.emitIfStale && badgeIsFresh(buildDoc(window, taskSid), process.cwd())) {
+      // A fresh badge skips the artifact write but still journals the emit
+      // row: the row is the "bundle re-affirmed current" signal the landing
+      // gate's freshness arm reads, so without it a state change journaled
+      // after the last real emit could never be cleared by the prescribed
+      // recovery command (the skip would exit 0 with nothing journaled and
+      // the push would stay blocked). No artifact rewrite, no bundle row.
+      journalEmit(db, home, taskSid, epochEntries, harness)
+      return 0
     }
     const mirrorDir = journalEmit(db, home, taskSid, epochEntries, harness)
     const reread = readTaskTree(db, taskSid)

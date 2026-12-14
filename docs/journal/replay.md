@@ -154,7 +154,8 @@ evidence emit before the next approved push. The landing gate clears the
 flag only on a journaled `event:"emit"` evidence row at or after the
 dirtying change; the conservative restart rule costs at most one no-op
 re-emit (`evidence --emit-if-stale` skips the write when the bundle is
-already current). Buckets with nothing green-rule restored (ensemble-only
+already current, and the skip itself journals the emit row that clears
+the flag). Buckets with nothing green-rule restored (ensemble-only
 lines, waiver or hands-on sticky folds) stay fresh.
 
 Staleness then applies per approval kind. A restored _bound_ verdict is
@@ -244,7 +245,8 @@ badge's freshness signal.
 The same rule also runs locally: `scripts/evidence.mjs --emit-if-stale`
 (requires `--out`) performs the identical walk-back over git history and
 skips the write when the badge is still fresh, so re-running it after every
-head-moving operation is safe and cannot loop. The shipped
+head-moving operation is safe and cannot loop; the skip still journals the
+emit row, which is what clears the landing gate's freshness flag. The shipped
 `scripts/git-hooks/post-commit` hook invokes it after every commit and
 stacks an evidence-only refresh commit only when the badge changed. The CI
 walk-back is the API-based mirror of this canonical local rule (the publish
