@@ -11,6 +11,7 @@
  */
 
 import assert from "node:assert/strict"
+import { execFileSync } from "node:child_process"
 import { DatabaseSync } from "node:sqlite"
 import { readFileSync } from "node:fs"
 import * as fs from "node:fs"
@@ -421,5 +422,164 @@ describe("badge staleness rule mirrors", () => {
     // prove a commit is evidence-only, so the predicate must keep rejecting
     // it (conservative: the badge reads stale rather than wrongly fresh).
     assert.match(workflow, /files\.length < 300/, "the GitHub files-list cap guard")
+  })
+})
+
+describe("evidence git-hook family", () => {
+  // The head-moving hooks must stay thin delegates: the refresh logic lives
+  // once in refresh-evidence.sh, so a fix there reaches commit, merge, and
+  // rewrite without per-hook copies that can drift.
+  const hook = (name: string) => readFileSync(join(repoRoot, "scripts", "git-hooks", name), "utf8")
+
+  test("each head-moving hook delegates to the shared body", () => {
+    for (const name of ["post-commit", "post-merge", "post-rewrite"]) {
+      const shim = hook(name)
+      assert.match(shim, /refresh-evidence\.sh/, `${name} delegates`)
+      assert.match(
+        shim,
+        /\[ -x "\$root\/scripts\/git-hooks\/refresh-evidence\.sh" \] \|\| exit 0/,
+        `${name} fails open when the shared body is missing or non-executable`,
+      )
+    }
+  })
+
+  test("the shared body's emitter invocation uses only flags evidence.mjs parses", () => {
+    // The hook silences the emitter's output, so a flag typo would fail
+    // silently on every commit. The pin parses evidence.mjs's own CLI
+    // grammar and holds the hook's argument list against it.
+    const body = hook("refresh-evidence.sh")
+    const emitter = readSource("evidence.mjs")
+    const invocation = body.match(/emit="(node scripts\/evidence\.mjs .+)"/)?.[1]
+    assert.ok(invocation, "the hook single-sources the emitter command in a variable")
+    const tokens = invocation.replace("node scripts/evidence.mjs", "").trim().split(/\s+/)
+    const valueFlags = [...emitter.matchAll(/a === "(--[\w-]+)"\) flags\.\w+ = val\(\)/g)].map(
+      (m) => m[1],
+    )
+    const recognized = [...emitter.matchAll(/a === "(--[\w-]+)"/g)].map((m) => m[1])
+    assert.ok(recognized.length > 0, "evidence.mjs's flag grammar was extracted")
+    for (let i = 0; i < tokens.length; i++) {
+      const flag = tokens[i]
+      assert.ok(flag !== undefined, "the hook's argument list is well-formed")
+      assert.match(flag, /^--/, `every hook argument is a flag; got "${flag}"`)
+      assert.ok(recognized.includes(flag), `${flag} is a flag evidence.mjs parses`)
+      if (valueFlags.includes(flag)) {
+        const value = tokens[++i]
+        assert.ok(value && !value.startsWith("--"), `${flag} carries a value`)
+      }
+    }
+    assert.ok(tokens.includes("--emit-if-stale"), "the emit is staleness-gated")
+    assert.ok(tokens.includes("--out"), "the emit names an output path")
+  })
+
+  test("the shared body gates on staleness and guards every in-progress state", () => {
+    const body = hook("refresh-evidence.sh")
+    assert.match(body, /--emit-if-stale/, "the staleness-gated emit")
+    for (const state of ["rebase-merge", "rebase-apply", "CHERRY_PICK_HEAD", "MERGE_HEAD"])
+      assert.match(body, new RegExp(state), `the ${state} guard`)
+  })
+})
+
+describe("evidence hook family in a temp repo", () => {
+  // The stub emitter stands in for the journal-backed one, which cannot
+  // produce a badge in a repo with no turnstile home. What the test proves
+  // is the hook contract: fire on commit, stack only on change, terminate
+  // on the evidence-only commit. The emitter's own staleness decision stays
+  // covered by the evidence-cli suite.
+  const STUB_EMITTER = [
+    `import { existsSync, mkdirSync, writeFileSync } from "node:fs"`,
+    `mkdirSync(".turnstile", { recursive: true })`,
+    `if (existsSync(".turnstile/evidence.json")) process.exit(0)`,
+    `writeFileSync(".turnstile/evidence.json", '{"stub":true}')`,
+    `writeFileSync(".turnstile/evidence.md", "# evidence")`,
+    "",
+  ].join("\n")
+
+  /** Creates a temp git repo with the shipped hook family active. */
+  function initHookRepo(): string {
+    const repo = fs.mkdtempSync(join(os.tmpdir(), "turnstile-hooks-"))
+    const run = (args: string[]) => execFileSync("git", args, { cwd: repo })
+    run(["init", "-q"])
+    run(["config", "user.name", "turnstile test"])
+    run(["config", "user.email", "test@turnstile.invalid"])
+    run(["config", "core.hooksPath", "scripts/git-hooks"])
+    fs.mkdirSync(join(repo, "scripts", "git-hooks"), { recursive: true })
+    for (const name of ["post-commit", "post-merge", "post-rewrite", "refresh-evidence.sh"]) {
+      const target = join(repo, "scripts", "git-hooks", name)
+      fs.copyFileSync(join(repoRoot, "scripts", "git-hooks", name), target)
+      fs.chmodSync(target, 0o755)
+    }
+    return repo
+  }
+
+  /** Commits one file, letting the active hooks run. */
+  function commitFile(repo: string, name: string): void {
+    fs.writeFileSync(join(repo, name), `${name}\n`)
+    execFileSync("git", ["add", name], { cwd: repo })
+    execFileSync("git", ["commit", "-q", "-m", `add ${name}`], { cwd: repo })
+  }
+
+  /** Reads the repo's commit subjects, newest first. */
+  function logSubjects(repo: string): string[] {
+    const out = execFileSync("git", ["log", "--format=%s"], { cwd: repo, encoding: "utf8" })
+    return out.split("\n").filter((line) => line.length > 0)
+  }
+
+  /** Counts the badge commits the hook family has stacked so far. */
+  function badgeCount(repo: string): number {
+    return logSubjects(repo).filter((s) => s === "chore: refresh evidence badge").length
+  }
+
+  /**
+   * Asserts the badge count is unchanged and HEAD is not a badge commit.
+   * @param repo The hook repo.
+   * @param before The badge count captured before the operation.
+   * @param label A human-readable label for the assertion messages.
+   */
+  function assertStillQuiet(repo: string, before: number, label: string): void {
+    assert.equal(badgeCount(repo), before, `${label} stacks nothing on the fresh path`)
+    assert.notEqual(
+      logSubjects(repo)[0],
+      "chore: refresh evidence badge",
+      `${label} leaves HEAD alone`,
+    )
+  }
+
+  test("the hook family stacks a badge commit when stale and none when fresh", () => {
+    const repo = initHookRepo()
+    // The second clone for the post-merge step lives in its own temp dir so
+    // concurrent runs cannot collide on a fixed sibling path.
+    const fork = fs.mkdtempSync(join(os.tmpdir(), "turnstile-hooks-fork-"))
+    try {
+      fs.writeFileSync(join(repo, "scripts", "evidence.mjs"), STUB_EMITTER)
+      commitFile(repo, "a.txt")
+      assert.ok(
+        logSubjects(repo).includes("chore: refresh evidence badge"),
+        "the stale path stacks the evidence-only commit",
+      )
+      commitFile(repo, "b.txt")
+      const subjects = logSubjects(repo)
+      assert.equal(
+        subjects.filter((subject) => subject === "chore: refresh evidence badge").length,
+        1,
+        "the fresh path stacks nothing",
+      )
+      assert.equal(subjects[0], "add b.txt", "the badge commit's own hook run terminates the loop")
+      // The remaining head-moving hooks must behave the same: fire, see the
+      // fresh badge, stack nothing.
+      execFileSync("git", ["commit", "--amend", "--no-edit", "-q"], { cwd: repo })
+      assertStillQuiet(repo, 1, "a commit --amend (post-rewrite)")
+      execFileSync("git", ["clone", "-q", repo, fork], { cwd: repo })
+      execFileSync("git", ["config", "user.name", "turnstile test"], { cwd: fork })
+      execFileSync("git", ["config", "user.email", "test@turnstile.invalid"], { cwd: fork })
+      fs.writeFileSync(join(fork, "c.txt"), "c.txt\n")
+      execFileSync("git", ["add", "c.txt"], { cwd: fork })
+      execFileSync("git", ["commit", "-q", "-m", "add c.txt"], { cwd: fork })
+      execFileSync("git", ["fetch", "-q", fork], { cwd: repo })
+      execFileSync("git", ["merge", "-q", "--ff-only", "FETCH_HEAD"], { cwd: repo })
+      assertStillQuiet(repo, 1, "a fast-forward merge (post-merge)")
+    } finally {
+      fs.rmSync(repo, { recursive: true, force: true })
+      fs.rmSync(fork, { recursive: true, force: true })
+    }
   })
 })

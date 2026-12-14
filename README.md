@@ -658,16 +658,20 @@ force-push) is safe and cannot loop:
 
     npx opencode-turnstile evidence --task latest --out .turnstile/evidence.json --emit-if-stale
 
-To make the refresh fully automatic for manual git use, install the shipped
-post-commit hook, which runs the command above after every commit and stacks
-an evidence-only commit whenever the badge changed, including the first
-badge (an untracked pair is committed, not just a refresh):
+To make the refresh fully automatic for manual git use, activate the
+shipped hook family once per clone:
 
-    cp scripts/git-hooks/post-commit .git/hooks/post-commit && chmod +x .git/hooks/post-commit
+    npm run hooks
 
-Alternatively, set `git config core.hooksPath scripts/git-hooks` for the
-repo (note this replaces any existing hooks directory). The hook never
-amends; unset it if a stacked commit would surprise you mid-rebase.
+This sets `core.hooksPath` to `scripts/git-hooks`, so git runs the repo's
+own copies (note this replaces any existing hooks directory). The family
+covers every head-moving operation: `post-commit` after a commit,
+`post-merge` after a pull or merge, and `post-rewrite` after a rebase or
+amend. Each runs the command above and stacks an evidence-only commit
+whenever the badge changed, including the first badge (an untracked pair
+is committed, not just a refresh). The hooks never amend; unset them if a
+stacked commit would surprise you mid-rebase. `npm run ci:installed`
+reports a clone that has not activated the family as drift.
 
 ![turnstile evidence posted on a pull request: one sticky comment with the plan verdict, the verified test counts, and the journal head sha](docs/images/pr-evidence.png)
 
