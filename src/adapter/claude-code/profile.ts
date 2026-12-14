@@ -249,7 +249,7 @@ export interface ReviewCapture {
 
 /**
  * The deps the review gate reads. The transcript reader and the credit and
- * continuation seams are injected so the gate stays host-free.
+ * verdict-row seams are injected so the gate stays host-free.
  */
 export interface ReviewGateDeps {
   /**
