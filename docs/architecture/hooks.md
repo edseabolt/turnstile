@@ -118,8 +118,10 @@ per-surface modules named below; `setup.ts` wires them and owns the lifecycle.
     task-complete), the journaler wrap in `posture.ts` arms a pending
     posture for the parent; the context hook consumes it one-shot and
     appends a one-line summary (`formatPostureLine`) naming the enforcement
-    mode (armed / dormant / suspended) plus each gate's state and its
-    release condition. The line is advisory, read-only over the ledger
+    mode (armed / dormant / suspended) plus each gate's state, its
+    release condition, and the evidence-freshness token
+    (`evidence=STALE|FRESH`: STALE names the dirty flag the landing gate's
+    freshness arm enforces). The line is advisory, read-only over the ledger
     (`peek`, no mint), fail-open, and lands after the parent guard and
     before the armed early-return, so suspended and dormant posture still
     surface.
@@ -162,7 +164,10 @@ per-surface modules named below; `setup.ts` wires them and owns the lifecycle.
   delegating structural overlap back into the ladder)
   → landing gate (with the empty-diff
   exemption, default on: ref-equality with upstream, force pushes always
-  gate; `false` opts out).
+  gate; `false` opts out; with `evidenceFreshGate` on (default), an
+  approved release is additionally withheld while the evidence bundle is
+  stale — a journaled `gate`/`plan`/`verdict` row after the last
+  `event:"emit"` row — until the emit is re-run).
 - `write`/`edit`: a guard chain, evaluated in order. Tool-class matching goes
   through the `tool-normalize.ts` predicates, so host-side renames route to
   the same chain: OpenCode v2.4.4 delivers file edits as `tool: "patch"`
@@ -207,7 +212,8 @@ per-surface modules named below; `setup.ts` wires them and owns the lifecycle.
     hands-on ladder with no journal row. With no plan bound the hands-on
     ladder is unchanged.
 
-  The deliberate blocks above (bash denylist, commit lint, landing gate) all
+  The deliberate blocks above (bash denylist, commit lint, landing gate,
+  including its evidence-freshness arm) all
   rethrow through the same `guardedToolBefore` choke point in `setup.ts`,
   which is also where a session's gate suspension takes them: while
   suspended, the BlockError is journaled (`type:"suspended"`,
@@ -267,7 +273,9 @@ latch on the armed repeat attempt; the block-throw is only the no-human
 fallback, so both arms fire the ask whenever the latch is live) is forced to
 `ask`. Replies are matched to recorded ask request-IDs only:
 `always` stands a verdict/approval, `once` releases exactly one dispatch/push/edit,
-`reject` keeps the gate red.
+`reject` keeps the gate red. The landing gate's evidence-freshness block
+(the `evidence-stale` arm on an approved push) never arms the latch, so it
+never reaches this arm: its fix is a command run, not a human decision.
 
 Both arms are inert while the parent's gate
 enforcement is suspended (the [suspension overlay](gates.md#gate-suspension-overlay)): the task arm returns

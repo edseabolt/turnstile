@@ -143,6 +143,20 @@ hostile bytes degrade to the existing unbound validation paths. Restored
 buckets get `replayGrace`, surviving exactly the resume prompt. Values,
 not provenance, are carried: a live `GATE: FAIL` after replay stays false.
 
+### Evidence freshness
+
+Replay re-marks restored earned credit dirty and never clears the flag:
+every restore loop that re-credits a green-rule dimension (a gate PASS, a
+plan APPROVE, a credited reviewer verdict, a human landing grant, or a
+sticky plan/landing scope fold) stamps the bucket's `evidenceDirtyAt`
+with a fresh timestamp, so a restart conservatively demands one fresh
+evidence emit before the next approved push. The landing gate clears the
+flag only on a journaled `event:"emit"` evidence row at or after the
+dirtying change; the conservative restart rule costs at most one no-op
+re-emit (`evidence --emit-if-stale` skips the write when the bundle is
+already current). Buckets with nothing green-rule restored (ensemble-only
+lines, waiver or hands-on sticky folds) stay fresh.
+
 Staleness then applies per approval kind. A restored _bound_ verdict is
 validated against the current files immediately (bound plan edited or
 removed → `plan-edited` / `plan-missing` STALE, no accept-once window). A
