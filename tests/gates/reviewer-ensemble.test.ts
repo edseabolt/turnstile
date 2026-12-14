@@ -1297,7 +1297,9 @@ function runEmitter(
 /** The shipped-default freshness arm, end to end: a credited verdict stamps
  *  the bucket dirty, the approved push blocks on the stale bundle (the
  *  `evidence-stale` arm, not the approval ladder), the emitter the block text
- *  prescribes re-affirms the fresh badge by journaling the emit row, and the
+ *  prescribes journals the emit row that clears the flag (a full emit here:
+ *  the verdict moved the journal's substantive state after the last emit, so
+ *  the fresh-skip's projection guard falls through to the write), and the
  *  same push is then allowed. `evidenceFreshGate` is pinned to its shipped
  *  default (`true`) explicitly because the shared boot above pins it off for
  *  the ask-ladder tests. */
@@ -1343,16 +1345,18 @@ test("a credited verdict at the shipped freshness default blocks the push until 
       journalEntries(metricsDir).some((e) => e.type === "blocked" && e.reason === "evidence-stale"),
       "the freshness arm journaled the evidence-stale block",
     )
-    // The prescribed recovery command re-affirms the fresh badge: the
-    // artifact write is skipped, the emit row still lands.
+    // The prescribed recovery command clears the flag: with no artifact yet
+    // (and, in general, whenever the journal's substantive state moved after
+    // the last emit) the run takes the full emit, which journals the emit
+    // row the freshness arm reads and writes the current artifact.
     const out = path.join(cwd, ".turnstile", "evidence.json")
     const res = runEmitter(metricsDir, cwd, out)
     assert.equal(res.status, 0, `the emitter exited 0: ${res.stderr}`)
-    assert.match(res.stdout, /not re-emitting/, "the fresh badge skipped the artifact write")
     assert.ok(
       journalEntries(metricsDir).some((e) => e.type === "evidence" && e.event === "emit"),
-      "the skip journaled the re-affirmation emit row",
+      "the recovery journaled the emit row that clears the flag",
     )
+    assert.equal(fs.existsSync(out), true, "the recovery wrote the artifact")
     // The same push is now allowed.
     assert.doesNotThrow(() =>
       callTool(h, "execute.before", {

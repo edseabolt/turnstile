@@ -244,9 +244,11 @@ badge's freshness signal.
 
 The same rule also runs locally: `scripts/evidence.mjs --emit-if-stale`
 (requires `--out`) performs the identical walk-back over git history and
-skips the write when the badge is still fresh, so re-running it after every
-head-moving operation is safe and cannot loop; the skip still journals the
-emit row, which is what clears the landing gate's freshness flag. The shipped
+skips the write when the badge is still fresh and the on-disk artifact
+still matches the fresh document's substantive projection, so re-running it
+after every head-moving operation is safe and cannot loop; the skip still
+journals the emit row, which is what clears the landing gate's freshness
+flag. The shipped
 `scripts/git-hooks/post-commit` hook invokes it after every commit and
 stacks an evidence-only refresh commit only when the badge changed. The CI
 walk-back is the API-based mirror of this canonical local rule (the publish

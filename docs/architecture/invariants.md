@@ -10,8 +10,9 @@
   the same direction as the landing ladder's host-reject path). A
   degraded-write window leans the same way: a state-change row the journaler
   drops still stamps the flag, and the stamp self-heals on the next emit.
-  In that window the emit row itself cannot land and the flag cannot clear,
-  so the block text routes the escape through the human: the agent reports
+  In that window the emit row itself cannot land and the flag cannot
+  clear; the fresh-skip run signals the drop with exit 1, and the block
+  text routes the escape through the human: the agent reports
   the block and stops, and the user may set
   `gitGates.evidenceFreshGate: false`.
 - **Parent-keyed state.** Reads, round counts, and gate flags count against

@@ -650,7 +650,9 @@ commit (the same walk-back rule CI applies: evidence-only commits are
 skipped, the walk is bounded at 100 commits, and every undecidable case
 conservatively emits). A still-fresh badge is a byte-preserving no-op that
 still journals the re-affirmation emit row (the signal that clears the
-landing gate's freshness flag), so running the command after every
+landing gate's freshness flag); if the journal's substantive state moved
+after the last emit, the on-disk artifact no longer matches the fresh
+projection and the full write runs instead. Running the command after every
 head-moving operation (a new commit, a rebase, a merge from base, a
 force-push) is safe and cannot loop:
 
