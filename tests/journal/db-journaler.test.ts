@@ -22,6 +22,7 @@ import {
 } from "../../src/journal/db-journaler.ts"
 import { createJournalerForConfig, DATABASE_FILE_NAME } from "../../src/journal/journal.ts"
 import { defaultConfig } from "../../src/config/config.ts"
+import { createLedgerForConfig } from "../../src/state/ledger.ts"
 import type { JournalStore, WriteTx } from "../../src/journal/store.ts"
 import type { AnchorSink } from "../../src/util/types.ts"
 
@@ -713,6 +714,86 @@ test("flush after the reset still counts new drops", async () => {
     healthy.value = true
     j.journal({ type: "gate", sessionID: "p1", n: 2 })
     assert.equal(droppedWrites(opened.store), 1, "only the post-reset drop counted")
+  } finally {
+    cleanup(opened, dir)
+  }
+})
+
+/**
+ * A gate ledger over the test journaler's database, the listener's stamp
+ * target: the listener marks the parent bucket dirty through it.
+ * @param home The temp turnstile home holding the database.
+ * @param journaler The journaler whose store backs the ledger.
+ * @returns The ledger.
+ */
+function ledgerFor(home: string, journaler: ReturnType<typeof createJournalerForConfig>) {
+  return createLedgerForConfig({ ...defaultConfig({}), home }, journaler)
+}
+
+/** The journaler's state-change listener stamps the parent bucket dirty for
+ *  each state-changing family (gate, plan, verdict): one append, one stamp. */
+test("journaler state-change listener stamps the parent bucket dirty", () => {
+  const dir = scratch()
+  const opened = openDatabase(dbPath(dir), { busyTimeoutMs: 50 })
+  const j = createDbJournaler(journalerOptions(opened.store, opened.path))
+  const ledger = ledgerFor(dir, j)
+  j.onStateChange = (sid) => ledger.markEvidenceDirty(sid)
+  try {
+    for (const type of ["gate", "plan", "verdict"]) {
+      j.journal({ type, sessionID: "p1" })
+      assert.ok(
+        (ledger.peek("p1")?.evidenceDirtyAt ?? 0) > 0,
+        `${type} row stamps the bucket dirty`,
+      )
+    }
+  } finally {
+    cleanup(opened, dir)
+  }
+})
+
+/** Count-only telemetry rows never fire the listener, and a journaler with
+ *  no listener registered appends unchanged: the flag is untouched. */
+test("journaler listener ignores telemetry rows and missing listeners", () => {
+  const dir = scratch()
+  const opened = openDatabase(dbPath(dir), { busyTimeoutMs: 50 })
+  const j = createDbJournaler(journalerOptions(opened.store, opened.path))
+  const ledger = ledgerFor(dir, j)
+  try {
+    // No listener registered: the gate append must not throw and stamps
+    // nothing (the branch the wiring fills in production).
+    j.journal({ type: "gate", sessionID: "p1" })
+    assert.equal(ledger.peek("p1")?.evidenceDirtyAt ?? 0, 0)
+    // A non-state-change type with a listener registered: no stamp.
+    j.onStateChange = (sid) => ledger.markEvidenceDirty(sid)
+    j.journal({ type: "tool", sessionID: "p1", tool: "bash" })
+    assert.equal(ledger.peek("p1")?.evidenceDirtyAt ?? 0, 0)
+  } finally {
+    cleanup(opened, dir)
+  }
+})
+
+/** Rows without a usable session ID (a non-string or an empty string) and
+ *  rows without a string type never reach the listener: nothing to key a
+ *  bucket with. A well-formed row right after proves the listener itself
+ *  still fires. */
+test("journaler listener skips rows without a string sessionID or type", () => {
+  const dir = scratch()
+  const opened = openDatabase(dbPath(dir), { busyTimeoutMs: 50 })
+  const j = createDbJournaler(journalerOptions(opened.store, opened.path))
+  const ledger = ledgerFor(dir, j)
+  const seen: string[] = []
+  j.onStateChange = (sid) => {
+    seen.push(sid)
+    ledger.markEvidenceDirty(sid)
+  }
+  try {
+    j.journal({ type: "gate", sessionID: 42 })
+    j.journal({ type: "gate", sessionID: "" })
+    j.journal({ type: 7, sessionID: "p1" })
+    assert.deepEqual(seen, [], "no listener fire without a usable shape")
+    assert.equal(ledger.peek("p1"), undefined, "no bucket minted for shapeless rows")
+    j.journal({ type: "gate", sessionID: "p1" })
+    assert.deepEqual(seen, ["p1"], "the well-formed row fires the listener")
   } finally {
     cleanup(opened, dir)
   }

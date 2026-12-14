@@ -136,6 +136,15 @@ export interface Journaler {
    */
   journal(entry: Record<string, unknown>): void
   /**
+   * Optional listener invoked after a `journal()` append whose entry type is
+   * in `STATE_CHANGE_ENTRY_TYPES` (the `gate`/`plan`/`verdict` families the
+   * evidence bundle's green rule reads). The wiring marks the parent task's
+   * evidence bundle dirty with it. Contract: must not throw and must not
+   * journal (the caller is mid-append); invoked outside the write unit, so
+   * a slow listener never holds the database lock.
+   */
+  onStateChange?: (sessionID: string) => void
+  /**
    * Records one trace event row (unchained diagnostics, separate from the
    * chained journal entries). No-op when the config disables the trace.
    * @param agent The acting agent label (e.g. `orchestrator`, `reviewer`).

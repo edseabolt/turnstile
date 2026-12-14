@@ -111,7 +111,7 @@ test("replay keeps buckets without restored green-rule credit fresh", () => {
     stickyEntry("pWaiver", "waiver"),
     stickyEntry("pHandsOn", "hands-on"),
   ])
-  const ledger = ledgerOverJournalerRows(metricsDir, { reviewerAgent: "reviewer" })
+  const ledger = ledgerOverJournalerRows(metricsDir)
   for (const p of ["pCount", "pRefused", "pWaiver", "pHandsOn"]) {
     const s = ledger.peek(p)
     if (s === undefined) continue // nothing restored: no bucket, trivially fresh
