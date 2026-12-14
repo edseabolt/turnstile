@@ -762,14 +762,34 @@ describe("enforcement wiring: fail-open paths", () => {
     assert.equal(runHookWithState(taskPayload(), deps).action, "block")
   })
 
-  test("a lifecycle source bumps the epoch without breaking enforcement", () => {
-    const { deps } = makeDeps()
+  test("a lifecycle source bumps the persisted epoch without breaking enforcement", () => {
+    const { deps, store } = makeDeps()
     const payload = {
       ...stopPayload(),
       source: "clear",
     }
     const verdict = runHookWithState(payload, deps)
     assert.deepEqual(verdict, { action: "allow" })
+    // The clear lifecycle event bumps the identity epoch the snapshot
+    // header persists: a fresh family starts at epoch 0, so the clear
+    // lands at 1.
+    const snapshot = store
+      .readEntries({ harness: "claude-code", family: "sess-1" })
+      .map((row) => JSON.parse(row.payload) as { type?: string; snapshot?: { epoch?: number } })
+      .filter((row) => row.type === "cc-snapshot")
+      .at(-1)
+    assert.equal(snapshot?.snapshot?.epoch, 1)
+  })
+
+  test("a stop carrying VERDICT: APPROVE earns credit and greens the executor dispatch", () => {
+    const { deps, store } = makeDeps({ plansDir: makePlansDir("## Decomposition\n") })
+    const marker = "VERDICT: APPROVE crit=0 high=0 med=0 low=0"
+    assert.deepEqual(runHookWithState(stopPayload({ output: marker }), deps), { action: "allow" })
+    // The verdict row captures the sole decomposed plan's name at approval
+    // time (a stop names no child leg, so the row carries no leg field).
+    assert.deepEqual(stateRows(store, "sess-1"), [{ type: "verdict", marker, plan: "plan-a.md" }])
+    // The replayed verdict credit greens the executor dispatch.
+    assert.deepEqual(runHookWithState(taskPayload(), deps), { action: "allow" })
   })
 
   test("legacy stop-demand and stop-continuation rows replay as inert", () => {

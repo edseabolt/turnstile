@@ -69,6 +69,10 @@ The Claude Code adapter writes its own state rows into its family's sinks
 `verdict`, `gate-credit`, `ensemble`, `waiver`, `policy`, and
 `plan-review`. Every state row carries the
 `sessionID`/`ts` stamps the adapter's state cycle applies at append time.
+Databases written before the stop-demand removal may also carry the retired
+`stop-demand` and `stop-continuation` state rows; they replay as inert and
+stay audit-only, so their presence in a pre-upgrade database is expected,
+not corruption.
 Two further rows are telemetry-family rows, journaled through the telemetry
 seam into the `claude-code/shared` family and never through the state cycle:
 the `cc-usage-cursor` transcript-harvest cursor and the
