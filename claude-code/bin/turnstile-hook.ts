@@ -21,10 +21,7 @@ import { runStartupGuards } from "../../src/journal/startup-guards.ts"
 import { CC_EPOCH_ENTRIES } from "../../src/adapter/claude-code/db-state.ts"
 import { runHook, stageNamesOf } from "../../src/adapter/claude-code/shim.ts"
 import type { ClaudeCodePayload, ShimDeps } from "../../src/adapter/claude-code/shim.ts"
-import {
-  finalAssistantMessage,
-  resolveStopContinuationCap,
-} from "../../src/adapter/claude-code/profile.ts"
+import { finalAssistantMessage } from "../../src/adapter/claude-code/profile.ts"
 import {
   readTranscript,
   runHookWithState,
@@ -205,7 +202,6 @@ export function defaultDeps(): EnforceDeps {
     journalTelemetry: (row) => journaler.journal(row as unknown as Record<string, unknown>),
     store: journaler.store,
     plansDir: resolvePlansDir(),
-    stopContinuationCap: resolveStopContinuationCap(env),
     readFinalAssistantMessage: readFinalAssistant,
     transcriptStat: statTranscript,
     lockBudgetMs: resolveShimBudgetMs(env),

@@ -411,35 +411,22 @@ policy injection described in [hooks](hooks.md#claude-code-hook-surfaces).
   before it, so the newest marker in the joined text wins: the subagent
   handback harness delivers the leg's final prose one assistant turn before
   the handback call. Outside that shape the no-fallback rule holds.
-  The stop-side demand is scoped to a marker actually owed and to a leg
-  that emits one: a child result of a marker-emitting leg (the test-runner,
-  plan-reviewer, reviewer, and reviewer2 legs) that earns no credit arms the
-  demand (a `stop-demand` `arm` row), a child result of a marker-less leg
-  (the requirements, planner, executor, and debugger legs, which emit no
-  marker by design) never arms it, a credited capture or a new user prompt
-  clears it (a `stop-demand` `clear`
-  row), and only a stop with the demand armed consumes a stop continuation
-  (re-prompt block). A re-fired child result for a leg whose capture already
+  The gate never blocks a stop. The Stop hook surface fires for the
+  parent session's own stop, the parent has no marker of its own, and the
+  anti-fabrication rule forbids it writing one, so a marker-less stop
+  always allows and plan-approval enforcement stays at the dispatch gate.
+  A capture carrying `VERDICT: BLOCK` journals a `verdict` row without
+  credit (the blocked verdict is on the audit trail and the plan gate
+  stays red). An unreadable capture re-prompts on a child result and
+  allows on a stop. A re-fired child result for a leg whose capture already
   earned credit (the same `agent_transcript_path`) is recognized as
-  satisfied: it allows without re-running the marker parse, arms nothing, and
-  journals a `leg-already-credited` telemetry row, so a host that delivers
-  the SubagentStop surface twice for one credited leg cannot re-arm the
-  demand, re-prompt, or consume a stop continuation. The credit rows
+  satisfied: it allows without re-running the marker parse and journals a
+  `leg-already-credited` telemetry row, so a host that delivers the
+  SubagentStop surface twice for one credited leg cannot record a duplicate
+  credit row. The credit rows
   (`gate-credit`, `verdict`) carry the leg as an optional `leg` field when
   the payload names one, and replay restores the credited-leg set, so the
-  recognition survives a restart. Past the cap (`TURNSTILE_CC_STOP_CONTINUATION_CAP`,
-  default 8) the block is terminal. Every armed-stop denial path reaches
-  that terminal block, including a stop whose capture channels are
-  unreadable, so an armed session can never continue silently. A new user
-  prompt is the escape: it clears the armed demand, so user-driven turns
-  resume even after the cap is exhausted (the replayed counter stays past
-  the cap, but the demand is cleared). A stop with no owed marker (no
-  pipeline child has run, every child result was followed by its credited
-  marker, or the gate state is fully green) allows without a fresh marker
-  restatement. An unreadable capture re-prompts on a child result, allows
-  on a stop with nothing owed, and consumes a stop continuation on a stop
-  with a marker owed (the same cap and terminal block as a readable owed
-  stop).
+  recognition survives a restart.
 - **Prompt admission and policy injection.** The `UserPromptSubmit` captures
   (approval, waiver, plan-review literals, policy-injection latch) and the
   `additionalContext` channel are described in
@@ -483,8 +470,6 @@ read-replay-modify-write cycle over the per-`sessionKey` sink: the replayed
 rows rebuild the session's gate state (the approved plan name from verdict
 and human-approval rows, the unbound-approval flag (an approval row with no
 plan name sets it, a bound row or a plan-review reject clears it), the
-stop-continuation counter max-wins, the
-stop-demand pending flag, the
 plan-review pause flag, the waiver scope, the ensemble count max-wins, the
 policy-injection latch), the gate or the admission runs against that state,
 and the rows earned persist before the verdict returns. A verdict approval

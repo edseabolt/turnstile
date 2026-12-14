@@ -2,10 +2,10 @@
  * @fileoverview Claude Code two-gate minimal profile: the plan gate (a
  * PreToolUse deny on an Agent/task dispatch while a decomposed plan lacks
  * approval) and the review gate (child result/stop marker capture with a
- * size-banded transcript fallback and a stop demand scoped to a marker
- * actually owed, backed by the stop-continuation cap). The plan
- * gate reuses the shared plans-dir scan (`src/gates/plans-scan.ts`) for its
- * `## Decomposition` detection; the marker regexes are imported from
+ * size-banded transcript fallback and a stop surface that never blocks: the
+ * Stop hook fires for the parent session, which has no marker of its own).
+ * The plan gate reuses the shared plans-dir scan (`src/gates/plans-scan.ts`)
+ * for its `## Decomposition` detection; the marker regexes are imported from
  * `src/markers/markers.ts`, never duplicated. Both gates return
  * `GateVerdict`s: a deliberate `BlockError` maps to a block verdict (the
  * core's before-phase mapping); every internal error is journaled and
@@ -16,7 +16,6 @@ import { BlockError } from "../../gates/gates.ts"
 import { referencedPlans } from "../../gates/plan-gate-status.ts"
 import { createPlansScanCache } from "../../gates/plans-scan.ts"
 import type { PlansScan } from "../../gates/plans-scan.ts"
-import { ENV_KEYS } from "../../config/config.ts"
 import { GATE_RE, VERDICT_RE, gateResultOf, verdictResultOf } from "../../markers/markers.ts"
 import type { TurnstileConfig } from "../../util/types.ts"
 import { ALLOW } from "../core.ts"
@@ -25,24 +24,6 @@ import type { ShimTelemetryRow } from "./shim.ts"
 
 /** The largest child payload band parsed directly: 30 KB in bytes. */
 export const CC_CAPTURE_MAX_BYTES = 30 * 1024
-
-/** The default stop-continuation cap: re-prompts allowed before a block. */
-export const STOP_CONTINUATION_CAP_DEFAULT = 8
-
-/**
- * Resolves the stop-continuation cap from the environment: only plain
- * decimal digits (`/^\d+$/`) greater than zero are accepted; an absent,
- * malformed, or zero value falls back to the default. Env-only by design:
- * the cap is not a `defaultConfig()` key.
- * @param env The process environment (lenient at the wire).
- * @returns The cap as a positive integer.
- */
-export function resolveStopContinuationCap(env: NodeJS.ProcessEnv): number {
-  const raw = env[ENV_KEYS.ccStopContinuationCap]
-  if (raw === undefined || !/^\d+$/.test(raw)) return STOP_CONTINUATION_CAP_DEFAULT
-  const parsed = Number(raw)
-  return parsed > 0 ? parsed : STOP_CONTINUATION_CAP_DEFAULT
-}
 
 /**
  * The deps the plan gate reads. The approved-plan name is the session's
@@ -268,7 +249,7 @@ export interface ReviewCapture {
 
 /**
  * The deps the review gate reads. The transcript reader and the credit and
- * continuation seams are injected so the gate stays host-free.
+ * verdict-row seams are injected so the gate stays host-free.
  */
 export interface ReviewGateDeps {
   /**
@@ -279,12 +260,8 @@ export interface ReviewGateDeps {
   readFinalAssistantMessage(transcriptPath: string): string | null
   /** Records earned credit for one marker (the gate's or a reviewer's). */
   recordCredit(kind: "gate" | "verdict", marker: string): void
-  /** Bumps the session's stop-continuation counter, returning the new count. */
-  bumpStopContinuations(): number
-  /** The resolved stop-continuation cap. */
-  stopContinuationCap: number
-  /** True when a child result is pending without its credited marker. */
-  stopMarkerOwed: boolean
+  /** Journals one relayed or captured BLOCK verdict (a valid, credit-free verdict row). */
+  recordBlockVerdict(marker: string): void
   /** Appends one telemetry row to the family-wide telemetry sink (telemetry.jsonl). */
   journalTelemetry(row: ShimTelemetryRow): void
 }
@@ -292,62 +269,37 @@ export interface ReviewGateDeps {
 /**
  * The review gate: captures the child output (directly when the payload is
  * a single message within the 30 KB band, else from the transcript's final
- * assistant message), records credit for a `GATE: PASS` or
- * `VERDICT: APPROVE` marker, and re-prompts or blocks otherwise. The
- * stop-side demand is scoped to a marker actually owed: a stop with no owed
- * marker (no pipeline child has run, every child result was followed by its
- * credited marker, or the gate state is fully green) allows without a fresh
- * restatement, and only a stop with the demand armed consumes a stop
- * continuation; past the cap the block is terminal (never a silent pass).
- * On a stop, an unreadable capture with nothing owed allows, and an
- * unreadable capture with a marker owed consumes a stop continuation (the
- * same bump, cap, and terminal block as the readable owed path); on a child
- * surface an unreadable capture is a re-prompt block.
+ * assistant message) and records the markers it finds. A `GATE: PASS` or
+ * `VERDICT: APPROVE` earns credit; a `VERDICT: BLOCK` journals a valid,
+ * credit-free verdict row so the blocked verdict stays on the audit trail
+ * (the plan gate stays red). The gate never blocks a stop: the Stop hook
+ * fires for the parent session's own stop, the parent has no marker of its
+ * own, and the anti-fabrication rule forbids it writing one, so plan-approval
+ * enforcement stays at the dispatch gate. On a child surface an unreadable
+ * capture is a re-prompt block; on a stop it allows.
  * @param capture The capture to enforce.
  * @param deps The review-gate deps.
  * @returns The enforcement verdict.
  */
 export function reviewGate(capture: ReviewCapture, deps: ReviewGateDeps): GateVerdict {
   const text = captureText(capture, deps)
-  if (text === null) return unreadableVerdict(capture, deps)
-  const credits = creditMarkers(text)
-  if (credits.length > 0) {
-    for (const credit of credits) deps.recordCredit(credit.kind, credit.marker)
-    return ALLOW
-  }
-  if (capture.isStop === true) return stopVerdict(deps)
+  if (text === null) return unreadableVerdict(capture)
+  emitMarkerFindings(markerFindings(text), deps)
   return ALLOW
 }
 
 /**
  * The unreadable-capture arm: on a child surface the host is re-prompted
- * (the capture channels may yet recover); on a stop the owed check decides,
- * so an unreadable capture with a marker owed consumes a stop continuation
- * (bump, cap, terminal block, the same verdict as the readable owed path)
- * and an unreadable capture with nothing owed allows.
+ * (the capture channels may yet recover); on a stop the capture is allowed
+ * (the stop surface never blocks).
  * @param capture The capture whose channels were unreadable.
- * @param deps The review-gate deps.
- * @returns The re-prompt, continuation/exhaustion, or allow verdict.
+ * @returns The re-prompt or allow verdict.
  */
-function unreadableVerdict(capture: ReviewCapture, deps: ReviewGateDeps): GateVerdict {
+function unreadableVerdict(capture: ReviewCapture): GateVerdict {
   if (capture.isStop !== true) {
     return repromptBlock("neither the payload output nor the agent transcript could be read")
   }
-  if (!deps.stopMarkerOwed) return ALLOW
-  return stopContinuationVerdict(deps)
-}
-
-/**
- * The stop arm of the review gate: a stop with no owed marker is satisfied
- * without a fresh marker restatement (allow); only a stop with the demand
- * armed reaches the stop-continuation verdict, so the counter moves
- * strictly behind the owed check.
- * @param deps The review-gate deps.
- * @returns The allow verdict, or the continuation/exhaustion block verdict.
- */
-function stopVerdict(deps: ReviewGateDeps): GateVerdict {
-  if (!deps.stopMarkerOwed) return ALLOW
-  return stopContinuationVerdict(deps)
+  return ALLOW
 }
 
 /**
@@ -405,22 +357,46 @@ function normalizeOutput(output: unknown): string[] {
 }
 
 /**
- * Finds the credit markers in captured text: the last `GATE: PASS` and the
- * last `VERDICT: APPROVE` match, each classified by the canonical regex's
- * capture group (imported, never duplicated). FAIL/BLOCK matches earn
- * nothing.
- * @param text The captured text to scan.
- * @returns The earned credits (empty when none).
+ * One parsed marker's classification: which regex matched, the full match
+ * text, and the result its capture group classifies to (the credit rule and
+ * the BLOCK-row rule share this one parse).
  */
-function creditMarkers(text: string): Array<{ kind: "gate" | "verdict"; marker: string }> {
-  const credits: Array<{ kind: "gate" | "verdict"; marker: string }> = []
+type MarkerFinding = { kind: "gate" | "verdict"; marker: string; result: string }
+
+/**
+ * Classifies the captured text's markers: the last `GATE_RE` and last
+ * `VERDICT_RE` match, each with the result its canonical capture carries
+ * (`gateResultOf` / `verdictResultOf`, imported, never duplicated).
+ * @param text The captured text to scan.
+ * @returns The findings (empty when neither regex matched).
+ */
+function markerFindings(text: string): MarkerFinding[] {
+  const findings: MarkerFinding[] = []
   const gate = lastMatch(text, GATE_RE)
-  if (gate !== null && gateResultOf(gate) === "PASS") credits.push({ kind: "gate", marker: gate })
+  if (gate !== null) findings.push({ kind: "gate", marker: gate, result: gateResultOf(gate) })
   const verdict = lastMatch(text, VERDICT_RE)
-  if (verdict !== null && verdictResultOf(verdict) === "APPROVE") {
-    credits.push({ kind: "verdict", marker: verdict })
+  if (verdict !== null) {
+    findings.push({ kind: "verdict", marker: verdict, result: verdictResultOf(verdict) })
   }
-  return credits
+  return findings
+}
+
+/**
+ * Emits the parsed markers' effects: a `PASS` / `APPROVE` finding records
+ * credit; a `verdict` finding with result `BLOCK` journals the no-credit
+ * verdict row; a `gate` finding with result `FAIL` is ignored (there is no
+ * gate-fail row shape; the dispatch gate stays the enforcement point).
+ * @param findings The parsed marker findings.
+ * @param deps The review-gate deps (the credit and verdict-row seams).
+ */
+function emitMarkerFindings(findings: MarkerFinding[], deps: ReviewGateDeps): void {
+  for (const finding of findings) {
+    if (finding.result === "PASS" || finding.result === "APPROVE") {
+      deps.recordCredit(finding.kind, finding.marker)
+    } else if (finding.kind === "verdict" && finding.result === "BLOCK") {
+      deps.recordBlockVerdict(finding.marker)
+    }
+  }
 }
 
 /**
@@ -433,29 +409,6 @@ function creditMarkers(text: string): Array<{ kind: "gate" | "verdict"; marker: 
 function lastMatch(text: string, re: RegExp): string | null {
   const matches = text.match(re)
   return matches !== null && matches.length > 0 ? matches[matches.length - 1]! : null
-}
-
-/**
- * The stop-continuation arm: under the cap the block is a re-prompt (the
- * host re-prompts the child to restate its marker); at exhaustion the
- * block is terminal, so a session can never continue silently.
- * @param deps The review-gate deps.
- * @returns The continuation or exhaustion block verdict.
- */
-function stopContinuationVerdict(deps: ReviewGateDeps): GateVerdict {
-  const count = deps.bumpStopContinuations()
-  if (count <= deps.stopContinuationCap) {
-    return repromptBlock(
-      `no GATE/VERDICT marker in the stop output (stop continuation ${count} of ${deps.stopContinuationCap})`,
-    )
-  }
-  return {
-    action: "block",
-    gate: "review-gate",
-    message:
-      `BLOCKED by turnstile: stop-continuation cap (${deps.stopContinuationCap}) exhausted ` +
-      "without a marker; the session may not continue silently.",
-  }
 }
 
 /**

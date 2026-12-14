@@ -3,9 +3,9 @@
  * plan gate (deny/allow around a decomposed plan's approval, fail-open on
  * an unreadable plans dir), the review gate (size-banded capture, transcript
  * fallback to the final assistant message, re-prompt on an unreadable child
- * surface, cap-bounded re-prompts on an unreadable owed stop, the
- * stop-continuation cap and exhaustion), the cap's env resolution,
- * the transcript parser, and the CLI's block-to-deny mapping.
+ * surface, a stop surface that never blocks, marker classification into
+ * credit and no-credit BLOCK rows), the transcript parser, and the CLI's
+ * block-to-deny mapping.
  */
 
 import assert from "node:assert/strict"
@@ -17,10 +17,8 @@ import { after, describe, test } from "node:test"
 import { BlockError } from "../../../src/gates/gates.ts"
 import {
   CC_CAPTURE_MAX_BYTES,
-  STOP_CONTINUATION_CAP_DEFAULT,
   finalAssistantMessage,
   planGate,
-  resolveStopContinuationCap,
   reviewGate,
 } from "../../../src/adapter/claude-code/profile.ts"
 import type {
@@ -89,23 +87,23 @@ function planDeps(
   }
 }
 
-/** Review-gate deps recording credits and counting continuations. */
+/** Review-gate deps recording credits and BLOCK verdict rows. */
 function reviewDeps(overrides: Partial<ReviewGateDeps> = {}): ReviewGateDeps & {
   credits: Array<{ kind: string; marker: string }>
-  continuations: number
+  blocks: string[]
   rows: ShimTelemetryRow[]
 } {
   const state = {
     credits: [] as Array<{ kind: string; marker: string }>,
-    continuations: 0,
+    blocks: [] as string[],
     rows: [] as ShimTelemetryRow[],
   }
   return {
     get credits(): Array<{ kind: string; marker: string }> {
       return state.credits
     },
-    get continuations(): number {
-      return state.continuations
+    get blocks(): string[] {
+      return state.blocks
     },
     get rows(): ShimTelemetryRow[] {
       return state.rows
@@ -114,12 +112,9 @@ function reviewDeps(overrides: Partial<ReviewGateDeps> = {}): ReviewGateDeps & {
     recordCredit(kind, marker) {
       state.credits.push({ kind, marker })
     },
-    bumpStopContinuations() {
-      state.continuations += 1
-      return state.continuations
+    recordBlockVerdict(marker) {
+      state.blocks.push(marker)
     },
-    stopContinuationCap: STOP_CONTINUATION_CAP_DEFAULT,
-    stopMarkerOwed: false,
     journalTelemetry(row) {
       state.rows.push(row)
     },
@@ -245,7 +240,7 @@ describe("review gate capture sizing", () => {
     const capture: ReviewCapture = { output: `done\n${GATE_PASS}` }
     assert.deepEqual(reviewGate(capture, deps), { action: "allow" })
     assert.deepEqual(deps.credits, [{ kind: "gate", marker: GATE_PASS }])
-    assert.equal(deps.continuations, 0)
+    assert.deepEqual(deps.blocks, [])
   })
 
   test("a verdict APPROVE earns verdict credit", () => {
@@ -309,7 +304,7 @@ describe("review gate capture sizing", () => {
       assert.match(verdict.message, /neither the payload output nor the agent transcript/)
       assert.equal(verdict.gate, "review-gate")
     }
-    assert.equal(deps.continuations, 0)
+    assert.deepEqual(deps.blocks, [])
   })
 
   test("a non-string, non-array output is no output: fallback or re-prompt", () => {
@@ -334,105 +329,46 @@ describe("review gate capture sizing", () => {
   })
 })
 
-describe("review gate stop-continuation cap", () => {
-  test("a stop with no owed marker allows without a continuation", () => {
+describe("review gate stop surface", () => {
+  test("a marker-less stop allows without credit or rows", () => {
     const deps = reviewDeps()
     assert.deepEqual(reviewGate({ output: "benign relay", isStop: true }, deps), {
       action: "allow",
     })
-    assert.equal(deps.continuations, 0)
-  })
-
-  test("an unreadable stop allows when nothing is owed", () => {
-    const deps = reviewDeps()
-    assert.deepEqual(reviewGate({ isStop: true }, deps), { action: "allow" })
-    assert.equal(deps.continuations, 0)
+    assert.deepEqual(deps.credits, [])
+    assert.deepEqual(deps.blocks, [])
     assert.deepEqual(deps.rows, [])
   })
 
-  test("an owed unreadable stop consumes a continuation and re-prompts", () => {
-    const deps = reviewDeps({ stopMarkerOwed: true })
-    const verdict = reviewGate({ isStop: true }, deps)
-    assert.equal(verdict.action, "block")
-    if (verdict.action === "block") {
-      assert.match(verdict.message, /stop continuation 1 of 8/)
-      assert.equal(verdict.gate, "review-gate")
-    }
-    assert.equal(deps.continuations, 1)
+  test("an unreadable stop allows", () => {
+    const deps = reviewDeps()
+    assert.deepEqual(reviewGate({ isStop: true }, deps), { action: "allow" })
+    assert.deepEqual(deps.credits, [])
+    assert.deepEqual(deps.blocks, [])
+    assert.deepEqual(deps.rows, [])
   })
 
-  test("repeated owed unreadable stops reach the terminal cap-exhausted block", () => {
-    const deps = reviewDeps({ stopContinuationCap: 2, stopMarkerOwed: true })
-    for (let i = 1; i <= 2; i++) {
-      const verdict = reviewGate({ isStop: true }, deps)
-      assert.equal(verdict.action, "block")
-      if (verdict.action === "block") assert.match(verdict.message, /stop continuation \d of 2/)
-    }
-    const exhausted = reviewGate({ isStop: true }, deps)
-    assert.equal(exhausted.action, "block")
-    if (exhausted.action === "block") {
-      assert.match(exhausted.message, /stop-continuation cap \(2\) exhausted/)
-      assert.equal(exhausted.gate, "review-gate")
-    }
-    assert.equal(deps.continuations, 3)
-  })
-
-  test("a stop without a marker re-prompts and consumes a continuation when owed", () => {
-    const deps = reviewDeps({ stopMarkerOwed: true })
-    const verdict = reviewGate({ output: "no marker", isStop: true }, deps)
-    assert.equal(verdict.action, "block")
-    if (verdict.action === "block") assert.match(verdict.message, /stop continuation 1 of 8/)
-    assert.equal(deps.continuations, 1)
-  })
-
-  test("the default cap of 8 is honored: the ninth stop blocks terminally", () => {
-    const deps = reviewDeps({ stopMarkerOwed: true })
-    for (let i = 1; i <= STOP_CONTINUATION_CAP_DEFAULT; i++) {
-      const verdict = reviewGate({ output: "no marker", isStop: true }, deps)
-      assert.equal(verdict.action, "block")
-      if (verdict.action === "block") assert.match(verdict.message, /Emit the required marker/)
-    }
-    const exhausted = reviewGate({ output: "no marker", isStop: true }, deps)
-    assert.equal(exhausted.action, "block")
-    if (exhausted.action === "block") {
-      assert.match(exhausted.message, /stop-continuation cap \(8\) exhausted/)
-      assert.equal(exhausted.gate, "review-gate")
-    }
-  })
-
-  test("an env override lowers the cap", () => {
-    assert.equal(resolveStopContinuationCap({ TURNSTILE_CC_STOP_CONTINUATION_CAP: "2" }), 2)
-    const deps = reviewDeps({ stopContinuationCap: 2, stopMarkerOwed: true })
-    for (let i = 1; i <= 2; i++) {
-      reviewGate({ output: "no marker", isStop: true }, deps)
-    }
-    const exhausted = reviewGate({ output: "no marker", isStop: true }, deps)
-    assert.equal(exhausted.action, "block")
-    if (exhausted.action === "block") assert.match(exhausted.message, /cap \(2\) exhausted/)
-  })
-
-  test("a stop carrying a marker earns credit and never consumes a continuation", () => {
+  test("a stop carrying a marker earns credit", () => {
     const deps = reviewDeps()
     assert.deepEqual(reviewGate({ output: GATE_PASS, isStop: true }, deps), { action: "allow" })
-    assert.equal(deps.continuations, 0)
     assert.deepEqual(deps.credits, [{ kind: "gate", marker: GATE_PASS }])
   })
 
-  test("cap resolution falls back to the default on absent, malformed, and zero values", () => {
-    assert.equal(resolveStopContinuationCap({}), STOP_CONTINUATION_CAP_DEFAULT)
-    assert.equal(
-      resolveStopContinuationCap({ TURNSTILE_CC_STOP_CONTINUATION_CAP: "abc" }),
-      STOP_CONTINUATION_CAP_DEFAULT,
-    )
-    assert.equal(
-      resolveStopContinuationCap({ TURNSTILE_CC_STOP_CONTINUATION_CAP: "0" }),
-      STOP_CONTINUATION_CAP_DEFAULT,
-    )
-    assert.equal(
-      resolveStopContinuationCap({ TURNSTILE_CC_STOP_CONTINUATION_CAP: "1.5" }),
-      STOP_CONTINUATION_CAP_DEFAULT,
-    )
-    assert.equal(resolveStopContinuationCap({ TURNSTILE_CC_STOP_CONTINUATION_CAP: "3" }), 3)
+  test("a stop relaying VERDICT: BLOCK records the no-credit verdict row", () => {
+    const deps = reviewDeps()
+    const marker = "VERDICT: BLOCK crit=0 high=1 med=1 low=1"
+    assert.deepEqual(reviewGate({ output: marker, isStop: true }, deps), { action: "allow" })
+    assert.deepEqual(deps.blocks, [marker])
+    assert.deepEqual(deps.credits, [])
+  })
+
+  test("a GATE: FAIL finding earns no credit and journals no row", () => {
+    const deps = reviewDeps()
+    assert.deepEqual(reviewGate({ output: "GATE: FAIL tests=1 passed=0 failed=1" }, deps), {
+      action: "allow",
+    })
+    assert.deepEqual(deps.credits, [])
+    assert.deepEqual(deps.blocks, [])
   })
 })
 
@@ -807,7 +743,6 @@ describe("CLI block mapping", () => {
       journalTelemetry: () => {},
       store: db.store,
       plansDir: join(dir, "plans"),
-      stopContinuationCap: 8,
       readFinalAssistantMessage: () => null,
       transcriptStat: () => ({ size: 10, mtimeMs: 1 }),
       lockBudgetMs: 5000,

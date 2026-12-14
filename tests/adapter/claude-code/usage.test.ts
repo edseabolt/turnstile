@@ -116,7 +116,6 @@ function makeUsageDeps(opts?: {
     journalTelemetry: seam,
     store,
     plansDir: join(makeTempDir(), "plans"),
-    stopContinuationCap: 2,
     readFinalAssistantMessage: () => null,
     transcriptStat: opts?.transcriptStat ?? statTranscript,
     lockBudgetMs: 5000,
@@ -777,18 +776,15 @@ describe("harvest integration through runHookWithState", () => {
     assert.equal(telemetry.filter((r) => r.type === "token-usage").length, 1)
   })
 
-  test("a blocking stop still captures usage (the harvest runs in finally)", () => {
+  test("a blocking child result still captures usage (the harvest runs in finally)", () => {
     const { deps, telemetry } = makeUsageDeps()
     const file = writeTranscript([assistantRecord("m1", { output_tokens: 9 })])
-    runHookWithState(
-      childStopPayload({ tool_response: "bare result", agent_type: "test-runner" }),
-      deps,
-    )
-    // The stop's output channel carries a marker-less capture, so the owed
-    // demand consumes a stop continuation and blocks; the transcript file is
-    // only the harvest's carrier.
+    // The child surface re-prompts when neither channel renders a marker
+    // (the deps' reader returns null): a deliberate block. The transcript
+    // file is the harvest's carrier, and the harvest in the `finally` still
+    // captures its usage.
     const verdict = runHookWithState(
-      stopPayload({ transcript_path: file, output: "no marker" }),
+      childStopPayload({ agent_type: "test-runner", agent_transcript_path: file }),
       deps,
     )
     assert.equal(verdict.action, "block")

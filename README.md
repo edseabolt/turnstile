@@ -732,11 +732,10 @@ contract (exit 2); every internal error fails open.
 The adapter enforces a minimal profile: two gates plus prompt admission and
 policy injection. The plan gate denies an Agent/Task dispatch while a
 decomposed plan lacks approval; the review gate captures `GATE: PASS` /
-`VERDICT: APPROVE` markers on child results and stops, with a
-stop-continuation cap applied while a marker is owed (a marker is owed only
-after a bare result of a marker-emitting leg; the marker-less legs emit
-none) so an owed session
-cannot continue silently. On
+`VERDICT: APPROVE` markers on child results and stops and never blocks a
+stop: the Stop surface is the orchestrator's own stop and it has no marker
+of its own, so a marker-less stop always allows and approval enforcement
+stays at the dispatch gate. On
 `UserPromptSubmit`, the adapter runs prompt admission (the same
 `PLAN APPROVED:`, `USER WAIVER:`, and plan-review accept/reject literals as
 OpenCode, journaled as ordinary journal rows) and injects the orchestrator
@@ -760,10 +759,6 @@ Environment variables:
   cycle (default 5000, capped at 60000); funds the journal database's
   serialization wait, and a cycle that gives up within it fails open with a
   journaled `lock-overrun` row.
-- `TURNSTILE_CC_STOP_CONTINUATION_CAP`: how many re-prompts an owed
-  session may pass through before the block is terminal (default 8); a
-  new user prompt clears the demand and resumes user-driven turns even
-  after the cap is exhausted.
 
 ### Plugin directory and agents
 
