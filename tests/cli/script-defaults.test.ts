@@ -45,6 +45,7 @@ interface ScriptsDb {
 /** The storage port shape the scripts-side open hands out. */
 interface ScriptsStore {
   readEntries(filter?: unknown): unknown[]
+  setMeta(key: string, value: string): void
 }
 const scriptsDbPath = new URL("../../scripts/db.mjs", import.meta.url).href
 const scriptsDbModule: unknown = await import(scriptsDbPath)
@@ -341,6 +342,29 @@ describe("the scripts-side database open uses the shared sources", () => {
       }
     } finally {
       opened.close()
+    }
+  })
+
+  test("openScriptsDatabase refuses a database stamped with an older schema version", () => {
+    // docstring: the scripts-side guard is behavioral, not just a source
+    // shape: a database stamped SCHEMA_VERSION - 1 is a hard stop whose
+    // message directs the user to move or delete the file, the same path
+    // the plugin-side open takes.
+    const home = fs.mkdtempSync(join(os.tmpdir(), "turnstile-scripts-db-guard-"))
+    try {
+      const opened = scriptsDb.openScriptsDatabase({ TURNSTILE_HOME: home })
+      opened.store.setMeta("schema_version", String(SCHEMA_VERSION - 1))
+      opened.close()
+      assert.throws(
+        () => scriptsDb.openScriptsDatabase({ TURNSTILE_HOME: home }),
+        (err: Error) => {
+          assert.match(err.message, /cannot read/)
+          assert.match(err.message, /Move or delete the file/)
+          return true
+        },
+      )
+    } finally {
+      fs.rmSync(home, { recursive: true, force: true })
     }
   })
 

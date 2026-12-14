@@ -12,17 +12,20 @@
  * table after a fresh init and refuses to open a database stamped with any
  * other version: there is no file fallback to degrade into, so a foreign or
  * mismatched database is a hard stop with an actionable message. Version 2
- * adds the `entries.trust_root` column, and version 3 widens the `approvals`
+ * adds the `entries.trust_root` column, version 3 widens the `approvals`
  * identity with the project scope (the legacy sidecar keys a record per
  * `(project, plan)`, so a same-key approval from a second project must not
- * collapse into the first project's row). `CREATE TABLE IF NOT EXISTS` never
+ * collapse into the first project's row), and version 4 drops the
+ * never-written `evidence.committed_at` column and renames
+ * `evidence.pushed_at` to `recorded_at` (the stamp records the
+ * artifact-write time, not a git push). `CREATE TABLE IF NOT EXISTS` never
  * adds a column or a primary-key part to an existing table, so a database
  * stamped with an older version is discarded on the version guard's "Move or
  * delete the file" path (no release has shipped a database yet, so
  * pre-release databases carry no data worth altering in place).
  * @type {number}
  */
-export const SCHEMA_VERSION = 3
+export const SCHEMA_VERSION = 4
 
 /**
  * Upper bound on a stored trace detail, matching the file trace contract.
@@ -131,8 +134,7 @@ export const BASE_STATEMENTS = [
     session_id TEXT NOT NULL,
     bundle_id TEXT NOT NULL,
     created_at TEXT NOT NULL,
-    committed_at TEXT,
-    pushed_at TEXT,
+    recorded_at TEXT,
     doc TEXT NOT NULL,
     PRIMARY KEY (harness, session_id, bundle_id)
   )`,

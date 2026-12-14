@@ -134,8 +134,7 @@ export interface EvidenceRow {
   sessionID: string
   bundleID: string
   createdAt: string
-  committedAt?: string | null
-  pushedAt?: string | null
+  recordedAt?: string | null
   doc: string
 }
 
@@ -145,8 +144,7 @@ export interface EvidenceBundleRow {
   sessionID: string
   bundleID: string
   createdAt: string
-  committedAt: string | null
-  pushedAt: string | null
+  recordedAt: string | null
   doc: string
 }
 
@@ -231,12 +229,17 @@ export interface WriteTx {
   /** Records one evidence bundle inside the caller's write unit: the same
    * insert the standalone `recordEvidence` member runs (the content-addressed
    * `(harness, session, bundle_id)` key makes a re-record a no-op). The
-   * evidence writer composes this with `markEvidencePushed` so a bundle's
-   * insert and its push stamp commit in one unit. */
+   * evidence writer composes this with `markEvidenceRecorded` so a bundle's
+   * insert and its record stamp commit in one unit. */
   recordEvidence(bundle: EvidenceRow): void
-  /** Stamps the push time on one evidence bundle inside the caller's write
-   * unit: the same update the standalone `markEvidencePushed` member runs. */
-  markEvidencePushed(harness: string, sessionID: string, bundleID: string, pushedAt: string): void
+  /** Stamps the record time on one evidence bundle inside the caller's write
+   * unit: the same update the standalone `markEvidenceRecorded` member runs. */
+  markEvidenceRecorded(
+    harness: string,
+    sessionID: string,
+    bundleID: string,
+    recordedAt: string,
+  ): void
   /** Reads one `meta` row inside the caller's write unit (null when
    * absent): the same read the standalone `getMeta` member runs, scoped so
    * a read-decide-write over a meta value stays inside one serialized
@@ -260,7 +263,12 @@ export interface JournalStore {
   appendTrace(row: TraceRow): void
   recordAnchor(ref: AnchorRow): void
   recordEvidence(bundle: EvidenceRow): void
-  markEvidencePushed(harness: string, sessionID: string, bundleID: string, pushedAt: string): void
+  markEvidenceRecorded(
+    harness: string,
+    sessionID: string,
+    bundleID: string,
+    recordedAt: string,
+  ): void
   upsertApproval(row: ApprovalRow): void
   deleteApproval(harness: string, project: string, key: string): void
   putConfigRow(row: ConfigRow): void

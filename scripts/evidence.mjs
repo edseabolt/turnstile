@@ -1099,12 +1099,12 @@ function harnessOfTaskOrNull(db, sessionID) {
  * the content addressing are the plain-JS twin of
  * src/journal/evidence-store.ts (scripts cannot import TS); the convention
  * is pinned by tests/cli/evidence-cli.test.ts, which recomputes the bundle
- * ID through src/journal/chain.ts. The insert and the push stamp run inside
- * one `withImmediateWrite` unit, so a concurrent emitter pushing the same
- * bundle waits on the write lock and then no-ops on the primary key. An
- * artifact write is the push: the row records the document as written and
- * is stamped pushed at the write time. Fail-open: a failure writes a
- * one-line stderr note and never affects the exit code.
+ * ID through src/journal/chain.ts. The insert and the record stamp run
+ * inside one `withImmediateWrite` unit, so a concurrent emitter recording
+ * the same bundle waits on the write lock and then no-ops on the primary
+ * key. An artifact write is the record: the row records the document as
+ * written and is stamped recorded at the write time. Fail-open: a failure
+ * writes a one-line stderr note and never affects the exit code.
  * @param {object | null} db The opened journal database (null when the open
  *     failed: nothing is recorded).
  * @param {string} harness The task rows' harness data key.
@@ -1115,20 +1115,19 @@ function harnessOfTaskOrNull(db, sessionID) {
 function recordBundleRow(db, harness, sessionID, doc) {
   if (db === null) return
   try {
-    const pushedAt = new Date().toISOString()
+    const recordedAt = new Date().toISOString()
     const docJson = canonicalJson(doc)
     const row = {
       harness,
       sessionID,
       bundleID: sha256Hex16(docJson),
-      createdAt: typeof doc.generatedAt === "string" ? doc.generatedAt : pushedAt,
-      committedAt: null,
-      pushedAt,
+      createdAt: typeof doc.generatedAt === "string" ? doc.generatedAt : recordedAt,
+      recordedAt,
       doc: docJson,
     }
     db.store.withImmediateWrite((tx) => {
       tx.recordEvidence(row)
-      tx.markEvidencePushed(harness, sessionID, row.bundleID, pushedAt)
+      tx.markEvidenceRecorded(harness, sessionID, row.bundleID, recordedAt)
     })
   } catch (e) {
     process.stderr.write(

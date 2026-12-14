@@ -586,7 +586,7 @@ test("recordAnchor dedups on the (harness, source, epoch, sink) key", () => {
   }
 })
 
-test("recordEvidence dedups on the content-addressed bundle_id and push stamping works", () => {
+test("recordEvidence dedups on the content-addressed bundle_id and record stamping works", () => {
   const { opened, dir } = openedStore()
   try {
     const bundle = {
@@ -601,23 +601,21 @@ test("recordEvidence dedups on the content-addressed bundle_id and push stamping
     const bundles = opened.store.evidenceBundles()
     assert.equal(bundles.length, 1)
     assert.equal(bundles[0]?.doc, '{"task":"t"}')
-    assert.equal(bundles[0]?.pushedAt, null)
-    opened.store.markEvidencePushed("cc", "s1", "abc123", "2026-01-02T00:00:00.000Z")
-    assert.equal(opened.store.evidenceBundles()[0]?.pushedAt, "2026-01-02T00:00:00.000Z")
+    assert.equal(bundles[0]?.recordedAt, null)
+    opened.store.markEvidenceRecorded("cc", "s1", "abc123", "2026-01-02T00:00:00.000Z")
+    assert.equal(opened.store.evidenceBundles()[0]?.recordedAt, "2026-01-02T00:00:00.000Z")
     opened.store.recordEvidence({ ...bundle, bundleID: "def456" })
     assert.equal(opened.store.evidenceBundles({ harness: "cc" }).length, 2)
     assert.equal(opened.store.evidenceBundles({ sessionID: "s1" }).length, 2)
     assert.equal(opened.store.evidenceBundles({ harness: "oc" }).length, 0)
-    // Commit and push times supplied by the caller are stored verbatim.
+    // A record time supplied by the caller is stored verbatim.
     opened.store.recordEvidence({
       ...bundle,
       bundleID: "ghi789",
-      committedAt: "2026-01-01T00:00:02.000Z",
-      pushedAt: "2026-01-01T00:00:03.000Z",
+      recordedAt: "2026-01-01T00:00:03.000Z",
     })
     const stamped = opened.store.evidenceBundles()[2]
-    assert.equal(stamped?.committedAt, "2026-01-01T00:00:02.000Z")
-    assert.equal(stamped?.pushedAt, "2026-01-01T00:00:03.000Z")
+    assert.equal(stamped?.recordedAt, "2026-01-01T00:00:03.000Z")
   } finally {
     cleanup(opened, dir)
   }

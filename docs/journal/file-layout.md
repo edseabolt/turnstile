@@ -110,9 +110,11 @@ describe what the migration engine converts (see
   identical bundle is a no-op and concurrent emitters never collide: the
   database serializes writers and the primary key dedups. The standalone
   `evidence` emitter records one row on every `--out` artifact write (the
-  artifact document itself, redacted by construction) and stamps `pushed_at`
-  in the same serialized write unit; a re-push of a recorded bundle stamps
-  the existing row instead of duplicating it. Stdout output, `--validate`,
+  artifact document itself, redacted by construction) and stamps `recorded_at`
+  (the artifact-write time) in the same serialized write unit; a re-record
+  re-stamps the existing row instead of duplicating it. The table records
+  the emit, not a git lifecycle: committing or pushing the artifact files
+  is a git fact the journal does not track. Stdout output, `--validate`,
   and a degraded emit record nothing. The migration converts the legacy
   Claude Code evidence sink into the same rows (see
   [migration](migration.md)).
