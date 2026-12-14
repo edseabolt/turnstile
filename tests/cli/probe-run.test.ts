@@ -193,7 +193,7 @@ describe("live suite", () => {
       entry,
       `const env = {}; for (const [k, v] of Object.entries(process.env)) env[k] = v; console.log(JSON.stringify(env))`,
     )
-    const hostile = { TURNSTILE_CC_STOP_CONTINUATION_CAP: "999", TURNSTILE_SHIM_BUDGET_MS: "1" }
+    const hostile = { TURNSTILE_SHIM_BUDGET_MS: "1" }
     const saved = { ...process.env }
     Object.assign(process.env, hostile)
     process.env.NODE_OPTIONS = "--inspect"

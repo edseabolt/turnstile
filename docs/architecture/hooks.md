@@ -389,17 +389,15 @@ plus prompt admission and policy injection,
 `src/adapter/claude-code/profile.ts` and
 `src/adapter/claude-code/prompt-admission.ts`) enforces the plan gate on
 Agent/Task dispatches, the review gate on child results and stops (the
-stop-side marker demand is scoped to a marker actually owed on a
-marker-emitting leg: the requirements, planner, executor, and debugger legs
-emit no marker and never arm it, and a stop with no armed demand allows
-without consuming a stop continuation), and the
+review gate never blocks a stop: the Stop hook fires for the parent
+session, which has no marker of its own, and a captured `VERDICT: BLOCK`
+journals a no-credit `verdict` row), and the
 prompt-admission captures on `UserPromptSubmit`; all are described in
 [gates](gates.md#claude-code-minimal-profile). The wall-clock ceiling for
 the shim's state cycle is the shim budget (`TURNSTILE_SHIM_BUDGET_MS`,
 default 5000 ms, capped at 60000), which funds the journal database's
 serialization wait; a cycle that gives up within it fails open with a
-journaled `lock-overrun` row. The stop-continuation cap is
-`TURNSTILE_CC_STOP_CONTINUATION_CAP` (default 8).
+journaled `lock-overrun` row.
 
 **Token-usage harvest** (`usage.ts`): the Stop and SubagentStop surfaces
 also capture token usage, after the enforcement body and independent of

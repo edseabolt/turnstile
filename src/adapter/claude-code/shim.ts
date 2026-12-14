@@ -228,22 +228,6 @@ export function resolveStage(agentType: string, stageNames: ReadonlySet<string>)
 export const CC_REVIEWER_AGENTS: ReadonlySet<string> = new Set(["reviewer", "reviewer2"])
 
 /**
- * The pipeline legs that emit no marker by design: only the test-runner
- * emits a `GATE:` marker and only the plan-reviewer, reviewer, and reviewer2
- * legs emit a `VERDICT:` marker (the marker instructions in `agents/*.md` and
- * the policy's marker-parsing line are the instruction sources). A bare child
- * result from one of these legs must not arm the review gate's stop demand:
- * no legitimate result can supply the marker, so the demand would be
- * unsatisfiable and every stop would block into the stop-continuation cap.
- */
-export const CC_MARKERLESS_STAGES: ReadonlySet<string> = new Set([
-  "requirements",
-  "planner",
-  "executor",
-  "debugger",
-])
-
-/**
  * Builds the harness tool event for a PreToolUse payload: a before-phase
  * dispatch of the named tool, no output yet.
  * @param payload The host payload (lenient at the wire).

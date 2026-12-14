@@ -82,7 +82,6 @@ export const ENV_KEYS = {
   legacyMetricsDir: "TURNSTILE_METRICS_DIR",
   config: "TURNSTILE_CONFIG",
   projectConfig: "TURNSTILE_PROJECT_CONFIG",
-  ccStopContinuationCap: "TURNSTILE_CC_STOP_CONTINUATION_CAP",
 } as const
 
 /**

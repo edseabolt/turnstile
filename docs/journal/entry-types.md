@@ -66,8 +66,8 @@ to reconcile once the running host's shape is confirmed.
 
 The Claude Code adapter writes its own state rows into its family's sinks
 (under `<home>/claude-code/`, see [file layout](file-layout.md)): `plan`,
-`verdict`, `gate-credit`, `ensemble`, `waiver`, `policy`, `plan-review`,
-`stop-demand`, and `stop-continuation`. Every state row carries the
+`verdict`, `gate-credit`, `ensemble`, `waiver`, `policy`, and
+`plan-review`. Every state row carries the
 `sessionID`/`ts` stamps the adapter's state cycle applies at append time.
 Two further rows are telemetry-family rows, journaled through the telemetry
 seam into the `claude-code/shared` family and never through the state cycle:

@@ -17,11 +17,13 @@ import type { Journaler } from "../../../src/journal/journal.ts"
 import { loadCcState } from "../../../src/adapter/claude-code/state-cycle.ts"
 import { runHookWithState, type EnforceDeps } from "../../../src/adapter/claude-code/enforce.ts"
 import { applyVerdictRow } from "../../../src/adapter/claude-code/profile.ts"
-import type { VerdictApplierDeps } from "../../../src/adapter/claude-code/profile.ts"
+import type {
+  ReviewGateDeps,
+  VerdictApplierDeps,
+} from "../../../src/adapter/claude-code/profile.ts"
 import { reviewGate } from "../../../src/adapter/claude-code/profile.ts"
 import { stageNamesOf, type ShimTelemetryRow } from "../../../src/adapter/claude-code/shim.ts"
 import { defaultConfig } from "../../../src/config/config.ts"
-import { STOP_CONTINUATION_CAP_DEFAULT } from "../../../src/adapter/claude-code/profile.ts"
 
 const opened: OpenedDatabase[] = []
 const tempDirs: string[] = []
@@ -55,10 +57,11 @@ function makeJournaler(): Journaler {
 }
 
 /** Applier deps recording credits and telemetry rows. */
-function applierDeps(): VerdictApplierDeps & {
-  credits: Array<{ kind: string; marker: string }>
-  rows: ShimTelemetryRow[]
-} {
+function applierDeps(): VerdictApplierDeps &
+  Pick<ReviewGateDeps, "recordBlockVerdict"> & {
+    credits: Array<{ kind: string; marker: string }>
+    rows: ShimTelemetryRow[]
+  } {
   const state = {
     credits: [] as Array<{ kind: string; marker: string }>,
     rows: [] as ShimTelemetryRow[],
@@ -73,6 +76,7 @@ function applierDeps(): VerdictApplierDeps & {
     recordCredit(kind, marker) {
       state.credits.push({ kind, marker })
     },
+    recordBlockVerdict() {},
     journalTelemetry(row) {
       state.rows.push(row)
     },
@@ -128,7 +132,6 @@ describe("in-cycle telemetry persistence", () => {
       journalTelemetry: (row) => journaler.journal(row as unknown as Record<string, unknown>),
       store: journaler.store,
       plansDir: path.join(makeTempDir(), "plans"),
-      stopContinuationCap: 2,
       readFinalAssistantMessage: (p) =>
         p === "/tmp/child.jsonl" ? "VERDICT: APPROVE crit=0 high=0 med=0 low=0" : null,
       transcriptStat: () => ({ size: 10, mtimeMs: 1 }),
@@ -165,9 +168,6 @@ describe("capture-fallback telemetry row", () => {
       {
         ...deps,
         readFinalAssistantMessage: () => "GATE: PASS tests=1 passed=1 failed=0",
-        bumpStopContinuations: () => 1,
-        stopContinuationCap: STOP_CONTINUATION_CAP_DEFAULT,
-        stopMarkerOwed: false,
       },
     )
     assert.deepEqual(verdict, { action: "allow" })
@@ -181,9 +181,6 @@ describe("capture-fallback telemetry row", () => {
       {
         ...deps,
         readFinalAssistantMessage: () => null,
-        bumpStopContinuations: () => 1,
-        stopContinuationCap: STOP_CONTINUATION_CAP_DEFAULT,
-        stopMarkerOwed: false,
       },
     )
     assert.deepEqual(deps.rows, [
@@ -198,9 +195,6 @@ describe("capture-fallback telemetry row", () => {
       {
         ...deps,
         readFinalAssistantMessage: () => null,
-        bumpStopContinuations: () => 1,
-        stopContinuationCap: STOP_CONTINUATION_CAP_DEFAULT,
-        stopMarkerOwed: false,
       },
     )
     assert.deepEqual(deps.rows, [{ type: "capture-fallback", reason: "no payload output" }])
