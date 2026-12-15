@@ -293,6 +293,33 @@ describe("payload translation", () => {
     })
   })
 
+  test("PostToolUse translates to an after-phase capture of the tool response", () => {
+    const payload: ClaudeCodePayload = {
+      hook_event_name: "PostToolUse",
+      tool_name: "Bash",
+      tool_input: { command: "npm test" },
+    }
+    assert.deepEqual(translatePayload(payload), {
+      kind: "tool",
+      phase: "after",
+      toolName: "Bash",
+      toolOutputFidelity: "full",
+      payload,
+    })
+  })
+
+  test("PostToolUse without a tool name translates with an empty tool name", () => {
+    const event = translatePayload({ hook_event_name: "PostToolUse" })
+    assert.equal(event?.kind === "tool" ? event.toolName : null, "")
+  })
+
+  test("PostToolUse through the translation-only entry allows without an error row", async () => {
+    const deps = makeFakeDeps()
+    const verdict = await runHook({ hook_event_name: "PostToolUse", tool_name: "Bash" }, deps)
+    assert.deepEqual(verdict, { action: "allow" })
+    assert.deepEqual(deps.rows, [])
+  })
+
   test("unrecognized hook surface translates to null and journals an error row", async () => {
     const deps = makeFakeDeps()
     const verdict = await runHook({ hook_event_name: "SessionStart" }, deps)

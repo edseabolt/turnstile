@@ -1,6 +1,7 @@
 /**
  * @fileoverview Claude Code adapter shim core: translates a Claude Code hook
- * payload (PreToolUse, child result, stop) into the host-free `HarnessEvent`
+ * payload (PreToolUse, PostToolUse, child result, stop, prompt submit) into
+ * the host-free `HarnessEvent`
  * envelope and applies the `agent_type` short-circuit. The short-circuit runs
  * before any state load: an `agent_type` matching no configured name
  * journals an `unmatched-agent-type` telemetry row through the injected deps
@@ -26,11 +27,11 @@ import type { TurnstileConfig } from "../../util/types.ts"
  */
 export interface ClaudeCodePayload {
   /**
-   * The hook surface that fired (`PreToolUse`, `SubagentStop`, `Stop`, or
-   * `UserPromptSubmit`).
+   * The hook surface that fired (`PreToolUse`, `PostToolUse`, `SubagentStop`,
+   * `Stop`, or `UserPromptSubmit`).
    */
   hook_event_name?: unknown
-  /** The tool being dispatched (PreToolUse only). */
+  /** The tool being dispatched (PreToolUse) or observed (PostToolUse). */
   tool_name?: unknown
   /** The tool's input object (PreToolUse only; carries `subagent_type`). */
   tool_input?: unknown
@@ -143,6 +144,23 @@ export interface StopCreditRelayRow {
   outcome: "relayed" | "no-child-credit" | "marker-mismatch"
 }
 
+/** Telemetry row: one observed Bash run's exit (the CC evidence capture). */
+export interface EvidenceObservedRow {
+  type: "evidence"
+  /** The session family key the row folds under (the emitter's shape check). */
+  sessionID: string
+  event: "observed"
+  /** The extracted exit: a finite number, 0 by the shared gate. */
+  exit: number
+}
+
+/** Telemetry row: a Bash PostToolUse payload that yielded no exit observation. */
+export interface EvidenceCaptureSkipRow {
+  type: "evidence-capture-skip"
+  /** Why no evidence row was journaled. */
+  reason: "no-exit-in-tool-response" | "no-session-identity"
+}
+
 /**
  * Every row the shim can journal (telemetry, usage capture, and cursor state).
  */
@@ -156,6 +174,8 @@ export type ShimTelemetryRow =
   | CcUsageCursorRow
   | LegAlreadyCreditedRow
   | StopCreditRelayRow
+  | EvidenceObservedRow
+  | EvidenceCaptureSkipRow
 
 /**
  * Host-facing seams the shim depends on. Injected so tests observe journaling
@@ -298,15 +318,36 @@ function userPromptSubmitEvent(payload: ClaudeCodePayload): HarnessEvent {
 }
 
 /**
- * Translates one Claude Code payload into the harness envelope. An
- * unrecognized hook surface translates to `null`; the caller journals and
- * allows (fail-open), never guessing a surface it does not know.
+ * Builds the harness tool event for a PostToolUse payload: an after-phase
+ * capture of the observed tool's response. The evidence arm routes on this
+ * envelope (a Bash run's exit observation); the state-backed gates never see
+ * it (see `enforce.ts`'s routing).
+ * @param payload The host payload (lenient at the wire).
+ * @returns The harness envelope.
+ */
+function postToolUseEvent(payload: ClaudeCodePayload): HarnessEvent {
+  return {
+    kind: "tool",
+    phase: "after",
+    toolName: typeof payload.tool_name === "string" ? payload.tool_name : "",
+    toolOutputFidelity: "full",
+    payload,
+  }
+}
+
+/**
+ * Translates one Claude Code payload into the harness envelope. Surfaces:
+ * `PreToolUse`, `PostToolUse`, `SubagentStop`, `Stop`, and
+ * `UserPromptSubmit`. An unrecognized hook surface translates to `null`; the
+ * caller journals and allows (fail-open), never guessing a surface it does
+ * not know.
  * @param payload The host payload (lenient at the wire).
  * @returns The harness envelope, or `null` when the surface is unrecognized.
  */
 export function translatePayload(payload: ClaudeCodePayload): HarnessEvent | null {
   const name = typeof payload.hook_event_name === "string" ? payload.hook_event_name : ""
   if (name === "PreToolUse") return preToolUseEvent(payload)
+  if (name === "PostToolUse") return postToolUseEvent(payload)
   if (name === "SubagentStop") return childResultEvent(payload)
   if (name === "Stop") return stopEvent(payload)
   if (name === "UserPromptSubmit") return userPromptSubmitEvent(payload)

@@ -1380,6 +1380,50 @@ describe("enforcement wiring: replay leniency", () => {
   })
 })
 
+describe("enforcement wiring: bash-run evidence routing", () => {
+  test("a Bash PostToolUse payload routes to the evidence arm, not the review gate", () => {
+    // The marker-shaped tool response would earn gate credit had the payload
+    // reached the review gate; the evidence arm journals the observation and
+    // the state cycle never runs (nothing persists).
+    const { deps, telemetry, store } = makeDeps()
+    const verdict = runHookWithState(
+      {
+        hook_event_name: "PostToolUse",
+        session_id: "sess-1",
+        tool_name: "Bash",
+        tool_input: { command: "npm test" },
+        tool_response: { exit: 0, stdout: `done\n${GATE_PASS}` },
+      },
+      deps,
+    )
+    assert.deepEqual(verdict, { action: "allow" })
+    assert.deepEqual(telemetry, [
+      { type: "evidence", sessionID: "sess-1", event: "observed", exit: 0 },
+    ])
+    assert.deepEqual(stateRows(store, "sess-1"), [])
+  })
+
+  test("a Bash PostToolUse payload with no observable exit journals the skip row", () => {
+    // The documented Bash tool response carries no exit field: the run is
+    // diagnosable (a skip row naming the gap) without a fabricated observation.
+    const { deps, telemetry } = makeDeps()
+    const verdict = runHookWithState(
+      {
+        hook_event_name: "PostToolUse",
+        session_id: "sess-1",
+        tool_name: "Bash",
+        tool_input: { command: "npm test" },
+        tool_response: { stdout: "hi", stderr: "", interrupted: false, isImage: false },
+      },
+      deps,
+    )
+    assert.deepEqual(verdict, { action: "allow" })
+    assert.deepEqual(telemetry, [
+      { type: "evidence-capture-skip", reason: "no-exit-in-tool-response" },
+    ])
+  })
+})
+
 describe("production deps factory", () => {
   /**
    * Isolates the home and skips the startup guards for a defaultDeps call.

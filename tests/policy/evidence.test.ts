@@ -13,6 +13,7 @@ import assert from "node:assert/strict"
 
 import { DEFAULT_EVIDENCE_PATTERN } from "../../src/config/config.ts"
 import { createEvidenceTracker } from "../../src/policy/evidence.ts"
+import { isEvidenceObservation } from "../../src/policy/evidence-hits.ts"
 import { defaultConfig } from "../../src/config/config.ts"
 
 /** A pass-through parent resolver: every raw session resolves to itself. */
@@ -445,6 +446,15 @@ test("evidence.observe treats a nullish command as the empty string", () => {
   const t = createEvidenceTracker(cfg(), identityParent)
   assert.equal(t.observe("p1", undefined, 0), false)
   assert.equal(t.has("p1"), false)
+})
+
+/** The shared gate treats a nullish command as the empty string, so a
+ *  producer passing a raw (non-string) command never throws and never matches. */
+test("isEvidenceObservation treats a nullish command as the empty string", () => {
+  const pattern = new RegExp(DEFAULT_EVIDENCE_PATTERN, "i")
+  assert.equal(isEvidenceObservation(pattern, undefined, 0), false)
+  assert.equal(isEvidenceObservation(pattern, null, 0), false)
+  assert.equal(isEvidenceObservation(pattern, "npm test", 0), true)
 })
 
 /** restoreHit re-arms a replayed exit-0 hit with its journaled timestamp: the

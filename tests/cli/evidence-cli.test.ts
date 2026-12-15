@@ -2178,6 +2178,24 @@ test("evidence: a Claude Code task folds green from its family under the CC harn
   }
 })
 
+test("evidence: a claude-code-harness evidence row counts into exitZeroRuns", () => {
+  // docstring: the CC adapter's Bash-run arm journals the OpenCode-shaped
+  // evidence row under the claude-code harness, so the global-tail fold
+  // counts a CC exit-0 run exactly like an OpenCode one.
+  const dir = metricsDir()
+  try {
+    seedJournalHarness(
+      dir,
+      [ccRow(1, { type: "evidence", sessionID: "cc-e", event: "observed", exit: 0 })],
+      "claude-code",
+    )
+    const obj = parseEvidence(runEvidence(dir, ["--format", "json"]).stdout)
+    assert.equal(obj.tests.exitZeroRuns, 1)
+  } finally {
+    rmSync(dir, { recursive: true, force: true })
+  }
+})
+
 test("evidence: a gate-credit row with a hostile marker folds PASS with no marker", () => {
   // docstring: the credit row is only recorded with the canonical marker, so
   // a non-matching marker still sets the PASS but degrades the marker to null

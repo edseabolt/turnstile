@@ -50,6 +50,7 @@ cc: "Claude Code command hooks\n(claude-code/hooks/hooks.json →\nbin/turnstile
   ccpre: "PreToolUse (Task + write tools)\n→ shim: agent_type short-circuit →\nplan gate (decomposed plan without\napproval denies; plan-reviewer denied\nwhile the user plan-review pause is\npending; fail-open on an unreadable\nplans dir)"
   ccstop: "SubagentStop / Stop → review gate:\n30 KB band capture, transcript\nfinal-assistant-message fallback\n(capture-fallback row), marker credit,\nnever blocks a stop;\nVERDICT: BLOCK journals a no-credit\nverdict row"
   ccprompt: "UserPromptSubmit → prompt admission:\npolicy head inject once per session\n(additionalContext channel) ▸ capture\nPLAN APPROVED: / USER WAIVER: /\nplan-review accept·reject (last-wins,\nonly while the pause holds) —\nfail-open captures"
+  ccevidence: "PostToolUse (Bash)\n→ evidence arm: exit extraction\n(exit · exitCode), shared gate\n(exit-0 · evidencePattern),\nevidence row on a qualifying run,\nevidence-capture-skip row when no\nexit is observable (the documented\nBash response carries none);\nobservation never blocks"
 }
 
 session.prompt -> admit

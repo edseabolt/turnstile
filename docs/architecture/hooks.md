@@ -364,7 +364,8 @@ once per close (an aborted exit stays silent).
 Turnstile also runs on Claude Code through a command-hook shim instead of a
 promise plugin. Registration is declarative: `claude-code/hooks/hooks.json`
 binds the gate-relevant surfaces only (`PreToolUse` on `Task` and the write
-tools, `SubagentStop`, `Stop`, and `UserPromptSubmit`) to
+tools, `PostToolUse` on `Bash`, `SubagentStop`, `Stop`, and
+`UserPromptSubmit`) to
 `claude-code/bin/turnstile-hook.ts`, a thin CLI that reads one payload from
 stdin, enforces it, and prints the verdict JSON. A block maps to Claude
 Code's deny contract: exit 2, the blocking JSON
@@ -415,6 +416,20 @@ the `tokenUsage` switch: one `session-rollup` row per harvest in `summary`
 mode, one row per assistant message in `per-message` mode, nothing under
 `off`. The harvest is fail-open: an internal error journals an `error` row
 and never affects the verdict.
+
+**Bash-run evidence** (`evidence.ts`): the PostToolUse surface on Bash
+journals the OpenCode-shaped evidence row
+(`{type:"evidence", event:"observed", exit}`) under the same gate the
+OpenCode producer applies (`isEvidenceObservation`: a strict numeric exit-0
+on a command matching the configured `evidencePattern`), so the evidence
+emitter's `exitZeroRuns` counts CC runs. The routing sits outside the state
+cycle (a Bash run earns no gate state, so no write transaction opens per
+run). The documented Bash tool response (`stdout`, `stderr`, `interrupted`,
+`isImage`) carries no exit code, so today the surface journals an
+`evidence-capture-skip` row per run instead; the extraction reads `exit`
+then `exitCode` and never fabricates an observation. A payload with no
+session identity journals the matching skip row; a gated-out run or a
+non-Bash tool journals nothing. Observation never blocks.
 
 The end-to-end CC sequence is diagrammed in
 [d06](../images/d06-cc-task-flow.svg).

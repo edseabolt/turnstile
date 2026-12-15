@@ -726,9 +726,9 @@ reports when a newer turnstile is published.
 
 Turnstile also runs on Claude Code through command hooks instead of a
 promise plugin. Copy `claude-code/hooks/hooks.json` into the project's
-`.claude/settings.json` hook block (or merge its four surfaces:
-`PreToolUse` on `Task` and the write tools, `SubagentStop`, `Stop`, and
-`UserPromptSubmit`); each entry invokes
+`.claude/settings.json` hook block (or merge its five surfaces:
+`PreToolUse` on `Task` and the write tools, `PostToolUse` on `Bash`,
+`SubagentStop`, `Stop`, and `UserPromptSubmit`); each entry invokes
 `claude-code/bin/turnstile-hook.ts`, a thin CLI that reads one hook payload
 from stdin and prints the verdict JSON. A block maps to Claude Code's deny
 contract (exit 2); every internal error fails open.

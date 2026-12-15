@@ -24,6 +24,7 @@ adapter: "src/adapter/ — host-facing seam" {
   ccstate: "claude-code/state-cycle.ts\nfull-family replay fold (newest\ncc-snapshot seeds first),\nread-replay-modify-write in one\nwithImmediateWrite unit, seq-seeded\nevent-id allocation"
   ccidentity: "claude-code/identity.ts\nsessionKey derivation (the family\nrule), epoch, transcript\nfingerprint"
   ccusage: "claude-code/usage.ts\ntranscript JSONL harvest (Stop /\nSubagentStop, after the enforcement\nbody): message.usage → shared\nTokenUsageTotals, incremental from\nthe path's newest cc-usage-cursor,\nper the tokenUsage switch; fail-open"
+  ccevidence: "claude-code/evidence.ts\nbash-run evidence (PostToolUse on\nBash, state-free): exit extraction\n(exit · exitCode) + the observation\narm journaling the OpenCode-shaped\nevidence row under the shared\nevidence gate; never blocks"
 }
 
 core: "src/ — one concern per boundary" {
@@ -142,6 +143,12 @@ adapter.ccusage -> adapter.ccidentity: "sessionKey + transcript fingerprint"
 adapter.ccusage -> adapter.ccdbstate: "readCcFamily"
 adapter.ccusage -> adapter.ccshim: "row types (type-only)"
 adapter.ccusage -> core.tokenusage: "shared totals shape + num guard"
+adapter.ccshim -> adapter.ccevidence: "enforce.ts routes the PostToolUse\narm outside the state cycle"
+adapter.ccevidence -> adapter.ccidentity: "sessionKey derivation"
+adapter.ccevidence -> adapter.ccshim: "row types (type-only)"
+adapter.ccevidence -> core.evidencehits: "shared evidence gate\n(isEvidenceObservation)"
+adapter.ccevidence -> core.evidence: "evidencePatternOf compile"
+adapter.ccevidence -> persist.ccshared: "evidence + evidence-capture-skip\nrows via the journal seam"
 adapter.ccstate -> adapter.ccdbstate
 adapter.ccdbstate -> core.dbjournaler: "shared chained-append helper"
 adapter.ccstate -> persist.db: "session family rows"

@@ -9,7 +9,7 @@ flow: {
     shape: cylinder
   }
 
-  cc -> entry: "PreToolUse (Task / write tools),\nSubagentStop, Stop, UserPromptSubmit"
+  cc -> entry: "PreToolUse (Task / write tools),\nPostToolUse (Bash),\nSubagentStop, Stop, UserPromptSubmit"
   entry -> shim: "spawn with shim budget\n(TURNSTILE_SHIM_BUDGET_MS)"
   shim -> shim: "agent_type outside the pipeline:\njournal unmatched-agent-type, allow\n(before any state load)"
   shim -> enforce: "HarnessEvent in"
