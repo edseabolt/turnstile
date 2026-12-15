@@ -11,6 +11,17 @@
         ]
       }
     ],
+    "PostToolUse": [
+      {
+        "matcher": "Bash",
+        "hooks": [
+          {
+            "type": "command",
+            "command": "node \"$CLAUDE_PROJECT_DIR/claude-code/bin/turnstile-hook.ts\""
+          }
+        ]
+      }
+    ],
     "SubagentStop": [
       {
         "hooks": [

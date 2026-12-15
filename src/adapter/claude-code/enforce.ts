@@ -7,7 +7,10 @@
  * plan and verdict credit, the credited legs, the plan-review pause, the
  * waiver scope, the ensemble count, the policy-injection latch), the profile
  * gate or the admission runs against it, and the rows earned persist before
- * the verdict returns. Every failure
+ * the verdict returns. One surface is exempt from the cycle: a Bash
+ * `PostToolUse` payload routes to the state-free evidence observation arm
+ * (`evidence.ts`), which journals at most one row per run and never opens a
+ * write transaction. Every failure
  * path fails open: a null session key or a cycle that cannot run allows,
  * with the cycle's overrun journaled as its own telemetry row.
  */
@@ -54,6 +57,7 @@ import {
   type ShimTelemetryRow,
 } from "./shim.ts"
 import { harvestTokenUsage } from "./usage.ts"
+import { observeBashRun } from "./evidence.ts"
 
 /**
  * The host-facing seams enforcement needs beyond the shim's: which journal
@@ -795,7 +799,10 @@ export function runHookWithState(payload: ClaudeCodePayload, deps: EnforceDeps):
 
 /**
  * The enforcement body {@link runHookWithState} wraps: short-circuit,
- * translation, then the state-backed profile gates.
+ * translation, then either the Bash-run evidence arm (a PostToolUse payload:
+ * state-free observation, no write transaction, and never the review gate a
+ * SubagentStop's tool-after envelope would reach) or the state-backed profile
+ * gates.
  * @param payload The host payload (lenient at the wire).
  * @param deps The enforcement deps.
  * @returns The enforcement verdict.
@@ -810,6 +817,13 @@ function enforceHook(payload: ClaudeCodePayload, deps: EnforceDeps): GateVerdict
       error: `claude-code shim: unrecognized hook_event_name ${JSON.stringify(payload.hook_event_name)}`,
     })
     return ALLOW
+  }
+  if (
+    event.kind === "tool" &&
+    event.phase === "after" &&
+    payload.hook_event_name === "PostToolUse"
+  ) {
+    return observeBashRun(payload, deps)
   }
   return enforceWithState(payload, event, deps)
 }

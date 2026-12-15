@@ -3,9 +3,11 @@
  * `createEvidenceTracker` in `src/policy/evidence.ts`: record, correlate, snapshot,
  * and clear over the raw session → bucket map, plus the test-overlap
  * capture surfaces (`touched`, `testFiles`, `touchedFiles`). Pure in-memory
- * bookkeeping; the pattern compile and journaling stay in the tracker
- * factory. Redaction contract: path tokens only; command text and stdout
- * are never stored.
+ * bookkeeping; the pattern compile stays in the tracker factory. Redaction
+ * contract: path tokens only; command text and stdout are never stored. The
+ * journaling gate itself (`isEvidenceObservation`) is exported here so the
+ * Claude Code adapter's Bash-run arm applies the exact same gate instead of
+ * duplicating it.
  */
 
 import { evictTo } from "../util/bounded.ts"
@@ -190,6 +192,22 @@ function restoreReplayedHit(
 }
 
 /**
+ * The evidence-row journaling gate shared by both producers (the OpenCode
+ * tracker's `observe` and the Claude Code adapter's Bash-run arm): a strict
+ * numeric exit-0 on a command matching the compiled evidence pattern. A
+ * non-numeric or non-zero exit never qualifies (the emitter tolerates the
+ * string `"0"`, but no producer journals one).
+ * @param pattern The compiled evidence pattern.
+ * @param command The command string (matched, never retained).
+ * @param exit The observed exit.
+ * @returns True when the observation qualifies for an evidence row.
+ */
+export function isEvidenceObservation(pattern: RegExp, command: unknown, exit: unknown): boolean {
+  if (exit !== 0) return false
+  return pattern.test(String(command ?? ""))
+}
+
+/**
  * Records one exit-0 hit under `raw` when the command matches the pattern,
  * scanning the command line and stdout window for test-file tokens, and
  * trimming the map to the session cap.
@@ -214,9 +232,8 @@ function recordHit(
   stdout: string | undefined,
 ): boolean {
   if (!raw) return false
-  if (exit !== 0) return false
   const commandText = String(command ?? "")
-  if (!pattern.test(commandText)) return false
+  if (!isEvidenceObservation(pattern, commandText, exit)) return false
   const bucket = hits.get(raw) ?? {
     last: 0,
     lastTouch: 0,

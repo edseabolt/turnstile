@@ -273,12 +273,17 @@ test("state-carry.ts exposes only newState and mergeAfterReplay at runtime", asy
 })
 
 /**
- * The evidence-hits module must expose exactly the hits-operations factory
- * and the per-session ring cap at runtime.
+ * The evidence-hits module must expose exactly the hits-operations factory,
+ * the per-session ring cap, and the shared evidence journaling gate (the
+ * predicate both producers apply) at runtime.
  */
-test("evidence-hits.ts exposes the hits factory and the bucket path cap", async () => {
+test("evidence-hits.ts exposes the hits factory, the bucket path cap, and the shared gate", async () => {
   const mod = await import("../../src/policy/evidence-hits.ts")
-  assert.deepEqual(Object.keys(mod).sort(), ["MAX_PATHS_PER_BUCKET", "createEvidenceHits"])
+  assert.deepEqual(Object.keys(mod).sort(), [
+    "MAX_PATHS_PER_BUCKET",
+    "createEvidenceHits",
+    "isEvidenceObservation",
+  ])
 })
 
 /**

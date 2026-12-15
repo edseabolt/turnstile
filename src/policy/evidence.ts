@@ -46,6 +46,28 @@ function compileEvidencePattern(
 }
 
 /**
+ * Compiles the configured evidence pattern with the default-pattern
+ * fallback, reporting a compile failure through the given sink (the same
+ * error row both harnesses journal). The shared compile site for both
+ * producers: the OpenCode tracker factory and the Claude Code adapter's
+ * Bash-run arm call this instead of compiling `evidencePattern` themselves.
+ * @param source The configured `evidencePattern` source.
+ * @param onFallback Invoked with the fallback error row on a compile failure.
+ * @returns The compiled pattern (configured, or the fallback).
+ */
+export function evidencePatternOf(
+  source: string,
+  onFallback?: (row: { type: "error"; error: string }) => void,
+): RegExp {
+  return compileEvidencePattern(source, FALLBACK_EVIDENCE_PATTERN, (cause) =>
+    onFallback?.({
+      type: "error",
+      error: `config evidencePattern: invalid regex, using default: ${String(cause)}`,
+    }),
+  )
+}
+
+/**
  * Validates and compiles the configured test-file pattern list: each source
  * is compiled once with `"i"` and an invalid one is dropped with a journaled
  * error row. An entirely invalid (non-empty) list falls back to the
@@ -181,15 +203,7 @@ export function createEvidenceTracker(
   parentOf: (raw: string) => string,
   journaler?: Pick<Journaler, "journal">,
 ): EvidenceTracker {
-  const pattern = compileEvidencePattern(
-    config.evidencePattern,
-    FALLBACK_EVIDENCE_PATTERN,
-    (cause) =>
-      journaler?.journal({
-        type: "error",
-        error: `config evidencePattern: invalid regex, using default: ${String(cause)}`,
-      }),
-  )
+  const pattern = evidencePatternOf(config.evidencePattern, (row) => journaler?.journal(row))
   const testPatterns = resolveTestFilePatterns(config.testOverlapTestFilePattern, journaler)
   return createEvidenceHits(config.maxSessions, pattern, testPatterns, parentOf)
 }
