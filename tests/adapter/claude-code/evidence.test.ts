@@ -16,6 +16,7 @@ import { ALLOW } from "../../../src/adapter/core.ts"
 import {
   bashExitOf,
   observeBashRun,
+  resetEvidencePatternMemo,
   type EvidenceDeps,
 } from "../../../src/adapter/claude-code/evidence.ts"
 import type { ClaudeCodePayload, ShimTelemetryRow } from "../../../src/adapter/claude-code/shim.ts"
@@ -129,10 +130,12 @@ test("observeBashRun stays silent when the tool input names no command string", 
   assert.deepEqual(deps.rows, [])
 })
 
-/** The pattern compiles once per process: a misconfigured pattern journals its
- *  fallback error row on the first observation only, and the default pattern
- *  still gates every later observation. */
+/** Within one process the pattern compiles once per source: a misconfigured
+ *  pattern journals its fallback error row on the first observation only,
+ *  and the default pattern still gates every later observation. The test
+ *  resets the memo first, so the assertion holds regardless of run order. */
 test("observeBashRun compiles the evidence pattern once per process", () => {
+  resetEvidencePatternMemo()
   const deps = recordingDeps()
   deps.config = { ...deps.config, evidencePattern: "(" }
   // First observation: the misconfigured pattern journals its fallback error

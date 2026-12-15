@@ -28,19 +28,32 @@ export interface EvidenceDeps {
 }
 
 /**
- * Compiles the configured evidence pattern once per process: the compiled
- * pattern is memoized by source, so repeated observations of one config
- * never re-compile and never re-journal the fallback error row (the same
- * once-per-process bound the OpenCode tracker's creation-time compile has;
- * the CC adapter's process-per-hook model already bounds a live run to one
- * observation per process).
+ * The compiled evidence patterns of one process, memoized by config source.
+ * The memo matters only for a future long-lived host process that observes
+ * many Bash runs in one process: there it bounds the work to one compile and
+ * one fallback error row per source. A live CC host spawns one fresh node
+ * process per hook invocation, so today the real bound is one compile and
+ * one fallback error row per process, i.e. per Bash call.
  */
 const patternMemo = new Map<string, RegExp>()
 
 /**
- * The process-memoized `evidencePatternOf`: a first compile of a source
- * journals the fallback error row through the deps on a compile failure,
- * later observations of the same source reuse the compiled pattern silently.
+ * Clears the pattern memo. A test seam: the once-per-process compile
+ * behavior is observable only from a known-empty memo, so a test resets
+ * before asserting instead of depending on run order.
+ */
+export function resetEvidencePatternMemo(): void {
+  patternMemo.clear()
+}
+
+/**
+ * The memoized `evidencePatternOf`: the first compile of a source in this
+ * process journals the fallback error row through the deps on a compile
+ * failure; later observations of the same source reuse the compiled pattern
+ * silently. On a live CC host (one process per Bash call) the fallback row
+ * therefore surfaces once per Bash call, and only once exits are observable
+ * (the compile runs after the exit extraction, so a run with no observable
+ * exit reports nothing).
  * @param deps The arm's seams (the fallback row's sink, the config source).
  * @returns The compiled evidence pattern.
  */
