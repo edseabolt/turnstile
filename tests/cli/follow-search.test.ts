@@ -8,9 +8,13 @@
  * persisted cursor, and rejects a missing
  * `--cursor` (and `--json` without `--once`); search applies the
  * `--harness`/`--type`/`--since`/`--until` filters and rejects a missing
- * query. Both surfaces report a mid-run port failure as `<command>:`
- * exit 1 (JSON mode as an `internal` error envelope). Fixtures are seeded
- * through the storage port into a temp home's journal database.
+ * query. Both surfaces report an unusable journal database as `<command>:`
+ * exit 1 (JSON mode as an `internal` error envelope). The unusable-database
+ * fixtures fail at open (the shape guard refuses the mangled file), so the
+ * mid-run failure catch branches in bin/cli.mjs are not exercised here: a
+ * read on a well-shaped table cannot be made to throw by schema surgery,
+ * and no external simulation of a post-open port failure exists. Fixtures
+ * are seeded through the storage port into a temp home's journal database.
  */
 
 import { test } from "node:test"
@@ -320,7 +324,10 @@ test("a closed downstream pipe exits quietly instead of crashing on EPIPE", asyn
 
 test("follow reports an unusable journal database as exit 1 with the command prefix", () => {
   // The mangled entries table trips the shape guard at open; the contract
-  // under test is the CLI wrapping: exit 1 and the "follow: " prefix.
+  // under test is the CLI wrapping: exit 1 and the "follow: " prefix. The
+  // mid-run failure catch branch in bin/cli.mjs is not exercised here: a
+  // read on a well-shaped table cannot be made to throw by schema surgery,
+  // and no external simulation of a post-open port failure exists.
   const home = tempHome()
   try {
     seedRows(home)
@@ -337,7 +344,10 @@ test("follow reports an unusable journal database as exit 1 with the command pre
 test("search reports an unusable journal database as exit 1 with the command prefix", () => {
   // Same shape-guard refusal, same wrapping, in both output modes: the
   // human stderr carries the command prefix and the JSON mode emits the
-  // internal error envelope.
+  // internal error envelope. The mid-run failure catch branch in
+  // bin/cli.mjs is not exercised here: a read on a well-shaped table
+  // cannot be made to throw by schema surgery, and no external simulation
+  // of a post-open port failure exists.
   const home = tempHome()
   try {
     seedRows(home)

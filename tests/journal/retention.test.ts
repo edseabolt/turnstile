@@ -1233,7 +1233,10 @@ test("retention reports an unusable journal database as exit 1 with the command 
     seedHomeFamily(home, 8)
     // The mangled entries table trips the shape guard at open: the run must
     // report `<command>: <message>` exit 1 instead of an unhandled
-    // rejection, and JSON mode must emit the internal error envelope.
+    // rejection, and JSON mode must emit the internal error envelope. The
+    // mid-run failure catch branch in bin/cli.mjs is not exercised here: a
+    // read on a well-shaped table cannot be made to throw by schema surgery,
+    // and no external simulation of a post-open port failure exists.
     crippleEntriesTable(path.join(home, "turnstile.db"))
     const text = runRetentionCli(home, configPath, [])
     assert.equal(text.status, 1, `stdout: ${text.stdout}`)

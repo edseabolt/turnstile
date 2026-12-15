@@ -654,14 +654,22 @@ describe("evidence hook family in a temp repo", () => {
     // The stub emitter must exist for this test to mean anything: the hook
     // body exits before anything else when scripts/evidence.mjs is absent,
     // so without the stub the run would never reach the dirty-schema check
-    // and the assertion would pass vacuously.
+    // and the assertion would pass vacuously. The schema source is committed
+    // first and then modified, so the hook sees a tracked modification (` M`)
+    // rather than an untracked file: that is the state the production skip
+    // guards, and it also keeps the fixture independent of the
+    // status.showUntrackedFiles setting.
     const repo = initHookRepo()
     try {
       fs.writeFileSync(join(repo, "scripts", "evidence.mjs"), STUB_EMITTER)
       fs.mkdirSync(join(repo, "src", "journal"), { recursive: true })
+      fs.writeFileSync(join(repo, "src", "journal", "schema.mjs"), "export const version = 1\n")
+      execFileSync("git", ["add", "src/journal/schema.mjs"], { cwd: repo })
+      execFileSync("git", ["commit", "-q", "-m", "add schema"], { cwd: repo })
+      const before = badgeCount(repo)
       fs.writeFileSync(join(repo, "src", "journal", "schema.mjs"), "export const dirty = 1\n")
       commitFile(repo, "README.md")
-      assertStillQuiet(repo, 0, "dirty schema sources skip the refresh")
+      assertStillQuiet(repo, before, "dirty schema sources skip the refresh")
     } finally {
       fs.rmSync(repo, { recursive: true, force: true })
     }

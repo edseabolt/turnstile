@@ -217,19 +217,46 @@ function openReadOnly(filePath: string): OpenedDatabase {
  *     unsupported, or a stamped file's table shapes disagree with the DDL
  *     this build ships (hard stop).
  */
-export function openDatabase(filePath: string, options: OpenDatabaseOptions = {}): OpenedDatabase {
-  const busyTimeoutMs = options.busyTimeoutMs
+/**
+ * Refuses a busy-timeout override that is not a positive integer, before
+ * any file is touched.
+ * @param busyTimeoutMs The override value from the open options.
+ * @throws {Error} When the value is defined but not a positive integer.
+ */
+function assertBusyTimeout(busyTimeoutMs: number | undefined): void {
   if (busyTimeoutMs !== undefined && (!Number.isInteger(busyTimeoutMs) || busyTimeoutMs <= 0)) {
     throw new Error(
       `turnstile: busyTimeoutMs must be a positive integer, got ${String(busyTimeoutMs)}`,
     )
   }
+}
+
+/**
+ * Opens (creating if needed) the turnstile database at `filePath` and
+ * returns the storage port over it. Fresh databases get the shared DDL
+ * from `schema.mjs` and a stamped schema version; existing databases must
+ * carry exactly this build's schema version. On every open where the FTS
+ * probe passes, the FTS schema is (re)applied idempotently so a database
+ * created under a probe-failing runtime gains the index on reopen.
+ * @param filePath Absolute path of the database file.
+ * @param options Open options (busy-timeout override, probe override,
+ *     read-only peek).
+ * @returns The opened database: storage port, path, and close handle.
+ * @throws {Error} When the path is not creatable, the busy-timeout option
+ *     is invalid, the file is a foreign database, the schema version is
+ *     unsupported, or a stamped file's table shapes disagree with the DDL
+ *     this build ships (hard stop).
+ */
+export function openDatabase(filePath: string, options: OpenDatabaseOptions = {}): OpenedDatabase {
+  assertBusyTimeout(options.busyTimeoutMs)
   if (options.readOnly === true) return openReadOnly(filePath)
   fs.mkdirSync(path.dirname(filePath), { recursive: true })
   const db = new DatabaseSync(filePath)
   try {
     for (const pragma of PRAGMA_STATEMENTS) db.exec(pragma)
-    if (busyTimeoutMs !== undefined) db.exec(`PRAGMA busy_timeout = ${busyTimeoutMs}`)
+    if (options.busyTimeoutMs !== undefined) {
+      db.exec(`PRAGMA busy_timeout = ${options.busyTimeoutMs}`)
+    }
     const fts = (options.ftsProbe ?? probeFts)(db)
     const version = readSchemaVersion(db)
     if (version === null) {
