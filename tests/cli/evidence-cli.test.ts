@@ -50,7 +50,7 @@ import { closeDatabase, openDatabase } from "../../src/journal/db.ts"
 import { canonicalJson, sha256Hex16 } from "../../src/journal/chain.ts"
 import { evidenceStaleFor } from "../../src/hooks/evidence-freshness.ts"
 import { newState } from "../../src/state/state.ts"
-import { GATE_RE } from "../../src/markers/markers.ts"
+import { GATE_RE, VERDICT_RE } from "../../src/markers/markers.ts"
 import {
   journalEntries,
   seedJournal,
@@ -2202,10 +2202,11 @@ test("evidence: a gate-credit row with a hostile marker folds PASS with no marke
 })
 
 test("evidence: a decorated gate-credit marker folds to the canonical line", () => {
-  // docstring: the CC adapter journals the raw GATE_RE match, decoration
-  // included, so the credit fold canonicalizes before the MARKER_OK check; a
-  // backtick-decorated GATE: PASS folds with its canonical marker and a
-  // timestamp instead of degrading to null.
+  // docstring: legacy rows journal the raw GATE_RE match, decoration
+  // included, while current rows journal the canonical line already; the
+  // credit fold canonicalizes either way, so a backtick-decorated GATE: PASS
+  // folds with its canonical marker and a timestamp instead of degrading
+  // to null.
   const dir = metricsDir()
   try {
     seedJournalHarness(
@@ -2279,6 +2280,63 @@ test("evidence: a decorated verdict marker folds to the canonical plan marker", 
   }
 })
 
+test("evidence: a decorated plan marker folds to the canonical plan marker", () => {
+  // docstring: with no verdict row the fold falls back to the plan row's own
+  // marker, so a decorated VERDICT: APPROVE on the plan row feeds plan.marker
+  // as its canonical line through that fallback.
+  const dir = metricsDir()
+  try {
+    seedJournalHarness(
+      dir,
+      [
+        ccRow(1, {
+          type: "plan",
+          sessionID: "cc-p",
+          result: "APPROVE",
+          source: "session-prompt",
+          marker: "> VERDICT: APPROVE crit=0 high=0 med=0 low=0",
+        }),
+      ],
+      "claude-code",
+    )
+    const doc = parseEvidence(runEvidence(dir, ["--task", "cc-p", "--format", "json"]).stdout)
+    assert.equal(doc.plan.verdict, "APPROVE")
+    assert.equal(doc.plan.marker, "VERDICT: APPROVE crit=0 high=0 med=0 low=0")
+  } finally {
+    rmSync(dir, { recursive: true, force: true })
+  }
+})
+
+test("evidence: a canonical gate-credit row wins over an earlier decorated one", () => {
+  // docstring: the fold is last-wins, so a canonical credit row following a
+  // decorated one replaces the earlier row's marker and timestamp with its
+  // own canonical line.
+  const dir = metricsDir()
+  try {
+    seedJournalHarness(
+      dir,
+      [
+        ccRow(1, { type: "plan", sessionID: "cc-l", result: "APPROVE", source: "session-prompt" }),
+        ccRow(2, {
+          type: "gate-credit",
+          sessionID: "cc-l",
+          marker: "`GATE: PASS tests=1 passed=1 failed=0",
+        }),
+        ccRow(3, {
+          type: "gate-credit",
+          sessionID: "cc-l",
+          marker: "GATE: PASS tests=4 passed=4 failed=0",
+        }),
+      ],
+      "claude-code",
+    )
+    const doc = parseEvidence(runEvidence(dir, ["--task", "cc-l", "--format", "json"]).stdout)
+    assert.equal(doc.tests.marker, "GATE: PASS tests=4 passed=4 failed=0")
+  } finally {
+    rmSync(dir, { recursive: true, force: true })
+  }
+})
+
 test("evidence: a decoration-only hostile marker leaves the marker and timestamp unset", () => {
   // docstring: a marker that is nothing but decoration canonicalizes to the
   // empty string, so neither the marker nor its timestamp is stamped (the
@@ -2324,7 +2382,7 @@ test("evidence: the decoration strip matches the marker regexes' prefix class", 
   // cannot import the markers boundary without running its CLI main), so the
   // parity pin extracts the strip literal from the source the way
   // scripts/check-markers.mjs extracts the marker regexes and asserts it
-  // strips exactly what GATE_RE tolerates.
+  // strips exactly what GATE_RE and VERDICT_RE tolerate.
   const src = readFileSync(evidenceScript, "utf8")
   const m = src.match(/const DECORATION_PREFIX_RE = \/(.+?)\/([a-z]*)/)
   const body = m?.[1]
@@ -2334,15 +2392,24 @@ test("evidence: the decoration strip matches the marker regexes' prefix class", 
     "DECORATION_PREFIX_RE found in scripts/evidence.mjs",
   )
   const strip = new RegExp(body, flags)
-  // GATE_RE carries the g flag, and RegExp.test is stateful with /g, so the
-  // pin tests against a g-free copy (the same strip check-markers.mjs applies).
+  // The marker regexes carry the g flag, and RegExp.test is stateful with
+  // /g, so the pin tests against g-free copies (the same strip
+  // check-markers.mjs applies).
   const gateRe = new RegExp(GATE_RE.source, GATE_RE.flags.replace(/g/g, ""))
+  const verdictRe = new RegExp(VERDICT_RE.source, VERDICT_RE.flags.replace(/g/g, ""))
   for (const deco of ["`", "# ", "**", "  ", "> "]) {
-    const decorated = `${deco}GATE: PASS tests=1 passed=1 failed=0`
-    assert.match(decorated, gateRe)
-    assert.match(decorated.replace(strip, ""), /^GATE: PASS tests=\d+ passed=\d+ failed=\d+$/)
+    const gateLine = `${deco}GATE: PASS tests=1 passed=1 failed=0`
+    assert.match(gateLine, gateRe)
+    assert.match(gateLine.replace(strip, ""), /^GATE: PASS tests=\d+ passed=\d+ failed=\d+$/)
+    const verdictLine = `${deco}VERDICT: APPROVE crit=0 high=0 med=0 low=0`
+    assert.match(verdictLine, verdictRe)
+    assert.match(
+      verdictLine.replace(strip, ""),
+      /^VERDICT: APPROVE crit=\d+ high=\d+ med=\d+ low=\d+$/,
+    )
   }
   assert.doesNotMatch("GATE: PASS tests=1 passed=1 failed=0", strip)
+  assert.doesNotMatch("VERDICT: APPROVE crit=0 high=0 med=0 low=0", strip)
 })
 
 test("evidence: a Claude Code waiver row counts into the waiver total", () => {
