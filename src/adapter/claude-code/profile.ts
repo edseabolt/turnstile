@@ -16,7 +16,13 @@ import { BlockError } from "../../gates/gates.ts"
 import { referencedPlans } from "../../gates/plan-gate-status.ts"
 import { createPlansScanCache } from "../../gates/plans-scan.ts"
 import type { PlansScan } from "../../gates/plans-scan.ts"
-import { GATE_RE, VERDICT_RE, gateResultOf, verdictResultOf } from "../../markers/markers.ts"
+import {
+  GATE_RE,
+  VERDICT_RE,
+  gateResultOf,
+  normalizeMarker,
+  verdictResultOf,
+} from "../../markers/markers.ts"
 import type { TurnstileConfig } from "../../util/types.ts"
 import { ALLOW } from "../core.ts"
 import type { GateVerdict, HarnessEvent } from "../core.ts"
@@ -357,26 +363,38 @@ function normalizeOutput(output: unknown): string[] {
 }
 
 /**
- * One parsed marker's classification: which regex matched, the full match
- * text, and the result its capture group classifies to (the credit rule and
- * the BLOCK-row rule share this one parse).
+ * One parsed marker's classification: which regex matched, the canonical
+ * (decoration-stripped) match text, and the result its capture group
+ * classifies to (the credit rule and the BLOCK-row rule share this one
+ * parse). The marker field is the shape every journal row and relay
+ * comparison consumes.
  */
 type MarkerFinding = { kind: "gate" | "verdict"; marker: string; result: string }
 
 /**
  * Classifies the captured text's markers: the last `GATE_RE` and last
  * `VERDICT_RE` match, each with the result its canonical capture carries
- * (`gateResultOf` / `verdictResultOf`, imported, never duplicated).
+ * (`gateResultOf` / `verdictResultOf`, imported, never duplicated). The
+ * match text is canonicalized (`normalizeMarker`, imported) before it is
+ * returned, so journaled rows carry decoration-free marker text; the result
+ * classification still reads the raw match, which the result-of helpers
+ * already handle in either shape.
  * @param text The captured text to scan.
  * @returns The findings (empty when neither regex matched).
  */
 function markerFindings(text: string): MarkerFinding[] {
   const findings: MarkerFinding[] = []
   const gate = lastMatch(text, GATE_RE)
-  if (gate !== null) findings.push({ kind: "gate", marker: gate, result: gateResultOf(gate) })
+  if (gate !== null) {
+    findings.push({ kind: "gate", marker: normalizeMarker(gate), result: gateResultOf(gate) })
+  }
   const verdict = lastMatch(text, VERDICT_RE)
   if (verdict !== null) {
-    findings.push({ kind: "verdict", marker: verdict, result: verdictResultOf(verdict) })
+    findings.push({
+      kind: "verdict",
+      marker: normalizeMarker(verdict),
+      result: verdictResultOf(verdict),
+    })
   }
   return findings
 }
