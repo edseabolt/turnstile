@@ -503,7 +503,10 @@ lacks FTS5.
 2. **Full install**: `npx opencode-turnstile init` installs the plugin and
    the pipeline agent definitions into `~/.config/opencode`.
 3. **From a clone**: clone the repo and run `npm run init` (symlink mode)
-   so installed artifacts stay live against your edits.
+   so installed artifacts stay live against your edits. Inside a git
+   clone, `npm run init` also activates the evidence hook family (it sets
+   `core.hooksPath` to `scripts/git-hooks`); a divergent hooks setting is
+   reported and left in place.
 
 Turnstile has no npm lifecycle hooks: installing the package never writes to
 `~/.config/opencode`; that happens only when you run an explicit command.
@@ -671,7 +674,9 @@ amend. Each runs the command above and stacks an evidence-only commit
 whenever the badge changed, including the first badge (an untracked pair
 is committed, not just a refresh). The hooks never amend; unset them if a
 stacked commit would surprise you mid-rebase. `npm run ci:installed`
-reports a clone that has not activated the family as drift.
+reports a clone that has not activated the family as drift. A fresh clone
+gets this activation from `npm run init`; `npm run hooks` stays as the
+manual command and as the fix the drift findings name.
 
 ![turnstile evidence posted on a pull request: one sticky comment with the plan verdict, the verified test counts, and the journal head sha](docs/images/pr-evidence.png)
 

@@ -22,6 +22,8 @@ with the CLI install.
 
 3. **Develop from a clone.** Clone this repo and run `npm run init`
    (symlink mode) so installed artifacts stay live against your edits.
+   Inside a git clone, `npm run init` also activates the evidence hook
+   family; see the README's "Automatic revalidation" section.
 
 ### No postinstall
 

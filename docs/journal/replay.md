@@ -248,7 +248,8 @@ skips the write when the badge is still fresh and the on-disk artifact
 still matches the fresh document's substantive projection, so re-running it
 after every head-moving operation is safe and cannot loop; the skip still
 journals the emit row, which is what clears the landing gate's freshness
-flag. The shipped git hooks (activate once per clone with `npm run hooks`)
+flag. The shipped git hooks (activate once per clone: `npm run init` does this
+on a fresh clone, or run `npm run hooks`)
 invoke it after every head-moving operation: `post-commit` after a commit,
 `post-merge` after a pull or merge, and `post-rewrite` after a rebase or
 amend. Each stacks an evidence-only refresh commit only when the badge
