@@ -144,10 +144,6 @@ the OpenCode plugin runs.
   effects; a fingerprint change resets the cursor and forces a full
   re-replay, and only per-eventId idempotence keeps that re-replay from
   double-applying.
-- **Pending continuations are caller-held.** The pending-continuation list
-  is in-process state held by the caller, not journaled. Records must be
-  epoch-scoped (a continuation armed in one epoch never resolves in a later
-  one) and persisted by the wiring chunk, which owns the durable store.
 - **The state cycle never closes epochs.** The CC hook wires no anchor
   sinks, so an epoch closed on either CC write path could never publish its
   ref and the verify fold would report it unanchored. Both paths leave the

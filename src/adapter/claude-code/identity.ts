@@ -5,10 +5,8 @@
  * epoch bumped on the `clear`/`fork` lifecycle events (persisted in the
  * family's `cc-snapshot` entries), the transcript fingerprint whose change
  * forces a full re-replay (persisted beside it; a change resets the
- * applied-event cursor), and the pending-continuation resolver matching a
- * later stop to the stop that armed it. Pure functions over injected state:
- * the pending list is held by the caller, the snapshot by the state cycle's
- * fold.
+ * applied-event cursor). Pure functions over injected state: the snapshot is
+ * held by the state cycle's fold.
  */
 
 import { parseOccurrence } from "./state-cycle.ts"
@@ -18,25 +16,6 @@ import type { ClaudeCodePayload } from "./shim.ts"
 
 /** The lifecycle events that bump the identity epoch. */
 export type CcLifecycleSource = "clear" | "fork"
-
-/**
- * A pending continuation: armed by a stop that was re-prompted, resolved by
- * a later stop from the same child in the same session. A null `childKey`
- * marks a stop the payload could not attribute to a child.
- *
- * Pending continuations are caller-held in-process state: a record must be
- * epoch-scoped (a continuation armed in one identity epoch must never
- * resolve in a later one) and persisted by the session wiring, which owns
- * the durable store this list rides in.
- */
-export interface CcPendingContinuation {
-  /** The child identity (the child transcript path), or null when unattributed. */
-  childKey: string | null
-  /** The session key the stop belongs to. */
-  sessionKey: string
-  /** The epoch-ms timestamp the continuation was armed at. */
-  recordedAt: number
-}
 
 /**
  * Derives the session key from a payload's session identity: the
@@ -189,43 +168,4 @@ export function identityCycleOpts(
 export function childKeyOf(payload: ClaudeCodePayload): string | null {
   const p = payload.agent_transcript_path
   return typeof p === "string" && p !== "" ? p : null
-}
-
-/**
- * Records a pending continuation, enforcing the null-key rule: at most one
- * null-key pending per session, so a second unattributed stop replaces the
- * first (two unattributed stops cannot both be resolved by one later stop).
- * Attributed pendings accumulate. The input list is never mutated.
- * @param list The current pending continuations.
- * @param entry The continuation to record.
- * @returns The new pending list.
- */
-export function recordPendingContinuation(
-  list: CcPendingContinuation[],
-  entry: CcPendingContinuation,
-): CcPendingContinuation[] {
-  if (entry.childKey !== null) return [...list, entry]
-  return [...list.filter((p) => !(p.childKey === null && p.sessionKey === entry.sessionKey)), entry]
-}
-
-/**
- * Resolves the pending continuation a later stop matches: the newest
- * pending whose session key and child key both match. A null child key
- * matches only a null-key pending (an unattributed stop resolves the
- * session's single unattributed continuation, never an attributed one).
- * @param list The current pending continuations.
- * @param sessionKey The later stop's session key.
- * @param childKey The later stop's child key, or `null` when unattributed.
- * @returns The matching pending, or `null` when none matches.
- */
-export function resolvePendingContinuation(
-  list: CcPendingContinuation[],
-  sessionKey: string,
-  childKey: string | null,
-): CcPendingContinuation | null {
-  let match: CcPendingContinuation | null = null
-  for (const pending of list) {
-    if (pending.sessionKey === sessionKey && pending.childKey === childKey) match = pending
-  }
-  return match
 }

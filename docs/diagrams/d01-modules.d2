@@ -22,7 +22,7 @@ adapter: "src/adapter/ — host-facing seam" {
   ccprofile: "claude-code/profile.ts + prompt-admission.ts\nminimal profile: plan gate + review gate,\nprompt admission captures, verdict applier\n(invalid-verdict rows journaled fail-open)"
   ccdbstate: "claude-code/db-state.ts\nport plumbing: harness/family keys,\ncc-snapshot append/read helpers,\nsink-size policy shape"
   ccstate: "claude-code/state-cycle.ts\nfull-family replay fold (newest\ncc-snapshot seeds first),\nread-replay-modify-write in one\nwithImmediateWrite unit, seq-seeded\nevent-id allocation"
-  ccidentity: "claude-code/identity.ts\nsessionKey derivation (the family\nrule), epoch, transcript\nfingerprint, pending continuations"
+  ccidentity: "claude-code/identity.ts\nsessionKey derivation (the family\nrule), epoch, transcript\nfingerprint"
   ccusage: "claude-code/usage.ts\ntranscript JSONL harvest (Stop /\nSubagentStop, after the enforcement\nbody): message.usage → shared\nTokenUsageTotals, incremental from\nthe path's newest cc-usage-cursor,\nper the tokenUsage switch; fail-open"
 }
 
