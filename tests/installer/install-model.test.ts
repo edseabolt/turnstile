@@ -11,7 +11,7 @@
 import { test } from "node:test"
 import assert from "node:assert/strict"
 import { spawnSync } from "node:child_process"
-import { existsSync, mkdtempSync, rmSync, writeFileSync } from "node:fs"
+import { existsSync, mkdtempSync, rmSync } from "node:fs"
 import { tmpdir } from "node:os"
 import { dirname, join } from "node:path"
 import { fileURLToPath } from "node:url"
@@ -428,21 +428,31 @@ test("CLI --validate without --print-model-config exits 2, orphan message", () =
  * installers make is confined to tmpdir(): no path can drift toward the
  * developer's real ~/.config/opencode. Runs fn(home) and always cleans up, so
  * the "agents step skipped" assertion is observable against the returned path.
- * The temp HOME gets a .gitconfig with `hooksPath = scripts/git-hooks` (the
- * same mask tests/support/install-harness.ts writes): the "router plain init"
- * test reaches install.mjs's default-manifest apply path, whose activation
- * step would otherwise see an unset local core.hooksPath and write the
- * working clone's real .git/config during npm test. The masking value reads
- * as already-active, so activation can never write, whatever state the clone
- * is in.
+ * The child env injects `core.hooksPath = scripts/git-hooks` through git's
+ * command-line config channel, which outranks the working clone's local
+ * config: the "router plain init" test reaches install.mjs's
+ * default-manifest apply path, whose activation step would otherwise write
+ * the real clone's .git/config whenever the local value is unset or empty.
+ * A HOME .gitconfig mask alone would not cover a local empty-string value,
+ * so the injection is the load-bearing protection.
  */
 function runCliUnderHome(fn: (home: string) => void) {
   const home = mkdtempSync(join(tmpdir(), "router-home-"))
-  writeFileSync(join(home, ".gitconfig"), "[core]\n\thooksPath = scripts/git-hooks\n")
   try {
     fn(home)
   } finally {
     rmSync(home, { recursive: true, force: true })
+  }
+}
+
+/** The env block runCliUnderHome hands its spawns: temp HOME plus the hooksPath mask. */
+function routerEnv(home: string): Record<string, string | undefined> {
+  return {
+    ...process.env,
+    HOME: home,
+    GIT_CONFIG_COUNT: "1",
+    GIT_CONFIG_KEY_0: "core.hooksPath",
+    GIT_CONFIG_VALUE_0: "scripts/git-hooks",
   }
 }
 
@@ -459,7 +469,7 @@ test("router init -- --print-model-config: prints, exits 0, writes nothing", () 
     const res = spawnSync(
       process.execPath,
       [join(repoRoot, "bin/cli.mjs"), "init", "--", "--print-model-config"],
-      { encoding: "utf8", env: { ...process.env, HOME: home } },
+      { encoding: "utf8", env: routerEnv(home) },
     )
     assert.equal(res.status, 0)
     // install.mjs prints the JSON snippet; its presence proves the flag
@@ -483,7 +493,7 @@ test("router plain init: installs agent files and never writes AGENTS.md", () =>
   runCliUnderHome((home) => {
     const res = spawnSync(process.execPath, [join(repoRoot, "bin/cli.mjs"), "init"], {
       encoding: "utf8",
-      env: { ...process.env, HOME: home },
+      env: routerEnv(home),
     })
     assert.equal(res.status, 0)
     assert.ok(existsSync(join(home, ".config/opencode/agents")), "agent files should be installed")

@@ -118,6 +118,10 @@ export function spawnInstaller(
   // (git's global config under the pinned HOME) models a clone that has
   // activated the shipped hook family, so installer-mechanics tests stay
   // independent of whether the working clone itself has activated it.
+  // The same mask protects the default-manifest apply spawns (the smoke
+  // tests in install-apply.test.ts): when the clone's local core.hooksPath
+  // is unset, the install-mode activation those spawns reach reads this
+  // masked value as already-active and writes nothing.
   writeFileSync(join(home, ".gitconfig"), "[core]\n\thooksPath = scripts/git-hooks\n")
   return spawnNode("scripts/install.mjs", args, { home })
 }

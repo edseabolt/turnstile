@@ -7,28 +7,33 @@
  * deterministically through the `GIT_CONFIG_COUNT` command-line config
  * channel, which outranks the local config, so both check branches are
  * exercised regardless of whether the working clone itself has activated
- * the shipped hook family. The activation tests pin a scratch git
- * repository through `GIT_DIR`/`GIT_WORK_TREE` and blank global/system
- * config files, so a config write can only land in the scratch repo, never
- * in the working clone. A file-reading pin keeps the exact unset finding
- * text and the `hooks` npm script name from drifting apart.
+ * the shipped hook family. The installer deliberately ignores the
+ * GIT_DIR/GIT_WORK_TREE/GIT_INDEX_FILE environment variables (they would
+ * let an exported value redirect its probe and write to a foreign repo),
+ * so the activation tests cannot point it at a scratch clone through the
+ * environment; instead they stage a copy of the real installer inside a
+ * scratch clone, which makes the scratch clone the copy's repoRoot and
+ * exercises the real gate logic (repoRoot versus the work-tree top). A
+ * file-reading pin keeps the exact unset finding text and the `hooks` npm
+ * script name from drifting apart.
  */
 
 import { test } from "node:test"
 import assert from "node:assert/strict"
-import { existsSync, readFileSync, writeFileSync } from "node:fs"
+import {
+  copyFileSync,
+  existsSync,
+  mkdirSync,
+  readFileSync,
+  realpathSync,
+  writeFileSync,
+} from "node:fs"
 import { execFileSync, spawnSync } from "node:child_process"
 import type { SpawnSyncReturns } from "node:child_process"
 import { dirname, join } from "node:path"
 import type { TestContext } from "node:test"
 
-import {
-  DEST,
-  SRC,
-  freshScratch,
-  repoRoot,
-  singleEntryManifest,
-} from "../support/install-harness.ts"
+import { freshScratch, repoRoot, writeManifest } from "../support/install-harness.ts"
 
 /** The hooksPath value the shipped hook family expects. */
 const EXPECTED = "scripts/git-hooks"
@@ -40,11 +45,12 @@ const UNSET_FINDING = "check: hooksPath not set to scripts/git-hooks (run: npm r
 const HOOKS_CAVEAT = "this disables any hooks framework configured there"
 
 /**
- * Builds the git-isolation env block for a scratch repository: GIT_DIR and
- * GIT_WORK_TREE pin every git call in the child to the scratch repo, and
- * blank global/system config files keep a developer's own core.hooksPath
- * out of the result. The blank global file is created on demand because a
- * missing GIT_CONFIG_GLOBAL file is fatal for git.
+ * Builds the git-isolation env block for a scratch repository, used by the
+ * test's own git commands (not by installer spawns): GIT_DIR and
+ * GIT_WORK_TREE pin those commands to the scratch repo, and blank
+ * global/system config files keep a developer's own core.hooksPath out of
+ * the result. The blank global file is created on demand because a missing
+ * GIT_CONFIG_GLOBAL file is fatal for git.
  * @param {string} gitDir Absolute path of the scratch repo's .git dir.
  * @returns {Record<string, string>} Env entries to merge into a child env.
  */
@@ -63,56 +69,35 @@ function gitIsolationEnv(gitDir: string): Record<string, string> {
 /**
  * Spawns scripts/install.mjs with the given args under a temp HOME, with
  * `core.hooksPath` injected through git's command-line config channel (the
- * highest-precedence config source, above the clone's local config). Pass
- * `null` as hooksPath to spawn without the injection. When `gitDir` is
- * given, the child's git calls are pinned to that scratch repository and
- * its global/system config is blanked.
+ * highest-precedence config source, above the clone's local config). Used
+ * by the check-mode tests, which never write; the injection also keeps any
+ * default-manifest apply spawn's activation probe reading already-active,
+ * so no spawn here can write the working clone's git config.
  * @param {string[]} args CLI args for the installer.
  * @param {string} home The temp HOME to pin in the child env.
- * @param {string | null} hooksPath The `core.hooksPath` value the child's git sees, or null for no injection.
- * @param {{gitDir?: string}} [options] Optional git isolation for the activation tests.
+ * @param {string} hooksPath The `core.hooksPath` value the child's git sees.
  * @returns {SpawnSyncReturns<string>} The spawn result with utf8 stdout/stderr.
  */
 function spawnWithHooksPath(
   args: string[],
   home: string,
-  hooksPath: string | null,
-  options: { gitDir?: string } = {},
+  hooksPath: string,
 ): SpawnSyncReturns<string> {
-  const env: Record<string, string | undefined> = { ...process.env, HOME: home }
-  if (options.gitDir) Object.assign(env, gitIsolationEnv(options.gitDir))
-  if (hooksPath !== null) {
-    env.GIT_CONFIG_COUNT = "1"
-    env.GIT_CONFIG_KEY_0 = "core.hooksPath"
-    env.GIT_CONFIG_VALUE_0 = hooksPath
-  }
   return spawnSync(process.execPath, [join(repoRoot, "scripts/install.mjs"), ...args], {
     encoding: "utf8",
-    env,
+    env: {
+      ...process.env,
+      HOME: home,
+      GIT_CONFIG_COUNT: "1",
+      GIT_CONFIG_KEY_0: "core.hooksPath",
+      GIT_CONFIG_VALUE_0: hooksPath,
+    },
   })
 }
 
 /**
- * Spawns scripts/install.mjs with the given args under a temp HOME with no
- * command-line config injection, optionally pinned to a scratch git repo.
- * The activation tests use this so the installer sees the scratch repo's
- * own local `core.hooksPath`, not an injected one.
- * @param {string[]} args CLI args for the installer.
- * @param {{home: string, gitDir?: string}} options The temp HOME and optional scratch git dir.
- * @returns {SpawnSyncReturns<string>} The spawn result with utf8 stdout/stderr.
- */
-function spawnDefaults(
-  args: string[],
-  { home, gitDir }: { home: string; gitDir?: string },
-): SpawnSyncReturns<string> {
-  return spawnWithHooksPath(args, home, null, { gitDir })
-}
-
-/**
  * Creates a scratch dir initialized as a git repository and registers its
- * removal on the test's after hook. Activation tests point spawned
- * installers at this repo through the gitDir option, so a config write can
- * only land here.
+ * removal on the test's after hook.
  * @param {TestContext} t The node:test context of the calling test.
  * @returns {{dir: string, gitDir: string}} The scratch dir and its .git dir.
  */
@@ -123,8 +108,59 @@ function scratchRepo(t: TestContext): { dir: string; gitDir: string } {
 }
 
 /**
- * Reads one key from the scratch repo's git config with the same env
- * isolation the spawns use, so the result cannot come from a global config.
+ * Stages a standalone copy of the real installer inside the given dir,
+ * making that dir the copy's repoRoot: scripts/install.mjs plus a minimal
+ * install.json (one real link, since an empty manifest is rejected) and a
+ * package.json. Spawning the copy drives the installer's real gate logic
+ * (default manifest, uninstall guard, work-tree top) against an arbitrary
+ * clone shape without ever pointing its git calls at the working clone.
+ * @param {string} pkgDir The dir that becomes the copy's repoRoot.
+ * @returns {string} Absolute path of the copied install.mjs.
+ */
+function stageInstallerCopy(pkgDir: string): string {
+  mkdirSync(join(pkgDir, "scripts"), { recursive: true })
+  copyFileSync(join(repoRoot, "scripts", "install.mjs"), join(pkgDir, "scripts", "install.mjs"))
+  writeFileSync(
+    join(pkgDir, "install.json"),
+    JSON.stringify({
+      mode: "link",
+      ledger: "~/ledger.json",
+      links: [{ src: "install.json", dest: "~/staged-install.json" }],
+    }),
+  )
+  writeFileSync(join(pkgDir, "package.json"), JSON.stringify({ version: "0.0.0-test" }))
+  return join(pkgDir, "scripts", "install.mjs")
+}
+
+/**
+ * Spawns a staged installer copy with the given args under a temp HOME,
+ * with optional extra env entries merged in. The installer path is
+ * resolved through realpath first: node does not realpath process.argv[1]
+ * while import.meta.url is realpath'd, so an unresolved macOS tmpdir path
+ * (a /var/folders or /tmp symlink) would fail the installer's
+ * run-as-script guard and exit 0 without running main.
+ * @param {string} installer Absolute path of the copied install.mjs.
+ * @param {string[]} args CLI args for the copy.
+ * @param {string} home The temp HOME to pin in the child env.
+ * @param {Record<string, string>} [extraEnv] Additional env entries for the child.
+ * @returns {SpawnSyncReturns<string>} The spawn result with utf8 stdout/stderr.
+ */
+function spawnCopy(
+  installer: string,
+  args: string[],
+  home: string,
+  extraEnv: Record<string, string> = {},
+): SpawnSyncReturns<string> {
+  return spawnSync(process.execPath, [realpathSync(installer), ...args], {
+    encoding: "utf8",
+    env: { ...process.env, HOME: home, ...extraEnv },
+  })
+}
+
+/**
+ * Reads one key from a scratch repo's git config with the same env
+ * isolation the test's own git commands use, so the result cannot come
+ * from a global config.
  * @param {string} gitDir Absolute path of the scratch repo's .git dir.
  * @param {string} key The config key to read.
  * @returns {string} The trimmed value, `""` when the key is unset.
@@ -138,8 +174,8 @@ function readGitConfig(gitDir: string, key: string): string {
 }
 
 /**
- * Sets one key in the scratch repo's git config with the same env
- * isolation the spawns use.
+ * Sets one key in a scratch repo's git config with the same env isolation
+ * the test's own git commands use.
  * @param {string} gitDir Absolute path of the scratch repo's .git dir.
  * @param {string} key The config key to set.
  * @param {string} value The value to write.
@@ -154,16 +190,16 @@ function writeGitConfig(gitDir: string, key: string, value: string): void {
 /**
  * Installs the repo's own default manifest under a temp HOME so a later
  * `--check` isolates the hooksPath signal (a fresh HOME otherwise fails the
- * check on missing install entries before the probe even runs). The spawn
- * is pinned to a scratch git repo so its activation step can never write
- * the working clone's real git config.
+ * check on missing install entries before the probe even runs). The
+ * command-line config injection keeps the install spawn's activation probe
+ * (it reaches the default-manifest apply path) reading already-active, so
+ * it can never write the working clone's real git config.
  * @param {TestContext} t The node:test context of the calling test.
  * @returns {string} The temp HOME the install wrote into.
  */
 function installedHome(t: TestContext): string {
   const home = freshScratch(t)
-  const { gitDir } = scratchRepo(t)
-  const install = spawnWithHooksPath([], home, EXPECTED, { gitDir })
+  const install = spawnWithHooksPath([], home, EXPECTED)
   assert.equal(install.status, 0, install.stderr)
   return home
 }
@@ -195,13 +231,10 @@ test("check hooksPath: the shipped hooksPath passes and exits 0", (t) => {
   assert.ok(res.stdout.includes("check: hooksPath scripts/git-hooks"), res.stdout)
 })
 
-/** Install mode activates an unset hooksPath in the clone it runs against. */
+/** Install mode activates an unset hooksPath in the clone the installer sits in. */
 test("init: an unset hooksPath inside a git clone is activated", (t) => {
-  const { gitDir } = scratchRepo(t)
-  const res = spawnDefaults(["--manifest", join(repoRoot, "install.json")], {
-    home: freshScratch(t),
-    gitDir,
-  })
+  const { dir, gitDir } = scratchRepo(t)
+  const res = spawnCopy(stageInstallerCopy(dir), [], freshScratch(t))
   assert.equal(res.status, 0, res.stderr)
   assert.ok(res.stdout.includes(`install: hooksPath set to ${EXPECTED}`), res.stdout)
   assert.equal(readGitConfig(gitDir, "core.hooksPath"), EXPECTED)
@@ -209,12 +242,9 @@ test("init: an unset hooksPath inside a git clone is activated", (t) => {
 
 /** An already-active hooksPath produces a no-op note and no config write. */
 test("init: an already-active hooksPath is a no-op note", (t) => {
-  const { gitDir } = scratchRepo(t)
+  const { dir, gitDir } = scratchRepo(t)
   writeGitConfig(gitDir, "core.hooksPath", EXPECTED)
-  const res = spawnDefaults(["--manifest", join(repoRoot, "install.json")], {
-    home: freshScratch(t),
-    gitDir,
-  })
+  const res = spawnCopy(stageInstallerCopy(dir), [], freshScratch(t))
   assert.equal(res.status, 0, res.stderr)
   assert.ok(res.stdout.includes(`install: hooksPath ${EXPECTED} (already active)`), res.stdout)
   assert.equal(readGitConfig(gitDir, "core.hooksPath"), EXPECTED)
@@ -222,12 +252,9 @@ test("init: an already-active hooksPath is a no-op note", (t) => {
 
 /** A divergent hooksPath is reported with the shared caveat and left in place. */
 test("init: a divergent hooksPath is reported and left in place", (t) => {
-  const { gitDir } = scratchRepo(t)
+  const { dir, gitDir } = scratchRepo(t)
   writeGitConfig(gitDir, "core.hooksPath", ".githooks")
-  const res = spawnDefaults(["--manifest", join(repoRoot, "install.json")], {
-    home: freshScratch(t),
-    gitDir,
-  })
+  const res = spawnCopy(stageInstallerCopy(dir), [], freshScratch(t))
   assert.equal(res.status, 0, res.stderr)
   assert.ok(
     res.stdout.includes(
@@ -240,22 +267,16 @@ test("init: a divergent hooksPath is reported and left in place", (t) => {
 
 /** --copy mode activates the same as symlink mode. */
 test("init: --copy activates the same as symlink mode", (t) => {
-  const { gitDir } = scratchRepo(t)
-  const res = spawnDefaults(["--copy", "--manifest", join(repoRoot, "install.json")], {
-    home: freshScratch(t),
-    gitDir,
-  })
+  const { dir, gitDir } = scratchRepo(t)
+  const res = spawnCopy(stageInstallerCopy(dir), ["--copy"], freshScratch(t))
   assert.equal(res.status, 0, res.stderr)
   assert.equal(readGitConfig(gitDir, "core.hooksPath"), EXPECTED)
 })
 
 /** Uninstall mode never activates: no hooksPath output and no config write. */
 test("init: --uninstall never activates", (t) => {
-  const { gitDir } = scratchRepo(t)
-  const res = spawnDefaults(["--uninstall", "--manifest", join(repoRoot, "install.json")], {
-    home: freshScratch(t),
-    gitDir,
-  })
+  const { dir, gitDir } = scratchRepo(t)
+  const res = spawnCopy(stageInstallerCopy(dir), ["--uninstall"], freshScratch(t))
   assert.equal(res.status, 0, res.stderr)
   assert.doesNotMatch(res.stdout + res.stderr, /install: hooksPath/)
   assert.equal(readGitConfig(gitDir, "core.hooksPath"), "")
@@ -263,22 +284,8 @@ test("init: --uninstall never activates", (t) => {
 
 /** Outside a git repository activation is skipped with a note and writes nothing. */
 test("init: outside a git repository activation is skipped with a note", (t) => {
-  const home = freshScratch(t)
-  writeFileSync(join(home, "gitconfig-global"), "")
-  const res = spawnSync(
-    process.execPath,
-    [join(repoRoot, "scripts/install.mjs"), "--manifest", join(repoRoot, "install.json")],
-    {
-      encoding: "utf8",
-      env: {
-        ...process.env,
-        HOME: home,
-        GIT_DIR: join(home, "absent", ".git"),
-        GIT_CONFIG_GLOBAL: join(home, "gitconfig-global"),
-        GIT_CONFIG_SYSTEM: "/dev/null",
-      },
-    },
-  )
+  const dir = freshScratch(t)
+  const res = spawnCopy(stageInstallerCopy(dir), [], freshScratch(t))
   assert.equal(res.status, 0, res.stderr)
   assert.ok(
     res.stdout.includes("install: hooksPath not activated (git unavailable or not a repository)"),
@@ -286,12 +293,44 @@ test("init: outside a git repository activation is skipped with a note", (t) => 
   )
 })
 
+/** A nested package install (the published-package shape) skips activation and leaves the host clone untouched. */
+test("init: a nested package install never writes the host clone's config", (t) => {
+  const { dir, gitDir } = scratchRepo(t)
+  const nested = stageInstallerCopy(join(dir, "node_modules", "opencode-turnstile"))
+  const res = spawnCopy(nested, [], freshScratch(t))
+  assert.equal(res.status, 0, res.stderr)
+  assert.ok(
+    res.stdout.includes("install: hooksPath not activated (git unavailable or not a repository)"),
+    res.stdout,
+  )
+  assert.equal(readGitConfig(gitDir, "core.hooksPath"), "")
+})
+
+/** An exported GIT_DIR cannot redirect the installer's probe or write away from its own clone. */
+test("init: an exported GIT_DIR cannot redirect the probe or the write", (t) => {
+  const host = scratchRepo(t)
+  const foreign = scratchRepo(t)
+  const installer = stageInstallerCopy(host.dir)
+  const res = spawnCopy(installer, [], freshScratch(t), {
+    GIT_DIR: foreign.gitDir,
+    GIT_WORK_TREE: foreign.dir,
+  })
+  assert.equal(res.status, 0, res.stderr)
+  assert.ok(res.stdout.includes(`install: hooksPath set to ${EXPECTED}`), res.stdout)
+  assert.equal(readGitConfig(host.gitDir, "core.hooksPath"), EXPECTED)
+  assert.equal(readGitConfig(foreign.gitDir, "core.hooksPath"), "")
+})
+
 /** A synthetic manifest never reaches activation, so git config is untouched. */
 test("init: a synthetic manifest never touches git config", (t) => {
-  const { gitDir } = scratchRepo(t)
+  const { dir, gitDir } = scratchRepo(t)
   const home = freshScratch(t)
-  const manifest = singleEntryManifest(home, "link", SRC, DEST)
-  const res = spawnDefaults(["--manifest", manifest], { home, gitDir })
+  const manifest = writeManifest(home, {
+    mode: "link",
+    ledger: "~/ledger.json",
+    links: [{ src: "install.json", dest: "~/staged-install.json" }],
+  })
+  const res = spawnCopy(stageInstallerCopy(dir), ["--manifest", manifest], home)
   assert.equal(res.status, 0, res.stderr)
   assert.doesNotMatch(res.stdout + res.stderr, /install: hooksPath/)
   assert.equal(readGitConfig(gitDir, "core.hooksPath"), "")
@@ -299,11 +338,8 @@ test("init: a synthetic manifest never touches git config", (t) => {
 
 /** Check mode still reports unset drift against a git clone and still writes nothing. */
 test("check: an unset hooksPath still fails without writing", (t) => {
-  const { gitDir } = scratchRepo(t)
-  const res = spawnDefaults(["--check", "--manifest", join(repoRoot, "install.json")], {
-    home: freshScratch(t),
-    gitDir,
-  })
+  const { dir, gitDir } = scratchRepo(t)
+  const res = spawnCopy(stageInstallerCopy(dir), ["--check"], freshScratch(t))
   assert.equal(res.status, 1)
   assert.ok(res.stderr.includes(UNSET_FINDING), res.stderr)
   assert.equal(readGitConfig(gitDir, "core.hooksPath"), "")
