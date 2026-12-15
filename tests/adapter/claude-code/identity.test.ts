@@ -3,11 +3,9 @@
  * derivation stability across hook invocations, the identity epoch bump on
  * the clear and fork lifecycle events (and no bump otherwise), the
  * transcript fingerprint whose change resets the applied-event cursor
- * (observed as the applied-event count dropping to zero), the
- * pending-continuation resolver matching on childKey plus sessionKey, and
- * the null-key rule (a second unattributed stop replaces the first). The
- * snapshot fixtures are the cc-snapshot shape the state cycle's fold seeds
- * from.
+ * (observed as the applied-event count dropping to zero), and `childKeyOf`
+ * reading the child transcript path. The snapshot fixtures are the
+ * cc-snapshot shape the state cycle's fold seeds from.
  */
 
 import assert from "node:assert/strict"
@@ -19,12 +17,9 @@ import {
   identityCycleOpts,
   lifecycleSourceOf,
   nextEpoch,
-  recordPendingContinuation,
   replayCursorReset,
-  resolvePendingContinuation,
   transcriptFingerprint,
 } from "../../../src/adapter/claude-code/identity.ts"
-import type { CcPendingContinuation } from "../../../src/adapter/claude-code/identity.ts"
 import type { CcRow } from "../../../src/adapter/claude-code/state-cycle.ts"
 import type { CcSnapshotHeader } from "../../../src/adapter/claude-code/db-state.ts"
 import type { ClaudeCodePayload } from "../../../src/adapter/claude-code/shim.ts"
@@ -46,11 +41,6 @@ function snapshot(fields: Partial<CcSnapshotHeader>): CcSnapshotHeader {
     capabilitiesDigest: "",
     ...fields,
   }
-}
-
-/** Builds a pending continuation from partial fields. */
-function pending(fields: Partial<CcPendingContinuation>): CcPendingContinuation {
-  return { childKey: "child-a", sessionKey: "sess-1", recordedAt: 1000, ...fields }
 }
 
 describe("sessionKey derivation", () => {
@@ -161,76 +151,7 @@ describe("transcript fingerprint", () => {
   })
 })
 
-describe("pending-continuation resolver", () => {
-  test("matches on childKey plus sessionKey", () => {
-    const list = [
-      pending({ childKey: "child-a", sessionKey: "sess-1", recordedAt: 1 }),
-      pending({
-        childKey: "child-b",
-        sessionKey: "sess-1",
-        recordedAt: 2,
-      }),
-    ]
-    assert.equal(resolvePendingContinuation(list, "sess-1", "child-b")?.recordedAt, 2)
-    assert.equal(resolvePendingContinuation(list, "sess-1", "child-a")?.recordedAt, 1)
-  })
-
-  test("a childKey mismatch, a sessionKey mismatch, and an empty list do not match", () => {
-    const list = [pending({ childKey: "child-a", sessionKey: "sess-1" })]
-    assert.equal(resolvePendingContinuation(list, "sess-1", "child-b"), null)
-    assert.equal(resolvePendingContinuation(list, "sess-2", "child-a"), null)
-    assert.equal(resolvePendingContinuation([], "sess-1", "child-a"), null)
-  })
-
-  test("a null childKey matches only a null-key pending", () => {
-    const list = [pending({ childKey: "child-a" })]
-    assert.equal(resolvePendingContinuation(list, "sess-1", null), null)
-    const withNull = [pending({ childKey: "child-a" }), pending({ childKey: null, recordedAt: 2 })]
-    assert.equal(resolvePendingContinuation(withNull, "sess-1", null)?.recordedAt, 2)
-  })
-
-  test("the newest matching pending wins", () => {
-    const list = [
-      pending({ childKey: null, recordedAt: 1 }),
-      pending({
-        childKey: null,
-        sessionKey: "sess-1",
-        recordedAt: 2,
-      }),
-    ]
-    assert.equal(resolvePendingContinuation(list, "sess-1", null)?.recordedAt, 2)
-  })
-})
-
-describe("null-key rule", () => {
-  test("the first null-key stop is recorded", () => {
-    const list = recordPendingContinuation([], pending({ childKey: null, recordedAt: 1 }))
-    assert.deepEqual(list, [pending({ childKey: null, recordedAt: 1 })])
-  })
-
-  test("a second null-key stop replaces the first", () => {
-    const first = pending({ childKey: null, recordedAt: 1 })
-    const second = pending({ childKey: null, recordedAt: 2 })
-    const list = recordPendingContinuation([first], second)
-    assert.deepEqual(list, [second])
-    assert.equal(resolvePendingContinuation(list, "sess-1", null)?.recordedAt, 2)
-  })
-
-  test("the replacement is scoped to the session", () => {
-    const other = pending({ childKey: null, sessionKey: "sess-2", recordedAt: 1 })
-    const list = recordPendingContinuation([other], pending({ childKey: null, recordedAt: 2 }))
-    assert.deepEqual(list, [other, pending({ childKey: null, recordedAt: 2 })])
-  })
-
-  test("attributed pendings accumulate and the input list is never mutated", () => {
-    const a = pending({ childKey: "child-a", recordedAt: 1 })
-    const b = pending({ childKey: "child-b", recordedAt: 2 })
-    const input = [a]
-    const list = recordPendingContinuation(input, b)
-    assert.deepEqual(input, [a])
-    assert.deepEqual(list, [a, b])
-  })
-
+describe("childKeyOf", () => {
   test("childKeyOf reads the child transcript path", () => {
     assert.equal(childKeyOf(payload({ agent_transcript_path: "/c/child.jsonl" })), "/c/child.jsonl")
     assert.equal(childKeyOf(payload({ agent_transcript_path: "" })), null)
