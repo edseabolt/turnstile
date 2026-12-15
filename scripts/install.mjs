@@ -1193,6 +1193,97 @@ async function reportEntryDrift(links, mode, ledger, version, repairMode) {
   return { ok, repairableDests }
 }
 
+/** The hooksPath value that activates the shipped hook family. */
+const HOOKS_PATH = "scripts/git-hooks"
+/** Shared caveat: replacing a divergent hooksPath disables the framework configured there. */
+const HOOKS_CAVEAT = "this disables any hooks framework configured there"
+/** Shared tail of the divergent-value notes: the manual fix and its caveat, closing the note. */
+const HOOKS_FIX = `npm run hooks to replace it; ${HOOKS_CAVEAT})`
+
+/**
+ * Builds the environment for the installer's git spawns, with the
+ * repo-selection variables removed: an exported GIT_DIR, GIT_WORK_TREE,
+ * GIT_COMMON_DIR, or GIT_INDEX_FILE would otherwise redirect the probe and
+ * the write away from this clone to whatever repository those variables
+ * name. The GIT_CONFIG_COUNT command-line config channel is deliberately
+ * kept: it can influence what the probe reads but cannot redirect the
+ * write, and the test suite drives its determinism through it.
+ * @returns {Record<string, string|undefined>} A copy of process.env without those variables.
+ */
+function gitEnv() {
+  const env = { ...process.env }
+  delete env.GIT_DIR
+  delete env.GIT_WORK_TREE
+  delete env.GIT_COMMON_DIR
+  delete env.GIT_INDEX_FILE
+  return env
+}
+
+/**
+ * Probes git context and reads this clone's `core.hooksPath`, with the
+ * cwd pinned to `repoRoot` and the repo-selection environment variables
+ * removed (see `gitEnv`), so both callers read this clone's config even
+ * when the invoking process exports `GIT_DIR` or `GIT_WORK_TREE`.
+ * @returns {{ok: false} | {ok: true, observed: string}} `ok: false` when
+ *   git is unavailable or the cwd is not a work tree; otherwise the
+ *   trimmed observed value, with an unset key and an empty value both
+ *   collapsed to `""`.
+ */
+function readHooksPath() {
+  // `git config --get` exits 1 both outside a repository and for an unset
+  // key, so git context is probed separately: rev-parse fails outside a
+  // repository, where neither the finding nor its fix can apply.
+  const ctx = spawnSync("git", ["rev-parse", "--is-inside-work-tree"], {
+    cwd: repoRoot,
+    encoding: "utf8",
+    env: gitEnv(),
+  })
+  if (ctx.error || ctx.status !== 0) return { ok: false }
+  const res = spawnSync("git", ["config", "--get", "core.hooksPath"], {
+    cwd: repoRoot,
+    encoding: "utf8",
+    env: gitEnv(),
+  })
+  // An exit-1 (unset key) and an exit-0 empty value (set to the empty
+  // string) both mean no hooks path is configured, so both collapse to "".
+  return { ok: true, observed: res.status === 0 ? res.stdout.trim() : "" }
+}
+
+/**
+ * Checks that the installer's own directory is the top of the surrounding
+ * work tree, the shape of a development clone. A published-package install
+ * (repoRoot under a host project's node_modules) also sits inside a work
+ * tree, but the clone the activation is about is the host's, so activation
+ * must not fire there.
+ * @returns {boolean} True when `git rev-parse --show-toplevel` (cwd repoRoot) resolves to repoRoot.
+ */
+function isOwnWorkTree() {
+  const res = spawnSync("git", ["rev-parse", "--show-toplevel"], {
+    cwd: repoRoot,
+    encoding: "utf8",
+    env: gitEnv(),
+  })
+  if (res.error || res.status !== 0) return false
+  try {
+    return realpathSync(res.stdout.trim()) === realpathSync(repoRoot)
+  } catch {
+    // An unreadable toplevel path cannot be this clone's root.
+    return false
+  }
+}
+
+/**
+ * Classifies an observed `core.hooksPath` value against the shipped hook
+ * family.
+ * @param {string} observed The trimmed value, `""` when unset.
+ * @returns {"active" | "divergent" | "unset"} The comparison outcome.
+ */
+function classifyHooksPath(observed) {
+  if (observed === HOOKS_PATH) return "active"
+  if (observed !== "") return "divergent"
+  return "unset"
+}
+
 /**
  * Verifies that this clone's `core.hooksPath` points at the shipped hook
  * family. The evidence auto-refresh hooks live in the repo tree
@@ -1211,39 +1302,84 @@ async function reportEntryDrift(links, mode, ledger, version, repairMode) {
  * @returns {boolean} True when the hooks path is set, or when the check cannot apply.
  */
 function checkHooksPath() {
-  // `git config --get` exits 1 both outside a repository and for an unset
-  // key, so git context is probed separately: rev-parse fails outside a
-  // repository, where neither the finding nor its fix can apply. Both probes
-  // pin the cwd to this repo so the check reads this clone's config, not the
-  // invoking process's cwd.
-  const ctx = spawnSync("git", ["rev-parse", "--is-inside-work-tree"], {
-    cwd: repoRoot,
-    encoding: "utf8",
-  })
-  if (ctx.error || ctx.status !== 0) {
+  const ctx = readHooksPath()
+  if (!ctx.ok) {
     console.log("check: hooksPath not checked (git unavailable or not a repository)")
     return true
   }
-  const res = spawnSync("git", ["config", "--get", "core.hooksPath"], {
+  switch (classifyHooksPath(ctx.observed)) {
+    case "active":
+      console.log(`check: hooksPath ${HOOKS_PATH}`)
+      return true
+    case "divergent":
+      console.error(`check: hooksPath is "${ctx.observed}", not ${HOOKS_PATH} (run: ${HOOKS_FIX}`)
+      return false
+    default:
+      console.error("check: hooksPath not set to scripts/git-hooks (run: npm run hooks)")
+      return false
+  }
+}
+
+/**
+ * Writes `core.hooksPath` for this clone and reports the outcome. A failed
+ * write is a stderr note naming the manual fix, never an install failure:
+ * the drift check reports an unset hooksPath on the next
+ * `npm run ci:installed`.
+ * @returns {void}
+ */
+function setHooksPath() {
+  const res = spawnSync("git", ["config", "core.hooksPath", HOOKS_PATH], {
     cwd: repoRoot,
     encoding: "utf8",
+    env: gitEnv(),
   })
-  // An exit-1 (unset key) and an exit-0 empty value (set to the empty
-  // string) both mean no hooks path is configured, so both collapse to the
-  // unset finding.
-  const observed = res.status === 0 ? res.stdout.trim() : ""
-  if (observed === "scripts/git-hooks") {
-    console.log("check: hooksPath scripts/git-hooks")
-    return true
+  if (res.error || res.status !== 0) {
+    const reason = res.error ? res.error.message : `exit ${res.status}`
+    console.error(`install: could not set core.hooksPath (${reason}); activate with: npm run hooks`)
+    return
   }
-  if (observed !== "") {
-    console.error(
-      `check: hooksPath is "${observed}", not scripts/git-hooks (run: npm run hooks to replace it; this disables any hooks framework configured there)`,
+  console.log(`install: hooksPath set to ${HOOKS_PATH}`)
+}
+
+/**
+ * Activates the shipped hook family in this clone by setting
+ * `core.hooksPath` to `scripts/git-hooks`. Runs once per install-mode run
+ * against the repo's own manifest, so a fresh clone needs no separate
+ * `npm run hooks`. Idempotent: an already-correct value is a note, and a
+ * divergent value (a husky or pre-commit setup, for example) is reported
+ * and left in place, because overwriting it would disable whatever hooks
+ * framework the clone points at the slot. Outside a git repository the
+ * activation cannot apply, so it is skipped with a note. A failed write
+ * is a stderr note that names the manual fix, not an install failure:
+ * the drift check reports an unset hooksPath on the next
+ * `npm run ci:installed`.
+ * Fires only when the installer's own directory is the top of the
+ * surrounding work tree, the shape of a development clone: a
+ * published-package install nested under a host project's node_modules
+ * also sits inside a work tree, but the clone the activation is about is
+ * the host's, so it skips with the same note.
+ * @returns {void} Side effects only: at most one git config write, plus notes.
+ */
+function activateHooksPath() {
+  const ctx = readHooksPath()
+  if (!ctx.ok || !isOwnWorkTree()) {
+    console.log(
+      "install: hooksPath not activated (git unavailable, not a repository, or not this clone's work-tree top)",
     )
-    return false
+    return
   }
-  console.error("check: hooksPath not set to scripts/git-hooks (run: npm run hooks)")
-  return false
+  switch (classifyHooksPath(ctx.observed)) {
+    case "active":
+      console.log(`install: hooksPath ${HOOKS_PATH} (already active)`)
+      return
+    case "divergent":
+      console.log(
+        `install: hooksPath is "${ctx.observed}", left in place (activate with: ${HOOKS_FIX}`,
+      )
+      return
+    default:
+      setHooksPath()
+  }
 }
 
 /**
@@ -1358,6 +1494,11 @@ async function main(argv = process.argv) {
     return ok
   }
   const { ok, changed } = await apply(manifest, args)
+  // Activation is install-mode only, against the repo's own manifest: an
+  // uninstall run must not configure git hooks, and an explicit --manifest
+  // points at a clone context the activation is not about (the same gate
+  // the hooksPath check applies).
+  if (!args.uninstall && args.manifest === join(repoRoot, "install.json")) activateHooksPath()
   if (changed) console.log("restart OpenCode sessions to pick up changes.")
   return ok
 }
