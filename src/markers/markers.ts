@@ -30,6 +30,28 @@ export const VERDICT_RE = /^[`>#*\s]*VERDICT: (APPROVE|BLOCK) crit=\d+ high=\d+ 
 export const QUESTION_RE = /^[`>#*\s]*QUESTION: .+/gm
 
 /**
+ * Strip pattern for {@link normalizeMarker}, derived from `GATE_RE`'s own
+ * source so the decoration class is not written a second time: the class
+ * lives only inside the marker regex literals above (kept single-line for
+ * `scripts/check-markers.mjs`), so this strip can never drift from what the
+ * regexes tolerate. The literals lead with `^<class>*`; the strip needs the
+ * same class quantified `+` (at least one decoration character to remove).
+ */
+const DECORATION_PREFIX_RE = new RegExp(`^[${/^\^\[([^\]]+)\]\*/.exec(GATE_RE.source)![1]}]+`)
+
+/**
+ * Strips the decoration prefix the marker regexes tolerate (the leading
+ * `` [`>#*\s]* `` class above): two matches of the same marker line compare
+ * equal after normalization, so a relayed marker can be matched against the
+ * recorded one without a false negative on formatting.
+ * @param marker A full marker-regex match text.
+ * @returns The marker text without its leading decoration.
+ */
+export function normalizeMarker(marker: string): string {
+  return marker.replace(DECORATION_PREFIX_RE, "")
+}
+
+/**
  * Canonical example matching the default GATE_RE. Display and breadth-probe
  * source only (see `src/config/config.ts`): not a new marker-validated source, so it
  * is not checked by scripts/check-markers.mjs. Guarded by a test asserting it
