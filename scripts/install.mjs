@@ -1202,15 +1202,19 @@ const HOOKS_FIX = `npm run hooks to replace it; ${HOOKS_CAVEAT})`
 
 /**
  * Builds the environment for the installer's git spawns, with the
- * repo-selection variables removed: an exported GIT_DIR, GIT_WORK_TREE, or
- * GIT_INDEX_FILE would otherwise redirect the probe and the write away from
- * this clone to whatever repository those variables name.
+ * repo-selection variables removed: an exported GIT_DIR, GIT_WORK_TREE,
+ * GIT_COMMON_DIR, or GIT_INDEX_FILE would otherwise redirect the probe and
+ * the write away from this clone to whatever repository those variables
+ * name. The GIT_CONFIG_COUNT command-line config channel is deliberately
+ * kept: it can influence what the probe reads but cannot redirect the
+ * write, and the test suite drives its determinism through it.
  * @returns {Record<string, string|undefined>} A copy of process.env without those variables.
  */
 function gitEnv() {
   const env = { ...process.env }
   delete env.GIT_DIR
   delete env.GIT_WORK_TREE
+  delete env.GIT_COMMON_DIR
   delete env.GIT_INDEX_FILE
   return env
 }
@@ -1359,7 +1363,9 @@ function setHooksPath() {
 function activateHooksPath() {
   const ctx = readHooksPath()
   if (!ctx.ok || !isOwnWorkTree()) {
-    console.log("install: hooksPath not activated (git unavailable or not a repository)")
+    console.log(
+      "install: hooksPath not activated (git unavailable, not a repository, or not this clone's work-tree top)",
+    )
     return
   }
   switch (classifyHooksPath(ctx.observed)) {

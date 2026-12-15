@@ -103,8 +103,24 @@ function spawnWithHooksPath(
  */
 function scratchRepo(t: TestContext): { dir: string; gitDir: string } {
   const dir = freshScratch(t)
-  execFileSync("git", ["init", "-q", dir])
+  // The init spawn strips the repo-selection variables so an exported
+  // GIT_DIR or GIT_COMMON_DIR cannot reinitialize a foreign repo instead
+  // of the scratch dir.
+  execFileSync("git", ["init", "-q", dir], { env: repoSelectionFreeEnv() })
   return { dir, gitDir: join(dir, ".git") }
+}
+
+/**
+ * Builds a copy of process.env without the repo-selection variables, for
+ * the test's own git commands that must operate on the paths given to them
+ * (git init) rather than on whatever an exported variable names.
+ * @returns {Record<string, string|undefined>} The stripped env.
+ */
+function repoSelectionFreeEnv(): Record<string, string | undefined> {
+  const env = { ...process.env }
+  for (const key of ["GIT_DIR", "GIT_WORK_TREE", "GIT_COMMON_DIR", "GIT_INDEX_FILE"])
+    delete env[key]
+  return env
 }
 
 /**
@@ -288,7 +304,9 @@ test("init: outside a git repository activation is skipped with a note", (t) => 
   const res = spawnCopy(stageInstallerCopy(dir), [], freshScratch(t))
   assert.equal(res.status, 0, res.stderr)
   assert.ok(
-    res.stdout.includes("install: hooksPath not activated (git unavailable or not a repository)"),
+    res.stdout.includes(
+      "install: hooksPath not activated (git unavailable, not a repository, or not this clone's work-tree top)",
+    ),
     res.stdout,
   )
 })
@@ -300,13 +318,15 @@ test("init: a nested package install never writes the host clone's config", (t) 
   const res = spawnCopy(nested, [], freshScratch(t))
   assert.equal(res.status, 0, res.stderr)
   assert.ok(
-    res.stdout.includes("install: hooksPath not activated (git unavailable or not a repository)"),
+    res.stdout.includes(
+      "install: hooksPath not activated (git unavailable, not a repository, or not this clone's work-tree top)",
+    ),
     res.stdout,
   )
   assert.equal(readGitConfig(gitDir, "core.hooksPath"), "")
 })
 
-/** An exported GIT_DIR cannot redirect the installer's probe or write away from its own clone. */
+/** An exported GIT_DIR or GIT_COMMON_DIR cannot redirect the installer's probe or write away from its own clone. */
 test("init: an exported GIT_DIR cannot redirect the probe or the write", (t) => {
   const host = scratchRepo(t)
   const foreign = scratchRepo(t)
@@ -314,6 +334,7 @@ test("init: an exported GIT_DIR cannot redirect the probe or the write", (t) => 
   const res = spawnCopy(installer, [], freshScratch(t), {
     GIT_DIR: foreign.gitDir,
     GIT_WORK_TREE: foreign.dir,
+    GIT_COMMON_DIR: foreign.gitDir,
   })
   assert.equal(res.status, 0, res.stderr)
   assert.ok(res.stdout.includes(`install: hooksPath set to ${EXPECTED}`), res.stdout)
