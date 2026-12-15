@@ -43,9 +43,10 @@ export function defaultMetricsDir(env) {
 /**
  * Resolves the pre-rename default metrics root (standalone one-line copy of
  * `legacyDefaultMetricsDir` in src/journal/journal.ts, the canonical source;
- * the pair is checked by test). Migration-discovery read fallback only: the
+ * the pair is checked by test). Migration-discovery source only: the
  * migration engine walks this tree so journals written by an older install
- * are converted; nothing writes here.
+ * are converted into the database; nothing writes here and no read surface
+ * opens it.
  * @param {Record<string, string | undefined>} env Environment to consult.
  * @returns {string} The absolute legacy default metrics directory.
  */

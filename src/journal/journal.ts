@@ -47,9 +47,10 @@ export function defaultMetricsDir(env: Record<string, string | undefined> = proc
 
 /**
  * Resolves the pre-rename default metrics root (the OpenCode family root
- * before the metrics home became harness-neutral). Read fallback only:
- * the standalone evidence and review surfaces walk this tree so journals
- * written by an older install stay visible; nothing writes here.
+ * before the metrics home became harness-neutral). Migration-discovery
+ * source only: the migration engine walks this tree so journals written
+ * by an older install are converted into the database; nothing writes
+ * here and no read surface opens it.
  * @param env Environment to consult; defaults to `process.env`.
  * @returns The absolute legacy default metrics directory.
  */
