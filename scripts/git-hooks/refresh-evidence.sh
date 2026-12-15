@@ -15,6 +15,16 @@ for state in rebase-merge rebase-apply CHERRY_PICK_HEAD MERGE_HEAD; do
   [ -e "$gitdir/$state" ] && exit 0
 done
 
+# A mid-implementation change set can hold the schema version and the DDL
+# in disagreement; a hook-fired open then writes a hybrid database into
+# the live home that no later open can reconcile. Skip the re-emit while
+# the schema sources are dirty; the shape guard at open catches any hybrid
+# that predates this skip.
+if [ -n "$(git status --porcelain -- src/journal/schema.mjs scripts/db.mjs)" ]; then
+  echo "turnstile: schema sources dirty; skipping the evidence auto-refresh" >&2
+  exit 0
+fi
+
 # The emitter command is single-sourced so the failure hint below names the
 # same invocation the hook runs.
 emit="node scripts/evidence.mjs --task latest --out .turnstile/evidence.json --emit-if-stale"

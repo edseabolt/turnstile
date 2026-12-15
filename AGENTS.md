@@ -232,7 +232,11 @@ stated feature; devDependencies are tooling only.)
   bodies and still holds: these two conditions at session startup are the
   only fail-closed paths in the plugin, and a persisted dropped-writes
   counter is read then reset at startup so a degraded window is re-announced
-  once (`N` = the window since the last announcement).
+  once (`N` = the window since the last announcement). The database open
+  boundary adds three open-path hard stops of the same style (version guard,
+  foreign-table guard, table-shape check in `src/journal/shape-guard.mjs`):
+  a stamped file whose table columns do not match the build's DDL is refused
+  with "Move or delete the file" guidance.
 - Journal replay: `GATE: PASS` entries from `~/.turnstile/opencode/turnstile.jsonl`
   and the per-session `sessions/<parentID>.jsonl` sinks restore gate state on
   restart (the newest `replayTailLines` lines, default

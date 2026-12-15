@@ -469,11 +469,12 @@ export function tmpDir(prefix = "turnstile-test-"): string {
 }
 
 /**
- * Cripples the `entries` table of an already-initialized journal database
- * down to the columns the open path needs (the schema stamp and the FTS
- * backfill read only `id` and `payload`): a later open succeeds, but every
- * full entry query fails on the missing columns. The CLI failure-path
- * tests use this to simulate a mid-run port error after a successful open.
+ * Mangles the `entries` table of an already-initialized journal database
+ * down to two columns (a hand-corrupted database): the version stamp still
+ * says this build, so the table-shape guard at open refuses the file with
+ * the "stamp and the tables disagree" hard stop. The CLI failure-path tests
+ * use this to simulate an unusable journal database and hold the wrapping
+ * (exit code, command prefix, error envelope) around the refusal.
  * @param dbPath The journal database path.
  */
 export function crippleEntriesTable(dbPath: string): void {

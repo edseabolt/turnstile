@@ -78,8 +78,14 @@ pending drops from the announced window, so a concurrent process's stale
 flush cannot resurrect the counter. A transient lock-contention failure
 (SQLITE_BUSY/SQLITE_LOCKED) counts the dropped write without latching
 degradation; only non-contention failures latch (see
-[journal/chain.md](../journal/chain.md)). These are
-the plugin's only fail-closed paths; every hook body stays fail-open.
+[journal/chain.md](../journal/chain.md)). The database open itself carries
+three hard stops of the same family: the version guard, the foreign-table
+guard, and the table-shape check (`assertTableShapes` in
+`src/journal/shape-guard.mjs`), which refuses a file whose version stamp
+matches but whose table columns do not match the DDL this build ships (see
+[journal/migration.md](../journal/migration.md)). These startup and open
+checks are the plugin's only fail-closed paths; every hook body stays
+fail-open.
 
 The full catalog lives in [journal/entry-types.md](../journal/entry-types.md). It lists every entry
 type with its replay fold, the file layout, rotation

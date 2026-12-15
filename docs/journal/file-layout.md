@@ -60,7 +60,10 @@ describe what the migration engine converts (see
   only when `tamperEvidence.enabled` is `true` (see
   [tamper evidence: the hash chain](chain.md) and
   [anchors](anchors.md)): one row per published epoch ref, recorded by the
-  `session-state` sink at the task-completion and session-end triggers.
+  `session-state` sink at the task-completion and session-end triggers. An
+  open refuses a file whose version stamp, table set, or table column
+  shapes do not match this build's schema (see
+  [migration](migration.md) for the open guards).
 - **`anchors.jsonl`** (legacy, read-only): the pre-database session-state
   anchor store. Nothing writes it anymore; the migration converts it into
   the database's `anchors` table (see [migration](migration.md)), which the
