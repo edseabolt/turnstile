@@ -1353,10 +1353,7 @@ function setHooksPath() {
  * surrounding work tree, the shape of a development clone: a
  * published-package install nested under a host project's node_modules
  * also sits inside a work tree, but the clone the activation is about is
- * the host's, so it skips with the same note. A failed write
- * is a stderr note that names the manual fix, not an install failure:
- * the drift check reports an unset hooksPath on the next
- * `npm run ci:installed`.
+ * the host's, so it skips with the same note.
  * @returns {void} Side effects only: at most one git config write, plus notes.
  */
 function activateHooksPath() {
