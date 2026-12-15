@@ -79,9 +79,10 @@ the `cc-usage-cursor` transcript-harvest cursor, the
 `leg-already-credited` re-fire recognition row, and the `stop-credit-relay`
 stop-relay-check outcome row.
 The evidence fold reads the `plan`, `verdict`, `gate-credit`, `ensemble`,
-and `waiver` types (a `gate-credit` row with the canonical `GATE: PASS`
-marker restores the gate PASS and its marker; a `waiver` row counts into
-the waiver total); the rest are audit-only. Emit rows for a task land in
+and `waiver` types (a `gate-credit` row whose marker is the canonical
+`GATE: PASS` line after the marker regexes' decoration prefix is stripped
+restores the gate PASS and its marker; a `waiver` row counts into the
+waiver total); the rest are audit-only. Emit rows for a task land in
 the journal database's `entries` table under the task's family (chained,
 like every journal row), one per artifact write and one per fresh-skip
 re-affirmation; the evidence table holds the content-addressed
