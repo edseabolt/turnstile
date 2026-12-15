@@ -250,6 +250,28 @@ describe("review gate capture sizing", () => {
     assert.deepEqual(deps.credits, [{ kind: "verdict", marker: VERDICT_APPROVE }])
   })
 
+  test("a decorated gate capture credits the canonical marker", () => {
+    // docstring: the re-prompt shows the marker wrapped in backticks, so a
+    // captured match text carries the decoration prefix the marker regexes
+    // tolerate; the finding canonicalizes it, and the recorded credit row
+    // carries the canonical line.
+    const deps = reviewDeps()
+    const capture: ReviewCapture = { output: `done\n\`${GATE_PASS}\`` }
+    assert.deepEqual(reviewGate(capture, deps), { action: "allow" })
+    assert.deepEqual(deps.credits, [{ kind: "gate", marker: GATE_PASS }])
+  })
+
+  test("a decorated VERDICT: BLOCK records the canonical block marker", () => {
+    // docstring: the same canonicalization applies to the no-credit verdict
+    // row, so the recorded block marker is decoration-free and the stop
+    // relay's normalize-on-both-sides comparison still matches it.
+    const deps = reviewDeps()
+    const marker = "VERDICT: BLOCK crit=0 high=1 med=1 low=1"
+    assert.deepEqual(reviewGate({ output: `> ${marker}` }, deps), { action: "allow" })
+    assert.deepEqual(deps.blocks, [marker])
+    assert.deepEqual(deps.credits, [])
+  })
+
   test("an oversized single message falls back to the final assistant message", () => {
     const big = "x".repeat(CC_CAPTURE_MAX_BYTES + 1)
     const deps = reviewDeps({

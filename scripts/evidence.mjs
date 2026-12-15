@@ -146,14 +146,37 @@ const MAX_WALK = 100
 const EVIDENCE_PREFIX = ".turnstile/"
 
 /**
- * The canonical marker pair, rebuilt from the parser shape in src/markers/markers.ts.
- * A journaled `marker` string is emitted only when it matches this verbatim;
- * an oversized or free-text marker (the journaled field is length-bounded)
- * degrades to null, so the artifact carries counts, canonical marker lines,
- * and shas only — never free text.
+ * The canonical marker pair, rebuilt from the parser shape in
+ * src/markers/markers.ts. A journaled `marker` string is canonicalized
+ * (the decoration prefix the marker regexes tolerate is stripped) and
+ * emitted only when the canonical text matches verbatim; an oversized
+ * or free-text marker (the journaled field is length-bounded) degrades
+ * to null, so the artifact carries counts, canonical marker lines, and
+ * shas only. Never free text.
  */
 const MARKER_OK =
   /^(?:GATE: (?:PASS|FAIL) tests=\d+ passed=\d+ failed=\d+|VERDICT: (?:APPROVE|BLOCK) crit=\d+ high=\d+ med=\d+ low=\d+)$/
+
+/**
+ * The decoration prefix the marker regexes tolerate before the
+ * `GATE:`/`VERDICT:` token. Written literally because `MARKER_OK` carries no
+ * decoration class; pinned to GATE_RE's class in src/markers/markers.ts by
+ * the parity test in tests/cli/evidence-cli.test.ts, so the two cannot drift
+ * silently.
+ */
+const DECORATION_PREFIX_RE = /^[`>#*\s]+/
+
+/**
+ * Canonicalizes a journaled marker: strips the decoration prefix the marker
+ * regexes tolerate, so a decorated `GATE:`/`VERDICT:` match folds as its
+ * canonical line. Non-string input yields "" (the fold's existing
+ * absent-marker value).
+ * @param {unknown} raw The journaled `marker` field.
+ * @returns {string} The canonical marker text, or "" when absent.
+ */
+function canonicalMarker(raw) {
+  return typeof raw === "string" ? raw.replace(DECORATION_PREFIX_RE, "") : ""
+}
 
 /** The one-way task-handle shape: `t-` plus 8 hex chars. */
 const TASK_RE = /^t-[0-9a-f]{8}$/
@@ -359,8 +382,9 @@ function foldTask(acc) {
     if (type === "gate") {
       if (result === "PASS" || result === "FAIL") {
         gateResult = result
-        if (typeof e.marker === "string" && e.marker) {
-          gateMarker = e.marker
+        const canonical = canonicalMarker(e.marker)
+        if (canonical) {
+          gateMarker = canonical
           gateTs = typeof e.ts === "string" ? e.ts : ""
         }
         if (e.verified !== undefined) {
@@ -371,13 +395,15 @@ function foldTask(acc) {
         waivers++
       }
     } else if (type === "gate-credit") {
-      // The Claude Code adapter's review-gate credit row: it is recorded only
-      // with a canonical `GATE: PASS tests=…` marker, so it folds like a gate
-      // PASS. A non-matching marker sets the PASS but no marker (the tests
-      // section's marker stays null).
+      // The Claude Code adapter's review-gate credit row: the marker is
+      // canonicalized before the check, so a decorated `GATE: PASS tests=…`
+      // match (the marker regexes tolerate a decoration prefix) folds like a
+      // gate PASS with its canonical marker. A non-matching marker sets the
+      // PASS but no marker (the tests section's marker stays null).
       gateResult = "PASS"
-      if (typeof e.marker === "string" && MARKER_OK.test(e.marker)) {
-        gateMarker = e.marker
+      const canonical = canonicalMarker(e.marker)
+      if (MARKER_OK.test(canonical)) {
+        gateMarker = canonical
         gateTs = typeof e.ts === "string" ? e.ts : ""
       }
     } else if (type === "waiver") {
@@ -390,12 +416,12 @@ function foldTask(acc) {
         planStale = result === "STALE"
         planSource = typeof e.source === "string" ? e.source : null
         planTs = typeof e.ts === "string" ? e.ts : ""
-        planMarker = typeof e.marker === "string" ? e.marker : ""
+        planMarker = canonicalMarker(e.marker)
       } else if (result === "WAIVED") {
         waivers++
       }
     } else if (type === "verdict") {
-      const marker = typeof e.marker === "string" ? e.marker : ""
+      const marker = canonicalMarker(e.marker)
       const r = marker.includes("APPROVE") ? "APPROVE" : "BLOCK"
       verdictResult = r
       verdictMarker = marker
