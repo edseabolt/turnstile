@@ -44,6 +44,7 @@ import {
   type StateCycleOptions,
   runStateCycle,
 } from "./state-cycle.ts"
+import { normalizeMarker } from "../../markers/markers.ts"
 import {
   CC_REVIEWER_AGENTS,
   resolveStage,
@@ -91,6 +92,12 @@ export const CC_CAPABILITIES_DIGEST = "cc-minimal-2"
 interface CcSessionState extends CcAdmissionState {
   /** The child transcript paths whose captures already earned credit; a re-fired result for one of these legs is recognized as satisfied. */
   creditedLegs: Set<string>
+  /**
+   * The newest child-result credit row's kind and marker text (last-wins over
+   * the chronological replay), the relay target a stop-surface marker must
+   * match to earn credit; null when the family holds no child credit.
+   */
+  lastChildCredit: { kind: "gate" | "verdict"; marker: string } | null
   /** The rows this cycle's gate earned. */
   newRows: CcRow[]
   /**
@@ -186,13 +193,23 @@ function replayRow(row: CcRow, deps: EnforceDeps, state: CcSessionState): void {
 /**
  * Restores one credit row's leg into the credited-leg set: a non-empty
  * string leg marks that leg credited; anything else (an absent or empty
- * field, a hostile row) restores nothing.
+ * field, a hostile row) restores nothing. The row also becomes the session's
+ * latest child credit (the stop relay's target) when it carries a non-empty
+ * string marker: the replay reaches this helper exactly for `gate-credit`
+ * rows and marker-valid `APPROVE` verdict rows, so a `VERDICT: BLOCK` row
+ * never becomes the target, and the chronological replay makes the newest
+ * credit row win. The field is set independently of the leg, so an
+ * unattributable child result's legless credit row is still a child result.
  * @param row The credit row (lenient at the wire).
  * @param state The session state being rebuilt.
  */
 function restoreCreditedLeg(row: CcRow, state: CcSessionState): void {
   const leg = row.leg
   if (typeof leg === "string" && leg !== "") state.creditedLegs.add(leg)
+  const marker = row.marker
+  if (typeof marker === "string" && marker !== "") {
+    state.lastChildCredit = { kind: row.type === "verdict" ? "verdict" : "gate", marker }
+  }
 }
 
 /**
@@ -366,7 +383,7 @@ function reviewEvent(
   const leg = childKeyOf(payload)
   const recognized = refireVerdict(capture, leg, deps, state)
   if (recognized !== null) return recognized
-  return reviewGate(capture, reviewGateSeams(leg, deps, state))
+  return reviewGate(capture, reviewGateSeams(capture, leg, deps, state))
 }
 
 /**
@@ -396,21 +413,24 @@ function refireVerdict(
 
 /**
  * Builds the review gate's seams over the enforcement deps: the credit seam
- * records the leg with the credit, and the BLOCK-verdict seam journals the
- * valid, credit-free verdict row.
+ * records the leg with the credit (relay-checked on a stop surface), and the
+ * BLOCK-verdict seam journals the valid, credit-free verdict row.
+ * @param capture The review capture (its `isStop` flag selects the credit arm).
  * @param leg The payload's child leg key (`childKeyOf`), null when unattributable.
  * @param deps The enforcement deps.
  * @param state The session state (rows are pushed).
  * @returns The review-gate deps.
  */
 function reviewGateSeams(
+  capture: ReviewCapture,
   leg: string | null,
   deps: EnforceDeps,
   state: CcSessionState,
 ): ReviewGateDeps {
+  const isStop = capture.isStop === true
   return {
     readFinalAssistantMessage: deps.readFinalAssistantMessage,
-    recordCredit: (kind, marker) => recordCredit(kind, marker, leg, deps, state),
+    recordCredit: (kind, marker) => recordCredit(kind, marker, isStop, leg, deps, state),
     recordBlockVerdict: (marker) => {
       state.newRows.push({ type: "verdict", marker, ...(leg === null ? {} : { leg }) })
     },
@@ -419,11 +439,14 @@ function reviewGateSeams(
 }
 
 /**
- * The review gate's credit seam: records the credit and journals the credit
- * row (carrying the payload's child leg when it names an attributable one,
- * so replay can restore the credited-leg set).
+ * The review gate's credit seam: on a stop surface the marker is relay-checked
+ * against the session's latest child credit instead of earning credit; on a
+ * child surface it records the credit and journals the credit row (carrying
+ * the payload's child leg when it names an attributable one, so replay can
+ * restore the credited-leg set).
  * @param kind The credit kind ("gate" for a GATE marker, "verdict" for an APPROVE).
  * @param marker The credited marker text.
+ * @param isStop True when the capture came from a Stop surface.
  * @param leg The payload's child leg key (`childKeyOf`), null when unattributable.
  * @param deps The enforcement deps (the plans dir for the verdict row's plan capture).
  * @param state The session state (rows are pushed).
@@ -431,10 +454,15 @@ function reviewGateSeams(
 function recordCredit(
   kind: "gate" | "verdict",
   marker: string,
+  isStop: boolean,
   leg: string | null,
   deps: EnforceDeps,
   state: CcSessionState,
 ): void {
+  if (isStop) {
+    recordStopCredit(kind, marker, deps, state)
+    return
+  }
   if (kind === "verdict") state.hasPlanVerdict = true
   state.newRows.push(
     kind === "verdict"
@@ -446,6 +474,43 @@ function recordCredit(
         }
       : { type: "gate-credit", marker, ...(leg === null ? {} : { leg }) },
   )
+}
+
+/**
+ * The stop surface's relay check: a stop-carried `PASS`/`APPROVE` marker
+ * earns credit only when it matches the session's latest child-result credit
+ * row (same kind, same marker text after `normalizeMarker` strips the
+ * decoration prefix). On a match the stop journals the `relayed` telemetry
+ * row and appends no state row: the child's own credit row already carries
+ * the state, and this cycle's replay has restored it. With no child credit
+ * row in the family, or a latest credit whose kind or marker differs, the
+ * stop journals the outcome row and earns nothing. The stop itself always
+ * allows; this helper only decides what is journaled.
+ * @param kind The credit kind the stop capture carried.
+ * @param marker The stop capture's marker text.
+ * @param deps The enforcement deps (the telemetry seam).
+ * @param state The session state (the latest child credit is read).
+ */
+function recordStopCredit(
+  kind: "gate" | "verdict",
+  marker: string,
+  deps: EnforceDeps,
+  state: CcSessionState,
+): void {
+  const last = state.lastChildCredit
+  if (
+    last !== null &&
+    last.kind === kind &&
+    normalizeMarker(last.marker) === normalizeMarker(marker)
+  ) {
+    deps.journalTelemetry({ type: "stop-credit-relay", kind, outcome: "relayed" })
+    return
+  }
+  deps.journalTelemetry({
+    type: "stop-credit-relay",
+    kind,
+    outcome: last === null ? "no-child-credit" : "marker-mismatch",
+  })
 }
 
 /**
@@ -600,6 +665,7 @@ function freshCcState(): CcSessionState {
     policyInjected: false,
     reviewerDispatches: 0,
     creditedLegs: new Set<string>(),
+    lastChildCredit: null,
     newRows: [],
     verdict: ALLOW,
   }

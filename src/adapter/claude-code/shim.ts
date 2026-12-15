@@ -134,6 +134,15 @@ export interface LegAlreadyCreditedRow {
   leg: string
 }
 
+/** Telemetry row recording a stop surface's relay-check outcome for a PASS/APPROVE marker. */
+export interface StopCreditRelayRow {
+  type: "stop-credit-relay"
+  /** The credit kind the stop capture carried. */
+  kind: "gate" | "verdict"
+  /** `relayed` matches the latest child credit; the other outcomes earn nothing. */
+  outcome: "relayed" | "no-child-credit" | "marker-mismatch"
+}
+
 /**
  * Every row the shim can journal (telemetry, usage capture, and cursor state).
  */
@@ -146,6 +155,7 @@ export type ShimTelemetryRow =
   | CcTokenUsageRow
   | CcUsageCursorRow
   | LegAlreadyCreditedRow
+  | StopCreditRelayRow
 
 /**
  * Host-facing seams the shim depends on. Injected so tests observe journaling

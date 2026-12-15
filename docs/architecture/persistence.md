@@ -107,7 +107,7 @@ the OpenCode plugin runs.
   from row count.
 - **Telemetry rows**: the shim's rows (`unmatched-agent-type`,
   `lock-overrun`, `capture-fallback`, `invalid-verdict`, `error`,
-  `leg-already-credited`) journal as
+  `leg-already-credited`, `stop-credit-relay`) journal as
   ordinary chained rows through the journaler into the `claude-code/shared`
   family, the same journaled-telemetry surface the OpenCode side uses. Rows
   emitted while the state cycle's write unit is open are queued and journal

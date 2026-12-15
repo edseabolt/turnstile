@@ -739,7 +739,9 @@ decomposed plan lacks approval; the review gate captures `GATE: PASS` /
 `VERDICT: APPROVE` markers on child results and stops and never blocks a
 stop: the Stop surface is the orchestrator's own stop and it has no marker
 of its own, so a marker-less stop always allows and approval enforcement
-stays at the dispatch gate. On
+stays at the dispatch gate. A stop-carried marker earns credit only when it
+matches the session's latest recorded child result, so a parent-written
+marker with no child result behind it earns nothing. On
 `UserPromptSubmit`, the adapter runs prompt admission (the same
 `PLAN APPROVED:`, `USER WAIVER:`, and plan-review accept/reject literals as
 OpenCode, journaled as ordinary journal rows) and injects the orchestrator

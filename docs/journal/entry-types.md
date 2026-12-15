@@ -73,10 +73,11 @@ Databases written before the stop-demand removal may also carry the retired
 `stop-demand` and `stop-continuation` state rows; they replay as inert and
 stay audit-only, so their presence in a pre-upgrade database is expected,
 not corruption.
-Two further rows are telemetry-family rows, journaled through the telemetry
+Three further rows are telemetry-family rows, journaled through the telemetry
 seam into the `claude-code/shared` family and never through the state cycle:
-the `cc-usage-cursor` transcript-harvest cursor and the
-`leg-already-credited` re-fire recognition row.
+the `cc-usage-cursor` transcript-harvest cursor, the
+`leg-already-credited` re-fire recognition row, and the `stop-credit-relay`
+stop-relay-check outcome row.
 The evidence fold reads the `plan`, `verdict`, `gate-credit`, `ensemble`,
 and `waiver` types (a `gate-credit` row with the canonical `GATE: PASS`
 marker restores the gate PASS and its marker; a `waiver` row counts into

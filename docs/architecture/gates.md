@@ -415,6 +415,24 @@ policy injection described in [hooks](hooks.md#claude-code-hook-surfaces).
   parent session's own stop, the parent has no marker of its own, and the
   anti-fabrication rule forbids it writing one, so a marker-less stop
   always allows and plan-approval enforcement stays at the dispatch gate.
+  Stop-surface credit is relay-checked. A stop capture whose parse finds a
+  `PASS`/`APPROVE` marker earns credit only when the marker matches the
+  session's latest recorded child-result credit row: the same credit kind
+  (`gate` or `verdict`) and the same marker text after `normalizeMarker`
+  (`src/markers/markers.ts`) strips the decoration prefix the marker regexes
+  tolerate. Because the regexes capture the whole marker line, the match is
+  count-exact, and because it reads only journaled rows it is replay-safe
+  across restarts. On a match the stop journals a `stop-credit-relay`
+  telemetry row with `outcome: "relayed"` and appends no state row: the
+  child's own credit row already carries the state, and the cycle's replay
+  has restored it. With no child-result credit row in the session family, or
+  with a latest credit whose kind or marker differs, the stop still allows
+  but earns nothing: the `stop-credit-relay` row journals `no-child-credit`
+  or `marker-mismatch`, and `hasPlanVerdict` stays whatever the child rows
+  restored, so a parent-written `VERDICT: APPROVE` with no reviewer result
+  behind it cannot green the plan gate. The legitimate relay channel stays
+  open: the handback rendering delivers the child's marker text verbatim, so
+  a parent carrying a genuine child result through its stop still matches.
   A capture carrying `VERDICT: BLOCK` journals a `verdict` row without
   credit (the blocked verdict is on the audit trail and the plan gate
   stays red). An unreadable capture re-prompts on a child result and
