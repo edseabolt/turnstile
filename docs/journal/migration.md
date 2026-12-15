@@ -193,10 +193,10 @@ live run backfills the generation paths first and may delete more than
 that listing showed. Run `migrate` once before `--dry-run --prune` on such
 a home and the listing is complete.
 
-After a prune, the pre-rename fallback read paths (the deprecated
-`TURNSTILE_METRICS_DIR` alias and the pre-rename default tree the
-standalone evidence and review surfaces walk) find nothing; those reads
-fail open and need no change. The startup migration guard also cannot fire
+After a prune, the deprecated `TURNSTILE_METRICS_DIR` alias resolves to an
+empty home and every read through it fails open; the pre-rename default
+tree holds nothing for the migration engine to discover. Neither needs any
+change. The startup migration guard also cannot fire
 after a prune: its trip condition is legacy manifest files beside an absent
 or empty database, and a pruned install has neither.
 
