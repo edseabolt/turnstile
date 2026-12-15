@@ -5,7 +5,9 @@
  * `schema.mjs` when the database has no schema version yet, refuses a
  * foreign file or a database stamped with a different version (there is no
  * file fallback to degrade into, so either is a hard stop with an
- * actionable message), keeps the FTS tables, triggers, and backfill in step
+ * actionable message), refuses a stamped file whose table shapes disagree
+ * with the DDL this build ships (the shared shape guard in
+ * `shape-guard.mjs`), keeps the FTS tables, triggers, and backfill in step
  * with the capability probe on every open, and hands the opened handle to
  * the storage-port adapter in `db-store.mjs`. Nothing above this module
  * sees the raw handle.
@@ -16,6 +18,7 @@ import * as path from "node:path"
 import { DatabaseSync } from "node:sqlite"
 
 import { createDbStore, probeFts } from "./db-store.mjs"
+import { assertTableShapes } from "./shape-guard.mjs"
 import {
   BASE_STATEMENTS,
   FTS_BACKFILL_STATEMENTS,
@@ -174,8 +177,9 @@ function assertNoForeignTables(db: DatabaseSync, filePath: string): void {
  * add nothing a read needs.
  * @param filePath Absolute path of the existing database file.
  * @returns The opened database: storage port, path, and close handle.
- * @throws {Error} When the file cannot be opened read-only or carries no
- *     or an unsupported schema version.
+ * @throws {Error} When the file cannot be opened read-only, carries no or
+ *     an unsupported schema version, or its table shapes disagree with the
+ *     DDL this build ships.
  */
 function openReadOnly(filePath: string): OpenedDatabase {
   const db = new DatabaseSync(filePath, { readOnly: true })
@@ -188,6 +192,7 @@ function openReadOnly(filePath: string): OpenedDatabase {
       )
     }
     assertSupportedVersion(version, filePath)
+    assertTableShapes(db, filePath)
     const store: JournalStore = createDbStore(db, { fullTextSearch: false })
     return { path: filePath, store, close: () => db.close() }
   } catch (err) {
@@ -208,22 +213,50 @@ function openReadOnly(filePath: string): OpenedDatabase {
  *     read-only peek).
  * @returns The opened database: storage port, path, and close handle.
  * @throws {Error} When the path is not creatable, the busy-timeout option
- *     is invalid, the file is a foreign database, or the schema version is
- *     unsupported (hard stop).
+ *     is invalid, the file is a foreign database, the schema version is
+ *     unsupported, or a stamped file's table shapes disagree with the DDL
+ *     this build ships (hard stop).
  */
-export function openDatabase(filePath: string, options: OpenDatabaseOptions = {}): OpenedDatabase {
-  const busyTimeoutMs = options.busyTimeoutMs
+/**
+ * Refuses a busy-timeout override that is not a positive integer, before
+ * any file is touched.
+ * @param busyTimeoutMs The override value from the open options.
+ * @throws {Error} When the value is defined but not a positive integer.
+ */
+function assertBusyTimeout(busyTimeoutMs: number | undefined): void {
   if (busyTimeoutMs !== undefined && (!Number.isInteger(busyTimeoutMs) || busyTimeoutMs <= 0)) {
     throw new Error(
       `turnstile: busyTimeoutMs must be a positive integer, got ${String(busyTimeoutMs)}`,
     )
   }
+}
+
+/**
+ * Opens (creating if needed) the turnstile database at `filePath` and
+ * returns the storage port over it. Fresh databases get the shared DDL
+ * from `schema.mjs` and a stamped schema version; existing databases must
+ * carry exactly this build's schema version. On every open where the FTS
+ * probe passes, the FTS schema is (re)applied idempotently so a database
+ * created under a probe-failing runtime gains the index on reopen.
+ * @param filePath Absolute path of the database file.
+ * @param options Open options (busy-timeout override, probe override,
+ *     read-only peek).
+ * @returns The opened database: storage port, path, and close handle.
+ * @throws {Error} When the path is not creatable, the busy-timeout option
+ *     is invalid, the file is a foreign database, the schema version is
+ *     unsupported, or a stamped file's table shapes disagree with the DDL
+ *     this build ships (hard stop).
+ */
+export function openDatabase(filePath: string, options: OpenDatabaseOptions = {}): OpenedDatabase {
+  assertBusyTimeout(options.busyTimeoutMs)
   if (options.readOnly === true) return openReadOnly(filePath)
   fs.mkdirSync(path.dirname(filePath), { recursive: true })
   const db = new DatabaseSync(filePath)
   try {
     for (const pragma of PRAGMA_STATEMENTS) db.exec(pragma)
-    if (busyTimeoutMs !== undefined) db.exec(`PRAGMA busy_timeout = ${busyTimeoutMs}`)
+    if (options.busyTimeoutMs !== undefined) {
+      db.exec(`PRAGMA busy_timeout = ${options.busyTimeoutMs}`)
+    }
     const fts = (options.ftsProbe ?? probeFts)(db)
     const version = readSchemaVersion(db)
     if (version === null) {
@@ -232,6 +265,7 @@ export function openDatabase(filePath: string, options: OpenDatabaseOptions = {}
       stampSchemaVersion(db)
     } else {
       assertSupportedVersion(version, filePath)
+      assertTableShapes(db, filePath)
       if (fts) applyFtsSchema(db)
     }
     const store: JournalStore = createDbStore(db, { fullTextSearch: fts })

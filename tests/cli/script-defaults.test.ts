@@ -368,6 +368,39 @@ describe("the scripts-side database open uses the shared sources", () => {
     }
   })
 
+  test("openScriptsDatabase refuses a stamped database with mismatched table shapes", () => {
+    // docstring: the scripts-side open runs the shared shape guard: a
+    // database whose stamp says this build but whose evidence table carries
+    // the pre-v4 columns is a hard stop naming both column lists and the
+    // move-or-delete fix, so the emitter fails loudly instead of dropping
+    // bundle rows with a silent "no column named" error.
+    const home = fs.mkdtempSync(join(os.tmpdir(), "turnstile-scripts-db-shape-"))
+    const file = join(home, "turnstile.db")
+    try {
+      scriptsDb.openScriptsDatabase({ TURNSTILE_HOME: home }).close()
+      const raw = new DatabaseSync(file)
+      try {
+        raw.exec("DROP TABLE evidence")
+        raw.exec(`CREATE TABLE evidence (harness TEXT NOT NULL, session_id TEXT NOT NULL,
+          bundle_id TEXT NOT NULL, created_at TEXT NOT NULL, committed_at TEXT, pushed_at TEXT,
+          doc TEXT NOT NULL, PRIMARY KEY (harness, session_id, bundle_id))`)
+      } finally {
+        raw.close()
+      }
+      assert.throws(
+        () => scriptsDb.openScriptsDatabase({ TURNSTILE_HOME: home }),
+        (err: Error) => {
+          assert.match(err.message, /stamp and the tables disagree/)
+          assert.match(err.message, /recorded_at/)
+          assert.match(err.message, /Move or delete the file/)
+          return true
+        },
+      )
+    } finally {
+      fs.rmSync(home, { recursive: true, force: true })
+    }
+  })
+
   test("dbPathFor joins the shared database file name under the resolved home", () => {
     assert.equal(scriptsDb.dbPathFor({ TURNSTILE_HOME: "/home/first" }), "/home/first/turnstile.db")
     assert.equal(scriptsDb.dbPathFor({}, "/home/explicit"), "/home/explicit/turnstile.db")
@@ -501,6 +534,16 @@ describe("evidence git-hook family", () => {
     for (const state of ["rebase-merge", "rebase-apply", "CHERRY_PICK_HEAD", "MERGE_HEAD"])
       assert.match(body, new RegExp(state), `the ${state} guard`)
   })
+
+  test("the shared body skips the re-emit while the schema sources are dirty", () => {
+    // The dirty-schema skip keeps a mid-implementation change set from
+    // firing a hook open whose stamp and DDL disagree; the pin holds the
+    // pathspec (schema.mjs and db.mjs only, not the whole tree) and the
+    // fail-open exit-with-note shape.
+    const body = hook("refresh-evidence.sh")
+    assert.match(body, /git status --porcelain -- src\/journal\/schema\.mjs scripts\/db\.mjs/)
+    assert.match(body, /skipping the evidence auto-refresh/)
+  })
 })
 
 describe("evidence hook family in a temp repo", () => {
@@ -604,6 +647,31 @@ describe("evidence hook family in a temp repo", () => {
     } finally {
       fs.rmSync(repo, { recursive: true, force: true })
       fs.rmSync(fork, { recursive: true, force: true })
+    }
+  })
+
+  test("a dirty schema source prevents the badge commit", () => {
+    // The stub emitter must exist for this test to mean anything: the hook
+    // body exits before anything else when scripts/evidence.mjs is absent,
+    // so without the stub the run would never reach the dirty-schema check
+    // and the assertion would pass vacuously. The schema source is committed
+    // first and then modified, so the hook sees a tracked modification (` M`)
+    // rather than an untracked file: that is the state the production skip
+    // guards, and it also keeps the fixture independent of the
+    // status.showUntrackedFiles setting.
+    const repo = initHookRepo()
+    try {
+      fs.writeFileSync(join(repo, "scripts", "evidence.mjs"), STUB_EMITTER)
+      fs.mkdirSync(join(repo, "src", "journal"), { recursive: true })
+      fs.writeFileSync(join(repo, "src", "journal", "schema.mjs"), "export const version = 1\n")
+      execFileSync("git", ["add", "src/journal/schema.mjs"], { cwd: repo })
+      execFileSync("git", ["commit", "-q", "-m", "add schema"], { cwd: repo })
+      const before = badgeCount(repo)
+      fs.writeFileSync(join(repo, "src", "journal", "schema.mjs"), "export const dirty = 1\n")
+      commitFile(repo, "README.md")
+      assertStillQuiet(repo, before, "dirty schema sources skip the refresh")
+    } finally {
+      fs.rmSync(repo, { recursive: true, force: true })
     }
   })
 })

@@ -104,7 +104,7 @@ core: "src/ — one concern per boundary" {
   anchor: "anchor.ts\ntamper-evidence anchor: session-state\nsnapshot + durable anchor file"
   verify: "verify.ts\njournal chain verification\n(CLI + verifyOnSessionEnd)"
   dbschema: "journal/schema.mjs\nsingle DDL source: pragmas, core tables,\nFTS5 virtual tables + triggers (plain JS,\nshared by db.ts and the scripts)"
-  dbopen: "journal/db.ts\ndatabase open boundary: pragmas, DDL,\nschema-version guard, FTS capability\n(nothing above sees the raw handle)"
+  dbopen: "journal/db.ts\ndatabase open boundary: pragmas, DDL,\nversion, foreign-table, and shape\nguards, FTS capability\n(nothing above sees the raw handle)"
   storeport: "journal/store.ts\nstorage port: JournalStore types only\n(one implementation, no engine knowledge)"
   configstore: "journal/config-store.ts\nconfig table read/write over the port:\n(scope, key) rows, no-secret invariant\non write, store constructor for a home"
   evidencestore: "journal/evidence-store.ts\nevidence table writer over the port:\ncontent-addressed bundles (truncated\nsha256), push = record + stamp in one\nwithImmediateWrite unit"

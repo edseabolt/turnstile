@@ -1222,7 +1222,7 @@ test("retention CLI rejects an unknown --harness with the known list (exit 2)", 
   }
 })
 
-test("retention reports a mid-run port failure as exit 1 with the command prefix", () => {
+test("retention reports an unusable journal database as exit 1 with the command prefix", () => {
   const home = scratch()
   const configPath = path.join(home, "turnstile.json")
   writeFileSync(
@@ -1231,10 +1231,12 @@ test("retention reports a mid-run port failure as exit 1 with the command prefix
   )
   try {
     seedHomeFamily(home, 8)
-    // The CLI's own open succeeds (the schema stamp and the FTS backfill
-    // only need id and payload), but every entry query fails: the run must
+    // The mangled entries table trips the shape guard at open: the run must
     // report `<command>: <message>` exit 1 instead of an unhandled
-    // rejection, and JSON mode must emit the internal error envelope.
+    // rejection, and JSON mode must emit the internal error envelope. The
+    // mid-run failure catch branch in bin/cli.mjs is not exercised here: a
+    // read on a well-shaped table cannot be made to throw by schema surgery,
+    // and no external simulation of a post-open port failure exists.
     crippleEntriesTable(path.join(home, "turnstile.db"))
     const text = runRetentionCli(home, configPath, [])
     assert.equal(text.status, 1, `stdout: ${text.stdout}`)
@@ -1243,7 +1245,7 @@ test("retention reports a mid-run port failure as exit 1 with the command prefix
     assert.equal(json.status, 1)
     const envelope = JSON.parse(json.stdout) as { error: { code: string; message: string } }
     assert.equal(envelope.error.code, "internal")
-    assert.match(envelope.error.message, /no such column/)
+    assert.match(envelope.error.message, /stamp and the tables disagree/)
   } finally {
     fs.rmSync(home, { recursive: true, force: true })
   }

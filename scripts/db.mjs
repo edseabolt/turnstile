@@ -18,6 +18,7 @@ import * as path from "node:path"
 import { DatabaseSync } from "node:sqlite"
 
 import { createDbStore, probeFts } from "../src/journal/db-store.mjs"
+import { assertTableShapes } from "../src/journal/shape-guard.mjs"
 import {
   BASE_STATEMENTS,
   FTS_BACKFILL_STATEMENTS,
@@ -184,7 +185,8 @@ function stampSchemaVersion(db) {
  * @returns {{ dbPath: string, store: object, close: () => void }} The opened
  *     database: path, storage port, and close handle.
  * @throws {Error} When the path is not creatable, the file is a foreign
- *     database, or the schema version is unsupported (hard stop).
+ *     database, the schema version is unsupported, or a stamped file's
+ *     table shapes disagree with the DDL this build ships (hard stop).
  */
 export function openScriptsDatabase(env, home = resolveHome(env)) {
   const dbPath = path.join(home, DATABASE_FILE_NAME)
@@ -201,6 +203,7 @@ export function openScriptsDatabase(env, home = resolveHome(env)) {
       stampSchemaVersion(db)
     } else {
       assertSupportedVersion(version, dbPath)
+      assertTableShapes(db, dbPath)
       if (fts) applyFtsSchema(db)
     }
     const store = createDbStore(db, { fullTextSearch: fts })

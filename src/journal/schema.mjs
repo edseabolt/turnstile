@@ -243,6 +243,27 @@ export const CORE_TABLES = BASE_STATEMENTS.flatMap((sql) => {
 })
 
 /**
+ * Each core table's ordered column names, derived from the DDL above so the
+ * map cannot drift from the statements: the table statements yield their
+ * columns in declaration order (constraint lines are skipped), the index
+ * statements yield nothing. The open-path shape guard compares a database's
+ * actual `PRAGMA table_info` columns against this map.
+ * @type {Record<string, string[]>}
+ */
+export const CORE_TABLE_COLUMNS = Object.fromEntries(
+  BASE_STATEMENTS.flatMap((sql) => {
+    const table = /^CREATE TABLE IF NOT EXISTS (\w+) \(/.exec(sql)
+    if (table === null) return []
+    const body = sql.slice(sql.indexOf("(") + 1, sql.lastIndexOf(")"))
+    const columns = body
+      .split("\n")
+      .map((line) => line.trim().split(/\s+/)[0])
+      .filter((word) => word !== "" && !/^(PRIMARY|UNIQUE|FOREIGN|CHECK|CONSTRAINT)$/.test(word))
+    return [[table[1], columns]]
+  }),
+)
+
+/**
  * Every table name a turnstile init may create: the core tables, the FTS
  * virtual tables, and their shadow tables (`<name>_data`, `_idx`,
  * `_content`, `_docsize`, `_config`). The database-open guard uses this to

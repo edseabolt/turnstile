@@ -241,3 +241,28 @@ only after the announcement is delivered (journaled and toasted), so N is
 the window since the last announcement, a clean window announces nothing,
 and a crash between the announcement and its reset repeats the
 announcement at the next start rather than losing it.
+
+## The open guards
+
+Every database open runs the guards its path admits: a fresh init runs
+the foreign-table guard, a stamped file the version and shape guards, a
+read-only peek the version and shape guards. The version guard refuses a
+stamp this build does not carry, the foreign-table guard refuses a file
+holding tables turnstile does not create, and the table-shape guard
+(`assertTableShapes` in `src/journal/shape-guard.mjs`) compares every core
+table's `PRAGMA table_info` columns against the column map `schema.mjs`
+derives from the DDL. The shape guard catches a database whose stamp and
+tables disagree: a file written by a source tree where the version bump
+and the DDL change landed in different edits (the hook-fired open of a
+mid-implementation tree), a mixed-version install, or a hand edit. The
+refusal names the mismatched table, both column lists, and the fix:
+`turnstile: database at <path> is stamped schema version N, but its
+<table> table has columns (<actual>) where this build declares
+(<expected>). The stamp and the tables disagree. Move or delete the file
+and re-run setup.` The guard is stamped-file prevention, not a check of
+the fresh-init path: a versionless file that already holds tables is
+adopted by the fresh init (foreign-table guard aside) and re-stamped with
+the current version over whatever shapes it carries, so a wrong-shaped
+table there is detected on the next open, not prevented. The evidence
+auto-refresh hook avoids creating such a file: it skips the re-emit while
+`src/journal/schema.mjs` or `scripts/db.mjs` is dirty in the working tree.

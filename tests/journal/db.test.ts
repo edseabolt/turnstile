@@ -2,8 +2,9 @@
  * @fileoverview Tests for the database open boundary in
  * `src/journal/db.ts`: fresh open applies the shared DDL and stamps the
  * schema version, a mismatched schema version is a hard stop with an
- * actionable error, the FTS triggers follow the capability probe, and data
- * survives a close and reopen.
+ * actionable error, a stamped file whose table shapes disagree with the
+ * DDL is refused by the shape guard, the FTS triggers follow the capability
+ * probe, and data survives a close and reopen.
  */
 
 import assert from "node:assert/strict"
@@ -14,12 +15,40 @@ import { DatabaseSync } from "node:sqlite"
 import { test } from "node:test"
 
 import { closeDatabase, openDatabase } from "../../src/journal/db.ts"
-import { SCHEMA_VERSION } from "../../src/journal/schema.mjs"
+import { CORE_TABLE_COLUMNS, SCHEMA_VERSION } from "../../src/journal/schema.mjs"
 import type { NewEntry } from "../../src/journal/store.ts"
 
 /** Creates an isolated temp directory for one test's database file. */
 function scratch(): string {
   return fs.mkdtempSync(path.join(os.tmpdir(), "turnstile-db-test-"))
+}
+
+/**
+ * Builds the shape-mismatch fixture: a database this build opened and
+ * stamped, whose `evidence` table is then swapped for the pre-v4 shape
+ * through a raw second connection. The stamp says this build's version;
+ * the columns say an older DDL wrote the table.
+ * @param file The database file path.
+ */
+function buildHybrid(file: string): void {
+  closeDatabase(openDatabase(file))
+  const raw = new DatabaseSync(file)
+  try {
+    raw.exec("DROP TABLE evidence")
+    raw.exec(`CREATE TABLE evidence (harness TEXT NOT NULL, session_id TEXT NOT NULL,
+      bundle_id TEXT NOT NULL, created_at TEXT NOT NULL, committed_at TEXT, pushed_at TEXT,
+      doc TEXT NOT NULL, PRIMARY KEY (harness, session_id, bundle_id))`)
+  } finally {
+    raw.close()
+  }
+}
+
+/** Asserts the thrown error is the shape guard's actionable refusal. */
+function assertShapeRefusal(err: Error): boolean {
+  assert.match(err.message, /stamp and the tables disagree/)
+  assert.match(err.message, /recorded_at/)
+  assert.match(err.message, /Move or delete the file/)
+  return true
 }
 
 /** A minimal valid new-entry row for store-level writes. */
@@ -338,6 +367,83 @@ test("deleting a source row removes it from the search index", () => {
     assert.equal(opened.store.searchText("glockenspiel").length, 1)
   } finally {
     closeDatabase(opened)
+    fs.rmSync(dir, { recursive: true, force: true })
+  }
+})
+
+test("a stamped database with old evidence columns is refused with the shape message", () => {
+  // The hybrid fixture: the version stamp says this build, the evidence
+  // table says the pre-v4 DDL. The open must hard-stop instead of failing
+  // later with a silent "no column named" write error.
+  const dir = scratch()
+  const file = path.join(dir, "turnstile.db")
+  try {
+    buildHybrid(file)
+    assert.throws(() => openDatabase(file), assertShapeRefusal)
+  } finally {
+    fs.rmSync(dir, { recursive: true, force: true })
+  }
+})
+
+test("a stamped database missing a core table is refused", () => {
+  // A dropped table reads as an empty column list, which also mismatches
+  // the derived map: the guard names the missing table.
+  const dir = scratch()
+  const file = path.join(dir, "turnstile.db")
+  try {
+    closeDatabase(openDatabase(file))
+    const raw = new DatabaseSync(file)
+    try {
+      raw.exec("DROP TABLE anchors")
+    } finally {
+      raw.close()
+    }
+    assert.throws(
+      () => openDatabase(file),
+      (err: Error) => {
+        assert.match(err.message, /stamp and the tables disagree/)
+        assert.match(err.message, /anchors/)
+        return true
+      },
+    )
+  } finally {
+    fs.rmSync(dir, { recursive: true, force: true })
+  }
+})
+
+test("a read-only open refuses a shape mismatch", () => {
+  // The read-only peek runs the same guard: a migration dry run must not
+  // serve reads from a file whose stamp and tables disagree.
+  const dir = scratch()
+  const file = path.join(dir, "turnstile.db")
+  try {
+    buildHybrid(file)
+    assert.throws(() => openDatabase(file, { readOnly: true }), assertShapeRefusal)
+  } finally {
+    fs.rmSync(dir, { recursive: true, force: true })
+  }
+})
+
+test("the derived column map matches every fresh table's actual columns", () => {
+  // Pins the CORE_TABLE_COLUMNS parser against the real DDL: a fresh init's
+  // PRAGMA table_info must name exactly the derived columns, in order, for
+  // every core table.
+  const dir = scratch()
+  const file = path.join(dir, "turnstile.db")
+  try {
+    closeDatabase(openDatabase(file))
+    const db = new DatabaseSync(file, { readOnly: true })
+    try {
+      for (const [table, expected] of Object.entries(CORE_TABLE_COLUMNS)) {
+        const actual = (db.prepare(`PRAGMA table_info(${table})`).all() as { name: string }[]).map(
+          (c) => c.name,
+        )
+        assert.deepEqual(actual, expected, `table ${table}`)
+      }
+    } finally {
+      db.close()
+    }
+  } finally {
     fs.rmSync(dir, { recursive: true, force: true })
   }
 })
