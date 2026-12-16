@@ -380,9 +380,11 @@ claude --plugin-dir <checkout>/claude-code
 ```
 
 The directory carries the hook wiring (`hooks/hooks.json`), the plugin
-manifest (`.claude-plugin/plugin.json`), and `claude-code/agents` as a
-symlink to the repository's `agents/`, so both harnesses consume the same
-agent definitions; edit a template in `agents/` and both see the change.
+manifest (`.claude-plugin/plugin.json`), and `claude-code/agents` and
+`claude-code/skills` as symlinks to the repository's `agents/` and
+`skills/`, so both harnesses consume the same agent definitions and skill
+bodies; edit a template in `agents/` or a skill in `skills/` and both see
+the change.
 
 Verify the load:
 
@@ -390,14 +392,14 @@ Verify the load:
 claude --plugin-dir <checkout>/claude-code plugin details turnstile
 ```
 
-Expect `Agents (8), Hooks (3)`. That output was measured on CLI 2.1.x (the
-line the empirical check in
-[ADR 0001](../adr/0001-cc-plugin-distribution.md) ran against); a different
+Expect `Agents (8), Skills (11), Hooks (5)`. That output was measured on
+CLI 2.1.x (the full line the skills amendment in
+[ADR 0001](../adr/0001-cc-plugin-distribution.md) records); a different
 CLI version may format it differently.
 
-Windows caveat: on a clone with `core.symlinks=false` the
-`claude-code/agents` symlink materializes as a plain text file and Claude
-Code loads 0 agents, silently. Contributors on such clones need
+Note for Windows clones with `core.symlinks=false`: the `claude-code/agents`
+and `claude-code/skills` symlinks materialize as plain text files and Claude
+Code loads 0 agents and 0 skills, silently. Contributors on such clones need
 `core.symlinks=true` (see the ADR amendment).
 
 ### Route 2: settings merge
@@ -418,8 +420,12 @@ only as an easy-to-miss transient hook error in the verbose transcript.
 Enforcement is quietly absent during normal work.
 
 Route 2 installs hooks only. To get the eight pipeline agent definitions,
-copy or link `agents/*.md` into your project's `.claude/agents/` (Route 1
-gets them through the `claude-code/agents` symlink).
+copy or link `agents/*.md` into your project's `.claude/agents/`; to get the
+skill bodies, copy or link each `skills/<name>/` directory into
+`.claude/skills/<name>/` (for example `cp -R skills/* .claude/skills/`).
+Claude Code discovers skills at `.claude/skills/<name>/SKILL.md`, so a flat
+copy of the `SKILL.md` files collides and loads 0 skills silently (Route 1
+gets both through the symlinks).
 
 State lives in the one journal database per home (`~/.turnstile/turnstile.db`
 by default); Claude Code rows carry the `claude-code` harness data key and

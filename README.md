@@ -773,13 +773,14 @@ Environment variables:
   serialization wait, and a cycle that gives up within it fails open with a
   journaled `lock-overrun` row.
 
-### Plugin directory and agents
+### Plugin directory, agents, and skills
 
 The adapter is also a valid Claude Code plugin directory:
 `claude-code/.claude-plugin/plugin.json` names the plugin, `hooks/` carries
-the hook wiring, and `claude-code/agents` is a symlink to the repository's
-`agents/`, so both harnesses consume the same agent definitions; edit a
-template in `agents/` and both see the change. Load it from a
+the hook wiring, and `claude-code/agents` and `claude-code/skills` are
+symlinks to the repository's `agents/` and `skills/`, so both harnesses
+consume the same agent definitions and skill bodies; edit a template in
+`agents/` or a skill in `skills/` and both see the change. Load it from a
 checkout with `--plugin-dir <path>/claude-code`. Distribution is a local
 plugin directory, not a marketplace; the decision and its revisit trigger
 are recorded in
