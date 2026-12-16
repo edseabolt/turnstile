@@ -12,6 +12,7 @@
 import { spawnSync } from "node:child_process"
 import * as fs from "node:fs"
 import * as path from "node:path"
+import { DatabaseSync } from "node:sqlite"
 import { fileURLToPath } from "node:url"
 
 export const E2E_DIR = path.dirname(fileURLToPath(import.meta.url))
@@ -211,8 +212,11 @@ export function makeFakeProject(root, scratch = makeScratchHome(root)) {
  * mounted scratch HOME so all evidence stays hermetic.
  * @param {string} image The image tag.
  * @param {string[]} cmd The command and arguments.
- * @param {{home?: string, project?: string, src?: string}} [opts] Mounts:
- *   scratch HOME, project working dir, and the read-only source tree.
+ * @param {{home?: string, project?: string, src?: string, env?: Record<string, string>, extraArgs?: string[], extraMounts?: Array<[string, string]>}} [opts]
+ *   Mounts: scratch HOME, project working dir, and the read-only source
+ *   tree; plus container environment variables, extra `docker run`
+ *   arguments, and extra bind mounts as `[hostPath, containerPath]` pairs
+ *   (the scenarios mount the stub model server this way).
  * @param {typeof spawnSync} [spawn] Injected for tests.
  * @returns {{ok: boolean, code: number, text: string}} Outcome with combined
  *   output.
@@ -222,12 +226,40 @@ export function runInContainer(image, cmd, opts = {}, spawn = spawnSync) {
   if (opts.home) args.push("-v", `${opts.home}:/home/e2e`, "-e", "HOME=/home/e2e")
   if (opts.project) args.push("-v", `${opts.project}:/work/project`, "-w", "/work/project")
   if (opts.src) args.push("-v", `${opts.src}:/work/src:ro`)
+  // The fake project links plugin surfaces by their absolute host paths (the
+  // repo's `claude-code/` directory), so the repo is also mounted at its real
+  // host path read-only and those symlinks resolve inside the container.
+  if (opts.src) args.push("-v", `${opts.src}:${opts.src}:ro`)
+  for (const [hostPath, containerPath] of opts.extraMounts ?? []) {
+    args.push("-v", `${hostPath}:${containerPath}:ro`)
+  }
+  for (const [key, value] of Object.entries(opts.env ?? {})) args.push("-e", `${key}=${value}`)
+  args.push(...(opts.extraArgs ?? []))
   args.push(image, ...cmd)
   const res = spawn("docker", args, { encoding: "utf8" })
   return {
     ok: res.status === 0,
     code: res.status ?? -1,
     text: `${res.stdout ?? ""}${res.stderr ?? ""}`,
+  }
+}
+
+/**
+ * Reads the journal entries from a scratch HOME's database.
+ * @param {string} home The scratch HOME.
+ * @returns {object[]} The parsed entry payloads (empty on any read error).
+ */
+export function journalRows(home) {
+  try {
+    const db = new DatabaseSync(path.join(home, ".turnstile", "turnstile.db"), { readOnly: true })
+    const rows = db
+      .prepare("SELECT payload FROM entries")
+      .all()
+      .map((x) => JSON.parse(x.payload))
+    db.close()
+    return rows
+  } catch {
+    return []
   }
 }
 
