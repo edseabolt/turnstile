@@ -13,7 +13,10 @@
  *
  * Assertions read only the CLI JSON output (result text, permission
  * denials), the exit codes, and journal rows — never model content beyond
- * the stub's scripted strings.
+ * the stub's scripted strings. The permission_denials check in the block
+ * phase is the one shape-specific assertion: it is dropped when the run is
+ * tagged `shapes=off` (the resolved CLI version sits off the pinned minor
+ * line), so an unmeasured payload shape cannot false-fail it.
  *
  * Differential driver pattern: exports `scenario(ctx)` returning
  * `{ok, cells}` on success or `{ok:false, code, message}` on failure.
@@ -181,7 +184,9 @@ function phaseBlock(ctx) {
   // parent stopping on the block plus the denial entry.
   if (!/blocked by the gate/i.test(p.result))
     return `block: expected the parent to stop on the block, got: ${p.result.slice(0, 200)}`
-  if (!p.denials.some((d) => d.tool_name === "Task" || d.tool_name === "Agent"))
+  // The denial entry's shape is pinned to the pinned CLI minor line; under
+  // `shapes=off` the payload shape is unmeasured, so the assertion is dropped.
+  if (!ctx.shapesOff && !p.denials.some((d) => d.tool_name === "Task" || d.tool_name === "Agent"))
     return `block: expected a denied Task/Agent call in permission_denials, got: ${JSON.stringify(p.denials).slice(0, 200)}`
   return null
 }
@@ -227,7 +232,7 @@ function phaseResume(ctx, sessionId) {
 
 /**
  * Runs the Claude Code scenario: block, review, resume.
- * @param {{root: string, image: string, home: string, project: string, plansDir: string}} ctx
+ * @param {{root: string, image: string, home: string, project: string, plansDir: string, shapesOff: boolean}} ctx
  *   The scenario context from the runner.
  * @returns {Promise<{ok: boolean, cells?: string[], code?: string, message?: string}>}
  *   The scenario outcome.

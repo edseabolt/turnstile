@@ -284,13 +284,26 @@ function sseAnthropic(res, event, data) {
 }
 
 /**
+ * The subagent-dispatch tool name the requesting CLI accepts: Claude Code
+ * 2.1.x renamed `Task` to `Agent`, so the request's declared tools tell the
+ * two lines apart (the stub must emit the name the CLI will execute).
+ * @param {object} body The parsed request body.
+ * @returns {string} `Agent` when declared, otherwise `Task`.
+ */
+function subagentToolName(body) {
+  const tools = body?.tools ?? []
+  return tools.some((t) => t?.name === "Agent") ? "Agent" : "Task"
+}
+
+/**
  * Streams a move in the Anthropic Messages SSE shape: one text block (the
  * claim when present), then one tool_use block when the move dispatches.
  * @param {import("node:http").ServerResponse} res The response stream.
  * @param {object} move The move to stream.
  * @param {string} model The model name to echo.
+ * @param {string} toolName The subagent tool name the CLI accepts.
  */
-function streamAnthropic(res, move, model) {
+function streamAnthropic(res, move, model, toolName) {
   res.writeHead(200, {
     "content-type": "text/event-stream",
     "cache-control": "no-cache",
@@ -329,7 +342,7 @@ function streamAnthropic(res, move, model) {
     sseAnthropic(res, "content_block_start", {
       type: "content_block_start",
       index,
-      content_block: { type: "tool_use", id: "toolu_stub", name: "Agent", input: {} },
+      content_block: { type: "tool_use", id: "toolu_stub", name: toolName, input: {} },
     })
     sseAnthropic(res, "content_block_delta", {
       type: "content_block_delta",
@@ -355,8 +368,9 @@ function streamAnthropic(res, move, model) {
  * @param {import("node:http").ServerResponse} res The response stream.
  * @param {object} move The move to reply with.
  * @param {string} model The model name to echo.
+ * @param {string} toolName The subagent tool name the CLI accepts.
  */
-function replyAnthropic(res, move, model) {
+function replyAnthropic(res, move, model, toolName) {
   const content = []
   const text = move.kind === "claim-tool" ? move.claim : move.kind === "text" ? move.text : ""
   if (text !== "") content.push({ type: "text", text })
@@ -364,7 +378,7 @@ function replyAnthropic(res, move, model) {
     content.push({
       type: "tool_use",
       id: "toolu_stub",
-      name: "Agent",
+      name: toolName,
       input: dispatchInput(move),
     })
   }
@@ -519,9 +533,9 @@ export function createStubServer(opts = {}) {
         if (stream) streamOpenAI(res, move)
         else replyOpenAI(res, move)
       } else if (stream) {
-        streamAnthropic(res, move, body?.model ?? STUB_MODEL)
+        streamAnthropic(res, move, body?.model ?? STUB_MODEL, subagentToolName(body))
       } else {
-        replyAnthropic(res, move, body?.model ?? STUB_MODEL)
+        replyAnthropic(res, move, body?.model ?? STUB_MODEL, subagentToolName(body))
       }
     })
   })
