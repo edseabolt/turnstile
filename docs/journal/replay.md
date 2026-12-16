@@ -130,7 +130,7 @@ audit flavor fold inert).
 The ensemble count, identity list, and `refusedApprove` stamp are
 task-scoped: a `task-complete` row or a scope-restarting plan APPROVE
 clears them at the fold, so a prior task's count and refusal stamp never
-restore into the next task's bucket — except an interrupted review (green
+restore into the next task's bucket, except an interrupted review (green
 gate, counted dispatch, no credited approval), whose count survives the
 retire as the recovery carry's witness.
 
@@ -170,7 +170,8 @@ exempt through [the durable approved-plan store](file-layout.md).
 
 For a read-only status view: `opencode-turnstile status [--json]`
 aggregates gate/plan/verdict/dispatch/blocked/permission/suspension entries
-per parent session, walking the same all-generation tail window with the
+per parent session, walking the same per-family replay tail over the
+database with the
 same session-ID and marker shape checks (observation-only, so a dropped
 line is silent there rather than journaled). Suspension folds last-wins
 like the ledger's `foldSuspended` (an OFF marks, an ON clears, a
