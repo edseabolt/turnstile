@@ -29,7 +29,8 @@ Scenario names: `config`, `markers`, `replay`, `dispatch`, `journal`,
 
 ### A passing run
 
-Captured on this repo, trimmed:
+Captured on this repo at 0.12.0 (the output shape is unchanged in current
+releases), trimmed:
 
 ```text
 > opencode-turnstile@0.12.0 test:differential

@@ -76,7 +76,7 @@ When the journal contains `token-usage` rows, `status` appends a rollup: one
 line per task root (the `parentID`: a parent session and its subagent
 children aggregate together) and a total line, each showing input, output,
 reasoning, cache-read, and cache-write tokens plus host-computed cost, and a
-`cacheHit <pct>%` segment (`cacheRead / (input + cacheRead)` — `input` is the
+`cacheHit <pct>%` segment (`cacheRead / (input + cacheRead)`; `input` is the
 non-cached input component) on lines with cache activity; lines without one
 omit the segment. `status --json` carries the same rollup in a `tokenUsage`
 key, with each record's rate as `cacheHitRate` (`null` when there is no cache
