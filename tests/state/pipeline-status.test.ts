@@ -58,7 +58,7 @@ test("pipeline-status: a fresh planner delivery names the plan-reviewer", () => 
   const line = formatPipelineStatus(stateOf(), DEFAULT_STAGES, "planner")
   assert.equal(
     line,
-    "PIPELINE: planner=done plan=PENDING tests=RED reviewer=0/2 next=plan-reviewer — " +
+    "PIPELINE: planner=done plan=PENDING tests=RED reviewer=0/2 next=plan-reviewer: " +
       "dispatch the next agent in this same turn",
   )
 })
@@ -122,7 +122,7 @@ test("pipeline-status: a reviewer with a credited APPROVE names the landing", ()
     "reviewer",
   )
   assert.ok(line.includes("next=land"), "a credited APPROVE names the landing")
-  assert.ok(line.endsWith("— task complete; land through the gated push"), "the land tail is used")
+  assert.ok(line.endsWith(": task complete; land through the gated push"), "the land tail is used")
 })
 
 /** (9) A reviewer delivery with the ensemble exhausted and no APPROVE names
@@ -130,7 +130,7 @@ test("pipeline-status: a reviewer with a credited APPROVE names the landing", ()
 test("pipeline-status: an exhausted ensemble without an APPROVE names the escalation", () => {
   const line = formatPipelineStatus(stateOf({ reviewerDispatches: 2 }), DEFAULT_STAGES, "reviewer")
   assert.ok(line.includes("next=escalate"), "an exhausted ensemble escalates")
-  assert.ok(line.endsWith("— escalate to the user"), "the escalate tail is used")
+  assert.ok(line.endsWith(": escalate to the user"), "the escalate tail is used")
 })
 
 /** (10) Non-stage agents render no line: the debugger, an unknown name, and

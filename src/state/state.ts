@@ -209,7 +209,7 @@ export function formatPipelineStatus(
       : next === "escalate"
         ? "escalate to the user"
         : "dispatch the next agent in this same turn"
-  return `PIPELINE: ${justCompleted}=done plan=${plan} tests=${tests} reviewer=${s.reviewerDispatches}/${REVIEW_ENSEMBLE_SIZE} next=${next} — ${tail}`
+  return `PIPELINE: ${justCompleted}=done plan=${plan} tests=${tests} reviewer=${s.reviewerDispatches}/${REVIEW_ENSEMBLE_SIZE} next=${next}: ${tail}`
 }
 
 /**
