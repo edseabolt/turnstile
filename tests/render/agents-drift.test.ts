@@ -11,7 +11,7 @@
 
 import { test } from "node:test"
 import assert from "node:assert/strict"
-import { lstatSync, readdirSync, readFileSync, readlinkSync } from "node:fs"
+import { existsSync, lstatSync, readdirSync, readFileSync, readlinkSync } from "node:fs"
 import { dirname, join } from "node:path"
 import { fileURLToPath } from "node:url"
 
@@ -20,6 +20,7 @@ import { extractPlaceholders } from "../../src/render/template.ts"
 
 const root = join(dirname(fileURLToPath(import.meta.url)), "..", "..")
 const agentsDir = join(root, "agents")
+const skillsDir = join(root, "skills")
 const ccAgentsPath = join(root, "claude-code", "agents")
 const ccSkillsPath = join(root, "claude-code", "skills")
 
@@ -71,6 +72,16 @@ test("claude-code/skills is a symlink to ../skills", () => {
   const st = lstatSync(ccSkillsPath)
   assert.ok(st.isSymbolicLink(), "claude-code/skills must be a symlink, not copies")
   assert.equal(readlinkSync(ccSkillsPath), "../skills")
+  // A dangling symlink (target renamed or removed) would load 0 skills
+  // silently, so the target must resolve and carry the vendored bodies.
+  assert.ok(
+    existsSync(join(ccSkillsPath, "turnstile-init", "SKILL.md")),
+    "claude-code/skills target must resolve to the vendored skills",
+  )
+  const skillBodies = readdirSync(skillsDir).filter((d) =>
+    existsSync(join(skillsDir, d, "SKILL.md")),
+  )
+  assert.equal(skillBodies.length, 11, "skills/ must carry exactly 11 skill bodies one level deep")
 })
 
 test("every installer agent name has a template in agents/", () => {

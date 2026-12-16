@@ -71,7 +71,9 @@ The vendored skills (`skills/*/SKILL.md`) installed to OpenCode only; a
 Claude Code session running the plugin had none of them. The same empirical
 check that validated the agents symlink validated a skills symlink: with
 `claude-code/skills -> ../skills`, the pinned CLI (2.1.334) lists all eleven
-skills in `claude --plugin-dir … plugin details turnstile`.
+skills in `claude --plugin-dir … plugin details turnstile`. The full
+observed line, re-checked live on pinned CLI 2.1.337, reads
+`Agents (8), Skills (11), Hooks (5)`.
 
 Decision: `claude-code/skills` is a committed relative symlink to
 `../skills`. There is one copy of each skill body; no render or copy step

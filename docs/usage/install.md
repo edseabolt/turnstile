@@ -393,9 +393,8 @@ claude --plugin-dir <checkout>/claude-code plugin details turnstile
 ```
 
 Expect `Agents (8), Skills (11), Hooks (5)`. That output was measured on
-CLI 2.1.x (the
-line the empirical check in
-[ADR 0001](../adr/0001-cc-plugin-distribution.md) ran against); a different
+CLI 2.1.x (the full line the skills amendment in
+[ADR 0001](../adr/0001-cc-plugin-distribution.md) records); a different
 CLI version may format it differently.
 
 Note for Windows clones with `core.symlinks=false`: the `claude-code/agents`
@@ -422,8 +421,11 @@ Enforcement is quietly absent during normal work.
 
 Route 2 installs hooks only. To get the eight pipeline agent definitions,
 copy or link `agents/*.md` into your project's `.claude/agents/`; to get the
-skill bodies, copy or link `skills/*/SKILL.md` into `.claude/skills/` the
-same way (Route 1 gets both through the symlinks).
+skill bodies, copy or link each `skills/<name>/` directory into
+`.claude/skills/<name>/` (for example `cp -R skills/* .claude/skills/`).
+Claude Code discovers skills at `.claude/skills/<name>/SKILL.md`, so a flat
+copy of the `SKILL.md` files collides and loads 0 skills silently (Route 1
+gets both through the symlinks).
 
 State lives in the one journal database per home (`~/.turnstile/turnstile.db`
 by default); Claude Code rows carry the `claude-code` harness data key and
