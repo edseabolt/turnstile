@@ -25,7 +25,7 @@ What happens, mechanically:
 
 ```text
 PIPELINE: planner=done plan=PENDING tests=RED reviewer=0/2
-next=plan-reviewer — dispatch the next agent in this same turn
+next=plan-reviewer: dispatch the next agent in this same turn
 ```
 
 - Journal entries: a `dispatch` entry for the planner, a `policy` entry
@@ -45,7 +45,7 @@ The delivery tail now reads:
 
 ```text
 PIPELINE: plan-reviewer=done plan=APPROVED tests=RED reviewer=0/2
-next=executor — dispatch the next agent in this same turn
+next=executor: dispatch the next agent in this same turn
 ```
 
 **Prompt continues: executor.** The **executor** dispatch is allowed only

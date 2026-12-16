@@ -84,7 +84,7 @@ status line on each result names the next stage:
 
 ```text
 PIPELINE: planner=done plan=PENDING tests=RED reviewer=0/2
-next=plan-reviewer — dispatch the next agent in this same turn
+next=plan-reviewer: dispatch the next agent in this same turn
 ```
 
 **2. The plan gate fires.** The plan-reviewer must record `VERDICT: APPROVE`
@@ -155,7 +155,7 @@ hatch. Full detail (guards, state fields, escape ladders, diagrams) lives in
 | Tool-call policy       | `bash`/`shell` commands and `write`/`edit` paths matched against a configured denylist (default empty; the empty lists are the off switch)                                                                                               |
 | Commit-lint            | `git commit -m` subjects must be conventional commits when `gitGates.commitMessages` is on (default)                                                                                                                                     |
 | Landing gate           | `git push` without a credited reviewer `VERDICT: APPROVE` blocks; a repeat attempt forces the interactive human ask                                                                                                                      |
-| Marker parsing         | `GATE:` / `VERDICT:` markers parsed from task results and child text; only marker-contracted emitters flip state — echoes are journaled `suppressed`                                                                                     |
+| Marker parsing         | `GATE:` / `VERDICT:` markers parsed from task results and child text; only marker-contracted emitters flip state; echoes are journaled `suppressed`                                                                                     |
 | Question pause         | an executor `QUESTION:` pauses pipeline dispatches for the task until you answer (the next dispatch prompt), cancel with `QUESTION CANCELLED:`, or the configured timeout resolves it (`hold` default)                                   |
 | Trace & telemetry      | SQLite journal of dispatches, gate transitions, verdicts, blocked calls, errors, per-session token/cost usage                                                                                                                            |
 | Journal concurrency    | Concurrent OpenCode instances share one journal database safely: SQLite serializes the chained appends and the approval writes; enforcement never blocks on contention                                                                   |
@@ -539,11 +539,12 @@ Verify a clone with:
 ```sh
 npm install
 npm run ci            # lint, format:check, typecheck, check:markers, test gate enforcing 100% line/branch/function coverage
-npm run ci:installed  # install:check — run after `npm run init` on a machine with artifacts
+npm run ci:installed  # install:check: run after `npm run init` on a machine with artifacts
 ```
 
-For behavior-preserving changes, `npm run test:differential` compares HEAD
-against a reference commit scenario by scenario; the worked example lives in
+For behavior-preserving changes, `npm run test:differential` records HEAD's
+behavior scenario by scenario (mode=self) so a later change can be diffed
+against the snapshot; the worked example lives in
 [`docs/usage/differential-characterization.md`](docs/usage/differential-characterization.md).
 A self-host smoke (fresh session, one full pipeline cycle on a trivial task)
 is described in [`docs/usage/field-tested.md`](docs/usage/field-tested.md).
@@ -561,7 +562,8 @@ resolves from the defaults and `TURNSTILE_HOME` only; config is read once
 at setup; restart sessions to apply). Copy
 [`examples/turnstile.example.json`](examples/turnstile.example.json) as a
 starting point: every key is optional and matches the code defaults. (One
-exception: the example writes `agents.bareOutput: []` and
+exception: the example writes the derived `agents.bareOutput` value,
+`["test-runner","reviewer","plan-reviewer"]`, and
 `agents.reviewerSet: []` because JSON cannot express the "unset" sentinel;
 the loader re-derives both either way.)
 The knobs most people touch:
@@ -591,7 +593,7 @@ The knobs most people touch:
 | `toolPolicy.cicdPaths`       | the built-in CI/CD list | the protected class as case-insensitive regex sources; a configured list replaces the default wholesale                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                      |
 | `toolPolicy.cicdExtraPaths`  | `[]`                    | appended to the protected class (opt-in deployment manifests: `k8s/`, `terraform/`, `Dockerfile`, …)                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                         |
 | `toolPolicy.cicdAllow`       | `[]`                    | exemption patterns checked before the class; anchor on the repo's directory name (e.g. `"git/turnstile/\\.github/"`) to scope a global-config exemption to one repository; a `pathDeny` match still blocks                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                   |
-| `toolPolicy.journalGuard`    | `true`                  | protected-class deny of writes into the turnstile home (the journal database and the OpenCode family root), enforced for every session including pipeline children regardless of arming; covers write/edit targets and bash redirect/`tee` targets, `cp`/`mv`/`truncate`/`install`/`rsync`/`ln`/`touch`/`dd of=`/`sed -i` destinations, and quoted `sh`/`bash`/`eval` wrapper payloads; read-only access is not gated; string-matching limits apply (relative/variable/tilde targets and command substitutions, `env -i`-style wrapper indirection, `rm`/`unlink` deletions, `find -exec`/`xargs` payloads, a wrapper-recursion depth cap of 4, process substitutions — see docs/architecture/security.md); `false` disables |
+| `toolPolicy.journalGuard`    | `true`                  | protected-class deny of writes into the turnstile home (the journal database and the OpenCode family root), enforced for every session including pipeline children regardless of arming; covers write/edit targets and bash redirect/`tee` targets, `cp`/`mv`/`truncate`/`install`/`rsync`/`ln`/`touch`/`dd of=`/`sed -i` destinations, and quoted `sh`/`bash`/`eval` wrapper payloads; read-only access is not gated; string-matching limits apply (relative/variable/tilde targets and command substitutions, `env -i`-style wrapper indirection, `rm`/`unlink` deletions, `find -exec`/`xargs` payloads, a wrapper-recursion depth cap of 4, process substitutions; see docs/architecture/security.md); `false` disables |
 | `maxReviewerRounds` / others | 2 / 3 / 3 / 4 / 2 / 16  | per-leg (incl. requirements) and total dispatch caps per task                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                |
 | `tokenBudgetMode`            | `advise`                | per-task token/cost budget: `advise` journals one advisory row per exceeded cap per task and never blocks; `enforce` blocks further dispatches; `off` disables                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                               |
 | `maxTokensPerTask`           | `0`                     | per-task token ceiling (all five token components, task root + children); `0` = unlimited; requires `tokenUsage` ≠ `off`                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                     |
