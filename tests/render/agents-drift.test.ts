@@ -4,8 +4,9 @@
  * `defaultConfig()` value for that key, so `src/config/config.ts` stays the
  * single source for defaults and a config-default change fails here until
  * the templates are re-defaulted. Also guards the single-copy layout:
- * `claude-code/agents` must stay a symlink to `../agents` (no generated
- * copies), and every installer agent name must have a template in `agents/`.
+ * `claude-code/agents` and `claude-code/skills` must stay symlinks to
+ * `../agents` and `../skills` (no generated copies), and every installer
+ * agent name must have a template in `agents/`.
  */
 
 import { test } from "node:test"
@@ -20,6 +21,7 @@ import { extractPlaceholders } from "../../src/render/template.ts"
 const root = join(dirname(fileURLToPath(import.meta.url)), "..", "..")
 const agentsDir = join(root, "agents")
 const ccAgentsPath = join(root, "claude-code", "agents")
+const ccSkillsPath = join(root, "claude-code", "skills")
 
 /** Reads every agent template, keyed by file stem. */
 function readTemplates(): Record<string, string> {
@@ -63,6 +65,12 @@ test("claude-code/agents is a symlink to ../agents", () => {
   const st = lstatSync(ccAgentsPath)
   assert.ok(st.isSymbolicLink(), "claude-code/agents must be a symlink, not copies")
   assert.equal(readlinkSync(ccAgentsPath), "../agents")
+})
+
+test("claude-code/skills is a symlink to ../skills", () => {
+  const st = lstatSync(ccSkillsPath)
+  assert.ok(st.isSymbolicLink(), "claude-code/skills must be a symlink, not copies")
+  assert.equal(readlinkSync(ccSkillsPath), "../skills")
 })
 
 test("every installer agent name has a template in agents/", () => {

@@ -10,6 +10,14 @@ user's `~/.config/opencode` and verify the install. The orchestrator policy
 is injected at runtime by the plugin (`src/policy/policy.ts`); nothing is
 written to any instructions file, ever.
 
+## Claude Code note
+
+This skill drives the OpenCode install (`~/.config/opencode`). A Claude Code
+session loads the adapter from the repository's `claude-code/` plugin
+directory (`claude --plugin-dir <checkout>/claude-code`); there is no init
+step. Run this skill on Claude Code only when the user wants the OpenCode
+install.
+
 Two contexts this skill can run in; detect which one you are in first:
 
 - **Inside the turnstile git repo** (a `.git` directory plus a `package.json`

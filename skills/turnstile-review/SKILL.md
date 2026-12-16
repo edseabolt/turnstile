@@ -34,9 +34,12 @@ touches the trace file, so it works with `trace: false`.
 ## Reading the bundle
 
 - The header names the task, the journal window, and the sink files read.
-- The Decomposition section reads the bound plan file from `.opencode/plans/`
-  under the cwd; when the file is absent or the plan row is unbound, the
-  section says so honestly and the rest still renders.
+- The Decomposition section reads the bound plan file from the configured
+  plans directory (config key `plansDir`, default `.opencode/plans/`) under
+  the cwd. When the session's config or the dispatch prompt names a different
+  plans path, pass it as `--plans-dir <path>` (step 3). When the file is
+  absent or the plan row is unbound, the section says so honestly and the
+  rest still renders.
 - Files touched that match no plan item are grouped explicitly.
 - Reviewer verdicts carry a credited/uncredited label and a final credit
   state; a refusal stamp keeps the credit red until a human-grant clear.
