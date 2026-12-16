@@ -19,7 +19,7 @@ use `config set <key> <value>` for changes.
    the database layer (`db`), the config file, the project file, and the
    environment, followed by the fully resolved config. If the database
    layer is empty and no config file exists, report "all defaults in
-   effect".
+   effect" alongside the full block from step 2.
 
 2. Report the complete resolved config every time: include the full
    resolved-config block verbatim (every key and value the CLI printed),
