@@ -34,10 +34,10 @@ The plugin and pipeline subagent definitions are installed by
 `npm run init` (symlinks by default, `--copy` for real copies; manifest:
 `install.json`), making this repo the source of truth for
 `~/.config/opencode/plugin(s)`, `~/.config/opencode/agents`, and
-`~/.config/opencode/skills` (the vendored `turnstile-init`, `turnstile-on`,
-`turnstile-off`, `turnstile-evidence`, `turnstile-config`,
-`turnstile-status`, `turnstile-log`, `turnstile-prov`, and
-`turnstile-prov-views` skills).
+`~/.config/opencode/skills` (the eleven vendored skills `turnstile-init`,
+`turnstile-on`, `turnstile-off`, `turnstile-evidence`, `turnstile-config`,
+`turnstile-status`, `turnstile-log`, `turnstile-prov`,
+`turnstile-prov-views`, `turnstile-review`, and `turnstile-stats`).
 The subagent definitions the pipeline dispatches (planner, plan-reviewer,
 executor, test-runner, reviewer, debugger) ship as examples in
 `agents/`;
@@ -58,15 +58,16 @@ any manifest work (see the README).
 Verification tooling: ESLint + typescript-eslint (lint), Prettier
 (format), `tsc` strict (typecheck), and `scripts/check-markers.mjs` (marker
 drift). `npm test` enforces 100% line, branch, and function coverage over
-`src/` + `opencode/turnstile.ts` via node:test's built-in V8 coverage thresholds
+`src/`, `opencode/turnstile.ts`, and `claude-code/bin/turnstile-hook.ts` via node:test's built-in V8 coverage thresholds
 (100 for lines, branches, and functions) with `--experimental-test-isolation=none`. That is fully
 deterministic on a green suite: a red branch report is a real
-never-executed decision, never a merge artifact. The installer scripts
-(`bin/`, `scripts/`) are outside the gate:
+never-executed decision, never a merge artifact. `scripts/` sits outside
+the gate; the Claude Code hook entry `claude-code/bin/turnstile-hook.ts`
+is covered:
 
 ```
-npm run ci           # ci:host (lint -> format:check -> typecheck -> check:markers -> test) — host chain only
-npm run ci:installed # install:check — install-drift, run after npm run init
+npm run ci           # ci:host (lint -> format:check -> typecheck -> check:markers -> test): host chain only
+npm run ci:installed # install:check: install-drift, run after npm run init
 ```
 
 ## Coding practices
@@ -150,12 +151,13 @@ on business logic. Use descriptive test names that explain the expected
 behavior. All tests should have docstrings too. (The gate state machine in `src/state/state.ts` and `src/markers/markers.ts` is
 the critical path; the harness is `node:test` with
 `--experimental-strip-types --experimental-test-isolation=none`, wired into `npm run ci`.
-Coverage is enforced at 100% lines, branches, and functions over `src/` +
-`opencode/turnstile.ts` by the same command: a coverage extension is not needed, the
+Coverage is enforced at 100% lines, branches, and functions over `src/`,
+`opencode/turnstile.ts`, and `claude-code/bin/turnstile-hook.ts` by the same command: a coverage extension is not needed, the
 Node test runner's built-in thresholds gate it, and with `--experimental-test-isolation=none`
 a green suite is deterministic: a red branch report is a real
-never-executed decision, never a merge artifact. `bin/` and `scripts/` sit
-outside the gate.)
+never-executed decision, never a merge artifact. `scripts/` sits outside
+the gate; the Claude Code hook entry `claude-code/bin/turnstile-hook.ts`
+is covered.)
 
 ### Error handling
 

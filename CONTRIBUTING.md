@@ -4,21 +4,26 @@
 
 ```sh
 npm install
-npm run ci           # ci:host (lint, format:check, typecheck, check:markers, test) — host chain only; green on a fresh clone
-npm run ci:installed # install:check — only after `npm run init` on a machine with installed artifacts
+npm run ci           # ci:host (lint, format:check, typecheck, check:markers, test): host chain only; green on a fresh clone
+npm run ci:installed # install:check: only after `npm run init` on a machine with installed artifacts
 ```
 
 - `npm run lint`: ESLint (flat config, `eslint.config.mjs`)
 - `npm run format` / `format:check`: Prettier (`.prettierrc.json`)
 - `npm run typecheck`: `tsc --noEmit`, strict
 - `npm run check:markers`: marker-drift guard (see below)
+- `npm run lint:fix`: ESLint with `--fix`
+- `npm run init:copy`: the installer with real copies instead of symlinks
+- `npm run init:check`: the installer drift check
+- `npm run test:probe`: the probe harness (`scripts/probe/run.mjs`)
 - `npm test`: `node --test --experimental-strip-types --experimental-test-isolation=none
 tests/**/*.test.ts`, with 100% line/branch/function coverage enforced over
-  `src/` + `opencode/turnstile.ts` via node:test's built-in thresholds, so no coverage
+  `src/`, `opencode/turnstile.ts`, and `claude-code/bin/turnstile-hook.ts` via node:test's built-in thresholds, so no coverage
   extension is needed. `--experimental-test-isolation=none` makes a green suite deterministic, so a
   red branch report is a real never-executed decision, never a merge artifact.
   `npm test` is the sole coverage authority; `scripts/branch-coverage.mjs` is
-  a diagnostic, never a work queue. `bin/` and `scripts/` sit outside the gate.
+  a diagnostic, never a work queue. `scripts/` sits outside the gate; the
+  Claude Code hook entry `claude-code/bin/turnstile-hook.ts` is covered.
 
 The runtime and test-suite floor is Node >= 22.13 (`node:sqlite` /
 `DatabaseSync` ships unflagged from 22.13; `--experimental-test-isolation`
@@ -26,10 +31,10 @@ shipped in v22.8.0 and `--experimental-strip-types` predates it); the
 package declares `engines: { "node": ">=22.13" }` to match.
 
 `npm run test:differential` is the required check for any change claimed to
-be behavior-preserving: it diffs HEAD against a reference commit scenario by
-scenario outside the `npm run ci` chain. See the README's dev loop for the
-scenario list, the `SKIPPED (absent in ref)` drift-tolerance rule, and how
-to re-point `--ref` after a deliberate behavior change.
+be behavior-preserving: it drives HEAD's `src/` through identical inputs and
+records the outputs (sqlite-only, `mode=self`), so a behavior snapshot is
+produced by a command, not by eye; it runs outside the `npm run ci` chain.
+See `docs/usage/differential-characterization.md` for the scenario list.
 
 ## Repo rules
 
@@ -58,9 +63,11 @@ event.subscribe }`, with permission registered when the host exposes it),
    journaled and the tool call proceeds. The only deliberate throws are
    `BlockError` instances with the `BLOCKED by turnstile:` prefix. New
    enforcement paths must follow this.
-5. **Config:** defaults live in `src/config/config.ts`; invalid keys are ignored
-   and journaled, never thrown. With no config file and no env vars,
-   behavior must be identical to the documented defaults.
+5. **Config:** defaults live in `src/config/config.ts`; unknown keys fail the
+   plugin load with an error naming every offending key
+   (`schemas/turnstile.schema.json` is the valid-key reference). With no
+   config file and no env vars, behavior must be identical to the documented
+   defaults.
 6. **Dependencies:** zero runtime dependencies is a stated feature;
    devDependencies are tooling only.
 

@@ -13,8 +13,13 @@
 #                       committed artifact files through the Contents API,
 #                       asserts two byte-level invariants on the .md, appends
 #                       a fixed amber notice when the evidence predates the
-#                       PR head commit, and upserts one comment keyed on the
-#                       `turnstile:evidence` marker it searches for.
+#                       latest non-evidence commit — found by walking back
+#                       from the head (bounded at 100 commits) to the first
+#                       commit that touches anything outside `.turnstile/`,
+#                       falling back to the head date when the walk is
+#                       exhausted, blocked, or the file list is empty or
+#                       truncated — and upserts
+#                       one comment keyed on the `turnstile:evidence` marker.
 #
 # Contributor bytes may be read; they are never executed. GitHub asks a
 # maintainer to approve the first run from a new fork contributor, so a first
@@ -44,10 +49,10 @@ on:
   pull_request_target:
     types: [opened, synchronize, reopened, ready_for_review]
 
+# Workflow floor; `pull-requests: write` is granted on the publish job
+# only, so the validate job holds nothing.
 permissions:
-  contents:
-    read # workflow floor; `pull-requests: write` is granted per-job
-    # on the publish job only, so the validate job holds nothing
+  contents: read
 
 jobs:
   validate:
@@ -57,7 +62,7 @@ jobs:
     permissions:
       contents: read
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@v7
       - name: Validate the committed evidence artifact
         run: |
           if [ ! -f .turnstile/evidence.json ]; then
@@ -76,7 +81,7 @@ jobs:
       pull-requests: write
     steps:
       - name: Upsert the sticky evidence comment
-        uses: actions/github-script@v7
+        uses: actions/github-script@v9
         with:
           script: |
             const MARKER = "<!-- turnstile:evidence -->";
@@ -125,12 +130,26 @@ jobs:
             //     never refresh the artifact — it can only notice when it is
             //     old. Read the committed JSON (the emitter's sibling of the
             //     .md), take the newest journal timestamp it reports
-            //     (plan.at / tests.at), and compare it with the PR head
-            //     commit's date. When the evidence predates the latest
-            //     commit, append a fixed amber notice — never any document
-            //     bytes — so a stale badge warns instead of reading as
-            //     current. Best-effort: any failure to read the JSON or the
-            //     commit skips the notice, and the .md alone still posts.
+            //     (plan.at / tests.at / emittedAt — the emit-time event the
+            //     emitter journals on every artifact write), and compare it
+            //     with the latest commit that could have changed code:
+            //     walking back from the head (bounded at 100 commits) to the
+            //     first commit that touches anything outside .turnstile/ —
+            //     evidence-only commits are the normal emit-and-commit
+            //     refresh path. This walk-back mirrors the canonical local
+            //     rule in scripts/evidence.mjs (--emit-if-stale); the
+            //     parameters are pinned together by
+            //     tests/cli/script-defaults.test.ts. When the evidence
+            //     predates that commit,
+            //     append a fixed amber notice — never any document bytes —
+            //     so a stale badge warns instead of reading as current.
+            //     Best-effort: any failure to read the JSON or a commit skips
+            //     the notice, and the .md alone still posts. Conservative
+            //     fallbacks to the head date: walk exhaustion at the bound,
+            //     an API failure mid-walk, a parentless evidence-only root,
+            //     and an empty or truncated files list (GitHub caps it at
+            //     300 entries, and a full list is required to prove a commit
+            //     is evidence-only) — at worst a spurious notice.
             let staleNote = null;
             if (violation === null) {
               try {
@@ -143,27 +162,67 @@ jobs:
                 const doc = JSON.parse(
                   Buffer.from(res.data.content, res.data.encoding).toString("utf8"),
                 );
-                const ts = [doc?.plan?.at, doc?.tests?.at]
+                const ts = [doc?.plan?.at, doc?.tests?.at, doc?.emittedAt]
                   .filter((t) => typeof t === "string" && t && !Number.isNaN(Date.parse(t)))
                   .sort()
                   .at(-1);
                 if (ts !== undefined) {
-                  const commit = await github.rest.repos.getCommit({
+                  const MAX_WALK = 100;
+                  const isEvOnly = (c) => {
+                    const files = c.data.files ?? [];
+                    return (
+                      files.length > 0 &&
+                      files.length < 300 &&
+                      files.every(
+                        (f) =>
+                          typeof f.filename === "string" &&
+                          f.filename.startsWith(".turnstile/"),
+                      )
+                    );
+                  };
+                  let commit = await github.rest.repos.getCommit({
                     owner: context.repo.owner,
                     repo: context.repo.repo,
                     ref: context.payload.pull_request.head.sha,
                   });
-                  const commitDate =
+                  const headDate =
                     commit.data.commit.committer?.date ?? commit.data.commit.author?.date;
+                  // Walk back through evidence-only commits (the normal
+                  // emit-and-commit refresh path) to the first commit that
+                  // could have changed code. Every fallback keeps
+                  // comparedDate at the head date: conservative, at worst a
+                  // spurious notice.
+                  let comparedDate = headDate;
+                  let sha = context.payload.pull_request.head.sha;
+                  for (let i = 0; i < MAX_WALK && isEvOnly(commit); i++) {
+                    if (!commit.data.parents?.length) break; // whole visible history is evidence-only
+                    sha = commit.data.parents[0].sha;
+                    try {
+                      commit = await github.rest.repos.getCommit({
+                        owner: context.repo.owner,
+                        repo: context.repo.repo,
+                        ref: sha,
+                      });
+                      const d =
+                        commit.data.commit.committer?.date ?? commit.data.commit.author?.date;
+                      if (!isEvOnly(commit)) {
+                        comparedDate = d;
+                        break;
+                      }
+                    } catch (walkErr) {
+                      core.info(`Walk-back stopped at ${sha}: ${walkErr instanceof Error ? walkErr.message : String(walkErr)}`);
+                      break;
+                    }
+                  }
                   if (
-                    typeof commitDate === "string" &&
-                    Date.parse(ts) < Date.parse(commitDate)
+                    typeof comparedDate === "string" &&
+                    Date.parse(ts) < Date.parse(comparedDate)
                   ) {
                     staleNote =
                       `> ⚠ Stale: the last journaled event (${ts}) predates the ` +
-                      `PR head commit (${commitDate}). Re-run the evidence ` +
-                      `emitter and commit both .turnstile/ files to refresh ` +
-                      `the badge.`;
+                      `latest non-evidence commit (${comparedDate}). Re-run the ` +
+                      `evidence emitter and commit both .turnstile/ files to ` +
+                      `refresh the badge.`;
                   }
                 }
               } catch (e) {
