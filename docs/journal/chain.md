@@ -58,7 +58,7 @@ the window's earliest data rows lie outside the database. An unstamped
 first row with an empty `prev_hash` is a genuine chain start, not a trust
 root: continuity holds naturally, the expected seq is the adapter's first
 allocation (the port allocates per-family `seq` from 1), and the first
-epoch window is root-verified like any complete window — the same treatment
+epoch window is root-verified like any complete window: the same treatment
 the file-world fold gave fresh families. Any other first row folds broken
 (`prevHash mismatch`): deleting a prefix of rows without leaving a stamped
 boundary is detected, so truncation cannot masquerade as a legitimate
@@ -114,9 +114,10 @@ broken. The append path closes that window at the database layer
   the window the startup announcement already counted, so a degraded
   window is announced once instead of resurrecting the counter at every
   session start.
-- **Surviving file locks.** The `withFileLock` primitive remains only where
-  a file channel survives: the Claude Code adapter's per-session sinks
-  (until they move to the database). The journal append path itself holds
+- **No file locks.** The `withFileLock` primitive is gone from the runtime:
+  the Claude Code adapter's state cycle runs its read-replay-decide-append
+  window inside one serialized database write unit, and no file lock exists
+  (the database serializes writers). The journal append path itself holds
   no file lock, and the durable approved-plan store lives in the database's
   serialized write units.
 
