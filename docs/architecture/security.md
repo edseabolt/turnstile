@@ -30,7 +30,7 @@ Turnstile is a speed bump and an audit trail, not a security boundary.
   (`$(…)`/backticks) is not resolved and slips past it; flags between `env`
   and the wrapper head (`env -i sh -c …`) hide the payload from the wrapper
   recursion; `rm`/`unlink` of the journal or its sinks is not collected (the
-  guard denies writes, not deletions — a documented limit, by design);
+  guard denies writes, not deletions; a documented limit, by design);
   `find -exec` and `xargs` payloads are not collected; wrapper recursion is
   depth-capped at 4, so deeper nested payloads are silently unscanned; and
   process substitutions are not parsed as commands (a path fragment inside
@@ -108,7 +108,10 @@ Use OpenCode's permission and sandboxing mechanisms against hostile agents.
 Treat turnstile's journal as the record of what was _claimed_, and treat the
 journal itself as sensitive data (see SECURITY.md).
 
-There is no audit-only mode: every configured rule blocks. The opt-outs
+There is no global audit-only mode: every configured rule blocks. The
+bounded exception is observe mode (`observeSessions`), which runs every
+gate in would-block audit for the configured period and then enforces.
+The opt-outs
 are per-feature config keys: `gitGates.commitMessages: false` disables
 commit lint, `gitGates.landingGate: false` disables the landing gate, an
 empty denylist leaves the tool policy idle, and `TURNSTILE OFF:` (the

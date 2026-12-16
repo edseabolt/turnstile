@@ -105,7 +105,9 @@ per-surface modules named below; `setup.ts` wires them and owns the lifecycle.
     (`ledger.childToParent`), or an unresolvable session id each skips
     with a journaled `reason` (`context-agent` / `context-child` /
     `context-no-id`).
-  - _Shared latch._ The shared `policyInjected` latch (src/state/state.ts)
+  - _Shared latch._ The shared `policyInjected` latch (declared on
+    `GateState` in `src/util/types.ts`; carried and reset in
+    `src/state/state-carry.ts`)
     dedupes against the `execute.after` prepend (whichever channel fires
     first wins), and the nudge is consumed one-shot from the same pending
     map.
@@ -166,8 +168,8 @@ per-surface modules named below; `setup.ts` wires them and owns the lifecycle.
   exemption, default on: ref-equality with upstream, force pushes always
   gate; `false` opts out; with `evidenceFreshGate` on (default), an
   approved release is additionally withheld while the evidence bundle is
-  stale — a journaled `gate`/`plan`/`verdict` row after the last
-  `event:"emit"` row — until the emit is re-run).
+  stale (a journaled `gate`/`plan`/`verdict` row after the last
+  `event:"emit"` row) until the emit is re-run).
 - `write`/`edit`: a guard chain, evaluated in order. Tool-class matching goes
   through the `tool-normalize.ts` predicates, so host-side renames route to
   the same chain: OpenCode v2.4.4 delivers file edits as `tool: "patch"`
@@ -236,7 +238,7 @@ also feeds the write/edit-surface liveness self-check (`surface-selfcheck.ts`):
 a session that crosses 25 tool events with zero write/edit-class events
 journals one `write-edit-surface-silent` compat row, and an unrecognized tool
 name whose input carries file-ish keys (`path`/`filePath`/`patchText`/
-`content`/`newString`) journals `unknown-write-like-tool` once per name —
+`content`/`newString`) journals `unknown-write-like-tool` once per name:
 both telemetry only, the loud signal that a host-side tool rename has made
 the write/edit surface unreachable.
 
