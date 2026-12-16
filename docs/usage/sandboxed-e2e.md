@@ -8,10 +8,10 @@ replay), never model content.
 
 ## Tiers
 
-| Tier | Model                         | When it runs                                                                                                               |
-| ---- | ----------------------------- | -------------------------------------------------------------------------------------------------------------------------- |
-| stub | Scripted responses (hermetic) | On demand: the Actions tab, `gh workflow run e2e.yml`, or locally. Never part of the PR pipeline and not a required check. |
-| real | Live oMLX endpoint            | Release tags only (the `e2e-real` job in `release.yml`), with the endpoint and key from repo secrets.                      |
+| Tier | Model                         | When it runs                                                                                                                                                              |
+| ---- | ----------------------------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| stub | Scripted responses (hermetic) | On demand: the Actions tab, `gh workflow run e2e.yml`, or locally. Never part of the PR pipeline and not a required check.                                                |
+| real | Live oMLX endpoint            | Release tags only (the `e2e-real` job in `release.yml`), with the endpoint and key from repo secrets. Also runnable locally against a reachable oMLX backend (see below). |
 
 Both tiers run the same three scenarios in-container:
 
@@ -41,6 +41,32 @@ npm run test:e2e:real
 ```
 
 Requires Docker (OrbStack works: it is Docker-API compatible).
+
+## Real tier
+
+The real tier runs the identical scenarios with the stub server replaced by
+the live oMLX backend: the CLIs point at `E2E_MODEL_ENDPOINT` (claude via
+`ANTHROPIC_BASE_URL`/`ANTHROPIC_AUTH_TOKEN`, opencode via its provider
+config in the scratch HOME). Locally, set the endpoint and, when the
+deployment requires it, the key:
+
+```sh
+E2E_MODEL_ENDPOINT=http://localhost:8000 \
+E2E_MODEL_API_KEY=... \
+npm run test:e2e:real
+```
+
+Model names are defaults, not constants: `E2E_MODEL_NAME` (default
+`GLM-5.3-Flash-oQ6-mtp`, claude's `ANTHROPIC_MODEL`),
+`E2E_MODEL_SMALL_NAME` (default `Qwen3.8-Flash-Next-oQ4-mtp`, claude's
+`ANTHROPIC_SMALL_FAST_MODEL`), and `E2E_OPENCODE_MODEL` (default
+`oQ/GLM-5.3-Flash-oQ6-mtp`, opencode's model id within its `omlx`
+provider). Without
+`E2E_MODEL_ENDPOINT` the run reports `E2E: SKIPPED
+reason=no-model-endpoint` and exits 0 — the same path the release job takes
+when the oMLX secret is absent. The assertions are unchanged: they read
+enforcement machinery only, so the real tier relies on the live model
+actually following the scenario prompts.
 
 ## Summary markers
 

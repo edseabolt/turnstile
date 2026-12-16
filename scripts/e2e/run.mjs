@@ -38,6 +38,7 @@ import {
   imageTagFor,
   makeScratchHome,
   makeFakeProject,
+  resolveModelTarget,
   resolveVersions,
   shapesOffFor,
   summaryFail,
@@ -140,9 +141,11 @@ function runDryRun(opts, versions, shapesOff) {
  * @param {{claude: string, opencode: string}} versions The resolved pair.
  * @param {boolean} shapesOff Whether shape-specific assertions are dropped.
  * @param {string} image The image tag to run against.
+ * @param {object | null} model The real tier's live model target (null on
+ *   the stub tier, which starts its scripted server instead).
  * @returns {{ok: boolean, detail: string}} The scenario outcome.
  */
-async function runScenario(scenario, versions, shapesOff, image) {
+async function runScenario(scenario, versions, shapesOff, image, model) {
   const root = fs.mkdtempSync(path.join(os.tmpdir(), "turnstile-e2e-"))
   try {
     const mod = await import(scenario.module)
@@ -151,6 +154,7 @@ async function runScenario(scenario, versions, shapesOff, image) {
       versions,
       shapesOff,
       image,
+      model,
       ...makeScratchHome(root),
       ...makeFakeProject(root),
     }
@@ -173,8 +177,11 @@ async function runScenario(scenario, versions, shapesOff, image) {
  */
 async function runSuite(opts, versions, shapesOff) {
   // Real tier: the live model endpoint must be named (the release job
-  // supplies it from repo secrets); without it the run skips green.
-  if (opts.tier === "real" && !process.env.E2E_MODEL_ENDPOINT) {
+  // supplies it from repo secrets); without it the run skips green. The
+  // resolved target threads through the scenario context so the scenarios
+  // point the CLIs at the live endpoint instead of the stub server.
+  const model = opts.tier === "real" ? resolveModelTarget() : null
+  if (opts.tier === "real" && !model) {
     console.log(summarySkipped("no-model-endpoint"))
     return 0
   }
@@ -191,7 +198,7 @@ async function runSuite(opts, versions, shapesOff) {
   }
   const results = []
   for (const scenario of scenarios) {
-    const outcome = await runScenario(scenario, versions, shapesOff, image)
+    const outcome = await runScenario(scenario, versions, shapesOff, image, model)
     console.log(`scenario ${scenario.name}: ${outcome.ok ? "ok" : `FAIL (${outcome.detail})`}`)
     results.push(outcome.ok)
   }

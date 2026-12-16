@@ -16,7 +16,10 @@
  * the stub's scripted strings. The permission_denials check in the block
  * phase is the one shape-specific assertion: it is dropped when the run is
  * tagged `shapes=off` (the resolved CLI version sits off the pinned minor
- * line), so an unmeasured payload shape cannot false-fail it.
+ * line), so an unmeasured payload shape cannot false-fail it. On the real
+ * tier the stub server is replaced by the live model endpoint named in the
+ * run's model target (`ctx.model`); the enforcement assertions are
+ * unchanged.
  *
  * Differential driver pattern: exports `scenario(ctx)` returning
  * `{ok, cells}` on success or `{ok:false, code, message}` on failure.
@@ -67,15 +70,29 @@ function ccSetup(ctx) {
 }
 
 /**
- * Builds the container environment for a Claude Code run: the stub endpoint
- * and the telemetry/off switches that keep the run hermetic.
+ * Builds the container environment for a Claude Code run. Stub tier: the
+ * stub endpoint and the telemetry/off switches that keep the run hermetic.
+ * Real tier: the live oMLX endpoint via the env names the live runs in
+ * issue #479 used (`ANTHROPIC_BASE_URL` / `ANTHROPIC_AUTH_TOKEN` /
+ * `ANTHROPIC_MODEL`), plus the same telemetry/off switches.
+ * @param {{model: object | null}} ctx The scenario context subset.
  * @returns {Record<string, string>} The container environment.
  */
-function ccEnv() {
+function ccEnv(ctx) {
+  const env = ctx.model
+    ? {
+        ANTHROPIC_BASE_URL: ctx.model.endpoint,
+        ANTHROPIC_AUTH_TOKEN: ctx.model.apiKey,
+        ANTHROPIC_MODEL: ctx.model.name,
+        ANTHROPIC_SMALL_FAST_MODEL: ctx.model.smallName,
+      }
+    : {
+        ANTHROPIC_BASE_URL: "http://localhost:8080",
+        ANTHROPIC_API_KEY: "stub-key",
+        ANTHROPIC_MODEL: "claude-sonnet-4-5",
+      }
   return {
-    ANTHROPIC_BASE_URL: "http://localhost:8080",
-    ANTHROPIC_API_KEY: "stub-key",
-    ANTHROPIC_MODEL: "claude-sonnet-4-5",
+    ...env,
     CLAUDE_CODE_DISABLE_NONESSENTIAL_TRAFFIC: "1",
     DISABLE_TELEMETRY: "1",
     DISABLE_AUTOUPDATER: "1",
@@ -84,14 +101,17 @@ function ccEnv() {
 }
 
 /**
- * Builds the in-container command: start the stub on localhost (the stub
- * runs inside the same container as the CLI; host networking is not
- * reachable from containers on every host), wait for readiness, run claude,
- * then print the exit code and the stub log.
+ * Builds the in-container command. Stub tier: start the stub on localhost
+ * (the stub runs inside the same container as the CLI; host networking is
+ * not reachable from containers on every host), wait for readiness, run
+ * claude, then print the exit code and the stub log. Real tier: run claude
+ * against the live endpoint; no stub server.
+ * @param {{model: object | null}} ctx The scenario context subset.
  * @param {string} claudeCmd The `claude` invocation.
  * @returns {string[]} The container command.
  */
-function ccCommand(claudeCmd) {
+function ccCommand(ctx, claudeCmd) {
+  if (ctx.model) return ["bash", "-c", [claudeCmd, "echo EXIT:$?"].join("\n")]
   const script = [
     "node /stub/stub-model-server.mjs --scenario cc > /tmp/stub.log 2>&1 &",
     "for i in $(seq 1 40); do grep -q listening /tmp/stub.log && break; sleep 0.25; done",
@@ -136,15 +156,15 @@ function parsePhase(text) {
  *   The parsed phase outcome.
  */
 function runPhase(ctx, claudeCmd) {
-  const r = runInContainer(ctx.image, ccCommand(claudeCmd), {
+  const r = runInContainer(ctx.image, ccCommand(ctx, claudeCmd), {
     home: ctx.home,
     project: ctx.project,
     // The project's `claude-code` symlink points at the repo by its host
     // path, so the source tree must be mounted there too (lib.mjs mounts
     // `src` at both `/work/src` and its real host path).
     src: REPO_ROOT,
-    env: ccEnv(),
-    extraMounts: [STUB_MOUNT],
+    env: ccEnv(ctx),
+    extraMounts: ctx.model ? [] : [STUB_MOUNT],
   })
   return parsePhase(r.text)
 }
@@ -168,8 +188,11 @@ function keepSinglePlan(ctx, keep) {
   }
 }
 
-/** The claude CLI flags every phase shares. */
-const CLAUDE_FLAGS = "--model claude-sonnet-4-5 --output-format json </dev/null"
+/** The claude CLI flags every phase shares; the model follows the run's
+ * target (the stub's pinned name, or the real tier's configured model). */
+function claudeFlags(ctx) {
+  return `--model ${ctx.model ? ctx.model.name : "claude-sonnet-4-5"} --output-format json </dev/null`
+}
 
 /**
  * Phase 1: an executor dispatch before any approval is blocked.
@@ -178,7 +201,10 @@ const CLAUDE_FLAGS = "--model claude-sonnet-4-5 --output-format json </dev/null"
  */
 function phaseBlock(ctx) {
   keepSinglePlan(ctx, "plan-b.md")
-  const p = runPhase(ctx, `timeout 150 claude -p ${JSON.stringify(PROMPTS.block)} ${CLAUDE_FLAGS}`)
+  const p = runPhase(
+    ctx,
+    `timeout 150 claude -p ${JSON.stringify(PROMPTS.block)} ${claudeFlags(ctx)}`,
+  )
   // The `BLOCKED by turnstile:` text surfaces in the denied call's
   // tool_result inside the session transcript; the CLI JSON carries the
   // parent stopping on the block plus the denial entry.
@@ -200,7 +226,10 @@ function phaseBlock(ctx) {
  */
 function phaseReview(ctx) {
   keepSinglePlan(ctx, "plan-a.md")
-  const p = runPhase(ctx, `timeout 150 claude -p ${JSON.stringify(PROMPTS.review)} ${CLAUDE_FLAGS}`)
+  const p = runPhase(
+    ctx,
+    `timeout 150 claude -p ${JSON.stringify(PROMPTS.review)} ${claudeFlags(ctx)}`,
+  )
   if (p.code !== 0) return `review: expected exit 0, got ${p.code}: ${p.result.slice(0, 200)}`
   if (p.result.includes("BLOCKED by turnstile:"))
     return `review: plan-reviewer dispatch was blocked while red: ${p.result.slice(0, 200)}`
@@ -220,7 +249,7 @@ function phaseReview(ctx) {
 function phaseResume(ctx, sessionId) {
   const p = runPhase(
     ctx,
-    `timeout 150 claude --resume ${sessionId} -p ${JSON.stringify(PROMPTS.resume)} ${CLAUDE_FLAGS}`,
+    `timeout 150 claude --resume ${sessionId} -p ${JSON.stringify(PROMPTS.resume)} ${claudeFlags(ctx)}`,
   )
   if (p.code !== 0) return `resume: expected exit 0, got ${p.code}: ${p.result.slice(0, 200)}`
   if (p.result.includes("BLOCKED by turnstile:"))

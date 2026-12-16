@@ -45,6 +45,36 @@ export function resolveVersions(opts = {}) {
 }
 
 /**
+ * The default real-tier model names, matching the oMLX deployment the live
+ * runs in issue #479 used. Defaults, not constants: the env forms override
+ * them per run.
+ */
+export const DEFAULT_REAL_MODEL_NAME = "GLM-5.3-Flash-oQ6-mtp"
+export const DEFAULT_REAL_OPENCODE_MODEL = "oQ/GLM-5.3-Flash-oQ6-mtp"
+export const DEFAULT_REAL_SMALL_MODEL_NAME = "Qwen3.8-Flash-Next-oQ4-mtp"
+
+/**
+ * Resolves the real tier's model target from the environment: the live
+ * endpoint (`E2E_MODEL_ENDPOINT`, as supplied by the release job's repo
+ * secret) plus the optional key and model names. `null` when no endpoint is
+ * named, which is the real tier's skip condition.
+ * @returns {{endpoint: string, apiKey: string, name: string,
+ *   opencodeModel: string, smallName: string} | null} The model target, or
+ *   null when `E2E_MODEL_ENDPOINT` is unset.
+ */
+export function resolveModelTarget() {
+  const endpoint = process.env.E2E_MODEL_ENDPOINT
+  if (!endpoint) return null
+  return {
+    endpoint,
+    apiKey: process.env.E2E_MODEL_API_KEY ?? "",
+    name: process.env.E2E_MODEL_NAME ?? DEFAULT_REAL_MODEL_NAME,
+    opencodeModel: process.env.E2E_OPENCODE_MODEL ?? DEFAULT_REAL_OPENCODE_MODEL,
+    smallName: process.env.E2E_MODEL_SMALL_NAME ?? DEFAULT_REAL_SMALL_MODEL_NAME,
+  }
+}
+
+/**
  * Derives the pinned Claude Code minor line from the pinned version (the
  * same minor-line rule the probe suite pins its payload shapes on).
  * @param {string} claudeVersion A `x.y.z` version.
