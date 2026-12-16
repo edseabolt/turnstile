@@ -1,0 +1,269 @@
+/**
+ * Shared helpers for the sandboxed e2e suite: pinned-version resolution,
+ * scratch-HOME and fake-project scaffolding, container invocation, and the
+ * summary-marker format. The suite asserts enforcement machinery only (gate
+ * blocks, journal rows, verdict capture, replay), never model content.
+ *
+ * Conventions mirror `scripts/probe/run.mjs`: skip-when-unavailable reports
+ * `E2E: SKIPPED reason=…` and exits 0; the summary line names the resolved
+ * CLI version pair so a version override is never silent.
+ */
+
+import { spawnSync } from "node:child_process"
+import * as fs from "node:fs"
+import * as path from "node:path"
+import { fileURLToPath } from "node:url"
+
+export const E2E_DIR = path.dirname(fileURLToPath(import.meta.url))
+export const CONTAINER_DIR = path.join(E2E_DIR, "container")
+export const REPO_ROOT = path.resolve(E2E_DIR, "..", "..")
+
+/**
+ * Reads the pinned CLI versions (the single pinned-version source, shared
+ * with the Dockerfile build args). Defaults, not constants: per-run
+ * overrides bypass them.
+ * @returns {{claude: string, opencode: string}} The pinned versions.
+ */
+export function loadVersions() {
+  return JSON.parse(fs.readFileSync(path.join(CONTAINER_DIR, "versions.json"), "utf8"))
+}
+
+/**
+ * Resolves the CLI version pair for a run: flag over environment over the
+ * pinned versions.
+ * @param {{claudeVersion?: string, opencodeVersion?: string}} [opts] Flag
+ *   values (already trimmed of `undefined`).
+ * @returns {{claude: string, opencode: string}} The resolved pair.
+ */
+export function resolveVersions(opts = {}) {
+  const pinned = loadVersions()
+  return {
+    claude: opts.claudeVersion ?? process.env.E2E_CLAUDE_VERSION ?? pinned.claude,
+    opencode: opts.opencodeVersion ?? process.env.E2E_OPENCODE_VERSION ?? pinned.opencode,
+  }
+}
+
+/**
+ * Derives the pinned Claude Code minor line from the pinned version (the
+ * same minor-line rule the probe suite pins its payload shapes on).
+ * @param {string} claudeVersion A `x.y.z` version.
+ * @returns {string} The `x.y` minor line, or "" when unparseable.
+ */
+export function pinnedClaudeLine(claudeVersion) {
+  const parts = claudeVersion.split(".")
+  return parts.length >= 2 ? `${parts[0]}.${parts[1]}` : ""
+}
+
+/**
+ * Decides whether a resolved Claude Code version sits off the pinned minor
+ * line. Off-line runs trade payload-shape fidelity for reproducibility, so
+ * shape-specific assertions are dropped while enforcement assertions stay.
+ * @param {string} claudeVersion The resolved Claude Code version.
+ * @returns {boolean} Whether the run is tagged `shapes=off`.
+ */
+export function shapesOffFor(claudeVersion) {
+  const line = pinnedClaudeLine(loadVersions().claude)
+  return !claudeVersion.startsWith(`${line}.`)
+}
+
+/**
+ * Derives the image tag for a resolved version pair, so pinned and override
+ * images cache side by side.
+ * @param {{claude: string, opencode: string}} versions The resolved pair.
+ * @returns {string} The image tag.
+ */
+export function imageTagFor(versions) {
+  return `turnstile-e2e:claude-${versions.claude}-opencode-${versions.opencode}`
+}
+
+/**
+ * Detects a usable container runtime (Docker; OrbStack is Docker-API
+ * compatible) by asking the daemon its version.
+ * @param {typeof spawnSync} [spawn] Injected for tests.
+ * @returns {boolean} Whether the runtime answers.
+ */
+export function containerRuntime(spawn = spawnSync) {
+  const res = spawn("docker", ["version", "--format", "{{.Server.Version}}"], {
+    encoding: "utf8",
+  })
+  return res.status === 0
+}
+
+/**
+ * Builds (or reuses from cache) the e2e image for a version pair.
+ * @param {{claude: string, opencode: string}} versions The resolved pair.
+ * @param {typeof spawnSync} [spawn] Injected for tests.
+ * @returns {{ok: boolean, text: string}} Build outcome with combined output.
+ */
+export function buildImage(versions, spawn = spawnSync) {
+  const res = spawn(
+    "docker",
+    [
+      "build",
+      "--build-arg",
+      `CLAUDE_VERSION=${versions.claude}`,
+      "--build-arg",
+      `OPENCODE_VERSION=${versions.opencode}`,
+      "-t",
+      imageTagFor(versions),
+      CONTAINER_DIR,
+    ],
+    { encoding: "utf8" },
+  )
+  return { ok: res.status === 0, text: `${res.stdout ?? ""}${res.stderr ?? ""}` }
+}
+
+/**
+ * Creates a scratch `$HOME` with the directories both harnesses resolve
+ * from `$HOME` (opencode honors `$HOME`, not `XDG_CONFIG_HOME`), so all
+ * config and journal evidence stays hermetic.
+ * @param {string} root The run's scratch root.
+ * @returns {{home: string, configDir: string, metricsDir: string}} The
+ *   scratch HOME and the config/metrics directories inside it.
+ */
+export function makeScratchHome(root) {
+  const home = path.join(root, "home")
+  const configDir = path.join(home, ".config", "opencode")
+  const metricsDir = path.join(home, ".local", "share", "opencode", "metrics")
+  for (const dir of [configDir, metricsDir]) fs.mkdirSync(dir, { recursive: true })
+  return { home, configDir, metricsDir }
+}
+
+/** The CC agent stub body: name, description, no tools, one-line charter. */
+function agentStub(name, description, charter) {
+  return `---\nname: ${name}\ndescription: ${description}\ntools: []\n---\n${charter}\n`
+}
+
+/**
+ * Links the plugin surfaces of the mounted branch under test into the
+ * scratch HOME (opencode plugin + pipeline agents) and the fake project
+ * (the CC plugin directory, so `$CLAUDE_PROJECT_DIR` resolves the hook).
+ * @param {{home: string, configDir: string}} scratch The scratch HOME.
+ * @param {string} project The fake project directory.
+ */
+function linkPlugin(scratch, project) {
+  fs.symlinkSync(
+    path.join(REPO_ROOT, "opencode", "turnstile.ts"),
+    path.join(scratch.configDir, "plugin", "turnstile.ts"),
+  )
+  for (const name of fs.readdirSync(path.join(REPO_ROOT, "agents"))) {
+    fs.symlinkSync(
+      path.join(REPO_ROOT, "agents", name),
+      path.join(scratch.configDir, "agents", name),
+    )
+  }
+  fs.symlinkSync(path.join(REPO_ROOT, "claude-code"), path.join(project, "claude-code"))
+}
+
+/**
+ * Scaffolds the fake git project the scenarios run against: an initial
+ * commit, a decomposed plan the gate enforces on, a second decomposed but
+ * unapproved plan (the mechanical-block target), and the CC agent stubs.
+ * @param {string} root The run's scratch root.
+ * @param {{home: string, configDir: string}} [scratch] The scratch HOME to
+ *   link the plugin surfaces into (defaults to `makeScratchHome(root)`).
+ * @returns {{project: string, plansDir: string}} The project and its plans
+ *   directory.
+ */
+export function makeFakeProject(root, scratch = makeScratchHome(root)) {
+  const project = path.join(root, "proj")
+  const plansDir = path.join(project, ".opencode", "plans")
+  fs.mkdirSync(plansDir, { recursive: true })
+  fs.mkdirSync(path.join(project, ".claude", "agents"), { recursive: true })
+  fs.mkdirSync(path.join(scratch.configDir, "plugin"), { recursive: true })
+  fs.mkdirSync(path.join(scratch.configDir, "agents"), { recursive: true })
+  fs.writeFileSync(path.join(project, "README.md"), "# e2e fake project\n")
+  fs.writeFileSync(
+    path.join(plansDir, "plan-a.md"),
+    "# Demo plan\n\n## Decomposition\n\n- chunk-1: say hello\n",
+  )
+  fs.writeFileSync(
+    path.join(plansDir, "plan-b.md"),
+    "# Unapproved plan\n\n## Decomposition\n\n- chunk-1: add a shout function\n",
+  )
+  fs.writeFileSync(
+    path.join(project, ".claude", "agents", "executor.md"),
+    agentStub(
+      "executor",
+      "Implements an approved plan chunk. Use proactively for implementation tasks.",
+      "You are the executor. Implement exactly what the dispatch prompt asks and reply with a short summary.",
+    ),
+  )
+  fs.writeFileSync(
+    path.join(project, ".claude", "agents", "plan-reviewer.md"),
+    agentStub(
+      "plan-reviewer",
+      "Reviews a plan for soundness and replies with a verdict marker.",
+      "You are the plan reviewer. Review the plan named in the dispatch prompt and reply with a verdict.",
+    ),
+  )
+  linkPlugin(scratch, project)
+  const git = (args) => spawnSync("git", args, { cwd: project, encoding: "utf8" })
+  git(["init", "-q"])
+  git(["add", "-A"])
+  git(["-c", "user.email=e2e@example.com", "-c", "user.name=e2e", "commit", "-qm", "init"])
+  return { project, plansDir }
+}
+
+/**
+ * Runs a command inside the e2e image with the scratch HOME, the fake
+ * project, and the branch under test mounted; `HOME` inside points at the
+ * mounted scratch HOME so all evidence stays hermetic.
+ * @param {string} image The image tag.
+ * @param {string[]} cmd The command and arguments.
+ * @param {{home?: string, project?: string, src?: string}} [opts] Mounts:
+ *   scratch HOME, project working dir, and the read-only source tree.
+ * @param {typeof spawnSync} [spawn] Injected for tests.
+ * @returns {{ok: boolean, code: number, text: string}} Outcome with combined
+ *   output.
+ */
+export function runInContainer(image, cmd, opts = {}, spawn = spawnSync) {
+  const args = ["run", "--rm"]
+  if (opts.home) args.push("-v", `${opts.home}:/home/e2e`, "-e", "HOME=/home/e2e")
+  if (opts.project) args.push("-v", `${opts.project}:/work/project`, "-w", "/work/project")
+  if (opts.src) args.push("-v", `${opts.src}:/work/src:ro`)
+  args.push(image, ...cmd)
+  const res = spawn("docker", args, { encoding: "utf8" })
+  return {
+    ok: res.status === 0,
+    code: res.status ?? -1,
+    text: `${res.stdout ?? ""}${res.stderr ?? ""}`,
+  }
+}
+
+/**
+ * Builds the `E2E: <tier> PASS` summary line, naming the resolved version
+ * pair and the `shapes=off` tag when the run sits off the pinned line.
+ * @param {string} tier The tier name.
+ * @param {number} scenarios The scenario count.
+ * @param {{claude: string, opencode: string}} versions The resolved pair.
+ * @param {boolean} shapesOff Whether shape-specific assertions are dropped.
+ * @returns {string} The summary line.
+ */
+export function summaryPass(tier, scenarios, versions, shapesOff) {
+  const tag = shapesOff ? " shapes=off" : ""
+  return `E2E: ${tier} PASS scenarios=${scenarios} claude=${versions.claude} opencode=${versions.opencode}${tag}`
+}
+
+/**
+ * Builds the `E2E: <tier> FAIL` summary line.
+ * @param {string} tier The tier name.
+ * @param {number} scenarios The scenario count.
+ * @param {number} failed The failed scenario count.
+ * @param {{claude: string, opencode: string}} versions The resolved pair.
+ * @param {boolean} shapesOff Whether shape-specific assertions are dropped.
+ * @returns {string} The summary line.
+ */
+export function summaryFail(tier, scenarios, failed, versions, shapesOff) {
+  return `${summaryPass(tier, scenarios, versions, shapesOff)} failed=${failed}`
+}
+
+/**
+ * Builds the `E2E: SKIPPED` summary line (the skip-when-unavailable
+ * contract: printed with exit 0 so hosts without the dependency stay green).
+ * @param {string} reason The skip reason token.
+ * @returns {string} The summary line.
+ */
+export function summarySkipped(reason) {
+  return `E2E: SKIPPED reason=${reason}`
+}
