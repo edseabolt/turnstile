@@ -44,7 +44,8 @@ Two lifecycles:
   it on the first dispatch it unlocks.
 - A **scoped** waiver stays live until that stage's waiver allowance is
   spent (for the reviewer gate, max 2 waiver-unblocked dispatches, metered
-  separately from the ordinary dispatch caps on `reviewWaiverRounds`).
+  separately from the ordinary dispatch caps in the `reviewWaiverRounds`
+  gate-state counter, capped by `maxReviewerRounds`).
 
 A new user prompt drops the waiver; a blocked dispatch reports whether a
 waiver is out of scope or consumed.

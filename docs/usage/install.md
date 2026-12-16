@@ -404,7 +404,8 @@ Code loads 0 agents, silently. Contributors on such clones need
 
 Copy the hook block from `claude-code/hooks/hooks.json` into your project's
 `.claude/settings.json`. The surfaces are `PreToolUse` on `Task` and the
-write tools, `SubagentStop`, and `Stop`; each invokes
+write tools, `PostToolUse` on `Bash`, `SubagentStop`, `Stop`, and
+`UserPromptSubmit`; each invokes
 `claude-code/bin/turnstile-hook.ts`, which reads one payload from stdin and
 prints the verdict JSON (a block is exit 2).
 
@@ -420,9 +421,14 @@ Route 2 installs hooks only. To get the eight pipeline agent definitions,
 copy or link `agents/*.md` into your project's `.claude/agents/` (Route 1
 gets them through the `claude-code/agents` symlink).
 
-State lives under `~/.turnstile/claude-code/`. One
+State lives in the one journal database per home (`~/.turnstile/turnstile.db`
+by default); Claude Code rows carry the `claude-code` harness data key and
+share the database and hash chain with the OpenCode journal. One
 environment variable tunes the adapter: `TURNSTILE_SHIM_BUDGET_MS` (the
-wall-clock ceiling for one hook invocation, default 5000 ms).
+wall-clock ceiling in milliseconds for one hook invocation; default 5000,
+hard ceiling 60000, and only plain decimal digits are accepted, with an
+absent, malformed, zero, or out-of-range value falling back to the
+default).
 
 ### Scope and smoke check
 

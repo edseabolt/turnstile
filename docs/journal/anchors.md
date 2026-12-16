@@ -8,7 +8,7 @@ anchor sinks.
 the same database an attacker can rewrite proves nothing by itself. So each
 committed epoch's ref (`{sink, source, epoch, root, head, ts}`) is
 published to independent durable stores (the anchor sinks) at the
-task-completion trigger, fire-and-forget: every publish runs concurrently,
+task-completion and session-end triggers, fire-and-forget: every publish runs concurrently,
 a rejection journals an `anchor-publish:` `error` row, and nothing blocks
 the pipeline. The `source` field carries the composite family label
 `<harness>/<family>` (for example `opencode/shared`), the same label the
@@ -86,7 +86,7 @@ A plugin sink is a module (resolved by lazy `import()`, so relative paths
 resolve against the config file) whose **default export is a factory**:
 
 ```js
-// my-anchor-sink.mjs — minimal example: a second host-domain store.
+// my-anchor-sink.mjs, a minimal example: a second host-domain store.
 import * as fs from "node:fs"
 
 export default function factory({ config }) {

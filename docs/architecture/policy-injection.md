@@ -99,7 +99,7 @@ and uninstall–reinstall cycles.
   install names its renamed stages) gains a one-line status tail rendered
   by `formatPipelineStatus` (`src/state/state.ts`) from the resolved parent's gate
   state after the just-arrived delivery: `PIPELINE: <stage>=done
-plan=APPROVED|PENDING tests=GREEN|RED reviewer=<n>/2 next=<successor> —
+plan=APPROVED|PENDING tests=GREEN|RED reviewer=<n>/2 next=<successor>:
 <directive>`.
 
   The successor is the stage the orchestrator dispatches next,

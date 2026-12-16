@@ -17,7 +17,8 @@ each maps to a turnstile mechanism:
 
 - **Stateful, task-scoped gates.** Permission rules are stateless
   per-tool-call decisions; they cannot condition a dispatch on prior
-  task state. Turnstile's `GateState` buckets (`src/state/state.ts`), keyed
+  task state. Turnstile's `GateState` buckets (declared in
+  `src/util/types.ts`, persisted per session in `src/state/ledger.ts`), keyed
   per parent session and reset per prompt, make "executor blocked until
   this task's plan is approved" and per-leg round caps expressible
   and decidable in `tool.hook("execute.before")`, outside the model
@@ -80,8 +81,10 @@ are visible in this repo's tests:
   every later prompt starts a clean gate cycle rather than living in a
   prompt.
 - Failure posture. Hooks fail open ([invariants](invariants.md)): an internal error is journaled and
-  the call proceeds. The only refusals are deliberate
-  `BLOCKED by turnstile:` throws at a declared gate. A broken
+  the call proceeds. The refusals are deliberate
+  `BLOCKED by turnstile:` throws at a declared gate, plus the two
+  fail-closed startup guards that refuse a session start whose journal
+  cannot serve it (see [invariants](invariants.md)). A broken
   enforcement plugin should degrade to prompt contracts, not break
   every session.
 - Auditability. Every dispatch, gate transition, verdict, and blocked

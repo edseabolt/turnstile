@@ -539,7 +539,7 @@ test("injection: a structured delivery injects into result.content, leaving resu
   const { h, dispose, metricsDir, policy } = await boot()
   try {
     const status =
-      "PIPELINE: planner=done plan=PENDING tests=RED reviewer=0/2 next=plan-reviewer — dispatch the next agent in this same turn"
+      "PIPELINE: planner=done plan=PENDING tests=RED reviewer=0/2 next=plan-reviewer: dispatch the next agent in this same turn"
     await resolveEdgeViaCreated(h, "c1", "p1", metricsDir)
     const outRef = { sessionID: "c1", status: "completed", output: "planner body" }
     const ev = structured("c1", "planner body", "planner")
@@ -975,7 +975,7 @@ test("injection: a structured delivery with string content prefixes the policy i
   const { h, dispose, metricsDir, policy } = await boot()
   try {
     const status =
-      "PIPELINE: planner=done plan=PENDING tests=RED reviewer=0/2 next=plan-reviewer — dispatch the next agent in this same turn"
+      "PIPELINE: planner=done plan=PENDING tests=RED reviewer=0/2 next=plan-reviewer: dispatch the next agent in this same turn"
     await resolveEdgeViaCreated(h, "cS", "p1", metricsDir)
     const ev = structured("cS", "string content body", "planner", "string")
     const outRef = ev.result.output
@@ -1098,7 +1098,7 @@ test("injection: the status tail lands on every delivery while the head is once-
   const { h, dispose, metricsDir, policy } = await boot()
   try {
     const line =
-      "PIPELINE: planner=done plan=PENDING tests=RED reviewer=0/2 next=plan-reviewer — dispatch the next agent in this same turn"
+      "PIPELINE: planner=done plan=PENDING tests=RED reviewer=0/2 next=plan-reviewer: dispatch the next agent in this same turn"
     const first = {
       tool: "task",
       sessionID: "p1",
@@ -1152,7 +1152,7 @@ test("injection: the status line names stages by their configured (renamed) valu
     }
     await callTool(h, "execute.after", red)
     const redLine =
-      "PIPELINE: test-runner=done plan=PENDING tests=RED reviewer=0/2 next=implementer — dispatch the next agent in this same turn"
+      "PIPELINE: test-runner=done plan=PENDING tests=RED reviewer=0/2 next=implementer: dispatch the next agent in this same turn"
     assert.ok(
       String(red.result.output).endsWith("\n" + redLine),
       "the renamed executor is the successor after a red round",
@@ -1165,7 +1165,7 @@ test("injection: the status line names stages by their configured (renamed) valu
     }
     await callTool(h, "execute.after", build)
     const buildLine =
-      "PIPELINE: implementer=done plan=PENDING tests=RED reviewer=0/2 next=test-runner — dispatch the next agent in this same turn"
+      "PIPELINE: implementer=done plan=PENDING tests=RED reviewer=0/2 next=test-runner: dispatch the next agent in this same turn"
     assert.ok(
       String(build.result.output).endsWith("\n" + buildLine),
       "the renamed executor is named when it just completed",
@@ -1285,7 +1285,7 @@ test("injection: a string-shape output that ceases to be a string re-reads the c
   const { h, dispose, policy } = await boot()
   try {
     const tail =
-      "PIPELINE: planner=done plan=PENDING tests=RED reviewer=0/2 next=plan-reviewer — dispatch the next agent in this same turn"
+      "PIPELINE: planner=done plan=PENDING tests=RED reviewer=0/2 next=plan-reviewer: dispatch the next agent in this same turn"
     const ev = {
       tool: "task",
       sessionID: "p1",
@@ -1329,7 +1329,7 @@ test("injection: a structured output that ceases to be a string re-reads the cla
   const { h, dispose, policy } = await boot()
   try {
     const tail =
-      "PIPELINE: planner=done plan=PENDING tests=RED reviewer=0/2 next=plan-reviewer — dispatch the next agent in this same turn"
+      "PIPELINE: planner=done plan=PENDING tests=RED reviewer=0/2 next=plan-reviewer: dispatch the next agent in this same turn"
     const ev = {
       tool: "subagent",
       sessionID: "p1",

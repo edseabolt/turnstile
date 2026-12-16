@@ -1,7 +1,12 @@
 # Design invariants
 
 - **Fail-open vs BLOCKED.** Enforcement is fail-open: every hook body journals
-  internal errors and proceeds, and the plugin always loads. Only `BlockError`
+  internal errors and proceeds, and the plugin always loads. Two bounded
+  exceptions fail closed at session startup, before the journaler exists: the
+  migration guard (legacy manifest journals beside an absent or empty
+  database) and the writability probe (a database that cannot take writes)
+  throw out of setup with messages naming the fix; both honor
+  `TURNSTILE_SKIP_STARTUP_GUARDS=1` (`src/journal/startup-guards.ts`). Only `BlockError`
   reaches the host, and only from deliberate gate decisions, which throw
   `BLOCKED by turnstile:`. One enforcement input nuances the direction: the
   landing gate's evidence-freshness check reads the journal through a

@@ -31,7 +31,7 @@ script run (for example CJK text), which the tokenizer keeps as one token.
 | Section                                                                                     | File                                             |
 | ------------------------------------------------------------------------------------------- | ------------------------------------------------ |
 | File layout                                                                                 | [journal/file-layout.md](journal/file-layout.md) |
-| Entry-type catalog (50 types)                                                               | [journal/entry-types.md](journal/entry-types.md) |
+| Entry-type catalog (63 types)                                                               | [journal/entry-types.md](journal/entry-types.md) |
 | Rotation and per-session sinks (the legacy/migration layout; the file machinery is deleted) | [journal/rotation.md](journal/rotation.md)       |
 | Retention (the database's size control)                                                     | [journal/retention.md](journal/retention.md)     |
 | Replay on restart                                                                           | [journal/replay.md](journal/replay.md)           |

@@ -35,8 +35,8 @@ outgoing final generation instead of destroying it: the generation is
 gzip-compressed into `archive/` next to the journal file (for
 per-session sinks, `sessions/archive/`). At most
 5 archives are kept per file family; the
-oldest is deleted when the bound is exceeded. Set
-(the archive depth is an internal default, not a user key).
+oldest is deleted when the bound is exceeded (the archive depth is an
+internal default, not a user key).
 In the database world, `opencode-turnstile prov --verify` and the CLI
 surfaces fold the database's journal families (the harness is a data key
 on every row); the archived generations are legacy-file machinery the
