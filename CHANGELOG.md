@@ -10,6 +10,22 @@ version section.
 
 ### Added
 
+- Sandboxed e2e suite (`scripts/e2e/`): a containerized, two-tier
+  end-to-end harness over the enforcement machinery. The stub tier
+  (`npm run test:e2e:stub`) runs the install-verification, OpenCode, and
+  Claude Code scenarios in a Docker image with both harness CLIs at pinned
+  versions (`scripts/e2e/container/versions.json`) against a scripted
+  model server, on demand via a dedicated `workflow_dispatch`/
+  `workflow_call` workflow, never as part of the PR pipeline. The real
+  tier (`npm run test:e2e:real`) runs the same scenarios against the live
+  oMLX endpoint as a release-tag job, skipping green when the endpoint
+  secret is absent. Assertions target enforcement machinery only (gate
+  blocks, journal rows, verdict capture, replay), never model content.
+  Version overrides (`--claude-version` / `--opencode-version`, env
+  `E2E_CLAUDE_VERSION` / `E2E_OPENCODE_VERSION`) are local-only; an
+  override off the pinned Claude Code minor line runs tagged `shapes=off`
+  with only payload-shape assertions dropped.
+
 - `migrate --prune` deletes the legacy sources a verified migration already
   converted (recorded paths only; the config file only when its conversion
   preserved every key; exit 4 on per-path deletion errors).

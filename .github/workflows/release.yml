@@ -30,3 +30,23 @@ jobs:
       # approves it (2FA) on npmjs.com before it goes live. Pair with the
       # trusted-publisher config NOT allowing direct npm publish.
       - run: npm stage publish --provenance --access public
+
+  # Real-tier release gate: the same scenarios as the stub tier against the
+  # live oMLX endpoint (endpoint + key from repo secrets). Pinned to
+  # scripts/e2e/container/versions.json; CI accepts no version overrides.
+  # Without the endpoint secret the runner reports
+  # `E2E: SKIPPED reason=no-model-endpoint` and exits 0.
+  e2e-real:
+    runs-on: ubuntu-26.04
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          fetch-depth: 0
+      - uses: actions/setup-node@v7
+        with:
+          node-version: 22
+      - run: npm ci
+      - run: npm run test:e2e:real
+        env:
+          E2E_MODEL_ENDPOINT: ${{ secrets.E2E_MODEL_ENDPOINT }}
+          E2E_MODEL_API_KEY: ${{ secrets.E2E_MODEL_API_KEY }}

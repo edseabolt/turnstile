@@ -14,7 +14,10 @@
  *   payload-shape assertions are dropped, enforcement assertions stay.
  * - Skip-when-unavailable: without a container runtime the runner prints
  *   `E2E: SKIPPED reason=no-container-runtime` and exits 0, so local runs
- *   without Docker stay green.
+ *   without Docker stay green; the real tier without a model endpoint
+ *   (`E2E_MODEL_ENDPOINT`) prints `E2E: SKIPPED reason=no-model-endpoint`
+ *   and exits 0, the same contract the release job's secret-absent path
+ *   exercises.
  * - `--dry-run` prints the scenario list and the resolved version pair
  *   without spawning anything, and exits 0.
  *
@@ -169,6 +172,12 @@ async function runScenario(scenario, versions, shapesOff, image) {
  * @returns {Promise<number>} The process exit code.
  */
 async function runSuite(opts, versions, shapesOff) {
+  // Real tier: the live model endpoint must be named (the release job
+  // supplies it from repo secrets); without it the run skips green.
+  if (opts.tier === "real" && !process.env.E2E_MODEL_ENDPOINT) {
+    console.log(summarySkipped("no-model-endpoint"))
+    return 0
+  }
   if (!containerRuntime()) {
     console.log(summarySkipped("no-container-runtime"))
     return 0

@@ -1,0 +1,95 @@
+# Sandboxed e2e suite
+
+`npm run test:e2e:stub` and `npm run test:e2e:real` drive the turnstile
+enforcement machinery end to end inside a container image with both harness
+CLIs (`claude`, `opencode`) installed at pinned versions. The suite asserts
+enforcement machinery only (gate blocks, journal rows, verdict capture,
+replay), never model content.
+
+## Tiers
+
+| Tier | Model                         | When it runs                                                                                                               |
+| ---- | ----------------------------- | -------------------------------------------------------------------------------------------------------------------------- |
+| stub | Scripted responses (hermetic) | On demand: the Actions tab, `gh workflow run e2e.yml`, or locally. Never part of the PR pipeline and not a required check. |
+| real | Live oMLX endpoint            | Release tags only (the `e2e-real` job in `release.yml`), with the endpoint and key from repo secrets.                      |
+
+Both tiers run the same three scenarios in-container:
+
+- `install`: clean clone of the mounted branch, `npm run init`,
+  `npm run ci:installed`.
+- `oc`: the OpenCode pipeline (mechanical block on a false approval claim,
+  dormancy allow, verdict capture, replay allow), evidence read from
+  `bin/cli.mjs status` and the session sinks.
+- `cc`: the Claude Code adapter (block before approval on hook stderr,
+  plan-reviewer allowed while the gate is red, verdict captured to the
+  session sink, resumed replay allow).
+
+## Running it
+
+```sh
+# stub tier, all scenarios (builds or reuses the pinned image)
+npm run test:e2e:stub
+
+# list the scenarios and the resolved version pair, spawn nothing
+npm run test:e2e:stub -- --dry-run
+
+# one scenario
+npm run test:e2e:stub -- --scenario install
+
+# real tier (needs a live model endpoint; see the skip contract below)
+npm run test:e2e:real
+```
+
+Requires Docker (OrbStack works: it is Docker-API compatible).
+
+## Summary markers
+
+The runner prints one summary line, mirroring the probe suite's contract:
+
+```text
+E2E: stub PASS scenarios=3 claude=2.1.334 opencode=2.4.4
+E2E: stub FAIL scenarios=3 claude=2.1.334 opencode=2.4.4 failed=1
+E2E: SKIPPED reason=no-container-runtime
+E2E: SKIPPED reason=no-model-endpoint
+```
+
+Exit 0 on pass or skip, 1 on fail, 2 on usage error. The skip contract
+keeps hosts without the dependency green: no container runtime skips the
+run, and the real tier without a model endpoint (`E2E_MODEL_ENDPOINT`)
+skips the same way, which is also what the release job does when the oMLX
+secret is absent.
+
+## Version overrides (local only)
+
+The pinned versions in `scripts/e2e/container/versions.json` are defaults,
+not constants. Any OpenCode and/or Claude Code version can be requested per
+run; the container installs exactly the requested versions for that run:
+
+```sh
+# flags
+npm run test:e2e:stub -- --claude-version 2.2.0 --opencode-version 2.5.0
+
+# environment equivalents (a flag wins over its env var)
+E2E_CLAUDE_VERSION=2.2.0 E2E_OPENCODE_VERSION=2.5.0 npm run test:e2e:stub
+```
+
+The summary line always names the resolved version pair, so an override is
+never silent. Overrides are a local-invocation feature: CI jobs (the
+on-demand stub workflow and the release job) run pinned to
+`versions.json` and accept no overrides.
+
+### shapes=off
+
+A version override that moves the Claude Code version off the pinned minor
+line trades payload-shape fidelity for reproducibility. Such a run is
+tagged `shapes=off` in the summary line:
+
+```text
+E2E: stub PASS scenarios=3 claude=2.2.0 opencode=2.4.4 shapes=off
+```
+
+Under `shapes=off`, shape-specific assertions (the `permission_denials`
+absence pin and exact JSON payload fields) are dropped; enforcement
+assertions (block message, sink rows, verdict capture, replay) stay, since
+they do not depend on payload shapes. Without an override, the drift
+behavior holds: an installed CLI off the pinned line fails the run.
