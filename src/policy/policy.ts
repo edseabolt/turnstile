@@ -57,7 +57,7 @@ function openingSection(): string {
  */
 function pipelineOrderSection(c: PolicyConfig): string {
   return c.requirementsPhase
-    ? `Pipeline order: requirements → planner → plan-reviewer → executor → test-runner → reviewer (the requirements leg runs only for non-trivial tasks; trivial ones (small fixes, renames, doc/config changes) skip it).`
+    ? `Pipeline order: requirements → planner → plan-reviewer → executor → test-runner → reviewer (the requirements leg runs only for non-trivial tasks; trivial ones, such as small fixes, renames, and doc/config changes, skip it).`
     : `Pipeline order: planner → plan-reviewer → executor → test-runner → reviewer.`
 }
 
