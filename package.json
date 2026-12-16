@@ -52,6 +52,8 @@
     "test": "node --test --experimental-strip-types --experimental-test-isolation=none --experimental-test-coverage --test-coverage-lines=100 --test-coverage-branches=100 --test-coverage-functions=100 --test-coverage-include='**/src/**' --test-coverage-include='**/opencode/turnstile.ts' --test-coverage-include='**/claude-code/bin/turnstile-hook.ts' 'tests/**/*.test.ts'",
     "test:differential": "node --experimental-strip-types scripts/differential.mjs",
     "test:probe": "node --experimental-strip-types scripts/probe/run.mjs",
+    "test:e2e:stub": "node --experimental-strip-types scripts/e2e/run.mjs --tier stub",
+    "test:e2e:real": "node --experimental-strip-types scripts/e2e/run.mjs --tier real",
     "init": "node scripts/install.mjs",
     "init:copy": "node scripts/install.mjs --copy",
     "init:check": "node scripts/install.mjs --check",
