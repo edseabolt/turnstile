@@ -48,6 +48,11 @@ is a no-op at the session-state sink once it lands (`INSERT OR IGNORE` on
 the identity key), and a publish that fails retries on the next publish
 path instead of stranding permanently. The `anchors` table is written only
 by the `session-state` sink, so the heal runs only when that sink is bound.
+Enabling tamper evidence after history has accumulated lands in the same
+heal: epochs closed while the flag was off stay unanchored until the next
+publish path runs, so the red verify clears on the next Claude Code
+invocation (or the next OpenCode task completion or session end), not at
+the moment the flag changes.
 That is the residual window, stated honestly: a git-only selection has no
 store that records what it received, so the heal cannot bound a re-publish
 and does not run; a ref stranded before its git publish there stays
