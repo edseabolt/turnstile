@@ -1676,6 +1676,114 @@ test("loadConfig never warns the ensemble invariant in advise mode", () => {
   assert.ok(!warnings.some((w) => w.includes("reviewEnsemble enforce needs")))
 })
 
+/** The exact agent-diversity warning text, byte-stable for assertions: a
+ *  one-entry effective reviewer set under enforce cannot satisfy the
+ *  two-distinct-dispatch clause. */
+const DIVERSITY_WARNING =
+  'config: reviewEnsembleDiversity "agent" needs at least 2 distinct ' +
+  "agents.reviewerSet entries (got 1); add a second reviewer agent to " +
+  'agents.reviewerSet or set reviewEnsembleDiversity "off"'
+
+/** Enforce mode plus agent diversity over the default one-entry reviewer set
+ *  is unsatisfiable at delivery: the load keeps both values and warns with
+ *  the exact fix-naming text. */
+test("loadConfig warns when agent diversity has a one-entry reviewer set", () => {
+  const file = path.join(xdgTmp, "diversity-unsat.json")
+  fs.writeFileSync(file, "{}")
+  const { config, warnings } = loadConfig(
+    { [ENV_KEYS.config]: file },
+    { reviewEnsemble: "enforce", reviewEnsembleDiversity: "agent" },
+  )
+  assert.equal(config.reviewEnsembleDiversity, "agent")
+  assert.equal(config.reviewEnsemble, "enforce")
+  assert.ok(warnings.includes(DIVERSITY_WARNING))
+})
+
+/** Advise mode skips the diversity clause at runtime, so the same one-entry
+ *  set stays silent at load. */
+test("loadConfig stays silent for agent diversity under advise", () => {
+  const file = path.join(xdgTmp, "diversity-advise.json")
+  fs.writeFileSync(file, "{}")
+  const { warnings } = loadConfig(
+    { [ENV_KEYS.config]: file },
+    { reviewEnsemble: "advise", reviewEnsembleDiversity: "agent" },
+  )
+  assert.ok(!warnings.some((w) => w.includes("reviewEnsembleDiversity")))
+})
+
+/** Model diversity is observed at delivery, not at config time, so the load
+ *  stays silent even with a one-entry reviewer set under enforce. */
+test("loadConfig stays silent for model diversity with a one-entry set", () => {
+  const file = path.join(xdgTmp, "diversity-model.json")
+  fs.writeFileSync(file, "{}")
+  const { warnings } = loadConfig({ [ENV_KEYS.config]: file }, { reviewEnsembleDiversity: "model" })
+  assert.ok(!warnings.some((w) => w.includes("reviewEnsembleDiversity")))
+})
+
+/** A two-entry reviewer set satisfies the structural precondition: the two
+ *  counted dispatches can carry distinct agent identities, so no warning. */
+test("loadConfig stays silent when the reviewer set has two distinct entries", () => {
+  const file = path.join(xdgTmp, "diversity-two.json")
+  fs.writeFileSync(file, "{}")
+  const { config, warnings } = loadConfig(
+    { [ENV_KEYS.config]: file },
+    {
+      reviewEnsemble: "enforce",
+      reviewEnsembleDiversity: "agent",
+      agents: { ...defaultConfig({}).agents, reviewerSet: ["reviewer", "reviewer2"] },
+    },
+  )
+  assert.deepEqual(config.agents.reviewerSet, ["reviewer", "reviewer2"])
+  assert.ok(!warnings.some((w) => w.includes("reviewEnsembleDiversity")))
+})
+
+/** A configured set that excludes the scalar primary holds one entry before
+ *  derivation and two after: the diversity check reads the derived set (the
+ *  load derives reviewers before validating), so the combination stays
+ *  silent. */
+test("loadConfig validates agent diversity against the derived reviewer set", () => {
+  const file = path.join(xdgTmp, "diversity-derived.json")
+  fs.writeFileSync(file, "{}")
+  const { config, warnings } = loadConfig(
+    { [ENV_KEYS.config]: file },
+    {
+      reviewEnsemble: "enforce",
+      reviewEnsembleDiversity: "agent",
+      agents: { ...defaultConfig({}).agents, reviewerSet: ["reviewer2"] },
+    },
+  )
+  assert.deepEqual(config.agents.reviewerSet, ["reviewer", "reviewer2"])
+  assert.ok(!warnings.some((w) => w.includes("reviewEnsembleDiversity")))
+})
+
+/** The distinct count trims entries before counting: the host resolves
+ *  reviewer names trimmed, so a whitespace-padded duplicate is one identity,
+ *  not two. */
+test("loadConfig counts a whitespace-padded reviewerSet entry as a duplicate", () => {
+  const file = path.join(xdgTmp, "diversity-padded.json")
+  fs.writeFileSync(file, "{}")
+  const { warnings } = loadConfig(
+    { [ENV_KEYS.config]: file },
+    {
+      reviewEnsemble: "enforce",
+      reviewEnsembleDiversity: "agent",
+      agents: { ...defaultConfig({}).agents, reviewerSet: ["reviewer", " reviewer "] },
+    },
+  )
+  assert.ok(warnings.includes(DIVERSITY_WARNING))
+})
+
+/** A direct validateResolved call on the default-shaped config (the unset
+ *  reviewer-set sentinel still in place) derives the scalar primary as the
+ *  one-entry set and warns. */
+test("validateResolved warns for agent diversity on the unset-sentinel reviewer set", () => {
+  const cfg = defaultConfig({})
+  cfg.reviewEnsembleDiversity = "agent"
+  const warnings = validateResolved(cfg).filter((w) => w.includes("reviewEnsembleDiversity"))
+  assert.equal(warnings.length, 1)
+  assert.equal(warnings[0], DIVERSITY_WARNING)
+})
+
 /**
  * A loadConfig call injecting a temp metricsDir as the home override returns
  * its warnings untouched: the warning list is the load's only output channel

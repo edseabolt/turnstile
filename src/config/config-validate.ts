@@ -14,7 +14,9 @@ import {
   GATE_RE,
   VERDICT_RE,
 } from "../markers/markers.ts"
+import { REVIEW_ENSEMBLE_SIZE } from "../state/state.ts"
 import { DEFAULT_EPOCH_ENTRIES, type TurnstileConfig } from "../util/types.ts"
+import { effectiveReviewerSet } from "./reviewers.ts"
 
 /**
  * Identity sentinel for "bareOutput not configured": `defaultConfig()` stores
@@ -382,6 +384,38 @@ function ensembleWarning(config: TurnstileConfig): string | undefined {
 }
 
 /**
+ * Warns when `reviewEnsemble: "enforce"` with `reviewEnsembleDiversity:
+ * "agent"` is configured against a reviewer set that cannot satisfy the
+ * diversity clause: with fewer than `REVIEW_ENSEMBLE_SIZE` distinct entries
+ * in the effective `agents.reviewerSet`, the two counted dispatches carry the
+ * same agent identity and every approval is refused at delivery
+ * (`ensembleDiversityUnmet` in `src/dispatch/dispatch-review-gate.ts`).
+ * Reads the post-derivation set (`finalizeConfig` derives reviewers before
+ * validating); `effectiveReviewerSet` keeps a direct pre-derivation call
+ * (tests) working by deriving the scalar primary from the unset sentinel.
+ * `reviewEnsembleDiversity: "model"` is deliberately unchecked: model IDs are
+ * observed at delivery, not at config time. `reviewEnsemble: "advise"` is
+ * unchecked: the credit path skips the diversity clause under advise.
+ * @param config The resolved config to check.
+ * @returns The warning, or undefined when the combination is satisfiable or
+ *     not enforced.
+ */
+function ensembleDiversityWarning(config: TurnstileConfig): string | undefined {
+  if (config.reviewEnsemble !== "enforce" || config.reviewEnsembleDiversity !== "agent")
+    return undefined
+  // Entries are trimmed before counting: the host resolves reviewer names
+  // trimmed, so a whitespace-padded duplicate is the same identity, not a
+  // second distinct entry.
+  const distinct = new Set(effectiveReviewerSet(config.agents).map((name) => name.trim())).size
+  if (distinct >= REVIEW_ENSEMBLE_SIZE) return undefined
+  return (
+    `config: reviewEnsembleDiversity "agent" needs at least ${REVIEW_ENSEMBLE_SIZE} ` +
+    `distinct agents.reviewerSet entries (got ${distinct}); add a second reviewer ` +
+    `agent to agents.reviewerSet or set reviewEnsembleDiversity "off"`
+  )
+}
+
+/**
  * Warns when `tamperEvidence.epochEntries` is out of bounds and resets it to
  * the default: a non-positive or non-integer value would never (or
  * unpredictably) close an epoch, and a pathological value would balloon the
@@ -420,6 +454,8 @@ export function validateResolved(config: TurnstileConfig): string[] {
   warnings.push(...pathWarnings(config))
   const ensemble = ensembleWarning(config)
   if (ensemble) warnings.push(ensemble)
+  const diversity = ensembleDiversityWarning(config)
+  if (diversity) warnings.push(diversity)
   const epoch = epochEntriesWarning(config)
   if (epoch) warnings.push(epoch)
   return warnings

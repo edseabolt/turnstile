@@ -78,6 +78,42 @@ test("config surfacing: injected warnings surface once with the journal path", a
   }
 })
 
+/** (12b) The agent-diversity load warning surfaces through the same
+ *  machinery: the prepended block names `reviewEnsembleDiversity`, the
+ *  journal carries the warning text as an error row, and the `type:"config"`
+ *  surface audit counts it. */
+test("config surfacing: the agent-diversity warning names the key and journals once", async () => {
+  const { h, dispose, metricsDir } = await boot({
+    reviewEnsemble: "enforce",
+    reviewEnsembleDiversity: "agent",
+  })
+  try {
+    const event = { tool: "read", sessionID: "s1", result: { output: "body" } }
+    await callTool(h, "execute.after", event)
+    const out = String(event.result.output)
+    assert.ok(out.startsWith("[turnstile] config:"), "the output is warning-prefixed")
+    assert.ok(
+      out.includes("reviewEnsembleDiversity"),
+      "the surfaced warning names reviewEnsembleDiversity",
+    )
+    const entries = journalEntries(metricsDir)
+    assert.equal(
+      entries.filter((l) => l.type === "config").length,
+      1,
+      "exactly one config journal entry",
+    )
+    assert.equal(
+      entries.filter(
+        (l) => l.type === "error" && String(l.error).includes("reviewEnsembleDiversity"),
+      ).length,
+      1,
+      "the warning text is journaled as an error row naming the key",
+    )
+  } finally {
+    dispose()
+  }
+})
+
 /** (13) The block is once-per-load: a fresh second delivery is left untouched
  *  (the flag is consumed, so no second prepend) and journals no second
  *  `config` entry. */
