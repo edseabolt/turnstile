@@ -59,14 +59,14 @@ function seedJournal(metricsDir: string, entries: Record<string, unknown>[] | st
 }
 
 /**
- * Reads one stored approval record through the port (null when absent).
+ * Reads one stored approval row through the port (null when absent).
  * @param metricsDir The temp metrics dir.
  * @param project The project scope token.
  * @param key The content key.
- * @returns The stored record JSON string, or null.
+ * @returns The stored row, or null.
  */
-function storedRecord(metricsDir: string, project: string, key: string): string | null {
-  return testJournaler(metricsDir).store.getApproval("opencode", project, key)?.record ?? null
+function storedRecord(metricsDir: string, project: string, key: string) {
+  return testJournaler(metricsDir).store.getApproval("opencode", project, key)
 }
 
 /**
@@ -2836,7 +2836,7 @@ test("plan gate: a durable approval survives replay aging with an aged-out journ
     await waitUntil(() => storedRecord(metricsDir, scopeOf(project), specKey) !== null)
     const record = storedRecord(metricsDir, scopeOf(project), specKey)
     assert.ok(record, "the bound approval recorded a durable record")
-    assert.ok(record!.includes('"name":"plan.md"'), "the durable record carries the plan name")
+    assert.equal(record!.name, "plan.md", "the durable record carries the plan name")
   } finally {
     restore()
   }
@@ -3025,7 +3025,8 @@ test("plan gate: a legacy whole-file-keyed record covers an unchanged plan and i
     harness: "opencode",
     project: scope,
     key: wholeKey,
-    record: JSON.stringify({ name: "plan.md", key: wholeKey, project: scope }),
+    name: "plan.md",
+    scheme: null,
     updatedAt: "2026-01-01T00:00:00.000Z",
   })
   // A fresh ledger over the same metrics dir (the production wiring: the
@@ -3035,8 +3036,11 @@ test("plan gate: a legacy whole-file-keyed record covers an unchanged plan and i
     red: false,
   })
   assert.deepEqual(
-    JSON.parse(storedRecord(metricsDir, scope, specKey)!),
-    { name: "plan.md", key: specKey, project: scope, scheme: "spec" },
+    {
+      name: storedRecord(metricsDir, scope, specKey)!.name,
+      scheme: storedRecord(metricsDir, scope, specKey)!.scheme,
+    },
+    { name: "plan.md", scheme: "spec" },
     "the record was re-keyed to the tagged spec shape",
   )
   const rekeys = journalEntries(metricsDir).filter((e) => e.type === "plan-rekey")
@@ -3075,7 +3079,8 @@ test("plan gate: a legacy durable record admits an unchanged plan after a restar
     harness: "opencode",
     project: scope,
     key: wholeKey,
-    record: JSON.stringify({ name: "plan.md", key: wholeKey, project: scope }),
+    name: "plan.md",
+    scheme: null,
     updatedAt: "2026-01-01T00:00:00.000Z",
   })
   ageOutReplay(metricsDir, "p1")
@@ -3084,8 +3089,11 @@ test("plan gate: a legacy durable record admits an unchanged plan after a restar
     await execDispatch(h2, "p1", "implement plan.md")
   })
   assert.deepEqual(
-    JSON.parse(storedRecord(metricsDir, scope, specKey)!),
-    { name: "plan.md", key: specKey, project: scope, scheme: "spec" },
+    {
+      name: storedRecord(metricsDir, scope, specKey)!.name,
+      scheme: storedRecord(metricsDir, scope, specKey)!.scheme,
+    },
+    { name: "plan.md", scheme: "spec" },
     "the record was re-keyed to the tagged spec shape",
   )
   assert.equal(journalEntries(metricsDir).filter((e) => e.type === "plan-rekey").length, 1)

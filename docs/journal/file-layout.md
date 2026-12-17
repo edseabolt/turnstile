@@ -70,15 +70,16 @@ describe what the migration engine converts (see
   CLI mirror reads now.
 - **the `approvals` table** (inside `turnstile.db`): the durable
   approved-plan store. One row per record, keyed `(harness, project, key)`:
-  the plan's content key, the project scope the approval was recorded under
-  (derived from the resolved project directory), and the record JSON (the
-  plan file name, its content key, and a `scheme` tag). Two same-project
+  the plan's content key and the project scope the approval was recorded
+  under (derived from the resolved project directory), plus the plan file
+  name (`name` column) and the scheme tag (`scheme` column, `"spec"` or
+  null) as first-class columns. Two same-project
   records whose plan content shares one content key intentionally collapse,
   last write wins: the read path verifies a plan by its content key, so a
   name-keyed identity would split records the read path cannot tell apart.
 
-  New records carry a `scheme: "spec"` tag; the key is the plan's
-  spec-region sha256. A record without the tag was written under the legacy
+  New rows carry `scheme = 'spec'`; the key is the plan's
+  spec-region sha256. A row without the tag was written under the legacy
   whole-file scheme, or an unknown newer scheme. A record covers a plan when
   its key equals the file's spec-region key or its whole-file key; then the
   plan is not pending. The whole-file key is the sha256 of the file's bytes

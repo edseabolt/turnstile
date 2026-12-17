@@ -18,14 +18,18 @@
  * collapse into the first project's row), and version 4 drops the
  * never-written `evidence.committed_at` column and renames
  * `evidence.pushed_at` to `recorded_at` (the stamp records the
- * artifact-write time, not a git push). `CREATE TABLE IF NOT EXISTS` never
+ * artifact-write time, not a git push), and version 5 replaces the
+ * `approvals.record` JSON column with first-class `name` and `scheme`
+ * columns (the JSON duplicated the plan name and scheme tag beside a
+ * primary key that already carried the key and project).
+ * `CREATE TABLE IF NOT EXISTS` never
  * adds a column or a primary-key part to an existing table, so a database
  * stamped with an older version is discarded on the version guard's "Move or
  * delete the file" path (no release has shipped a database yet, so
  * pre-release databases carry no data worth altering in place).
  * @type {number}
  */
-export const SCHEMA_VERSION = 4
+export const SCHEMA_VERSION = 5
 
 /**
  * Upper bound on a stored trace detail, matching the file trace contract.
@@ -151,7 +155,8 @@ export const BASE_STATEMENTS = [
     harness TEXT NOT NULL,
     project TEXT NOT NULL,
     key TEXT NOT NULL,
-    record TEXT NOT NULL,
+    name TEXT NOT NULL,
+    scheme TEXT,
     updated_at TEXT NOT NULL,
     PRIMARY KEY (harness, project, key)
   )`,

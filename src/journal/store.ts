@@ -157,12 +157,15 @@ export interface EvidenceFilter {
 /** One durable approved-plan record. `project` is the record's project
  * scope (part of the identity: the legacy sidecar keys a record per
  * `(project, plan)`, so the same content key under two projects is two
- * records). `record` is the canonical JSON of the approval record. */
+ * records). `name` is the plan file name; `scheme` is `"spec"` for a
+ * spec-region-keyed record, or null for the legacy whole-file scheme or an
+ * unknown scheme. */
 export interface ApprovalRow {
   harness: string
   project: string
   key: string
-  record: string
+  name: string
+  scheme: string | null
   updatedAt: string
 }
 

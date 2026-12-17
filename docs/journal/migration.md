@@ -95,8 +95,8 @@ their existing rows the same way: a trace row the database already holds
 is not re-appended (the trace table has no unique key, so a duplicate
 would be permanent), an anchor or evidence bundle the database already
 holds counts as a duplicate (the store would silently no-op), and an
-approval whose identical record is already stored counts as a duplicate
-(the upsert would be a silent no-op). A generation file that
+approval whose stored name and scheme match an already-stored row counts as
+a duplicate (the upsert would be a silent no-op). A generation file that
 cannot be read (a corrupt gzip archive) contributes zero rows and is
 counted per source as `generations unreadable`, so the summary reconciles
 honestly.
@@ -106,11 +106,11 @@ The migration is idempotent through `meta` rows keyed `migration:<root>`
 re-run, and the stamp lands after each source so an interrupted run re-runs
 only the unrecorded ones. The approvals sidecar is the one exception: a
 recorded approvals source re-runs on every migration, because its
-per-record dedup (an identical stored record counts as a duplicate, the
-upsert would be a silent no-op) makes the conversion idempotent, and
-skipping it would strand records the sidecar gained after its home's
-migration run. That window is real: a ledger version that still wrote the
-sidecar while entries lived in the database leaves approvals there that no
+per-record dedup (a stored row with the same name and scheme counts as a
+duplicate, the upsert would be a silent no-op) makes the conversion
+idempotent, and skipping it would strand records the sidecar gained after
+its home's migration run. That window is real: a ledger version that still
+wrote the sidecar while entries lived in the database leaves approvals there that no
 later run would otherwise convert, and the plan gate would re-block those
 plans as never approved. The cost of the re-run is one sidecar re-read;
 records already stored count as duplicates in the report, never as new

@@ -165,14 +165,15 @@ test("the approval-ledger persist-failed row is chained", () => {
 test("the plan-rekey row is chained", () => {
   const metricsDir = tmpDir()
   const project = tmpDir()
-  // Seed a legacy whole-file-keyed approval row through the port (the
-  // record carries no `scheme` field: the legacy untagged form).
+  // Seed a legacy whole-file-keyed approval row through the port (a null
+  // `scheme` column: the legacy untagged form).
   const journaler = testJournaler(metricsDir)
   journaler.store.upsertApproval({
     harness: journaler.harness,
     project: scopeOf(project),
     key: keyOf("b"),
-    record: JSON.stringify({ name: "plan.md", key: keyOf("b"), project: scopeOf(project) }),
+    name: "plan.md",
+    scheme: null,
     updatedAt: "2026-01-01T00:00:00.000Z",
   })
   const ledger = bootChained(metricsDir)
