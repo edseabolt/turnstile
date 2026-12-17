@@ -36,6 +36,12 @@ export interface PortAnchorOptions extends AnchorOptions {
   harness: string
 }
 
+/** The builtin `session-state` sink's id. The decision sites that
+ *  special-case the host-domain port sink (sink resolution, the session-end
+ *  sink composition, the anchor fan-out's unanchored-ref witness) match on
+ *  this constant, never on a repeated literal. */
+export const SESSION_STATE_SINK_ID = "session-state"
+
 /** The command-execution seam for git-backed sinks (overridable in tests). */
 type ExecFile = (command: string, args: ReadonlyArray<string>, options?: ExecOptions) => string
 
@@ -70,7 +76,7 @@ function git(exec: ExecFile, projectDir: string, args: string[]): string {
 export function sessionStateSink(options: PortAnchorOptions): AnchorSink {
   const { store, harness } = options
   return {
-    id: "session-state",
+    id: SESSION_STATE_SINK_ID,
     trustDomain: "host",
     publish(ref: AnchorRef): void {
       store.recordAnchor({
@@ -248,7 +254,7 @@ async function resolveSinkElement(
   warnings: string[],
 ): Promise<AnchorSink | undefined> {
   if (typeof element === "string") {
-    if (element === "session-state") return sessionStateSink(options)
+    if (element === SESSION_STATE_SINK_ID) return sessionStateSink(options)
     if (element === "git-note") return gitNoteSink(options)
     if (element === "commit-trailer") return commitTrailerSink(options)
     warnings.push(`anchor-sink: unknown builtin sink "${element}"`)

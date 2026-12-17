@@ -165,10 +165,13 @@ export interface Journaler {
   bindAnchorSinks(sinks: AnchorSink[]): void
   /**
    * Closes the current partial epoch on every family this journaler wrote
-   * to and fire-and-forget publishes all pending anchor refs to the bound
-   * sinks. Fail-open: sink rejections journal
-   * `{type:"error", error:"anchor-publish: …"}` and never throw. No-op when
-   * tamper evidence is disabled.
+   * to, re-queues committed-but-unanchored epoch refs (the stranded-ref
+   * heal: a writer killed between an epoch close and its publish is healed
+   * by the next publish path, witnessed by the `anchors` table when a
+   * `session-state` sink is bound), and fire-and-forget publishes all
+   * pending anchor refs to the bound sinks. Fail-open: sink rejections
+   * journal `{type:"error", error:"anchor-publish: …"}` and never throw.
+   * No-op when tamper evidence is disabled.
    * @param trigger What fired the anchor (task completion or session end).
    * @param _sessionID The parent session ID, when known (reserved for
    *     per-session attribution; unused today).
@@ -178,7 +181,7 @@ export interface Journaler {
    * Awaitable variant of {@link anchor} for callers that must observe the
    * publish completion before acting on the journal state (the session-end
    * verify runs after this resolves so freshly published refs count as
-   * anchored). Same fail-open contract: sink rejections journal
+   * anchored). Same heal and fail-open contract: sink rejections journal
    * `{type:"error", error:"anchor-publish: …"}` and never throw. No-op when
    * tamper evidence is disabled.
    * @param trigger What fired the anchor (task completion or session end).
@@ -194,8 +197,9 @@ export interface Journaler {
    * committed epoch whose ref is never published folds verify red, so the
    * closer must hand the ref to a publisher. Queueing is in-memory state on
    * this journaler instance; a crash after the commit but before the
-   * publish leaves the epoch unanchored (the same window the fan-out's own
-   * closes have).
+   * publish leaves the epoch unanchored until the next publish path's heal
+   * re-queues it from the committed `chain-epoch` row (the same window the
+   * fan-out's own closes have).
    * @param refs The committed epoch refs to queue, in close order.
    */
   queueAnchorRefs(refs: ReadonlyArray<AnchorRef>): void
@@ -210,12 +214,14 @@ export interface Journaler {
  */
 export interface AnchorDrainJournaler extends Journaler {
   /**
-   * Publishes the pending anchor refs to the bound sinks without closing any
-   * partial epoch (no-op when tamper evidence is disabled). The drain for
-   * short-lived writers whose epoch cadence closes epochs inline: a caller
-   * that force-closed would anchor per invocation instead of per cadence.
-   * Resolves once every publish settled; rejections are journaled, never
-   * thrown.
+   * Publishes the pending anchor refs to the bound sinks without closing
+   * any partial epoch (no-op when tamper evidence is disabled). First
+   * re-queues committed-but-unanchored epoch refs (the stranded-ref heal,
+   * witnessed by the `anchors` table when a `session-state` sink is
+   * bound). The drain for short-lived writers whose epoch cadence closes
+   * epochs inline: a caller that force-closed would anchor per invocation
+   * instead of per cadence. Resolves once every publish settled;
+   * rejections are journaled, never thrown.
    * @param journal The journaler's append (for fail-open error rows).
    */
   drainAnchorsAsync(journal: (entry: Record<string, unknown>) => void): Promise<void>
@@ -228,11 +234,6 @@ export interface JournalerOptions {
    * journal writes passes it here so a contended database gives up within
    * the budget instead of the default. */
   busyTimeoutMs?: number
-  /** Overrides the epoch-close cadence (data rows per Merkle epoch); the
-   * config's `tamperEvidence.epochEntries` applies when unset. A caller
-   * whose harness cannot publish epoch refs passes a never-closing cadence
-   * so its families never commit an unanchorable epoch. */
-  epochEntries?: number
 }
 
 /**
@@ -265,8 +266,8 @@ export function createJournalerForConfig(
     harness,
     trace: config.trace,
     tamper: {
-      ...config.tamperEvidence,
-      epochEntries: options.epochEntries ?? config.tamperEvidence.epochEntries,
+      enabled: config.tamperEvidence.enabled,
+      epochEntries: config.tamperEvidence.epochEntries,
     },
   })
 }

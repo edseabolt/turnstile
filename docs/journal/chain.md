@@ -36,6 +36,25 @@ Claude Code families close epochs at the same configured cadence: both
 CC write paths (the hook journaler and the state cycle) take
 `tamperEvidence.epochEntries`, and each hook invocation drains the closed
 refs to the configured sinks before it exits.
+
+**Stranded refs and the heal.** The pending-ref list is in-memory, so a
+writer killed between an inline epoch close and its publish leaves a
+committed `chain-epoch` ref that no sink received. Every publish path (the
+task-completion anchor, the session-end anchor, and the Claude Code drain)
+re-queues committed-but-unanchored refs first: `chain-epoch` rows whose
+`(harness, source, epoch)` identity has no matching `anchors`-table row are
+re-published, so the next invocation heals a stranded epoch. A re-publish
+is a no-op at the session-state sink once it lands (`INSERT OR IGNORE` on
+the identity key), and a publish that fails retries on the next publish
+path instead of stranding permanently. The `anchors` table is written only
+by the `session-state` sink, so the heal runs only when that sink is bound.
+That is the residual window, stated honestly: a git-only selection has no
+store that records what it received, so the heal cannot bound a re-publish
+and does not run; a ref stranded before its git publish there stays
+unanchored until something republishes it manually, and verify reports the
+family red in the meantime. The heal itself is fail-open: a read problem
+journals an `anchor-heal:` error row and the publish path continues.
+
 **Verification.** `verifyJournalChain` (`src/journal/verify.ts`) folds the
 journal database over the storage port: every distinct `(harness, family)`
 pair folds oldest-first, the fold re-derives each row's hash and each

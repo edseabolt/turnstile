@@ -24,7 +24,8 @@ import { createJournalerForConfig, DATABASE_FILE_NAME } from "../../src/journal/
 import { defaultConfig } from "../../src/config/config.ts"
 import { createLedgerForConfig } from "../../src/state/ledger.ts"
 import type { JournalStore, WriteTx } from "../../src/journal/store.ts"
-import type { AnchorSink } from "../../src/util/types.ts"
+import { SESSION_STATE_SINK_ID, sessionStateSink } from "../../src/journal/anchor.ts"
+import type { AnchorRef, AnchorSink } from "../../src/util/types.ts"
 
 /** Creates an isolated temp directory for one test's database. */
 function scratch(): string {
@@ -54,6 +55,21 @@ function journalerOptions(store: JournalStore, dbPathValue: string) {
     harness: "opencode",
     trace: true,
     tamper: { enabled: true, epochEntries: 2 },
+  }
+}
+
+/** A counting `session-state` sink over the real port-backed sink: the id
+ *  keeps the fan-out's heal armed, the count exposes what published. */
+function spySessionStateSink(store: JournalStore, dir: string, published: AnchorRef[]): AnchorSink {
+  const inner = sessionStateSink({ store, harness: "opencode", projectDir: dir })
+  return {
+    id: SESSION_STATE_SINK_ID,
+    trustDomain: "host",
+    publish: (ref) => {
+      published.push({ ...ref })
+      inner.publish(ref)
+    },
+    verify: (ref) => inner.verify(ref),
   }
 }
 
@@ -982,6 +998,180 @@ test("drainAnchorsAsync journals a failed publish and resolves", async () => {
     assert.equal(errors.length, 1, "the failed publish journaled its error row")
     const payload = JSON.parse(errors[0]!.payload) as { error: string }
     assert.match(payload.error, /^anchor-publish: .*sink boom/)
+  } finally {
+    cleanup(opened, dir)
+  }
+})
+
+/** Seeds a stranded epoch through a writer that never drains: the cadence
+ *  closes the epoch inline and the ref stays in the dead writer's in-memory
+ *  pending list, the exact state a kill between close and publish leaves. */
+function strandEpoch(opened: OpenedDatabase): void {
+  const killed = createDbJournaler(journalerOptions(opened.store, opened.path))
+  killed.journal({ type: "gate", sessionID: "p1", n: 0 })
+  killed.journal({ type: "gate", sessionID: "p1", n: 1 })
+}
+
+/** The stranded-ref heal: a writer killed between its inline epoch close and
+ *  its drain leaves a committed `chain-epoch` ref no sink received. The next
+ *  invocation's drain re-queues committed-but-unanchored refs from the
+ *  committed rows and publishes them, so the stranded epoch anchors. */
+test("drainAnchorsAsync heals a ref stranded by a killed writer", async () => {
+  const dir = scratch()
+  const opened = openDatabase(dbPath(dir), { busyTimeoutMs: 50 })
+  try {
+    strandEpoch(opened)
+    const published: AnchorRef[] = []
+    const next = createDbJournaler(journalerOptions(opened.store, opened.path))
+    next.bindAnchorSinks([spySessionStateSink(opened.store, dir, published)])
+    await next.drainAnchorsAsync((e) => next.journal(e))
+    assert.equal(published.length, 1, "the stranded ref was re-queued and published")
+    assert.equal(published[0]!.source, "opencode/p1")
+    assert.equal(published[0]!.epoch, 0)
+    assert.equal(opened.store.anchorsForVerify().length, 1, "the ref landed in the anchors table")
+  } finally {
+    cleanup(opened, dir)
+  }
+})
+
+/** The heal dedups against the pending list (an epoch closed this invocation
+ *  is pending, not stranded) and skips epochs the anchors table already
+ *  witnesses, so repeated drains never re-publish an anchored epoch. */
+test("the heal dedups pending refs and skips anchored epochs", async () => {
+  const dir = scratch()
+  const opened = openDatabase(dbPath(dir), { busyTimeoutMs: 50 })
+  try {
+    const j = createDbJournaler(journalerOptions(opened.store, opened.path))
+    const published: AnchorRef[] = []
+    j.bindAnchorSinks([spySessionStateSink(opened.store, dir, published)])
+    j.journal({ type: "gate", sessionID: "p1", n: 0 })
+    j.journal({ type: "gate", sessionID: "p1", n: 1 })
+    await j.drainAnchorsAsync((e) => j.journal(e))
+    assert.equal(published.length, 1, "the pending ref published exactly once")
+    await j.drainAnchorsAsync((e) => j.journal(e))
+    assert.equal(published.length, 1, "an anchored epoch is not re-published")
+  } finally {
+    cleanup(opened, dir)
+  }
+})
+
+/** Without a bound `session-state` sink the anchors table cannot witness
+ *  what was anchored, so the heal is skipped: a stranded ref stays
+ *  unanchored rather than being re-published on every drain. */
+test("the heal is skipped without a bound session-state sink", async () => {
+  const dir = scratch()
+  const opened = openDatabase(dbPath(dir), { busyTimeoutMs: 50 })
+  try {
+    strandEpoch(opened)
+    const published: AnchorRef[] = []
+    const next = createDbJournaler(journalerOptions(opened.store, opened.path))
+    next.bindAnchorSinks([
+      {
+        id: "test-sink",
+        trustDomain: "host",
+        publish: (ref) => {
+          published.push({ ...ref })
+        },
+        verify: () => ({ status: "ok" as const, anchoredAt: "t" }),
+      },
+    ])
+    await next.drainAnchorsAsync((e) => next.journal(e))
+    assert.equal(published.length, 0, "no witness, no re-publish")
+  } finally {
+    cleanup(opened, dir)
+  }
+})
+
+/** The heal is fail-open: a read problem journals one `anchor-heal:` error
+ *  row and the drain still resolves. */
+test("a failing heal read journals an anchor-heal error row and resolves", async () => {
+  const dir = scratch()
+  const opened = openDatabase(dbPath(dir), { busyTimeoutMs: 50 })
+  const failing: JournalStore = {
+    ...opened.store,
+    anchorsForVerify: () => {
+      throw new Error("read boom")
+    },
+  }
+  try {
+    const j = createDbJournaler(journalerOptions(failing, opened.path))
+    const published: AnchorRef[] = []
+    j.bindAnchorSinks([spySessionStateSink(failing, dir, published)])
+    j.journal({ type: "gate", sessionID: "p1", n: 0 })
+    await assert.doesNotReject(() => j.drainAnchorsAsync((e) => j.journal(e)))
+    assert.equal(published.length, 0, "nothing published when the heal read fails")
+    const errors = opened.store
+      .readEntries({ harness: "opencode", family: "shared" })
+      .filter((r) => r.type === "error")
+    assert.equal(errors.length, 1, "the failed heal journaled its error row")
+    const payload = JSON.parse(errors[0]!.payload) as { error: string }
+    assert.match(payload.error, /^anchor-heal: .*read boom/)
+  } finally {
+    cleanup(opened, dir)
+  }
+})
+
+/** Unusable `chain-epoch` rows (a corrupt or foreign payload) are skipped by
+ *  the heal, never fatal; usable ones around them still publish. */
+test("the heal skips unusable chain-epoch rows", async () => {
+  const dir = scratch()
+  const opened = openDatabase(dbPath(dir), { busyTimeoutMs: 50 })
+  try {
+    opened.store.withImmediateWrite((tx) => {
+      const bogus = (payload: string) =>
+        tx.insertEntry({
+          harness: "opencode",
+          family: "p1",
+          ts: "2026-01-01T00:00:00.000Z",
+          type: "chain-epoch",
+          payload,
+          prevHash: "x",
+          hash: "y",
+        })
+      bogus("not-json")
+      bogus(JSON.stringify({ type: "chain-epoch" }))
+      bogus(JSON.stringify({ type: "chain-epoch", epoch: 0 }))
+      bogus(JSON.stringify({ type: "chain-epoch", epoch: 0, root: "r" }))
+      bogus(JSON.stringify({ type: "chain-epoch", epoch: 9, root: "r", head: "h" }))
+    })
+    strandEpoch(opened)
+    const published: AnchorRef[] = []
+    const next = createDbJournaler(journalerOptions(opened.store, opened.path))
+    next.bindAnchorSinks([spySessionStateSink(opened.store, dir, published)])
+    await next.drainAnchorsAsync((e) => next.journal(e))
+    assert.deepEqual(
+      published.map((r) => r.epoch).sort(),
+      [0, 9],
+      "only the usable epoch refs published",
+    )
+  } finally {
+    cleanup(opened, dir)
+  }
+})
+
+/** A sink whose `id` getter throws (hostile or half-broken) cannot break
+ *  the bind, and it cannot witness anchoring, so the heal stays off. */
+test("a throwing id getter is contained and does not arm the heal", async () => {
+  const dir = scratch()
+  const opened = openDatabase(dbPath(dir), { busyTimeoutMs: 50 })
+  try {
+    strandEpoch(opened)
+    const published: AnchorRef[] = []
+    const next = createDbJournaler(journalerOptions(opened.store, opened.path))
+    next.bindAnchorSinks([
+      {
+        get id(): string {
+          throw new Error("hostile id")
+        },
+        trustDomain: "host",
+        publish: (ref) => {
+          published.push({ ...ref })
+        },
+        verify: () => ({ status: "ok" as const, anchoredAt: "t" }),
+      },
+    ])
+    await next.drainAnchorsAsync((e) => next.journal(e))
+    assert.equal(published.length, 0, "no witness, no re-publish")
   } finally {
     cleanup(opened, dir)
   }

@@ -26,6 +26,7 @@ import {
   defaultTurnstileHome,
   homeFromEnv,
 } from "../journal/journal.ts"
+import { SESSION_STATE_SINK_ID } from "../journal/anchor.ts"
 import {
   isRegularFile,
   readUserConfigLayer,
@@ -448,7 +449,7 @@ function defaultTamperEvidence(): Pick<TurnstileConfig, "tamperEvidence"> {
   return {
     tamperEvidence: {
       enabled: false,
-      anchor: "session-state",
+      anchor: SESSION_STATE_SINK_ID,
       // Matches journalRotateEveryEntries so epoch and rotation cadence
       // align by default without coupling the keys.
       epochEntries: DEFAULT_EPOCH_ENTRIES,

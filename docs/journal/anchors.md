@@ -14,7 +14,11 @@ the pipeline.
 On the Claude Code adapter the triggers differ: the hook shim resolves
 the configured sinks for harness `claude-code` when its deps build,
 and each hook invocation drains pending refs at its end (publish
-only; the epoch cadence itself closes epochs). The OpenCode
+only; the epoch cadence itself closes epochs). A ref stranded by a
+process killed before its drain is healed by the next publish path,
+which re-queues committed-but-unanchored refs (the `anchors` table is
+the witness; the residual window where that witness is absent is
+described in [the hash chain](chain.md)). The OpenCode
 session-end verify folds Claude Code families too, so it checks their
 refs against a `claude-code`-scoped session-state sink composed at
 verify time. The `source` field carries the composite family label

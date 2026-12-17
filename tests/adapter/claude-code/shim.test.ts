@@ -907,6 +907,13 @@ describe("anchor sink binding and per-invocation drain", () => {
       const code = await runCliLive(io, deps)
       assert.equal(code, 0)
       assert.match(chunks.join(""), /"action":"allow"/, "the verdict still printed")
+      const rows = deps.store
+        .readEntries({ harness: "claude-code", family: "shared" })
+        .map((row) => JSON.parse(row.payload) as { type?: string; error?: string })
+      assert.ok(
+        rows.some((r) => r.type === "error" && /anchor-drain:/.test(r.error ?? "")),
+        "the rejecting drain journaled its error row",
+      )
     } finally {
       restoreIsolatedEnv(prev)
     }
@@ -1022,6 +1029,36 @@ describe("anchor sink binding and per-invocation drain", () => {
         sinks: [sessionStateSink({ store: deps.store, harness: "claude-code", projectDir: home })],
       })
       assert.equal(report.ok, true, "no false unanchored report after the upgrade")
+    } finally {
+      restoreIsolatedEnv(prev)
+    }
+  })
+
+  test("an epoch stranded by a kill before the drain is healed by the next invocation", async () => {
+    const home = makeTempDir()
+    tempDirs.push(home)
+    const prev = isolateTamperEnv(home)
+    try {
+      // First invocation: the cadence closes an epoch inline, and the
+      // process "dies" before its drain — the ref lives only in the dead
+      // journaler's in-memory pending list, so no sink ever received it.
+      const killed = defaultDeps()
+      await bindCcAnchorSinks(killed)
+      for (let i = 0; i < 5; i++) {
+        killed.journalTelemetry({ type: "unmatched-agent-type", agentType: `nobody-${i}` })
+      }
+      assert.equal(killed.store.anchorsForVerify().length, 0, "nothing published before the kill")
+      // Second invocation: a fresh journaler with an empty pending list. Its
+      // drain re-queues the committed-but-unanchored ref from the
+      // chain-epoch row and publishes it, so the stranded epoch anchors.
+      const next = defaultDeps()
+      await bindCcAnchorSinks(next)
+      await next.drainAnchors!()
+      const report = await verifyJournalChain({
+        store: next.store,
+        sinks: [sessionStateSink({ store: next.store, harness: "claude-code", projectDir: home })],
+      })
+      assert.equal(report.ok, true, "the stranded epoch is anchored after the next invocation")
     } finally {
       restoreIsolatedEnv(prev)
     }

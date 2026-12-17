@@ -243,7 +243,8 @@ export async function bindCcAnchorSinks(deps: ShimDeps): Promise<void> {
 /**
  * Drains the deps' pending anchor refs once, after the verdict output is
  * written: the awaited publish guarantees closed refs land before the
- * process exits. Fail-open: a rejecting drain is contained, the exit code
+ * process exits. Fail-open: a rejecting drain journals one `anchor-drain:`
+ * error row (mirroring the bind path) and is contained, the exit code
  * stands. No-op for plain deps and for enforce deps without a drain.
  * @param deps The deps whose drain runs.
  */
@@ -251,8 +252,8 @@ async function drainCcAnchors(deps: ShimDeps): Promise<void> {
   if (!isEnforceDeps(deps) || !deps.drainAnchors) return
   try {
     await deps.drainAnchors()
-  } catch {
-    // fail-open: the publish window is the same one the fan-out documents
+  } catch (e) {
+    deps.journalTelemetry({ type: "error", error: `anchor-drain: ${String(e)}` })
   }
 }
 

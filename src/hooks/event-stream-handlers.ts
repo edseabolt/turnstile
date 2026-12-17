@@ -26,7 +26,7 @@ import { entriesForSession } from "../journal/db-read.ts"
 import { closeEpochInTx } from "../journal/db-journaler.ts"
 import { applyRetention } from "../journal/retention.mjs"
 import { verifyJournalChain } from "../journal/verify.ts"
-import { sessionStateSink, type AnchorSink } from "../journal/anchor.ts"
+import { SESSION_STATE_SINK_ID, sessionStateSink, type AnchorSink } from "../journal/anchor.ts"
 import { CC_HARNESS } from "../adapter/claude-code/db-state.ts"
 import type { JournalStore } from "../journal/store.ts"
 import type { AnchorSelection } from "../util/types.ts"
@@ -776,8 +776,8 @@ export function sessionEndVerifySinks(
 ): AnchorSink[] {
   const hasSessionState =
     typeof anchor === "string"
-      ? anchor === "session-state"
-      : Array.isArray(anchor) && anchor.some((el) => el === "session-state")
+      ? anchor === SESSION_STATE_SINK_ID
+      : Array.isArray(anchor) && anchor.some((el) => el === SESSION_STATE_SINK_ID)
   return hasSessionState
     ? [...boundSinks, sessionStateSink({ store, harness: CC_HARNESS, projectDir })]
     : [...boundSinks]

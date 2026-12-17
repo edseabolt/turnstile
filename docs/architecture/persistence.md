@@ -157,7 +157,11 @@ the OpenCode plugin runs.
   shim resolves the configured anchor sinks for harness `claude-code`
   at deps build and drains pending refs (publish without a partial
   close) at the end of every hook invocation; the state cycle hands
-  its committed epoch refs to the journaler's fan-out. A family's
+  its committed epoch refs to the journaler's fan-out. Every publish
+  path first re-queues committed-but-unanchored epoch refs (the
+  stranded-ref heal, witnessed by the `anchors` table when a
+  `session-state` sink is bound), so a ref stranded by a process
+  killed before its drain anchors on the next invocation. A family's
   open tail epoch folds ok and stays unanchored until it fills (the
   same residual the anchor cadence bounds on OpenCode).
 - **Snapshot rows are the persistence channel, not a header.** The old

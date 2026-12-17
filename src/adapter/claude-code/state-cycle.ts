@@ -292,6 +292,65 @@ function cycleInTx(
   return finishCycle(tx, sessionKey, opts, loaded, ctx, apply, headSeq, counter, epochEntries)
 }
 
+/** The append-and-persist outcome: the snapshot header the cycle left
+ *  current and the epoch refs the appends committed. */
+interface CycleAppend {
+  /** The updated snapshot header. */
+  header: CcSnapshotHeader
+  /** The epoch-close refs the appends committed, in order. */
+  epochRefs: AnchorRef[]
+}
+
+/**
+ * Appends the cycle's new rows, builds the updated snapshot header from the
+ * post-append sequence, and appends the snapshot row when it must persist,
+ * collecting the epoch refs both appends committed. Split from
+ * {@link finishCycle} to keep each step small.
+ * @param tx The transaction-scoped write view.
+ * @param sessionKey The session family key.
+ * @param opts The identity overrides.
+ * @param loaded The replayed state.
+ * @param newRows The stamped rows the modify step returned.
+ * @param headSeq The family's sequence counter before the cycle ran.
+ * @param allocatedThrough The cycle's allocation counter after the modify
+ *     step ran, so allocations that outlived their rows are still counted.
+ * @param epochEntries The data-row cadence that closes an epoch.
+ * @returns The append outcome.
+ */
+function appendCycleRows(
+  tx: WriteTx,
+  sessionKey: string,
+  opts: StateCycleOptions,
+  loaded: CcLoadedState,
+  newRows: CcRow[],
+  headSeq: number,
+  allocatedThrough: number,
+  epochEntries: number,
+): CycleAppend {
+  let seq = headSeq
+  const epochRefs: AnchorRef[] = []
+  if (newRows.length > 0) {
+    const appended = appendCcRows(tx, sessionKey, newRows, epochEntries)
+    seq = appended.state.seq
+    epochRefs.push(...appended.refs)
+  }
+  const allRows = [...loaded.rows, ...newRows]
+  const header = updatedCcSnapshot(
+    sessionKey,
+    opts,
+    loaded.snapshot,
+    allRows,
+    Math.max(seq, allocatedThrough),
+  )
+  // The snapshot persists on an enforcement-field change, and also when the
+  // cycle allocated event ids the appended rows do not carry: the snapshot
+  // row is what makes those numbers durable.
+  if (snapshotChanged(loaded.snapshot, header) || allocatedThrough > seq) {
+    epochRefs.push(...appendCcRows(tx, sessionKey, [ccSnapshotEntry(header)], epochEntries).refs)
+  }
+  return { header, epochRefs }
+}
+
 /**
  * Appends the modify step's rows and the updated snapshot, and assembles the
  * cycle result. Split from {@link cycleInTx} to keep each step small.
@@ -322,29 +381,22 @@ function finishCycle(
   // at one choke point, so read surfaces can tree-filter CC rows the same
   // way they filter OpenCode rows. Snapshot headers stay unstamped.
   const newRows = apply(ctx).map((row) => ({ ...row, sessionID: sessionKey, ts: now() }))
-  const allocatedThrough = counter.next
-  let head = { seq: headSeq }
-  const epochRefs: AnchorRef[] = []
-  if (newRows.length > 0) {
-    const appended = appendCcRows(tx, sessionKey, newRows, epochEntries)
-    head = appended.state
-    epochRefs.push(...appended.refs)
-  }
-  const allRows = [...loaded.rows, ...newRows]
-  const header = updatedCcSnapshot(
+  const appended = appendCycleRows(
+    tx,
     sessionKey,
     opts,
-    loaded.snapshot,
-    allRows,
-    Math.max(head.seq, allocatedThrough),
+    loaded,
+    newRows,
+    headSeq,
+    counter.next,
+    epochEntries,
   )
-  // The snapshot persists on an enforcement-field change, and also when the
-  // cycle allocated event ids the appended rows do not carry: the snapshot
-  // row is what makes those numbers durable.
-  if (snapshotChanged(loaded.snapshot, header) || allocatedThrough > head.seq) {
-    epochRefs.push(...appendCcRows(tx, sessionKey, [ccSnapshotEntry(header)], epochEntries).refs)
+  return {
+    snapshot: appended.header,
+    rows: [...loaded.rows, ...newRows],
+    newRows,
+    epochRefs: appended.epochRefs,
   }
-  return { snapshot: header, rows: allRows, newRows, epochRefs }
 }
 
 /**
