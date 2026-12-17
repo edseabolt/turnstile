@@ -17,7 +17,7 @@
 
 import * as fs from "node:fs"
 
-import type { TurnstileConfig } from "../../util/types.ts"
+import type { AnchorRef, AnchorSink, TurnstileConfig } from "../../util/types.ts"
 import type { GateVerdict, HarnessEvent } from "../core.ts"
 import { ALLOW } from "../core.ts"
 import type { JournalStore } from "../../journal/store.ts"
@@ -82,6 +82,22 @@ export interface EnforceDeps {
   config: TurnstileConfig
   /** The stage names the short-circuit and dispatch comparisons match against. */
   stageNames: ReadonlySet<string>
+  /**
+   * Queues committed epoch refs on the journaler's anchor fan-out. Optional:
+   * plain deps (tests, translation-only path) omit it.
+   */
+  queueAnchorRefs?(refs: ReadonlyArray<AnchorRef>): void
+  /**
+   * Binds the resolved anchor sinks on the journaler's fan-out. Optional:
+   * plain deps (tests, translation-only path) omit it.
+   */
+  bindAnchorSinks?(sinks: AnchorSink[]): void
+  /**
+   * Publishes the pending anchor refs without closing any partial epoch (the
+   * journaler's publish-only drain). Optional: plain deps (tests,
+   * translation-only path) omit it.
+   */
+  drainAnchors?: () => Promise<void>
 }
 
 /**
@@ -745,6 +761,8 @@ function enforceWithState(
     (error: unknown) => {
       cycleError = error
     },
+    deps.queueAnchorRefs,
+    deps.config.tamperEvidence.epochEntries,
   )
   cycle.flush()
   if (result === null) {

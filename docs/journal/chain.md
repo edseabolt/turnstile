@@ -1,10 +1,8 @@
 # Tamper evidence: the journal hash chain
 
-When `tamperEvidence.enabled` is `true` (default `false`; the legacy
-unchained row shape stays the default so existing journal consumers are
-untouched), every journaled row carries three chain fields appended after
-the payload: `seq` (per-family monotonic counter, allocated by the storage
-port from 1), `prevHash`
+Every journaled row in the database journaler carries three chain fields
+appended after the payload: `seq` (per-family monotonic counter, allocated
+by the storage port from 1), `prevHash`
 (the previous row's hash, `""` for the first), and `hash`, the SHA-256 over
 the canonical JSON (RFC 8785-style: sorted keys, no whitespace) of
 `{prevHash, ts, payload}` (`src/journal/chain.ts`, `node:crypto` only, zero runtime
@@ -34,6 +32,10 @@ chain: `chain-epoch` (the commit above) and `chain-verify` (the session-end
 verdict; verification is described below, anchor sinks in
 [anchors.md](anchors.md)).
 
+Claude Code families close epochs at the same configured cadence: both
+CC write paths (the hook journaler and the state cycle) take
+`tamperEvidence.epochEntries`, and each hook invocation drains the closed
+refs to the configured sinks before it exits.
 **Verification.** `verifyJournalChain` (`src/journal/verify.ts`) folds the
 journal database over the storage port: every distinct `(harness, family)`
 pair folds oldest-first, the fold re-derives each row's hash and each
@@ -121,8 +123,14 @@ broken. The append path closes that window at the database layer
   no file lock, and the durable approved-plan store lives in the database's
   serialized write units.
 
-Unchained rows (tamper evidence off, the default) are not locked: the
-defect is chain forking, which only exists under tamper evidence.
+Rows are chained unconditionally in the database journaler
+(`tamperEvidence.enabled` gates the anchor fan-out and verified replay,
+not the chain write), so the forking analysis applies to every row. The
+default-off consequence: with `enabled: false` closed epochs are committed
+but never published, so `prov --verify` (and `verifyOnSessionEnd`) report
+their refs unanchored regardless of the flag (verification checks the
+anchor stores, not the switch). Running verification without enabling the
+fan-out is not a meaningful configuration.
 
 **Differential characterization** (integration-tested in
 `tests/journal/tamper-matrix.test.ts`): for each mutation of a captured honest

@@ -201,6 +201,26 @@ export interface Journaler {
   queueAnchorRefs(refs: ReadonlyArray<AnchorRef>): void
 }
 
+/**
+ * A {@link Journaler} that also carries the publish-only anchor drain: the
+ * DB journaler's operation for short-lived writers (the Claude Code hook
+ * shim) whose epoch cadence closes epochs inline. Declared as a separate
+ * extension so hand-rolled `Journaler` doubles (tests, plain deps) stay
+ * valid without stubbing a method they never call.
+ */
+export interface AnchorDrainJournaler extends Journaler {
+  /**
+   * Publishes the pending anchor refs to the bound sinks without closing any
+   * partial epoch (no-op when tamper evidence is disabled). The drain for
+   * short-lived writers whose epoch cadence closes epochs inline: a caller
+   * that force-closed would anchor per invocation instead of per cadence.
+   * Resolves once every publish settled; rejections are journaled, never
+   * thrown.
+   * @param journal The journaler's append (for fail-open error rows).
+   */
+  drainAnchorsAsync(journal: (entry: Record<string, unknown>) => void): Promise<void>
+}
+
 /** Options for {@link createJournalerForConfig}. */
 export interface JournalerOptions {
   /** Overrides the database's `busy_timeout` pragma (milliseconds); the
@@ -229,14 +249,14 @@ export interface JournalerOptions {
  * @param harness The harness data key naming the calling adapter's family
  *     root ('opencode' or 'claude-code'); defaults to the OpenCode side.
  * @param options Open options (the busy-timeout override).
- * @returns The DB-backed journaler.
+ * @returns The DB-backed journaler, carrying the publish-only anchor drain.
  */
 export function createJournalerForConfig(
   config: TurnstileConfig,
   env: Record<string, string | undefined> = process.env,
   harness = "opencode",
   options: JournalerOptions = {},
-): Journaler {
+): AnchorDrainJournaler {
   const dbPath = path.join(resolveDbHome(config, env), DATABASE_FILE_NAME)
   const opened = openDatabase(dbPath, { busyTimeoutMs: options.busyTimeoutMs })
   return createDbJournaler({

@@ -439,9 +439,9 @@ function defaultLoopGuardScalars(): Pick<TurnstileConfig, "loopGuard"> {
 }
 
 /**
- * Builds the tamper-evidence defaults. The chain is off by default so
- * existing journal consumers and exact-shape tests keep the unchained row
- * shape; `enabled: true` opts in.
+ * Builds the tamper-evidence defaults. The database journaler always writes
+ * the hash chain and closes epochs at the configured cadence; `enabled`
+ * gates the anchor fan-out (publishing) and verified replay. Default is off.
  * @returns The tamper-evidence-shaped default fields.
  */
 function defaultTamperEvidence(): Pick<TurnstileConfig, "tamperEvidence"> {

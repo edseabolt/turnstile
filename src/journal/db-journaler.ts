@@ -26,7 +26,7 @@ import { merkleRoot, recordHash, canonicalJson } from "./chain.ts"
 import { now, REPLAY_SESSION_RE } from "./journal-fs.ts"
 import { TRACE_DETAIL_BOUND } from "./schema.mjs"
 import type { AnchorRef, AnchorSink } from "../util/types.ts"
-import type { Journaler } from "./journal.ts"
+import type { AnchorDrainJournaler, Journaler } from "./journal.ts"
 import type { JournalStore, WriteTx } from "./store.ts"
 
 /** Options for {@link createDbJournaler}. */
@@ -556,6 +556,11 @@ interface AnchorFanout {
   anchor(journal: (entry: Record<string, unknown>) => void): void
   /** Awaitable {@link anchor} variant. */
   anchorAsync(journal: (entry: Record<string, unknown>) => void): Promise<void>
+  /** Publish-only drain: publishes the pending refs without closing any
+   * partial epoch (no-op when tamper evidence is disabled). The drain for
+   * short-lived writers whose cadence closes epochs inline; a caller that
+   * force-closed here would anchor per invocation instead of per cadence. */
+  drainAsync(journal: (entry: Record<string, unknown>) => void): Promise<void>
 }
 
 /**
@@ -610,6 +615,10 @@ function createAnchorFanout(
     async anchorAsync(journal): Promise<void> {
       if (!tamperEnabled) return
       closeAllPartialEpochs(store, harness, families, pendingRefs, onDrop)
+      await publishPendingRefsAwait(pendingRefs, boundSinks, journal)
+    },
+    async drainAsync(journal): Promise<void> {
+      if (!tamperEnabled) return
       await publishPendingRefsAwait(pendingRefs, boundSinks, journal)
     },
   }
@@ -699,11 +708,11 @@ function notifyStateChange(journaler: Journaler, entry: Record<string, unknown>)
  * @param options The journaler options (port, paths, harness, trace, tamper).
  * @returns The DB-backed journaler.
  */
-export function createDbJournaler(options: DbJournalerOptions): Journaler {
+export function createDbJournaler(options: DbJournalerOptions): AnchorDrainJournaler {
   const { store, harness } = options
   const degradation = createDegradationTracker(store)
   const anchors = createAnchorFanout(store, harness, options.tamper.enabled, degradation.recordDrop)
-  const journaler: Journaler = {
+  const journaler: AnchorDrainJournaler = {
     journalPath: options.dbPath,
     harness,
     store,
@@ -722,6 +731,9 @@ export function createDbJournaler(options: DbJournalerOptions): Journaler {
     },
     async anchorAsync(): Promise<void> {
       await anchors.anchorAsync((e) => journaler.journal(e))
+    },
+    async drainAnchorsAsync(journal): Promise<void> {
+      await anchors.drainAsync(journal)
     },
     traceEvent(agent: string, event: string, detail: string, sessionID?: string): void {
       if (!options.trace) return

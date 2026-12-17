@@ -76,20 +76,26 @@ function code(res: { status: number | null; exitCode?: number | null }): number 
  * gate rows with a Merkle epoch commit every four data rows, the partial
  * epoch closed, and every committed epoch's ref recorded in the anchors
  * table (the session-state leg, the same rows and refs the chained write
- * path produces).
+ * path produces). Parameterized by harness so the matrix runs its core
+ * mutations against both the OpenCode and the Claude Code family shape.
+ * @param harness The harness data key the family is seeded under.
  * @returns The opened database, its temp dir, and the committed refs.
  */
-function buildHonestDb(): { opened: OpenedDatabase; dir: string; refs: AnchorRef[] } {
+function buildHonestDb(harness: string = "opencode"): {
+  opened: OpenedDatabase
+  dir: string
+  refs: AnchorRef[]
+} {
   const dir = mkdtempSync(join(tmpdir(), "turnstile-tamper-matrix-"))
   const opened = openDatabase(join(dir, "turnstile.db"))
-  const seed = chainSeeder(opened.store, "opencode", "shared", 4)
+  const seed = chainSeeder(opened.store, harness, "shared", 4)
   for (let i = 0; i < 10; i++) {
     seed.append({ type: "gate", sessionID: "p1", result: "PASS", i })
   }
   seed.closeEpoch()
   for (const ref of seed.refs) {
     opened.store.recordAnchor({
-      harness: "opencode",
+      harness,
       source: ref.source,
       epoch: ref.epoch,
       sink: "session-state",
@@ -324,6 +330,25 @@ test("an honest DB journal folds ok and every anchored ref verifies", async () =
   }
 })
 
+test("an honest Claude Code family folds ok and its anchored refs verify", async () => {
+  const { opened, dir } = buildHonestDb("claude-code")
+  try {
+    const sink = sessionStateSink({
+      store: opened.store,
+      harness: "claude-code",
+      projectDir: dir,
+    })
+    const report = await verifyJournalChain({ store: opened.store, sinks: [sink] })
+    assert.equal(report.ok, true)
+    assert.equal(report.families[0]!.source, "claude-code/shared")
+    assert.equal(report.refs.length, 3, "epochs 0, 1, and the closed partial epoch 2")
+    assert.ok(report.weakest.every((w) => w.domain === "host"))
+  } finally {
+    closeDatabase(opened)
+    rmSync(dir, { recursive: true, force: true })
+  }
+})
+
 test("payload, epoch-root, and prefix-truncation mutations are detected", async () => {
   // Each mutation runs against a freshly seeded honest database: the fold
   // reports the first break, so a shared fixture would only ever show one.
@@ -392,18 +417,23 @@ test("payload, epoch-root, and prefix-truncation mutations are detected", async 
       detail: /epoch root\/head mismatch/,
     },
   ]
-  for (const m of mutations) {
-    const { opened, dir } = buildHonestDb()
-    try {
-      tamperRaw(opened.path, m.mutate)
-      const report = await verifyJournalChain({ store: opened.store, sinks: [] })
-      assert.equal(report.ok, false, m.name)
-      const shared = report.families.find((f) => f.source === "opencode/shared")!
-      assert.equal(shared.verdict.status, "broken", m.name)
-      assert.match((shared.verdict as { detail: string }).detail, m.detail)
-    } finally {
-      closeDatabase(opened)
-      rmSync(dir, { recursive: true, force: true })
+  // Every mutation runs against both harnesses' family shape: the Claude
+  // Code rows chain and anchor identically (harness `claude-code`), so the
+  // characterized verdicts must hold there too.
+  for (const harness of ["opencode", "claude-code"]) {
+    for (const m of mutations) {
+      const { opened, dir } = buildHonestDb(harness)
+      try {
+        tamperRaw(opened.path, m.mutate)
+        const report = await verifyJournalChain({ store: opened.store, sinks: [] })
+        assert.equal(report.ok, false, m.name)
+        const shared = report.families.find((f) => f.source === `${harness}/shared`)!
+        assert.equal(shared.verdict.status, "broken", m.name)
+        assert.match((shared.verdict as { detail: string }).detail, m.detail)
+      } finally {
+        closeDatabase(opened)
+        rmSync(dir, { recursive: true, force: true })
+      }
     }
   }
 })

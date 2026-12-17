@@ -848,3 +848,141 @@ test("journaler journals no error row when the state-change listener succeeds", 
     cleanup(opened, dir)
   }
 })
+
+/** The publish-only drain publishes queued refs to the bound sinks without
+ *  closing the partial epoch: the cadence (not the drain) commits epochs, so
+ *  a short-lived writer draining per invocation anchors per cadence, not per
+ *  event. Covers the pending-refs and no-pending-refs branches. */
+test("drainAnchorsAsync publishes pending refs without closing the partial epoch", async () => {
+  const dir = scratch()
+  const opened = openDatabase(dbPath(dir), { busyTimeoutMs: 50 })
+  const j = createDbJournaler(journalerOptions(opened.store, opened.path))
+  const published: Array<Record<string, unknown>> = []
+  j.bindAnchorSinks([
+    {
+      id: "test-sink",
+      trustDomain: "host",
+      publish: (ref) => {
+        published.push({ ...ref })
+      },
+      verify: () => ({ status: "ok" as const, anchoredAt: "t" }),
+    },
+  ])
+  const epochsIn = (): unknown[] =>
+    opened.store
+      .readEntries({ harness: "opencode", family: "p1" })
+      .filter((r) => r.type === "chain-epoch")
+  try {
+    // One data row leaves the epoch open and nothing pending: the drain
+    // resolves without publishing and without closing anything.
+    j.journal({ type: "gate", sessionID: "p1", n: 0 })
+    await j.drainAnchorsAsync((e) => j.journal(e))
+    assert.equal(published.length, 0, "nothing pending, nothing published")
+    assert.equal(epochsIn().length, 0, "the partial epoch stays open")
+    // The second row crosses the cadence (epochEntries 2): the close is
+    // inline, its ref is pending, and the drain publishes it without
+    // committing any further epoch.
+    j.journal({ type: "gate", sessionID: "p1", n: 1 })
+    await j.drainAnchorsAsync((e) => j.journal(e))
+    assert.equal(published.length, 1, "the closed epoch's ref published")
+    assert.equal(published[0]!["source"], "opencode/p1")
+    assert.equal(epochsIn().length, 1, "exactly the inline close, no partial close")
+    // A drain with the queue empty again resolves without publishing.
+    await j.drainAnchorsAsync((e) => j.journal(e))
+    assert.equal(published.length, 1, "an empty drain publishes nothing")
+  } finally {
+    cleanup(opened, dir)
+  }
+})
+
+/** With tamper evidence off the drain is a no-op (mirroring `anchor`): no
+ *  publish fires even when refs are pending. */
+test("drainAnchorsAsync is a no-op while tamper evidence is off", async () => {
+  const dir = scratch()
+  const opened = openDatabase(dbPath(dir), { busyTimeoutMs: 50 })
+  const off = createDbJournaler({
+    ...journalerOptions(opened.store, opened.path),
+    tamper: { enabled: false, epochEntries: 2 },
+  })
+  const published: Array<Record<string, unknown>> = []
+  off.bindAnchorSinks([
+    {
+      id: "test-sink",
+      trustDomain: "host",
+      publish: (ref) => {
+        published.push({ ...ref })
+      },
+      verify: () => ({ status: "ok" as const, anchoredAt: "t" }),
+    },
+  ])
+  try {
+    off.journal({ type: "gate", sessionID: "p1", n: 0 })
+    off.journal({ type: "gate", sessionID: "p1", n: 1 })
+    await off.drainAnchorsAsync((e) => off.journal(e))
+    assert.equal(published.length, 0, "no ref published while tamper evidence is off")
+  } finally {
+    cleanup(opened, dir)
+  }
+})
+
+/** A drain with pending refs but no bound sink resolves and keeps the refs
+ *  pending: a later `anchor` publishes them (the queue is the drain's
+ *  memory, not a loss). */
+test("drainAnchorsAsync with no bound sinks keeps the refs pending", async () => {
+  const dir = scratch()
+  const opened = openDatabase(dbPath(dir), { busyTimeoutMs: 50 })
+  const j = createDbJournaler(journalerOptions(opened.store, opened.path))
+  const published: Array<Record<string, unknown>> = []
+  try {
+    j.journal({ type: "gate", sessionID: "p1", n: 0 })
+    j.journal({ type: "gate", sessionID: "p1", n: 1 })
+    await j.drainAnchorsAsync((e) => j.journal(e))
+    j.bindAnchorSinks([
+      {
+        id: "test-sink",
+        trustDomain: "host",
+        publish: (ref) => {
+          published.push({ ...ref })
+        },
+        verify: () => ({ status: "ok" as const, anchoredAt: "t" }),
+      },
+    ])
+    j.anchor("task-complete")
+    await new Promise((resolve) => setTimeout(resolve, 10))
+    assert.equal(published.length, 1, "the pending ref survived for the next anchor")
+  } finally {
+    cleanup(opened, dir)
+  }
+})
+
+/** A failing sink publish is contained by the drain the same way `anchor`
+ *  contains it: the rejection journals one `anchor-publish:` error row
+ *  through the drain's journal callback, and the drain resolves. */
+test("drainAnchorsAsync journals a failed publish and resolves", async () => {
+  const dir = scratch()
+  const opened = openDatabase(dbPath(dir), { busyTimeoutMs: 50 })
+  const j = createDbJournaler(journalerOptions(opened.store, opened.path))
+  j.bindAnchorSinks([
+    {
+      id: "failing-sink",
+      trustDomain: "host",
+      publish: () => {
+        throw new Error("sink boom")
+      },
+      verify: () => ({ status: "ok" as const, anchoredAt: "t" }),
+    },
+  ])
+  try {
+    j.journal({ type: "gate", sessionID: "p1", n: 0 })
+    j.journal({ type: "gate", sessionID: "p1", n: 1 })
+    await assert.doesNotReject(() => j.drainAnchorsAsync((e) => j.journal(e)))
+    const errors = opened.store
+      .readEntries({ harness: "opencode", family: "shared" })
+      .filter((r) => r.type === "error")
+    assert.equal(errors.length, 1, "the failed publish journaled its error row")
+    const payload = JSON.parse(errors[0]!.payload) as { error: string }
+    assert.match(payload.error, /^anchor-publish: .*sink boom/)
+  } finally {
+    cleanup(opened, dir)
+  }
+})

@@ -341,11 +341,12 @@ test("tool-policy-guards.ts exposes the guard creators and helpers", async () =>
 
 /**
  * The event-stream-handlers module must expose exactly the handler-table
- * factory at runtime (the EventHandler type is erased).
+ * factory and the session-end verify sink composition (the EventHandler and
+ * AnchorSink types are erased).
  */
 test("event-stream-handlers.ts exposes the handler-table factory", async () => {
   const mod = await import("../../src/hooks/event-stream-handlers.ts")
-  assert.deepEqual(Object.keys(mod).sort(), ["createEventHandlers"])
+  assert.deepEqual(Object.keys(mod).sort(), ["createEventHandlers", "sessionEndVerifySinks"])
 })
 
 /**

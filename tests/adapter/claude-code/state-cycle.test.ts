@@ -26,7 +26,7 @@ import {
   runStateCycle,
 } from "../../../src/adapter/claude-code/state-cycle.ts"
 import type { CcRow, StateCycleOptions } from "../../../src/adapter/claude-code/state-cycle.ts"
-import type { CcSnapshotHeader } from "../../../src/adapter/claude-code/db-state.ts"
+import { CC_SINK_BOUNDS, type CcSnapshotHeader } from "../../../src/adapter/claude-code/db-state.ts"
 
 /** Creates an isolated temp directory for one test's database. */
 function makeTempDir(): string {
@@ -297,6 +297,106 @@ describe("full-family replay fold", () => {
       },
     } as unknown as JournalStore
     assert.deepEqual(loadCcState(broken, "sess-1"), { snapshot: null, rows: [] })
+  })
+})
+
+describe("epoch cadence and ref threading", () => {
+  test("a cycle below the cadence closes nothing and returns no refs", () => {
+    const store = makeStore()
+    const res = runStateCycle(
+      store,
+      "sess-1",
+      OPTS,
+      () => [{ kind: "a" }],
+      CC_SINK_BOUNDS,
+      undefined,
+      undefined,
+      4,
+    )
+    assert.ok(res !== null)
+    assert.deepEqual(res.epochRefs, [])
+    const epochs = store
+      .readEntries({ harness: "claude-code", family: "sess-1" })
+      .filter((row) => row.type === "chain-epoch")
+    assert.deepEqual(epochs, [])
+  })
+
+  test("a cycle crossing the cadence commits a chain-epoch row and returns its ref", () => {
+    const store = makeStore()
+    const res = runStateCycle(
+      store,
+      "sess-1",
+      OPTS,
+      () => [{ kind: "a" }, { kind: "b" }],
+      CC_SINK_BOUNDS,
+      undefined,
+      undefined,
+      2,
+    )
+    assert.ok(res !== null)
+    assert.equal(res.epochRefs.length, 1)
+    assert.equal(res.epochRefs[0]!.source, "claude-code/sess-1")
+    assert.equal(res.epochRefs[0]!.epoch, 0)
+    const epochs = store
+      .readEntries({ harness: "claude-code", family: "sess-1" })
+      .filter((row) => row.type === "chain-epoch")
+    assert.equal(epochs.length, 1, "the epoch row landed")
+  })
+
+  test("onCommitRefs is not called when the cycle committed no epoch", () => {
+    const store = makeStore()
+    const refs: unknown[] = []
+    runStateCycle(
+      store,
+      "sess-1",
+      OPTS,
+      () => [{ kind: "a" }],
+      CC_SINK_BOUNDS,
+      undefined,
+      (r) => refs.push(...r),
+      4,
+    )
+    assert.deepEqual(refs, [])
+  })
+
+  test("onCommitRefs is called after the write unit commits, with the refs", () => {
+    const store = makeStore()
+    const refs: unknown[] = []
+    const res = runStateCycle(
+      store,
+      "sess-1",
+      OPTS,
+      () => [{ kind: "a" }, { kind: "b" }],
+      CC_SINK_BOUNDS,
+      undefined,
+      (r) => refs.push(...r),
+      2,
+    )
+    assert.ok(res !== null)
+    assert.equal(refs.length, 1)
+    assert.equal(refs[0], res.epochRefs[0])
+    // The epoch row is durable before the callback fires: the callback runs
+    // after withImmediateWrite resolved, so a read here sees the commit.
+    const epochs = store
+      .readEntries({ harness: "claude-code", family: "sess-1" })
+      .filter((row) => row.type === "chain-epoch")
+    assert.equal(epochs.length, 1)
+  })
+
+  test("an undefined onCommitRefs drops the refs without error", () => {
+    const store = makeStore()
+    const res = runStateCycle(
+      store,
+      "sess-1",
+      OPTS,
+      () => [{ kind: "a" }, { kind: "b" }],
+      CC_SINK_BOUNDS,
+      undefined,
+      undefined,
+      2,
+    )
+    assert.ok(res !== null)
+    assert.equal(res.epochRefs.length, 1)
   })
 })
 

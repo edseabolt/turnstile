@@ -13,6 +13,8 @@
 
 import { now } from "../../journal/journal-fs.ts"
 import type { EntryRow, JournalStore, WriteTx } from "../../journal/store.ts"
+import type { AnchorRef } from "../../util/types.ts"
+import { DEFAULT_EPOCH_ENTRIES } from "../../util/types.ts"
 import {
   CC_HARNESS,
   CC_SINK_BOUNDS,
@@ -66,6 +68,9 @@ export interface StateCycleResult {
   rows: CcRow[]
   /** The rows the modify step returned (newly appended). */
   newRows: CcRow[]
+  /** Refs for epochs this cycle committed; the cycle runner hands them to
+   *  the publisher after the write unit commits. */
+  epochRefs: AnchorRef[]
 }
 
 /** An allocated event id: the compound string and its occurrence component. */
@@ -261,6 +266,7 @@ function snapshotChanged(seed: CcSnapshotHeader | null, next: CcSnapshotHeader):
  * @param opts The identity overrides to stamp onto the snapshot.
  * @param apply The modify step: receives the cycle context, returns the new
  *     rows to append.
+ * @param epochEntries The data-row cadence that closes an epoch.
  * @returns The cycle result.
  */
 function cycleInTx(
@@ -268,6 +274,7 @@ function cycleInTx(
   sessionKey: string,
   opts: StateCycleOptions,
   apply: (ctx: CycleContext) => CcRow[],
+  epochEntries: number,
 ): StateCycleResult {
   const stored = tx.readEntries({ harness: CC_HARNESS, family: sessionKey })
   const loaded = foldCcEntries(stored, sessionKey)
@@ -282,7 +289,7 @@ function cycleInTx(
       return ccEventId(sessionKey, counter.next)
     },
   }
-  return finishCycle(tx, sessionKey, opts, loaded, ctx, apply, headSeq, counter)
+  return finishCycle(tx, sessionKey, opts, loaded, ctx, apply, headSeq, counter, epochEntries)
 }
 
 /**
@@ -297,6 +304,7 @@ function cycleInTx(
  * @param headSeq The family's sequence counter before the cycle ran.
  * @param counter The cycle's allocation counter, read after the modify step
  *     ran so allocations that outlived their rows are still counted.
+ * @param epochEntries The data-row cadence that closes an epoch.
  * @returns The cycle result.
  */
 function finishCycle(
@@ -308,6 +316,7 @@ function finishCycle(
   apply: (ctx: CycleContext) => CcRow[],
   headSeq: number,
   counter: { next: number },
+  epochEntries: number,
 ): StateCycleResult {
   // Every new row is stamped with the cycle's session key and wall-clock time
   // at one choke point, so read surfaces can tree-filter CC rows the same
@@ -315,7 +324,12 @@ function finishCycle(
   const newRows = apply(ctx).map((row) => ({ ...row, sessionID: sessionKey, ts: now() }))
   const allocatedThrough = counter.next
   let head = { seq: headSeq }
-  if (newRows.length > 0) head = appendCcRows(tx, sessionKey, newRows)
+  const epochRefs: AnchorRef[] = []
+  if (newRows.length > 0) {
+    const appended = appendCcRows(tx, sessionKey, newRows, epochEntries)
+    head = appended.state
+    epochRefs.push(...appended.refs)
+  }
   const allRows = [...loaded.rows, ...newRows]
   const header = updatedCcSnapshot(
     sessionKey,
@@ -328,9 +342,9 @@ function finishCycle(
   // cycle allocated event ids the appended rows do not carry: the snapshot
   // row is what makes those numbers durable.
   if (snapshotChanged(loaded.snapshot, header) || allocatedThrough > head.seq) {
-    appendCcRows(tx, sessionKey, [ccSnapshotEntry(header)])
+    epochRefs.push(...appendCcRows(tx, sessionKey, [ccSnapshotEntry(header)], epochEntries).refs)
   }
-  return { snapshot: header, rows: allRows, newRows }
+  return { snapshot: header, rows: allRows, newRows, epochRefs }
 }
 
 /**
@@ -349,6 +363,11 @@ function finishCycle(
  * @param onError Called with the caught error when the cycle fails, so a
  *     caller can journal the fault's detail (the cycle itself still fails
  *     open: it returns `null` either way).
+ * @param onCommitRefs Called with the epoch refs the cycle committed, after
+ *     the write unit commits (so a queued ref never precedes its epoch row);
+ *     omitted when the caller has no anchor fan-out to feed.
+ * @param epochEntries The data-row cadence that closes an epoch; defaults to
+ *     the config default (`DEFAULT_EPOCH_ENTRIES`).
  * @returns The cycle result, or `null` when the cycle could not run.
  */
 export function runStateCycle(
@@ -358,9 +377,15 @@ export function runStateCycle(
   apply: (ctx: CycleContext) => CcRow[],
   _bounds: CcSinkBounds = CC_SINK_BOUNDS,
   onError?: (error: unknown) => void,
+  onCommitRefs?: (refs: ReadonlyArray<AnchorRef>) => void,
+  epochEntries: number = DEFAULT_EPOCH_ENTRIES,
 ): StateCycleResult | null {
   try {
-    return store.withImmediateWrite((tx) => cycleInTx(tx, sessionKey, opts, apply))
+    const result = store.withImmediateWrite((tx) =>
+      cycleInTx(tx, sessionKey, opts, apply, epochEntries),
+    )
+    if (result.epochRefs.length > 0) onCommitRefs?.(result.epochRefs)
+    return result
   } catch (e) {
     onError?.(e)
     return null
@@ -372,7 +397,10 @@ export function runStateCycle(
  * cycle: the allocation seeds from the family's chain sequence inside the
  * write unit, and the cycle's snapshot row persists the advanced counter, so
  * the next allocation continues after it even when no row carries the id
- * yet. Fail-open: a cycle that cannot run yields `null`.
+ * yet. Fail-open: a cycle that cannot run yields `null`. Test-only helper
+ * (no production caller): its snapshot append runs at the default cadence
+ * and the committed epoch refs, if any, are dropped (the caller has no
+ * anchor fan-out to feed).
  * @param store The storage port to run the cycle through.
  * @param sessionKey The session family key.
  * @returns The allocated id, or `null` when the cycle could not run.

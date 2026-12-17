@@ -26,6 +26,10 @@ import { entriesForSession } from "../journal/db-read.ts"
 import { closeEpochInTx } from "../journal/db-journaler.ts"
 import { applyRetention } from "../journal/retention.mjs"
 import { verifyJournalChain } from "../journal/verify.ts"
+import { sessionStateSink, type AnchorSink } from "../journal/anchor.ts"
+import { CC_HARNESS } from "../adapter/claude-code/db-state.ts"
+import type { JournalStore } from "../journal/store.ts"
+import type { AnchorSelection } from "../util/types.ts"
 import { provDeniedEntry, type ProvDeniedKind } from "../journal/decision-ledger.ts"
 import type { TurnstileContext } from "./hooks-core.ts"
 import type { AnchorRef } from "../util/types.ts"
@@ -750,6 +754,36 @@ async function deliverToast(ctx: TurnstileContext, line: string): Promise<void> 
 }
 
 /**
+ * Composes the sink list the session-end verify folds against: the setup-bound
+ * sinks plus, when the selection includes the `session-state` builtin, a
+ * `claude-code`-scoped session-state sink. The session-end fold covers every
+ * family in the database, so once Claude Code epochs close, their refs must
+ * meet a `claude-code`-scoped port sink or every verify reports them
+ * unanchored. The `session-state` gate keeps a git-only selection from
+ * gaining a host-domain vouch it never configured (weakest-domain semantics
+ * stay honest). Exported so the hooks tests can drive the composition.
+ * @param anchor The configured anchor selection.
+ * @param store The storage port the composed sink records into.
+ * @param projectDir The project directory the sink carries.
+ * @param boundSinks The sinks bound at setup.
+ * @returns The sinks the session-end verify runs against.
+ */
+export function sessionEndVerifySinks(
+  anchor: AnchorSelection,
+  store: JournalStore,
+  projectDir: string,
+  boundSinks: readonly AnchorSink[],
+): AnchorSink[] {
+  const hasSessionState =
+    typeof anchor === "string"
+      ? anchor === "session-state"
+      : Array.isArray(anchor) && anchor.some((el) => el === "session-state")
+  return hasSessionState
+    ? [...boundSinks, sessionStateSink({ store, harness: CC_HARNESS, projectDir })]
+    : [...boundSinks]
+}
+
+/**
  * Runs the optional session-end chain+anchor verify (`verifyOnSessionEnd`)
  * and journals the verdict as a `chain-verify` row, toasting on failure
  * when the host offers a toast. Fail-open: a verify error journals and
@@ -762,7 +796,12 @@ async function runSessionEndVerify(ctx: TurnstileContext, sid: string): Promise<
   try {
     const report = await verifyJournalChain({
       store: ctx.journaler.store,
-      sinks: ctx.anchorSinks,
+      sinks: sessionEndVerifySinks(
+        ctx.config.tamperEvidence.anchor,
+        ctx.journaler.store,
+        ctx.currentProjectDir(""),
+        ctx.anchorSinks,
+      ),
     })
     const broken = report.families.find((f) => f.verdict.status === "broken")
     const detail =
