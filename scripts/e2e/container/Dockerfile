@@ -1,7 +1,10 @@
 # Sandboxed e2e image: Node, git, and both harness CLIs at pinned versions.
 # The image copies nothing from the repository; the harness mounts the branch
 # under test, the scratch HOME, and the fake project at run time.
-FROM node:22-bookworm-slim
+# Pin the node minor, not the 22 line: the CC hook entry
+# (`claude-code/bin/turnstile-hook.ts`) needs Node >= 22.18 for type
+# stripping, and a floating minor could silently drop below it.
+FROM node:22.23-bookworm-slim
 
 ARG CLAUDE_VERSION
 ARG OPENCODE_VERSION

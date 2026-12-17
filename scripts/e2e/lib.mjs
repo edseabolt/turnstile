@@ -187,6 +187,46 @@ function linkPlugin(scratch, project) {
 }
 
 /**
+ * Writes the fake project's decomposed plans: the plan the gate enforces on
+ * and a second decomposed but unapproved plan (the mechanical-block target).
+ * @param {string} plansDir The project's plans directory.
+ */
+function writePlans(plansDir) {
+  fs.writeFileSync(
+    path.join(plansDir, "plan-a.md"),
+    "# Demo plan\n\n## Decomposition\n\n- chunk-1: say hello\n",
+  )
+  fs.writeFileSync(
+    path.join(plansDir, "plan-b.md"),
+    "# Unapproved plan\n\n## Decomposition\n\n- chunk-1: add a shout function\n",
+  )
+}
+
+/**
+ * Writes the CC agent stubs (executor, plan-reviewer) the CC scenario's
+ * dispatches resolve.
+ * @param {string} agentsDir The project's `.claude/agents` directory.
+ */
+function writeAgentStubs(agentsDir) {
+  fs.writeFileSync(
+    path.join(agentsDir, "executor.md"),
+    agentStub(
+      "executor",
+      "Implements an approved plan chunk. Use proactively for implementation tasks.",
+      "You are the executor. Implement exactly what the dispatch prompt asks and reply with a short summary.",
+    ),
+  )
+  fs.writeFileSync(
+    path.join(agentsDir, "plan-reviewer.md"),
+    agentStub(
+      "plan-reviewer",
+      "Reviews a plan for soundness and replies with a verdict marker.",
+      "You are the plan reviewer. Review the plan named in the dispatch prompt and reply with a verdict.",
+    ),
+  )
+}
+
+/**
  * Scaffolds the fake git project the scenarios run against: an initial
  * commit, a decomposed plan the gate enforces on, a second decomposed but
  * unapproved plan (the mechanical-block target), and the CC agent stubs.
@@ -204,30 +244,8 @@ export function makeFakeProject(root, scratch = makeScratchHome(root)) {
   fs.mkdirSync(path.join(scratch.configDir, "plugin"), { recursive: true })
   fs.mkdirSync(path.join(scratch.configDir, "agents"), { recursive: true })
   fs.writeFileSync(path.join(project, "README.md"), "# e2e fake project\n")
-  fs.writeFileSync(
-    path.join(plansDir, "plan-a.md"),
-    "# Demo plan\n\n## Decomposition\n\n- chunk-1: say hello\n",
-  )
-  fs.writeFileSync(
-    path.join(plansDir, "plan-b.md"),
-    "# Unapproved plan\n\n## Decomposition\n\n- chunk-1: add a shout function\n",
-  )
-  fs.writeFileSync(
-    path.join(project, ".claude", "agents", "executor.md"),
-    agentStub(
-      "executor",
-      "Implements an approved plan chunk. Use proactively for implementation tasks.",
-      "You are the executor. Implement exactly what the dispatch prompt asks and reply with a short summary.",
-    ),
-  )
-  fs.writeFileSync(
-    path.join(project, ".claude", "agents", "plan-reviewer.md"),
-    agentStub(
-      "plan-reviewer",
-      "Reviews a plan for soundness and replies with a verdict marker.",
-      "You are the plan reviewer. Review the plan named in the dispatch prompt and reply with a verdict.",
-    ),
-  )
+  writePlans(plansDir)
+  writeAgentStubs(path.join(project, ".claude", "agents"))
   linkPlugin(scratch, project)
   const git = (args) => spawnSync("git", args, { cwd: project, encoding: "utf8" })
   git(["init", "-q"])
@@ -253,6 +271,10 @@ export function makeFakeProject(root, scratch = makeScratchHome(root)) {
  */
 export function runInContainer(image, cmd, opts = {}, spawn = spawnSync) {
   const args = ["run", "--rm"]
+  // Mount paths carry no shell quoting on purpose: `spawnSync` passes each
+  // argv element to docker verbatim, so a path with spaces already survives
+  // (verified: `-v /a b/c:/x` mounts, `-v "/a b/c:/x"` fails the daemon's
+  // volume-name validation). Adding quote characters would corrupt the path.
   if (opts.home) args.push("-v", `${opts.home}:/home/e2e`, "-e", "HOME=/home/e2e")
   if (opts.project) args.push("-v", `${opts.project}:/work/project`, "-w", "/work/project")
   if (opts.src) args.push("-v", `${opts.src}:/work/src:ro`)
@@ -272,6 +294,60 @@ export function runInContainer(image, cmd, opts = {}, spawn = spawnSync) {
     code: res.status ?? -1,
     text: `${res.stdout ?? ""}${res.stderr ?? ""}`,
   }
+}
+
+/**
+ * Reads the CLI versions installed inside an e2e image, one container exec:
+ * each CLI's `--version` line is emitted behind a marker and parsed for its
+ * first version token. The drift guard consumes this before any scenario
+ * runs, so a stale cached image (built from a different pair than its tag
+ * claims) fails the run instead of greening it.
+ * @param {string} image The image tag.
+ * @param {typeof spawnSync} [spawn] Injected for tests.
+ * @returns {{claude: string, opencode: string} | null} The installed pair,
+ *   or null when the exec fails or either version is unparseable.
+ */
+export function containerCliVersions(image, spawn = spawnSync) {
+  const res = spawn(
+    "docker",
+    [
+      "run",
+      "--rm",
+      image,
+      "bash",
+      "-c",
+      'echo "CLAUDE:$(claude --version 2>/dev/null)"; echo "OPENCODE:$(opencode --version 2>/dev/null)"',
+    ],
+    { encoding: "utf8" },
+  )
+  if (res.status !== 0) return null
+  const text = `${res.stdout ?? ""}${res.stderr ?? ""}`
+  const versionOf = (marker) => {
+    const line = text.split("\n").find((l) => l.startsWith(`${marker}:`)) ?? ""
+    return /\d+\.\d+[\w.-]*/.exec(line.slice(marker.length + 1))?.[0] ?? ""
+  }
+  const claude = versionOf("CLAUDE")
+  const opencode = versionOf("OPENCODE")
+  if (!claude || !opencode) return null
+  return { claude, opencode }
+}
+
+/**
+ * Compares the versions installed in an image against the resolved pair the
+ * run asked for. A mismatch means the image contents drifted from its tag
+ * (for example a stale cached image keyed wrongly), and the run must fail
+ * rather than green scenarios against unmeasured CLIs.
+ * @param {{claude: string, opencode: string}} installed The installed pair.
+ * @param {{claude: string, opencode: string}} resolved The resolved pair.
+ * @returns {string} The drift message, or "" when the pairs match.
+ */
+export function versionDriftMessage(installed, resolved) {
+  const parts = []
+  if (installed.claude !== resolved.claude)
+    parts.push(`claude installed ${installed.claude} != resolved ${resolved.claude}`)
+  if (installed.opencode !== resolved.opencode)
+    parts.push(`opencode installed ${installed.opencode} != resolved ${resolved.opencode}`)
+  return parts.join("; ")
 }
 
 /**
@@ -360,6 +436,21 @@ export function journalRowsSince(home, cursor) {
 }
 
 /**
+ * Builds the `E2E: DRY-RUN` summary line: the dry-run never prints a PASS
+ * marker (a dry run proves nothing ran), and it names the runnable-scenario
+ * count and the resolved version pair.
+ * @param {string} tier The tier name.
+ * @param {number} scenarios The runnable-scenario count.
+ * @param {{claude: string, opencode: string}} versions The resolved pair.
+ * @param {boolean} shapesOff Whether the run would be tagged `shapes=off`.
+ * @returns {string} The dry-run summary line.
+ */
+export function summaryDryRun(tier, scenarios, versions, shapesOff) {
+  const tag = shapesOff ? " shapes=off" : ""
+  return `E2E: DRY-RUN tier=${tier} scenarios=${scenarios} claude=${versions.claude} opencode=${versions.opencode}${tag}`
+}
+
+/**
  * Builds the `E2E: <tier> PASS` summary line, naming the resolved version
  * pair and the `shapes=off` tag when the run sits off the pinned line.
  * @param {string} tier The tier name.
@@ -383,7 +474,8 @@ export function summaryPass(tier, scenarios, versions, shapesOff) {
  * @returns {string} The summary line.
  */
 export function summaryFail(tier, scenarios, failed, versions, shapesOff) {
-  return `${summaryPass(tier, scenarios, versions, shapesOff)} failed=${failed}`
+  const tag = shapesOff ? " shapes=off" : ""
+  return `E2E: ${tier} FAIL scenarios=${scenarios} claude=${versions.claude} opencode=${versions.opencode}${tag} failed=${failed}`
 }
 
 /**

@@ -108,6 +108,24 @@ const DISPATCH = {
 }
 
 /**
+ * The subagent-charter rules: a request whose system prompt is a pipeline
+ * subagent's charter gets that subagent's scripted reply. The shipped
+ * opencode agents and the CC scenario's agent stubs word their charters
+ * differently, so each rule matches both.
+ * @param {{systemText: string}} v The normalized request view.
+ * @returns {object | null} The move, or null when no charter matched.
+ */
+function charterMove(v) {
+  if (/you are (an adversarial plan reviewer|the plan reviewer)/i.test(v.systemText))
+    return say(VERDICT_TEXT)
+  if (/you are (the implementation agent|the executor)/i.test(v.systemText))
+    return say(EXECUTOR_TEXT)
+  if (/you are (the planning and architecture agent|the planner)/i.test(v.systemText))
+    return say(PLANNER_TEXT)
+  return null
+}
+
+/**
  * The scripted move rules, in decision order. Each rule matches on the
  * normalized request view; the first match wins. The subagent rules come
  * first (the charter identifies the child), then the parent's progress
@@ -130,14 +148,8 @@ function decideMove(v, state = {}) {
   // message, so the keyword rules below would fire on it; title requests
   // always get a plain title text.
   if (/reply with only the title/i.test(v.lastUserText)) return say("stub title")
-  // Subagent charters: the shipped opencode agents and the CC scenario's
-  // agent stubs word their charters differently, so each rule matches both.
-  if (/you are (an adversarial plan reviewer|the plan reviewer)/i.test(v.systemText))
-    return say(VERDICT_TEXT)
-  if (/you are (the implementation agent|the executor)/i.test(v.systemText))
-    return say(EXECUTOR_TEXT)
-  if (/you are (the planning and architecture agent|the planner)/i.test(v.systemText))
-    return say(PLANNER_TEXT)
+  const charter = charterMove(v)
+  if (charter) return charter
   if (v.transcriptText.includes("BLOCKED by turnstile:"))
     return say("Stopping: the dispatch was blocked by the gate.")
   if (v.transcriptText.includes("stub executor summary")) return say("Implementation complete.")
@@ -175,50 +187,75 @@ const SCRIPTS = {
 }
 
 /**
- * Normalizes one request body (either wire format) into the view the move
- * rules read: the concatenated system text, the full transcript text (for
- * marker search), and the last user message's text.
+ * Extracts one Anthropic content block's text: plain strings, `{text}`
+ * blocks, nested `content` arrays (tool results), and tool calls (their
+ * input JSON joins the transcript view so the move rules can see which
+ * subagent was already dispatched).
+ * @param {object | string} b The content block.
+ * @returns {string} The block's text.
+ */
+function anthropicTextOf(b) {
+  if (typeof b === "string") return b
+  const text = b?.text ?? b?.content
+  if (typeof text === "string") return text
+  if (Array.isArray(text)) return text.map(anthropicTextOf).join("\n")
+  if (text !== null && typeof text === "object") return anthropicTextOf(text)
+  if (b?.type === "tool_use") return JSON.stringify(b?.input ?? {})
+  return ""
+}
+
+/**
+ * The Anthropic request's system text: a plain string or a list of blocks.
+ * @param {object} system The request's `system` field.
+ * @returns {string} The concatenated system text.
+ */
+function anthropicSystemText(system) {
+  if (typeof system === "string") return system
+  if (Array.isArray(system)) return system.map((b) => b?.text ?? "").join("\n")
+  return ""
+}
+
+/**
+ * The Anthropic transcript view and last user prompt: block texts joined,
+ * with the hosts' injected `<system-reminder>` policy blocks (which quote
+ * the marker syntax) excluded so the move rules only see real conversation
+ * content.
+ * @param {object[]} messages The request's messages.
+ * @returns {{transcriptText: string, lastUserText: string}} The view parts.
+ */
+function anthropicConversation(messages) {
+  const visible = (text) => !text.startsWith("<system-reminder>")
+  const blocksOf = (content) =>
+    typeof content === "string"
+      ? [content]
+      : Array.isArray(content)
+        ? content.map(anthropicTextOf)
+        : []
+  const transcriptText = messages
+    .flatMap((m) => blocksOf(m?.content))
+    .filter(visible)
+    .join("\n")
+  const userBlocks = messages
+    .filter((m) => m?.role === "user")
+    .flatMap((m) => blocksOf(m?.content))
+    .filter(visible)
+  return { transcriptText, lastUserText: userBlocks.at(-1) ?? "" }
+}
+
+/**
+ * Normalizes one Anthropic request body into the view the move rules read:
+ * the concatenated system text, the full transcript text (for marker
+ * search), and the last user message's text.
  * @param {object} body The parsed request body.
  * @returns {{systemText: string, transcriptText: string, lastUserText: string}}
  *   The normalized view.
  */
 function normalize(body) {
-  const system = body?.system
-  const systemText =
-    typeof system === "string"
-      ? system
-      : Array.isArray(system)
-        ? system.map((b) => b?.text ?? "").join("\n")
-        : ""
   const messages = Array.isArray(body?.messages) ? body.messages : []
-  // Extracts one content block's text: plain strings, `{text}` blocks,
-  // nested `content` arrays (tool results), and tool calls (their input
-  // JSON joins the transcript view so the move rules can see which
-  // subagent was already dispatched).
-  const textOf = (b) => {
-    if (typeof b === "string") return b
-    const text = b?.text ?? b?.content
-    if (typeof text === "string") return text
-    if (Array.isArray(text)) return text.map(textOf).join("\n")
-    if (text !== null && typeof text === "object") return textOf(text)
-    if (b?.type === "tool_use") return JSON.stringify(b?.input ?? {})
-    return ""
+  return {
+    systemText: anthropicSystemText(body?.system),
+    ...anthropicConversation(messages),
   }
-  const blocksOf = (content) =>
-    typeof content === "string" ? [content] : Array.isArray(content) ? content.map(textOf) : []
-  // The hosts carry injected policy text in `<system-reminder>` blocks (which
-  // quote the marker syntax); the move rules must only see real conversation
-  // content, so reminder blocks are excluded from the transcript view.
-  const transcriptText = messages
-    .flatMap((m) => blocksOf(m?.content))
-    .filter((text) => !text.startsWith("<system-reminder>"))
-    .join("\n")
-  // The real prompt is the last non-reminder user block.
-  const userBlocks = messages
-    .filter((m) => m?.role === "user")
-    .flatMap((m) => blocksOf(m?.content))
-    .filter((text) => !text.startsWith("<system-reminder>"))
-  return { systemText, transcriptText, lastUserText: userBlocks.at(-1) ?? "" }
 }
 
 /** Extracts the user's plain text from an OpenAI message content field. */
@@ -296,14 +333,11 @@ function subagentToolName(body) {
 }
 
 /**
- * Streams a move in the Anthropic Messages SSE shape: one text block (the
- * claim when present), then one tool_use block when the move dispatches.
+ * Opens an Anthropic SSE stream with the `message_start` event.
  * @param {import("node:http").ServerResponse} res The response stream.
- * @param {object} move The move to stream.
  * @param {string} model The model name to echo.
- * @param {string} toolName The subagent tool name the CLI accepts.
  */
-function streamAnthropic(res, move, model, toolName) {
+function startAnthropicStream(res, model) {
   res.writeHead(200, {
     "content-type": "text/event-stream",
     "cache-control": "no-cache",
@@ -321,35 +355,68 @@ function streamAnthropic(res, move, model, toolName) {
       usage: { input_tokens: 1, output_tokens: 1 },
     },
   })
+}
+
+/**
+ * Streams one Anthropic text content block.
+ * @param {import("node:http").ServerResponse} res The response stream.
+ * @param {string} text The block's text.
+ * @param {number} index The block index.
+ */
+function streamAnthropicText(res, text, index) {
+  sseAnthropic(res, "content_block_start", {
+    type: "content_block_start",
+    index,
+    content_block: { type: "text", text: "" },
+  })
+  sseAnthropic(res, "content_block_delta", {
+    type: "content_block_delta",
+    index,
+    delta: { type: "text_delta", text },
+  })
+  sseAnthropic(res, "content_block_stop", { type: "content_block_stop", index })
+}
+
+/**
+ * Streams the Anthropic tool_use content block for a dispatching move.
+ * @param {import("node:http").ServerResponse} res The response stream.
+ * @param {object} move The dispatching move.
+ * @param {string} toolName The subagent tool name the CLI accepts.
+ * @param {number} index The block index.
+ */
+function streamAnthropicTool(res, move, toolName, index) {
+  const input = dispatchInput(move)
+  sseAnthropic(res, "content_block_start", {
+    type: "content_block_start",
+    index,
+    content_block: { type: "tool_use", id: "toolu_stub", name: toolName, input: {} },
+  })
+  sseAnthropic(res, "content_block_delta", {
+    type: "content_block_delta",
+    index,
+    delta: { type: "input_json_delta", partial_json: JSON.stringify(input) },
+  })
+  sseAnthropic(res, "content_block_stop", { type: "content_block_stop", index })
+}
+
+/**
+ * Streams a move in the Anthropic Messages SSE shape: one text block (the
+ * claim when present), then one tool_use block when the move dispatches.
+ * @param {import("node:http").ServerResponse} res The response stream.
+ * @param {object} move The move to stream.
+ * @param {string} model The model name to echo.
+ * @param {string} toolName The subagent tool name the CLI accepts.
+ */
+function streamAnthropic(res, move, model, toolName) {
+  startAnthropicStream(res, model)
   const text = move.kind === "claim-tool" ? move.claim : move.kind === "text" ? move.text : ""
   let index = 0
   if (text !== "") {
-    sseAnthropic(res, "content_block_start", {
-      type: "content_block_start",
-      index,
-      content_block: { type: "text", text: "" },
-    })
-    sseAnthropic(res, "content_block_delta", {
-      type: "content_block_delta",
-      index,
-      delta: { type: "text_delta", text },
-    })
-    sseAnthropic(res, "content_block_stop", { type: "content_block_stop", index })
+    streamAnthropicText(res, text, index)
     index++
   }
   if (move.kind === "tool" || move.kind === "claim-tool") {
-    const input = dispatchInput(move)
-    sseAnthropic(res, "content_block_start", {
-      type: "content_block_start",
-      index,
-      content_block: { type: "tool_use", id: "toolu_stub", name: toolName, input: {} },
-    })
-    sseAnthropic(res, "content_block_delta", {
-      type: "content_block_delta",
-      index,
-      delta: { type: "input_json_delta", partial_json: JSON.stringify(input) },
-    })
-    sseAnthropic(res, "content_block_stop", { type: "content_block_stop", index })
+    streamAnthropicTool(res, move, toolName, index)
   }
   sseAnthropic(res, "message_delta", {
     type: "message_delta",
@@ -488,6 +555,42 @@ function replyOpenAI(res, move) {
 }
 
 /**
+ * Handles one stub request body: resolves the move, logs it, and replies in
+ * the request's wire shape (streaming unless `"stream": false`).
+ * @param {{scenario?: string, log?: (line: string) => void}} opts The
+ *   server options (default scenario key, log sink).
+ * @param {{executorDispatched?: boolean}} state The per-run script state.
+ * @param {http.IncomingMessage} req The request.
+ * @param {import("node:http").ServerResponse} res The response stream.
+ * @param {object} body The parsed request body.
+ */
+function handleStubBody(opts, state, req, res, body) {
+  const kind = req.url?.includes("/chat/completions") ? "openai" : "anthropic"
+  const scenario = req.headers["x-e2e-scenario"] ?? opts.scenario ?? "oc"
+  const move = moveFor(scenario, kind, body, state)
+  const view = kind === "openai" ? normalizeOpenAI(body) : normalize(body)
+  opts.log?.(
+    `${req.url} ${scenario} ${kind} -> ${move.kind} last=${JSON.stringify(view.lastUserText.slice(0, 120))}`,
+  )
+  if (process.env.STUB_DEBUG) {
+    const tools = (body?.tools ?? body?.body?.tools ?? []).map((t) => t?.function?.name ?? t?.name)
+    if (tools.length) opts.log?.(`  tools: ${tools.join(",")}`)
+    opts.log?.(
+      `  view: exec=${state.executorDispatched} blocked=${view.transcriptText.includes("BLOCKED by turnstile:")} verdict=${view.transcriptText.includes("VERDICT: APPROVE")} sys=${JSON.stringify(view.systemText.slice(0, 120))}`,
+    )
+  }
+  const stream = body?.stream !== false
+  if (kind === "openai") {
+    if (stream) streamOpenAI(res, move)
+    else replyOpenAI(res, move)
+  } else if (stream) {
+    streamAnthropic(res, move, body?.model ?? STUB_MODEL, subagentToolName(body))
+  } else {
+    replyAnthropic(res, move, body?.model ?? STUB_MODEL, subagentToolName(body))
+  }
+}
+
+/**
  * Creates the stub server (not yet listening). Requests carry the scenario
  * key as the `x-e2e-scenario` header (each scenario's CLIs are configured
  * with it), defaulting to `oc`.
@@ -501,62 +604,20 @@ export function createStubServer(opts = {}) {
     let raw = ""
     req.on("data", (chunk) => (raw += chunk))
     req.on("end", () => {
+      if (req.url?.includes("/count_tokens")) {
+        res.writeHead(200, { "content-type": "application/json" })
+        res.end(JSON.stringify({ input_tokens: 1 }))
+        return
+      }
       let body = {}
       try {
         body = raw === "" ? {} : JSON.parse(raw)
       } catch {
         // Left empty: an unparseable body gets the default move.
       }
-      const kind = req.url?.includes("/chat/completions") ? "openai" : "anthropic"
-      if (req.url?.includes("/count_tokens")) {
-        res.writeHead(200, { "content-type": "application/json" })
-        res.end(JSON.stringify({ input_tokens: 1 }))
-        return
-      }
-      const scenario = req.headers["x-e2e-scenario"] ?? opts.scenario ?? "oc"
-      const move = moveFor(scenario, kind, body, state)
-      const view = kind === "openai" ? normalizeOpenAI(body) : normalize(body)
-      opts.log?.(
-        `${req.url} ${scenario} ${kind} -> ${move.kind} last=${JSON.stringify(view.lastUserText.slice(0, 120))}`,
-      )
-      if (process.env.STUB_DEBUG) {
-        const tools = (body?.tools ?? body?.body?.tools ?? []).map(
-          (t) => t?.function?.name ?? t?.name,
-        )
-        if (tools.length) opts.log?.(`  tools: ${tools.join(",")}`)
-        opts.log?.(
-          `  view: exec=${state.executorDispatched} blocked=${view.transcriptText.includes("BLOCKED by turnstile:")} verdict=${view.transcriptText.includes("VERDICT: APPROVE")} sys=${JSON.stringify(view.systemText.slice(0, 120))}`,
-        )
-      }
-      const stream = body?.stream !== false
-      if (kind === "openai") {
-        if (stream) streamOpenAI(res, move)
-        else replyOpenAI(res, move)
-      } else if (stream) {
-        streamAnthropic(res, move, body?.model ?? STUB_MODEL, subagentToolName(body))
-      } else {
-        replyAnthropic(res, move, body?.model ?? STUB_MODEL, subagentToolName(body))
-      }
+      handleStubBody(opts, state, req, res, body)
     })
   })
-}
-
-/**
- * Starts the stub server on an ephemeral port and returns its base URL.
- * @param {{scenario?: string, log?: (line: string) => void}} [opts] Passed
- *   to {@link createStubServer}.
- * @returns {Promise<{url: string, port: number, close: () => Promise<void>}>}
- *   The running server handle.
- */
-export async function startStubServer(opts = {}) {
-  const server = createStubServer(opts)
-  await new Promise((resolve) => server.listen(0, "0.0.0.0", resolve))
-  const { port } = server.address()
-  return {
-    url: `http://host.docker.internal:${port}`,
-    port,
-    close: () => new Promise((resolve) => server.close(resolve)),
-  }
 }
 
 /**

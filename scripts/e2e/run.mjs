@@ -18,8 +18,10 @@
  *   (`E2E_MODEL_ENDPOINT`) prints `E2E: SKIPPED reason=no-model-endpoint`
  *   and exits 0, the same contract the release job's secret-absent path
  *   exercises.
- * - `--dry-run` prints the scenario list and the resolved version pair
- *   without spawning anything, and exits 0.
+ * - `--dry-run` prints the runnable scenario list and one
+ *   `E2E: DRY-RUN tier=… scenarios=<n> claude=<v> opencode=<v> [shapes=off]`
+ *   line without spawning anything, and exits 0; it never prints a PASS
+ *   marker.
  *
  * CLI: `node --experimental-strip-types scripts/e2e/run.mjs [--tier stub|real]
  * [--dry-run] [--scenario <name>] [--claude-version <v>] [--opencode-version <v>]`
@@ -34,6 +36,7 @@ import * as path from "node:path"
 import {
   E2E_DIR,
   buildImage,
+  containerCliVersions,
   containerRuntime,
   imageTagFor,
   makeScratchHome,
@@ -41,9 +44,11 @@ import {
   resolveModelTarget,
   resolveVersions,
   shapesOffFor,
+  summaryDryRun,
   summaryFail,
   summaryPass,
   summarySkipped,
+  versionDriftMessage,
 } from "./lib.mjs"
 
 /**
@@ -114,24 +119,20 @@ function runnableScenarios(opts) {
 }
 
 /**
- * Dry-run: prints the planned scenario list and the resolved version pair
- * without spawning anything.
- * @param {{tier: string}} opts Parsed options.
+ * Dry-run: prints the runnable scenario list and one `E2E: DRY-RUN` summary
+ * line naming the resolved version pair, without spawning anything. Never a
+ * PASS marker: a dry run proves nothing ran, so it must not emit a marker a
+ * gate could read as a green run.
+ * @param {{tier: string, scenario?: string}} opts Parsed options.
  * @param {{claude: string, opencode: string}} versions The resolved pair.
  * @param {boolean} shapesOff Whether the run would be tagged `shapes=off`.
  * @returns {number} The process exit code (always 0).
  */
 function runDryRun(opts, versions, shapesOff) {
-  console.log(`e2e suite (tier ${opts.tier}, pinned image ${imageTagFor(resolveVersions())}):`)
-  for (const s of SCENARIOS) {
-    const registered = fs.existsSync(path.join(E2E_DIR, s.module))
-    console.log(`  - ${s.name}: ${s.description}${registered ? "" : " (pending)"}`)
-  }
-  console.log(
-    `resolved versions: claude=${versions.claude} opencode=${versions.opencode}${shapesOff ? " shapes=off" : ""}`,
-  )
-  console.log("skip contract: no container runtime reports E2E: SKIPPED and exits 0")
-  console.log(summaryPass(opts.tier, SCENARIOS.length, versions, shapesOff) + " mode=dry-run")
+  const scenarios = runnableScenarios(opts)
+  console.log(`e2e dry run (image ${imageTagFor(versions)}):`)
+  for (const s of scenarios) console.log(`  - ${s.name}: ${s.description}`)
+  console.log(summaryDryRun(opts.tier, scenarios.length, versions, shapesOff))
   return 0
 }
 
@@ -168,6 +169,26 @@ async function runScenario(scenario, versions, shapesOff, image, model) {
 }
 
 /**
+ * The fail-fast pre-flight for a live run: the image must build, and its
+ * installed CLI pair must match the resolved pair (a stale cached image
+ * keyed wrongly would otherwise green scenarios against unmeasured CLIs).
+ * One container exec for the version read, only when scenarios will run.
+ * @param {string} image The image tag.
+ * @param {{claude: string, opencode: string}} versions The resolved pair.
+ * @returns {string | null} The failure message, or null when pre-flight
+ *   holds.
+ */
+function preflight(image, versions) {
+  const build = buildImage(versions)
+  if (!build.ok) return `image build failed for ${image}\n${build.text}`
+  const installed = containerCliVersions(image)
+  if (!installed) return `could not read the installed CLI versions from ${image}`
+  const drift = versionDriftMessage(installed, versions)
+  if (drift) return `version drift in ${image}: ${drift}`
+  return null
+}
+
+/**
  * Runs the suite live: builds the image for the resolved pair, then runs
  * each scenario as its own subprocess-scoped module import.
  * @param {{tier: string, scenario?: string}} opts Parsed options.
@@ -191,9 +212,9 @@ async function runSuite(opts, versions, shapesOff) {
   }
   const scenarios = runnableScenarios(opts)
   const image = imageTagFor(versions)
-  const build = buildImage(versions)
-  if (!build.ok) {
-    console.error(`e2e: image build failed for ${image}\n${build.text}`)
+  const preflightFail = preflight(image, versions)
+  if (preflightFail) {
+    console.error(`e2e: ${preflightFail}`)
     return 1
   }
   const results = []

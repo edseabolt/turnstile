@@ -18,11 +18,13 @@ Both tiers run the same three scenarios in-container:
 - `install`: clean clone of the mounted branch, `npm run init`,
   `npm run ci:installed`.
 - `oc`: the OpenCode pipeline (mechanical block on a false approval claim,
-  dormancy allow, verdict capture, replay), evidence read from
-  `bin/cli.mjs status` and the session sinks.
-- `cc`: the Claude Code adapter (block before approval on hook stderr,
-  plan-reviewer allowed while the gate is red, verdict captured to the
-  session sink, resumed replay).
+  dormancy allow, verdict capture, replay), evidence read from the journal
+  SQLite database in the scratch HOME (`~/.turnstile/turnstile.db`) plus the
+  CLI output and exit codes.
+- `cc`: the Claude Code adapter (block before approval, surfaced in the CLI
+  result and pinned absent from `permission_denials`; plan-reviewer allowed
+  while the gate is red; verdict captured to the journal; resumed replay),
+  evidence read from the CLI JSON and the journal database.
 
 ## Running it
 
@@ -67,9 +69,17 @@ reason=no-model-endpoint` and exits 0 — the same path the release job takes
 when the oMLX secret is absent. The real tier asserts enforcement behavior
 for whatever the live model does, never model content: the engaged/review
 phases assert the verdict capture, and every dispatch phase asserts the
-journal pairing invariant (each blocked executor dispatch is backed by a
-`blocked`/`no-plan-verdict` row; a model that never dispatches leaves the
-window empty). An APPROVE is not guaranteed, and neither is a clean
+journal pairing invariants: each blocked executor dispatch is backed by a
+`blocked`/`no-plan-verdict` row, and each allowed executor dispatch is
+backed by a plan-approval row in the journal (so a gate regression that
+allows everything fails the phase); a model that never dispatches leaves
+the window empty. On the CC resume phase, dispatch rows that all block
+despite an approved verdict fail the phase; zero dispatch rows (the model
+implemented directly or did not dispatch) print a visible `warn:` line and
+pass, since whether a live model dispatches is model behavior, not
+enforcement. The stub tier asserts the resume dispatch strictly: its
+scripted APPROVE must let the executor dispatch through. An APPROVE is not
+guaranteed, and neither is a clean
 dispatch: a live model that BLOCKs the toy demo plan, implements directly
 instead of dispatching the executor, or edits the plan during
 implementation (legitimately staling the approval) all pass the suite,
@@ -84,9 +94,14 @@ The runner prints one summary line, mirroring the probe suite's contract:
 ```text
 E2E: stub PASS scenarios=3 claude=2.1.334 opencode=2.4.4
 E2E: stub FAIL scenarios=3 claude=2.1.334 opencode=2.4.4 failed=1
+E2E: DRY-RUN tier=stub scenarios=3 claude=2.1.334 opencode=2.4.4
 E2E: SKIPPED reason=no-container-runtime
 E2E: SKIPPED reason=no-model-endpoint
 ```
+
+A dry run never prints a PASS marker: it proves nothing ran, so it prints
+the distinct `E2E: DRY-RUN` line instead, naming the runnable-scenario count
+and the resolved version pair.
 
 Exit 0 on pass or skip, 1 on fail, 2 on usage error. The skip contract
 keeps hosts without the dependency green: no container runtime skips the
@@ -125,6 +140,19 @@ E2E: stub PASS scenarios=3 claude=2.2.0 opencode=2.4.4 shapes=off
 
 Under `shapes=off`, shape-specific assertions (the `permission_denials`
 absence pin and exact JSON payload fields) are dropped; enforcement
-assertions (block message, sink rows, verdict capture, replay) stay, since
-they do not depend on payload shapes. Without an override, the drift
-behavior holds: an installed CLI off the pinned line fails the run.
+assertions (block message, journal rows, verdict capture, replay) stay, since
+they do not depend on payload shapes.
+
+### Drift guard
+
+Before any scenario runs, the runner reads the CLI versions installed inside
+the image (one container exec) and fails the run when they do not match the
+resolved pair:
+
+```text
+e2e: version drift in turnstile-e2e:claude-2.1.334-opencode-2.4.4: claude installed 2.0.77 != resolved 2.1.334
+```
+
+This catches a stale cached image whose contents drifted from its tag.
+Without an override, the same guard is the drift behavior: an installed CLI
+off the pinned line fails the run.

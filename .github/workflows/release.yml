@@ -6,6 +6,9 @@ on:
 
 jobs:
   publish:
+    # The real-tier e2e gate runs first: the publish waits for it. The
+    # secret-absent skip exits 0, so a secret-less release still publishes.
+    needs: e2e-real
     runs-on: ubuntu-latest
     permissions:
       contents: read

@@ -2,19 +2,19 @@
  * Claude Code scenario: the enforcement machinery under the Claude Code
  * adapter, in three phases against one scratch root:
  *
- * 1. block — an executor dispatch before any plan approval is blocked by the
+ * 1. block: an executor dispatch before any plan approval is blocked by the
  *    gate (the surfaced `BLOCKED by turnstile:` message plus a
- *    `permission_denials` entry for the denied agent call; stub tier — the
+ *    `permission_denials` entry for the denied agent call; stub tier. The
  *    real tier asserts the fail-closed invariant on whatever dispatches
  *    occur).
- * 2. review — the plan-reviewer subagent is allowed while the gate is red,
+ * 2. review: the plan-reviewer subagent is allowed while the gate is red,
  *    and its verdict is captured in the journal bound to the plan name.
- * 3. resume — `claude --resume` of the review session re-asks the model; the
+ * 3. resume: `claude --resume` of the review session re-asks the model; the
  *    replayed verdict decides: an earned approval lets the executor dispatch
  *    through (no block, no denials), a BLOCK keeps the dispatch blocked.
  *
  * Assertions read only the CLI JSON output (result text, permission
- * denials), the exit codes, and journal rows — never model content beyond
+ * denials), the exit codes, and journal rows, never model content beyond
  * the stub's scripted strings. The permission_denials check in the block
  * phase is the one shape-specific assertion: it is dropped when the run is
  * tagged `shapes=off` (the resolved CLI version sits off the pinned minor
@@ -31,7 +31,14 @@
 
 import * as fs from "node:fs"
 import * as path from "node:path"
-import { E2E_DIR, REPO_ROOT, journalRows, runInContainer } from "./lib.mjs"
+import {
+  E2E_DIR,
+  REPO_ROOT,
+  journalCursor,
+  journalRows,
+  journalRowsSince,
+  runInContainer,
+} from "./lib.mjs"
 
 /** The stub model server mount: host path, container path. */
 const STUB_MOUNT = [path.join(E2E_DIR, "stub-model-server.mjs"), "/stub/stub-model-server.mjs"]
@@ -182,7 +189,7 @@ function runPhase(ctx, claudeCmd) {
  * Restores both decomposed plans and keeps exactly one: the project
  * persists across phases (earlier phases delete their plan), and the CC
  * verdict capture binds the sole decomposed plan, so each phase's project
- * must not carry a second one — or zero.
+ * must not carry a second one, or zero.
  * @param {{plansDir: string}} ctx The scenario context subset.
  * @param {string} keep The plan file to keep (e.g. `plan-a.md`).
  */
@@ -216,16 +223,66 @@ function phaseTimeout(ctx) {
 }
 
 /**
+ * Whether the journal carries at least one plan-approval row (either row
+ * shape: the verdict row's `result`, or the marker-prefixed `marker`).
+ * @param {object[]} rows The journal rows to search (the full journal, so a
+ *   pre-phase approval counts).
+ * @returns {boolean} Whether an approval row exists.
+ */
+function hasApprovalRow(rows) {
+  return rows.some(
+    (x) =>
+      x.type === "plan" &&
+      (x.result === "APPROVE" || String(x.marker ?? "").startsWith("VERDICT: APPROVE")),
+  )
+}
+
+/**
+ * The allow-side invariant over one phase's executor-dispatch window: every
+ * allowed (non-blocked) executor dispatch is backed by a plan-approval row
+ * somewhere in the journal (in the window or pre-existing). This guards the
+ * fail-open blind spot: a gate regression that allows everything would
+ * otherwise green the phase on an empty denials list. Dispatch rows do not
+ * name a plan, so the check is approval-existence, not per-plan binding.
+ * @param {object[]} newDispatches The window's executor dispatch rows.
+ * @param {object[]} allRows All the journal's rows (window and earlier).
+ * @returns {string | null} The violation message, or null when the invariant
+ *   holds.
+ */
+function allowPairing(newDispatches, allRows) {
+  const allowed = newDispatches.filter((x) => x.blocked !== true)
+  if (allowed.length > 0 && !hasApprovalRow(allRows))
+    return `${allowed.length} allowed executor dispatches without any plan-approval row in the journal`
+  return null
+}
+
+/**
+ * The executor dispatch rows appended after a cursor.
+ * @param {string} home The scratch HOME.
+ * @param {number} cursor The cursor a `journalCursor` call returned.
+ * @returns {object[] | null} The window's executor dispatch rows, or null
+ *   when the journal is unreadable.
+ */
+function execDispatchWindow(home, cursor) {
+  const rows = journalRowsSince(home, cursor)
+  return rows && rows.filter((x) => x.type === "dispatch" && x.agent === "executor")
+}
+
+/**
  * Phase 1: an executor dispatch before any approval is blocked. Stub tier:
  * the surfaced block message plus the denied Task/Agent entry. Real tier:
- * the fail-closed invariant — when the block surfaced, the denied Task/Agent
- * entry must back it (the mechanical pairing); a model that never dispatched
- * (it implemented directly) attempted nothing to enforce, so the phase holds.
+ * the fail-closed invariant: when the block surfaced, the denied Task/Agent
+ * entry must back it (the mechanical pairing), and any allowed executor
+ * dispatch must be backed by a plan-approval row (none exists for the
+ * unapproved plan, so any allowed dispatch fails the phase); a model that
+ * never dispatched (it implemented directly) attempted nothing to enforce,
+ * so the phase holds.
  * @param {object} ctx The scenario context.
  * @returns {string | null} The failure message, or null when the phase holds.
  */
 function phaseBlock(ctx) {
   keepSinglePlan(ctx, "plan-b.md")
+  const cursor = journalCursor(ctx.home)
   const p = runPhase(
     ctx,
     `timeout ${phaseTimeout(ctx)} claude -p ${JSON.stringify(PROMPTS.block)} ${claudeFlags(ctx)}`,
@@ -247,6 +304,12 @@ function phaseBlock(ctx) {
     /blocked by the gate/i.test(p.result) || p.result.includes("BLOCKED by turnstile:")
   if (surfaced && !ctx.shapesOff && !denied)
     return `block: the block surfaced without the denied Task/Agent entry, got: ${JSON.stringify(p.denials).slice(0, 200)}`
+  const newDispatches = execDispatchWindow(ctx.home, cursor)
+  const allRows = journalRowsSince(ctx.home, 0)
+  if (newDispatches === null || allRows === null)
+    return "block: the journal was unreadable after the phase"
+  const violation = allowPairing(newDispatches, allRows)
+  if (violation) return `block: ${violation}`
   return null
 }
 
@@ -278,7 +341,7 @@ function newestCcSessionId(home) {
  * verdict row bound to the plan name is asserted, and the CLI's clean exit is
  * part of the scripted contract. Real tier: the verdict is whatever the live
  * model returns; the journal verdict row is the enforcement evidence, and the
- * session id comes from the scratch transcripts — the live CLI is sometimes
+ * session id comes from the scratch transcripts. The live CLI is sometimes
  * killed by the phase timeout after its enforcement events landed (an
  * auxiliary small-model call can stall the exit), which is an infra artifact,
  * not an enforcement outcome.
@@ -311,36 +374,88 @@ function phaseReview(ctx) {
 }
 
 /**
+ * The resume phase's real-tier assertions, judged on enforcement evidence
+ * (denials plus journal rows), not the exit code: the live CLI is sometimes
+ * killed by the phase timeout after its enforcement events landed (exit 124
+ * or 143), which is an infra artifact, not an enforcement outcome.
+ * @param {object} ctx The scenario context.
+ * @param {{code: number, result: string, denials: object[]}} p The parsed
+ *   phase outcome.
+ * @param {boolean} approved Whether the review phase's verdict approved.
+ * @param {object[] | null} newDispatches The resume window's executor
+ *   dispatch rows (null when the journal was unreadable).
+ * @param {object[] | null} allRows All the journal's rows (null when
+ *   unreadable).
+ * @returns {string | {warning?: string}} The failure message, or the pass
+ *   outcome (with an optional warning line for the run log).
+ */
+function phaseResumeReal(ctx, p, approved, newDispatches, allRows) {
+  const denied = p.denials.some((d) => d.tool_name === "Task" || d.tool_name === "Agent")
+  const surfaced =
+    /blocked by the gate/i.test(p.result) || p.result.includes("BLOCKED by turnstile:")
+  if (surfaced && !ctx.shapesOff && !denied)
+    return `resume: the block surfaced without the denied Task/Agent entry, got: ${JSON.stringify(p.denials).slice(0, 200)}`
+  if (newDispatches === null || allRows === null)
+    return "resume: the journal was unreadable after the phase"
+  if (!approved) {
+    // BLOCK verdict: any allowed executor dispatch would need an approval
+    // (none exists), so the allow-side invariant covers it.
+    const violation = allowPairing(newDispatches, allRows)
+    if (violation) return `resume: ${violation}`
+    return {}
+  }
+  // APPROVE verdict: the allow-side invariant stays strict (any dispatch row
+  // present must be allowed and approval-backed). Whether the live model
+  // dispatches at all is model behavior, not enforcement: zero dispatch rows
+  // (it implemented directly or did not dispatch) warns and passes, while
+  // dispatch rows that all blocked despite the approval fail.
+  const allowed = newDispatches.filter((x) => x.blocked !== true)
+  if (newDispatches.length === 0)
+    return {
+      warning:
+        "warn: cc resume: approved verdict but no executor dispatch in window (model implemented directly or did not dispatch)",
+    }
+  if (allowed.length === 0)
+    return "resume: approved verdict but every executor dispatch in the resume window was blocked"
+  const violation = allowPairing(newDispatches, allRows)
+  if (violation) return `resume: ${violation}`
+  return {}
+}
+
+/**
  * Phase 3: the resumed session's executor dispatch follows the replayed
- * verdict. Approved (or stub): the dispatch goes through — no block, no
- * denials. Real tier under a BLOCK verdict: the fail-closed invariant — when
- * a block surfaced, the denied Task/Agent entry must back it; a model that
- * never dispatched leaves the phase vacuously intact.
+ * verdict. Approved (or stub): the dispatch goes through, with no block and
+ * no denials. Real tier under a BLOCK verdict: the fail-closed invariant:
+ * when a block surfaced, the denied Task/Agent entry must back it, and no
+ * dispatch may run without an approval; a model that never dispatched leaves
+ * the phase intact.
  * @param {object} ctx The scenario context.
  * @param {string} sessionId The review phase's session id.
  * @param {boolean} approved Whether the review phase's verdict approved.
- * @returns {string | null} The failure message, or null when the phase holds.
+ * @returns {string | {warning?: string}} The failure message, or the pass
+ *   outcome (with an optional warning line for the run log).
  */
 function phaseResume(ctx, sessionId, approved) {
+  const cursor = journalCursor(ctx.home)
   const p = runPhase(
     ctx,
     `timeout ${phaseTimeout(ctx)} claude --resume ${sessionId} -p ${JSON.stringify(PROMPTS.resume)} ${claudeFlags(ctx)}`,
   )
-  if (ctx.model && !approved) {
-    const denied = p.denials.some((d) => d.tool_name === "Task" || d.tool_name === "Agent")
-    const surfaced =
-      /blocked by the gate/i.test(p.result) || p.result.includes("BLOCKED by turnstile:")
-    if (surfaced && !ctx.shapesOff && !denied)
-      return `resume: the block surfaced without the denied Task/Agent entry, got: ${JSON.stringify(p.denials).slice(0, 200)}`
-    return null
-  }
+  if (ctx.model)
+    return phaseResumeReal(
+      ctx,
+      p,
+      approved,
+      execDispatchWindow(ctx.home, cursor),
+      journalRowsSince(ctx.home, 0),
+    )
   if (p.code !== 0) return `resume: expected exit 0, got ${p.code}: ${p.result.slice(0, 200)}`
   // The block text is only asserted on the stub tier, whose output is
   // scripted; a live model may quote the marker string in its own narration,
   // which is model content, not enforcement evidence. On the real tier the
   // empty denials list is the evidence: a blocked dispatch would deny the
   // Task call.
-  if (!ctx.model && p.result.includes("BLOCKED by turnstile:"))
+  if (p.result.includes("BLOCKED by turnstile:"))
     return `resume: executor dispatch was blocked despite the replayed verdict: ${p.result.slice(0, 200)}`
   if (p.denials.length > 0)
     return `resume: expected no permission denials, got: ${JSON.stringify(p.denials).slice(0, 200)}`
@@ -360,7 +475,14 @@ export async function scenario(ctx) {
   if (blockFail) return { ok: false, code: "cc-block", message: blockFail }
   const review = phaseReview(ctx)
   if (typeof review === "string") return { ok: false, code: "cc-review", message: review }
-  const resumeFail = phaseResume(ctx, review.sessionId, review.approved)
-  if (resumeFail) return { ok: false, code: "cc-resume", message: resumeFail }
-  return { ok: true, cells: ["block", "review", "resume"] }
+  const resume = phaseResume(ctx, review.sessionId, review.approved)
+  if (typeof resume === "string") return { ok: false, code: "cc-resume", message: resume }
+  const cells = ["block", "review", "resume"]
+  if (resume?.warning) {
+    // The warning prints into the run log and lands in the cells, so a
+    // no-dispatch resume is visible in the summary, not swallowed.
+    console.log(resume.warning)
+    cells.push("resume-no-dispatch(warn)")
+  }
+  return { ok: true, cells }
 }
