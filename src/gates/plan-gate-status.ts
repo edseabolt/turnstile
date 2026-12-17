@@ -647,13 +647,39 @@ function planEchoText(st: PlanGateStatusState, projectDir: string, names: string
 }
 
 /**
+ * Resolves the plan identity to bind an approval to, from candidates already
+ * resolved against a scan: the candidates deduped and filtered to the scan's
+ * names, and exactly one distinct survivor binds. Zero candidates, an
+ * ambiguous set, or no survivor yield undefined (the approval stays
+ * unbound). Pure: no fs, no caching; the dir-resolution and fail-open
+ * handling live with the callers.
+ * @param scan The current plans-dir scan.
+ * @param candidates The plan names extracted from the dispatch prompt
+ *     (`promptPlanNames` output).
+ * @returns The unique bound identity, or undefined when unresolvable.
+ */
+export function bindingForScan(
+  scan: PlansScan,
+  candidates: string[],
+): { name: string; key: string } | undefined {
+  // Dedupe mentions: a prompt that names one plan twice is still unique.
+  const hits = [...new Set(candidates)].filter((c) => scan.names.includes(c))
+  if (hits.length !== 1) return undefined
+  const name = hits[0]!
+  // The name is a scan member, so its key exists.
+  return { name, key: scan.fileKeys.get(name)! }
+}
+
+/**
  * Returns the plan identity to bind an approval to: the dispatch prompt's
  * plan candidates intersected with the current plans dir. Exactly one
  * distinct candidate that exists in the dir binds (`{ name, key }`, the
  * key being that file's spec-region sha256 hex); zero candidates, an
  * ambiguous set, an
  * absent dir, or an unreadable dir fail open to undefined (the approval
- * stays unbound and keeps the dir-signature rule).
+ * stays unbound and keeps the dir-signature rule). The candidate
+ * intersection itself is the exported {@link bindingForScan} core, shared
+ * with the Claude Code verdict capture.
  * @param st The shared plan-gate status state.
  * @param projectDir The current project directory.
  * @param candidates The plan names extracted from the dispatch prompt
@@ -668,13 +694,7 @@ function planApprovalBinding(
   const plansDir = st.cache.resolvePlansDir(projectDir)
   try {
     if (!fs.existsSync(plansDir)) return undefined
-    const scan = st.cache.get(plansDir)
-    // Dedupe mentions: a prompt that names one plan twice is still unique.
-    const hits = [...new Set(candidates)].filter((c) => scan.names.includes(c))
-    if (hits.length !== 1) return undefined
-    const name = hits[0]!
-    // The name is a scan member, so its key exists.
-    return { name, key: scan.fileKeys.get(name)! }
+    return bindingForScan(st.cache.get(plansDir), candidates)
   } catch (e) {
     // Journal the fail-open so the unreadable plans dir stays observable.
     journalPlansUnreadable(st.journaler, e)

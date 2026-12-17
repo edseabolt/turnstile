@@ -10,7 +10,10 @@ absolute-only `TURNSTILE_HOME`; the OpenCode family under
 to the `shared` family or a per-session family (the session-key shape
 rule). Bound plan approvals live in the database's `approvals` table,
 written and read through the storage port (`upsertApproval` /
-`getApproval`), and the session-state anchor store is the database's
+`getApproval`) by both harnesses: the OpenCode dispatch path records the
+bound plan at verdict time, and the Claude Code adapter records it after
+the hook cycle commits and probes the record (read-only) in its plan
+gate. The session-state anchor store is the database's
 `anchors` table. Size
 control for the journal is the retention feature
 (`journal.retention.maxRows` / `maxAgeDays`): the step in

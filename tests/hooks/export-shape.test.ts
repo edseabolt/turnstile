@@ -133,6 +133,7 @@ test("plans-scan.ts exposes the scan-cache factory", async () => {
 test("plan-gate-status.ts exposes the status factory and helpers", async () => {
   const mod = await import("../../src/gates/plan-gate-status.ts")
   assert.deepEqual(Object.keys(mod).sort(), [
+    "bindingForScan",
     "createPlanGateStatus",
     "decompFallback",
     "issuePlanMatches",

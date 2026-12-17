@@ -21,7 +21,7 @@ import { parseWaiverScope } from "../../markers/markers.ts"
 import { issuePlanMatches, referencedPlans } from "../../gates/plan-gate-status.ts"
 import type { PlansScan } from "../../gates/plans-scan.ts"
 import { ccPolicyHeadFor } from "../../policy/policy.ts"
-import { soleDecomposedPlan, plansScan } from "./profile.ts"
+import { soleDecomposedPlan, plansScan, type CcApprovalStore } from "./profile.ts"
 import { CONFIGURED_AGENT_NAMES, type ClaudeCodePayload } from "./shim.ts"
 import type { CcRow } from "./state-cycle.ts"
 import type { ShimTelemetryRow } from "./shim.ts"
@@ -35,6 +35,13 @@ export interface CcAdmissionState {
   planReviewPending: boolean
   /** The approved plan file name ("" when nothing is approved). */
   approvedPlan: string
+  /**
+   * The approved plan's spec-region content key at approval time ("" when
+   * the approval is unbound or the row is a legacy shape with no journaled
+   * key); replayed from the approval row's `planKey` and cleared with the
+   * approval on a task-scope retirement.
+   */
+  approvedPlanKey: string
   /** True while the session has seen an approval literal that bound to no plan. */
   unboundApproval: boolean
   /** True while the session holds a credited plan-reviewer verdict approval. */
@@ -48,6 +55,18 @@ export interface CcAdmissionState {
   policyInjected: boolean
   /** The unwaived reviewer dispatch count so far (the ensemble counter). */
   reviewerDispatches: number
+  /**
+   * The plan names the newest plan-reviewer dispatch prompt mentioned
+   * (replayed last-wins from the `plan-target` rows); the verdict capture's
+   * binding candidates, cleared with the task scope on a reject.
+   */
+  planReviewCandidates: string[]
+  /**
+   * The durable approval writes this cycle earned, queued for the post-commit
+   * flush (the port's failure paths journal through the raw journaler, which
+   * cannot run inside the cycle's write unit).
+   */
+  pendingApprovals: { name: string; key: string }[]
 }
 
 /** The outcome of one admission: rows to persist and optional injected context. */
@@ -68,6 +87,10 @@ export interface AdmissionDeps {
   config: TurnstileConfig
   /** The absolute plans directory the approval binding resolves against. */
   plansDir: string
+  /** The absolute project directory the durable approval scope is keyed under. */
+  projectDir: string
+  /** The durable plan-approval port (the bound approval's record queues against it). */
+  approvals: CcApprovalStore
   /** Appends one telemetry row to the family-wide telemetry sink. */
   journalTelemetry(row: ShimTelemetryRow): void
 }
@@ -161,6 +184,40 @@ function unboundApprovalNotice(deps: AdmissionDeps, scan: PlansScan): string {
 }
 
 /**
+ * Records a bound human approval into the session state and the outcome's
+ * rows: the approved plan (with its approval-time content key) sets, the
+ * unbound flag clears, the APPROVE row journals the key, and the durable
+ * record queues for the post-commit flush. The port is not called in-unit,
+ * so its failure paths cannot nest a second immediate transaction. The
+ * bound plan is a scan member, so its key exists.
+ * @param plan The bound plan file name.
+ * @param state The session state (the approval and the queue are mutated).
+ * @param rows The outcome's row list (the approval row is appended).
+ * @param scan The plans-dir scan the binding resolved against.
+ */
+function recordBoundApproval(
+  plan: string,
+  state: CcAdmissionState,
+  rows: CcRow[],
+  scan: PlansScan,
+): void {
+  state.approvedPlan = plan
+  // The key rides the state beside the name, so a same-cycle gate read
+  // never compares a stale key against the new name.
+  const key = scan.fileKeys.get(plan)!
+  state.approvedPlanKey = key
+  state.unboundApproval = false
+  rows.push({
+    type: "plan",
+    result: "APPROVE",
+    plan,
+    planKey: key,
+    source: "session-prompt",
+  })
+  state.pendingApprovals.push({ name: plan, key })
+}
+
+/**
  * The human plan-approval capture: on the approval marker the plan name
  * binds into the session state and an APPROVE row journals. A prompt
  * binding nothing (zero or multiple candidates at every binding rule)
@@ -187,9 +244,7 @@ function captureApprovalBody(
     const scan = plansScan.get(deps.plansDir)
     const plan = boundPlanName(text, scan, deps.plansDir)
     if (plan !== "") {
-      state.approvedPlan = plan
-      state.unboundApproval = false
-      rows.push({ type: "plan", result: "APPROVE", plan, source: "session-prompt" })
+      recordBoundApproval(plan, state, rows, scan)
       return undefined
     }
     state.unboundApproval = true
@@ -262,7 +317,9 @@ function capturePlanReviewBody(
       return
     }
     state.approvedPlan = ""
+    state.approvedPlanKey = ""
     state.hasPlanVerdict = false
+    state.planReviewCandidates = []
     state.policyInjected = false
     state.reviewerDispatches = 0
     state.unboundApproval = false

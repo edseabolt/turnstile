@@ -19,6 +19,7 @@ import type { TurnstileConfig } from "../../src/util/types.ts"
 import { createJournalerForConfig } from "../../src/journal/journal.ts"
 import { runStartupGuards } from "../../src/journal/startup-guards.ts"
 import { resolveAnchorSinks } from "../../src/journal/anchor.ts"
+import { createApprovalStore } from "../../src/state/ledger.ts"
 import { CC_HARNESS } from "../../src/adapter/claude-code/db-state.ts"
 import { runHook, stageNamesOf } from "../../src/adapter/claude-code/shim.ts"
 import type { ClaudeCodePayload, ShimDeps } from "../../src/adapter/claude-code/shim.ts"
@@ -180,6 +181,7 @@ export function resolveCcConfig(): TurnstileConfig {
  */
 export function defaultDeps(): EnforceDeps {
   const env = process.env
+  const projectDir = env.CLAUDE_PROJECT_DIR ?? process.cwd()
   const { config, loadError, warnings } = resolveCcConfigDetailed()
   const notice = runStartupGuards(config, env)
   // The epoch cadence is the config's `tamperEvidence.epochEntries`, the
@@ -204,6 +206,8 @@ export function defaultDeps(): EnforceDeps {
     journalTelemetry: (row) => journaler.journal(row as unknown as Record<string, unknown>),
     store: journaler.store,
     plansDir: resolvePlansDir(),
+    projectDir,
+    approvals: createApprovalStore({ journaler, approvedPlans: new Map() }),
     readFinalAssistantMessage: readFinalAssistant,
     transcriptStat: statTranscript,
     lockBudgetMs: resolveShimBudgetMs(env),
