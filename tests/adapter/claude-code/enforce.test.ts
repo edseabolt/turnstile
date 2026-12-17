@@ -405,6 +405,13 @@ describe("enforcement wiring: plan gate", () => {
       { type: "plan-review", action: "reject" },
     ])
     assert.equal(runHookWithState(taskPayload(), deps).action, "block")
+    // The reject also retires the binding candidates: a later anomalous
+    // verdict binds nothing instead of the rejected task's plan.
+    runHookWithState(
+      childStopPayload("VERDICT: APPROVE crit=0 high=0 med=0 low=0", "plan-reviewer"),
+      deps,
+    )
+    assert.equal((lastRow(store, "sess-1", "verdict") as { plan?: string }).plan, "")
   })
 })
 
@@ -510,6 +517,35 @@ describe("enforcement wiring: plan-approval binding and durable record", () => {
     assert.deepEqual(
       telemetry.filter((r) => r.type === "error"),
       [{ type: "error", error: "approval flush: Error: disk gone" }],
+    )
+  })
+
+  test("a flush whose telemetry seam also throws stays contained", () => {
+    const plansDir = makeMultiDecompPlansDir("a.md")
+    const { deps } = makeDeps({
+      plansDir,
+      approvals: {
+        planApprovalState: () => "absent",
+        recordPlanApprovalDurable: () => {
+          throw new Error("disk gone")
+        },
+      },
+    })
+    // The port fault and the error-reporting seam both throw: the flush
+    // swallows both (the seam is the error reporter; it has nowhere safer
+    // to report to) and the verdict stands.
+    const broken: EnforceDeps = {
+      ...deps,
+      journalTelemetry: () => {
+        throw new Error("sink down")
+      },
+    }
+    assert.deepEqual(
+      runHookWithState(
+        childStopPayload("VERDICT: APPROVE crit=0 high=0 med=0 low=0", "plan-reviewer"),
+        broken,
+      ),
+      { action: "allow" },
     )
   })
 

@@ -53,6 +53,7 @@ function freshState(overrides: Partial<CcAdmissionState> = {}): CcAdmissionState
     waiverStages: null,
     policyInjected: false,
     reviewerDispatches: 0,
+    planReviewCandidates: [],
     pendingApprovals: [],
     ...overrides,
   }

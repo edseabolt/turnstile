@@ -74,11 +74,11 @@ function dispatchEvent(toolName: string): HarnessEvent {
 /** A fake durable-approval port answering from a name→state map. */
 function fakeApprovals(
   states: Record<string, string> = {},
-): CcApprovalStore & { probes: string[] } {
-  const probes: string[] = []
+): CcApprovalStore & { probes: Array<{ name: string; opts: { rekey?: boolean } | undefined }> } {
+  const probes: Array<{ name: string; opts: { rekey?: boolean } | undefined }> = []
   return {
-    planApprovalState: (name) => {
-      probes.push(name)
+    planApprovalState: (name, _key, _wholeKey, _projectDir, _sessionID, opts) => {
+      probes.push({ name, opts })
       return (states[name] ?? "absent") as never
     },
     recordPlanApprovalDurable: () => {},
@@ -294,8 +294,9 @@ describe("plan gate", () => {
     const approvals = fakeApprovals()
     const deps = { ...planDeps(plansDir), prompt: "implement b.md", approvals }
     assert.equal(planGate(dispatchEvent("Agent"), deps).action, "block")
-    // The probe ran read-only against the prompt-named plan.
-    assert.deepEqual(approvals.probes, ["b.md"])
+    // The probe ran read-only against the prompt-named plan: the rekey opt
+    // is off, so no write can nest inside the cycle's write unit.
+    assert.deepEqual(approvals.probes, [{ name: "b.md", opts: { rekey: false } }])
   })
 
   test("a prompt naming a stale approved plan stays red", () => {
