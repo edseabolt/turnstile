@@ -17,15 +17,19 @@ import { after, describe, test } from "node:test"
 import { BlockError } from "../../../src/gates/gates.ts"
 import {
   CC_CAPTURE_MAX_BYTES,
+  boundVerdictApproval,
   finalAssistantMessage,
   planGate,
   reviewGate,
+  soleDecomposedPlan,
 } from "../../../src/adapter/claude-code/profile.ts"
 import type {
+  CcApprovalStore,
   PlanGateDeps,
   ReviewCapture,
   ReviewGateDeps,
 } from "../../../src/adapter/claude-code/profile.ts"
+import { plansScan } from "../../../src/adapter/claude-code/profile.ts"
 import type { HarnessEvent } from "../../../src/adapter/core.ts"
 import { stageNamesOf } from "../../../src/adapter/claude-code/shim.ts"
 import type { ShimTelemetryRow } from "../../../src/adapter/claude-code/shim.ts"
@@ -67,6 +71,21 @@ function dispatchEvent(toolName: string): HarnessEvent {
   return { kind: "tool", phase: "before", toolName, toolOutputFidelity: "absent", payload: {} }
 }
 
+/** A fake durable-approval port answering from a name→state map. */
+function fakeApprovals(
+  states: Record<string, string> = {},
+): CcApprovalStore & { probes: string[] } {
+  const probes: string[] = []
+  return {
+    planApprovalState: (name) => {
+      probes.push(name)
+      return (states[name] ?? "absent") as never
+    },
+    recordPlanApprovalDurable: () => {},
+    probes,
+  }
+}
+
 /** Plan-gate deps with no approval recorded, dispatching the executor. */
 function planDeps(
   plansDir: string,
@@ -79,6 +98,9 @@ function planDeps(
   return {
     plansDir,
     approvedPlan,
+    approvedPlanKey: "",
+    projectDir: makeTempDir(),
+    approvals: fakeApprovals(),
     unboundApproval,
     targetAgent,
     hasPlanVerdict,
@@ -232,7 +254,93 @@ describe("plan gate", () => {
     assert.equal(verdict.action, "block")
     if (verdict.action === "block") assert.doesNotMatch(verdict.message, /bound to nothing/)
   })
+
+  test("a stale bound credit blocks the executor with the stale message", () => {
+    const plansDir = makePlansDir("## Decomposition\n")
+    const deps = {
+      ...planDeps(plansDir, "plan-a.md", "executor", true),
+      approvedPlanKey: "stale-key-hash",
+      approvals: fakeApprovals(),
+    }
+    const verdict = planGate(dispatchEvent("Agent"), deps)
+    assert.equal(verdict.action, "block")
+    if (verdict.action === "block") {
+      assert.equal(verdict.gate, "plan-gate")
+      assert.match(verdict.message, /no longer matches its approved content/)
+    }
+  })
+
+  test("a fresh bound credit greens the executor", () => {
+    const plansDir = makePlansDir("## Decomposition\n")
+    const deps = {
+      ...planDeps(plansDir, "plan-a.md", "executor", true),
+      approvedPlanKey: keyOf(plansDir, "plan-a.md"),
+    }
+    assert.deepEqual(planGate(dispatchEvent("Agent"), deps), { action: "allow" })
+  })
+
+  test("a live durable record greens a prompt-named plan without session credit", () => {
+    const plansDir = makeMultiDecompPlansDir("a.md", "b.md")
+    const deps = {
+      ...planDeps(plansDir),
+      prompt: "implement b.md",
+      approvals: fakeApprovals({ "b.md": "live" }),
+    }
+    assert.deepEqual(planGate(dispatchEvent("Agent"), deps), { action: "allow" })
+  })
+
+  test("an absent durable record leaves the prompt-named plan red without approval", () => {
+    const plansDir = makeMultiDecompPlansDir("a.md", "b.md")
+    const approvals = fakeApprovals()
+    const deps = { ...planDeps(plansDir), prompt: "implement b.md", approvals }
+    assert.equal(planGate(dispatchEvent("Agent"), deps).action, "block")
+    // The probe ran read-only against the prompt-named plan.
+    assert.deepEqual(approvals.probes, ["b.md"])
+  })
+
+  test("a prompt naming a stale approved plan stays red", () => {
+    const plansDir = makePlansDir("## Decomposition\n")
+    const deps = {
+      ...planDeps(plansDir, "plan-a.md"),
+      prompt: "implement plan-a.md",
+      approvedPlanKey: "stale-key-hash",
+      approvals: fakeApprovals(),
+    }
+    assert.equal(planGate(dispatchEvent("Agent"), deps).action, "block")
+  })
+
+  test("a mention-less dispatch with a stale approved plan stays red", () => {
+    const plansDir = makePlansDir("## Decomposition\n")
+    const deps = {
+      ...planDeps(plansDir, "plan-a.md"),
+      approvedPlanKey: "stale-key-hash",
+      approvals: fakeApprovals(),
+    }
+    assert.equal(planGate(dispatchEvent("Agent"), deps).action, "block")
+  })
+
+  test("boundVerdictApproval resolves the unique candidate, else the sole plan, else null", () => {
+    const two = makeMultiDecompPlansDir("a.md", "b.md")
+    const one = makeMultiDecompPlansDir("plan-a.md")
+    assert.deepEqual(boundVerdictApproval(["b.md"], two), {
+      name: "b.md",
+      key: keyOf(two, "b.md"),
+    })
+    assert.equal(boundVerdictApproval(["a.md", "b.md"], two), null)
+    assert.deepEqual(boundVerdictApproval([], one)?.name, "plan-a.md")
+    assert.equal(boundVerdictApproval([], two), null)
+    assert.equal(boundVerdictApproval([], join(makeTempDir(), "missing")), null)
+  })
+
+  test("soleDecomposedPlan yields the empty name for an unreadable plans dir", () => {
+    assert.equal(soleDecomposedPlan(join(makeTempDir(), "missing")), "")
+  })
 })
+
+/** The spec-region content key the shared scan computed for a plan file. */
+function keyOf(plansDir: string, name: string): string {
+  return plansScan.get(plansDir).fileKeys.get(name)!
+}
 
 describe("review gate capture sizing", () => {
   test("a single message within the band earns credit directly", () => {
@@ -765,6 +873,8 @@ describe("CLI block mapping", () => {
       journalTelemetry: () => {},
       store: db.store,
       plansDir: join(dir, "plans"),
+      projectDir: dir,
+      approvals: fakeApprovals(),
       readFinalAssistantMessage: () => null,
       transcriptStat: () => ({ size: 10, mtimeMs: 1 }),
       lockBudgetMs: 5000,

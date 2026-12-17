@@ -116,6 +116,11 @@ function makeUsageDeps(opts?: {
     journalTelemetry: seam,
     store,
     plansDir: join(makeTempDir(), "plans"),
+    projectDir: makeTempDir(),
+    approvals: {
+      planApprovalState: () => "absent",
+      recordPlanApprovalDurable: () => {},
+    },
     readFinalAssistantMessage: () => null,
     transcriptStat: opts?.transcriptStat ?? statTranscript,
     lockBudgetMs: 5000,

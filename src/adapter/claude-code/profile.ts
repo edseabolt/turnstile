@@ -13,9 +13,10 @@
  */
 
 import { BlockError } from "../../gates/gates.ts"
-import { referencedPlans } from "../../gates/plan-gate-status.ts"
+import { bindingForScan, referencedPlans } from "../../gates/plan-gate-status.ts"
 import { createPlansScanCache } from "../../gates/plans-scan.ts"
 import type { PlansScan } from "../../gates/plans-scan.ts"
+import type { DurablePlanApprovalState } from "../../state/ledger.ts"
 import {
   GATE_RE,
   VERDICT_RE,
@@ -32,6 +33,32 @@ import type { ShimTelemetryRow } from "./shim.ts"
 export const CC_CAPTURE_MAX_BYTES = 30 * 1024
 
 /**
+ * The durable plan-approval port the plan gate probes and the approval
+ * captures record through. Structurally satisfied by the ledger's
+ * `createApprovalStore` return (the shared durable store boundary owns the
+ * sanitize, parse, scope, and key-scheme logic); the narrower shape keeps
+ * the adapter decoupled from the full ledger.
+ */
+export interface CcApprovalStore {
+  /**
+   * Probes the durable approval store for a plan identity. The trailing
+   * `sessionID` and `opts` parameters mirror the ledger's signature; the
+   * plan gate probes read-only (`opts.rekey: false`), so no write can nest
+   * inside a hook cycle's write unit.
+   */
+  planApprovalState(
+    name: string,
+    key: string,
+    wholeKey: string,
+    projectDir: string,
+    sessionID?: string,
+    opts?: { rekey?: boolean },
+  ): DurablePlanApprovalState
+  /** Records a durable, project-scoped approval for a plan identity. */
+  recordPlanApprovalDurable(name: string, key: string, projectDir: string): void
+}
+
+/**
  * The deps the plan gate reads. The approved-plan name is the session's
  * recorded approval (captured by the review gate's verdict credit); an
  * empty string means nothing is approved.
@@ -41,6 +68,19 @@ export interface PlanGateDeps {
   plansDir: string
   /** The approved plan file name, or "" when no approval is recorded. */
   approvedPlan: string
+  /**
+   * The approved plan's spec-region content key at approval time, replayed
+   * from the approval row (`planKey`); "" when the approval is unbound or
+   * the row is a legacy shape with no journaled key.
+   */
+  approvedPlanKey: string
+  /**
+   * The absolute project directory the durable approval scope is keyed
+   * under (the probe's project scope).
+   */
+  projectDir: string
+  /** The durable plan-approval port (probed read-only by the gate). */
+  approvals: CcApprovalStore
   /**
    * True while the session has seen an approval literal that bound to no
    * plan (the block message names the binding requirement); absent or false
@@ -92,6 +132,34 @@ export function soleDecomposedPlan(plansDir: string): string {
   } catch {
     return ""
   }
+}
+
+/**
+ * Resolves the plan identity a verdict approval binds, by the first rule
+ * that resolves: the journaled dispatch candidates intersected with the
+ * current scan (`bindingForScan`, the OpenCode `planApprovalBinding` rule),
+ * else the sole decomposed plan (the pre-existing CC fallback), else
+ * nothing. An unreadable plans dir leaves the approval unbound (fail-open).
+ * @param candidates The plan names the plan-reviewer dispatch prompt
+ *     mentioned (replayed from the session's `plan-target` row).
+ * @param plansDir The plans directory to scan.
+ * @returns The bound identity, or null when nothing binds.
+ */
+export function boundVerdictApproval(
+  candidates: string[],
+  plansDir: string,
+): { name: string; key: string } | null {
+  try {
+    const scan = plansScan.get(plansDir)
+    const bound = bindingForScan(scan, candidates)
+    if (bound !== undefined) return bound
+    const sole = soleDecomposedPlan(plansDir)
+    // The sole plan is a scan member, so its key exists.
+    if (sole !== "") return { name: sole, key: scan.fileKeys.get(sole)! }
+  } catch {
+    // Unreadable plans dir: the approval stays unbound (fail-open).
+  }
+  return null
 }
 
 /**
@@ -173,6 +241,26 @@ function noPlanApprovalMessage(deps: PlanGateDeps): string {
 }
 
 /**
+ * Builds the stale-approval block message: the bound approval's plan no
+ * longer matches the content approved (edited or removed since the
+ * approval), so the approval must be re-earned. The prose mirrors the
+ * no-approval message's register.
+ * @param deps The plan-gate deps (the approved plan's name is read from
+ *     them).
+ * @returns The block message.
+ */
+function staleApprovalMessage(deps: PlanGateDeps): string {
+  return (
+    "BLOCKED by turnstile: the approved plan " +
+    deps.approvedPlan +
+    " no longer matches its approved content (the file was edited or " +
+    "removed since the approval). Dispatch the plan-reviewer subagent " +
+    "again; proceed with executor only after its first line is " +
+    "`VERDICT: APPROVE crit=<n> high=<n> med=<n> low=<n>`."
+  )
+}
+
+/**
  * The plan-gate decision body: the pause arm, then executor scoping, then
  * the executor verdict. Split from {@link planGate} so the fail-open tail
  * stays the only try/catch.
@@ -204,26 +292,96 @@ function planGateDecision(deps: PlanGateDeps): GateVerdict {
 }
 
 /**
- * The executor branch of the plan gate: no decomposed plan or a credited
- * verdict greens the gate (the OpenCode guard's `hasPlanVerdict`
- * short-circuit); otherwise a dispatch prompt naming exactly one existing
- * decomposed plan resolves that plan as active and greens only when the
- * session's approval covers it; with no resolvable mention the bound plan
- * name covers the rest; anything else blocks.
+ * The executor branch of the plan gate: no decomposed plan greens the gate;
+ * a credited verdict greens unless the bound approval is stale; otherwise a
+ * dispatch prompt naming exactly one existing decomposed plan resolves that
+ * plan as active, which a live durable record greens even without session
+ * credit, and the session's approval greens only when it is not stale; with
+ * no resolvable mention the bound plan name covers the rest under the same
+ * staleness guard; anything else blocks.
  * @param deps The plan-gate deps.
  * @param scan The current plans-dir scan.
  * @returns The allow verdict, or throws the deliberate block.
- * @throws BlockError when a decomposed plan lacks approval.
+ * @throws BlockError when a decomposed plan lacks approval, or when a bound
+ *     approval no longer matches its plan's content.
  */
 function executorPlanVerdict(deps: PlanGateDeps, scan: PlansScan): GateVerdict {
   if (scan.decomp.size === 0) return ALLOW
-  if (deps.hasPlanVerdict) return ALLOW
+  if (deps.hasPlanVerdict) return creditedPlanVerdict(deps, scan)
   const active = promptActivePlan(deps.prompt, scan)
-  if (active !== "" && active === deps.approvedPlan) return ALLOW
-  if (active === "" && deps.approvedPlan !== "" && scan.names.includes(deps.approvedPlan)) {
+  if (active !== "" && durablePlanState(active, deps, scan) === "live") return ALLOW
+  if (active !== "" && active === deps.approvedPlan && !approvalStale(deps, scan)) {
+    return ALLOW
+  }
+  if (
+    active === "" &&
+    deps.approvedPlan !== "" &&
+    scan.names.includes(deps.approvedPlan) &&
+    !approvalStale(deps, scan)
+  ) {
     return ALLOW
   }
   throw new BlockError(noPlanApprovalMessage(deps), "plan-gate")
+}
+
+/**
+ * The credited-verdict arm of the executor branch: an unbound credit (no
+ * captured plan name, the legacy accept-once shape) greens unchanged; a
+ * bound credit greens only while the plan's content still matches the
+ * approval-time key, and blocks with the stale message otherwise.
+ * @param deps The plan-gate deps (the approved plan and its key).
+ * @param scan The current plans-dir scan.
+ * @returns The allow verdict, or throws the deliberate block.
+ * @throws BlockError when the bound approval is stale.
+ */
+function creditedPlanVerdict(deps: PlanGateDeps, scan: PlansScan): GateVerdict {
+  if (deps.approvedPlan === "") return ALLOW
+  if (approvalStale(deps, scan)) {
+    throw new BlockError(staleApprovalMessage(deps), "plan-gate")
+  }
+  return ALLOW
+}
+
+/**
+ * Probes the durable approval store for a prompt-named plan, read-only: the
+ * probe runs inside the hook cycle's write unit, so the re-key write (and
+ * its chained journal append) is skipped (`rekey: false`) and a content-
+ * verified legacy record still reports `live`.
+ * @param name The plan file name the dispatch prompt resolved.
+ * @param deps The plan-gate deps (the port and the project scope).
+ * @param scan The current plans-dir scan (the candidate content keys).
+ * @returns The durable approval state for the plan.
+ */
+function durablePlanState(
+  name: string,
+  deps: PlanGateDeps,
+  scan: PlansScan,
+): DurablePlanApprovalState {
+  // The prompt-resolved name is a scan member, so both keys exist.
+  return deps.approvals.planApprovalState(
+    name,
+    scan.fileKeys.get(name)!,
+    scan.wholeFileKeys.get(name)!,
+    deps.projectDir,
+    undefined,
+    { rekey: false },
+  )
+}
+
+/**
+ * Decides whether the session's bound approval is stale: the approval-time
+ * spec key is compared against the plan's current key, so an edited or
+ * removed plan (an `undefined` current key) reads stale. An approval with no
+ * journaled key ("" — unbound or a legacy row) is never stale: with nothing
+ * to compare, the OpenCode accept-once rule for an unstampable approval
+ * applies.
+ * @param deps The plan-gate deps (the approved plan and its key).
+ * @param scan The current plans-dir scan.
+ * @returns True when the bound approval no longer matches its plan's content.
+ */
+function approvalStale(deps: PlanGateDeps, scan: PlansScan): boolean {
+  const k = deps.approvedPlanKey
+  return k !== "" && scan.fileKeys.get(deps.approvedPlan) !== k
 }
 
 /**

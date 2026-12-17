@@ -20,6 +20,7 @@ import {
   type AdmissionDeps,
   type CcAdmissionState,
 } from "../../../src/adapter/claude-code/prompt-admission.ts"
+import { plansScan, type CcApprovalStore } from "../../../src/adapter/claude-code/profile.ts"
 import type { ClaudeCodePayload, ShimTelemetryRow } from "../../../src/adapter/claude-code/shim.ts"
 import { defaultConfig } from "../../../src/config/config.ts"
 import type { TurnstileConfig } from "../../../src/util/types.ts"
@@ -46,12 +47,36 @@ function freshState(overrides: Partial<CcAdmissionState> = {}): CcAdmissionState
   return {
     planReviewPending: false,
     approvedPlan: "",
+    approvedPlanKey: "",
     unboundApproval: false,
     hasPlanVerdict: false,
     waiverStages: null,
     policyInjected: false,
     reviewerDispatches: 0,
+    pendingApprovals: [],
     ...overrides,
+  }
+}
+
+/** The spec-region content key the shared scan computed for a plan file. */
+function keyOf(plansDir: string, name: string): string {
+  return plansScan.get(plansDir).fileKeys.get(name)!
+}
+
+/** A recording fake approval port: the durable writes land in an array. */
+function recordingApprovals(): {
+  port: CcApprovalStore
+  records: Array<{ name: string; key: string; projectDir: string }>
+} {
+  const records: Array<{ name: string; key: string; projectDir: string }> = []
+  return {
+    port: {
+      planApprovalState: () => "absent",
+      recordPlanApprovalDurable: (name, key, projectDir) => {
+        records.push({ name, key, projectDir })
+      },
+    },
+    records,
   }
 }
 
@@ -64,7 +89,12 @@ function makePlansDir(files: Record<string, string>): string {
 }
 
 /** Admission deps over a temp plans dir, with the telemetry rows recorded. */
-function makeDeps(opts?: { plansDir?: string; config?: Partial<TurnstileConfig> }): {
+function makeDeps(opts?: {
+  plansDir?: string
+  config?: Partial<TurnstileConfig>
+  projectDir?: string
+  approvals?: CcApprovalStore
+}): {
   deps: AdmissionDeps
   telemetry: ShimTelemetryRow[]
 } {
@@ -74,6 +104,11 @@ function makeDeps(opts?: { plansDir?: string; config?: Partial<TurnstileConfig> 
     deps: {
       config,
       plansDir: opts?.plansDir ?? makePlansDir({}),
+      projectDir: opts?.projectDir ?? makeTempDir(),
+      approvals: opts?.approvals ?? {
+        planApprovalState: () => "absent",
+        recordPlanApprovalDurable: () => {},
+      },
       journalTelemetry: (row) => telemetry.push(row),
     },
     telemetry,
@@ -121,7 +156,13 @@ describe("prompt admission: approval capture", () => {
     const out = admitPrompt(promptPayload("PLAN APPROVED: go"), state, deps)
     assert.equal(state.approvedPlan, "plan-sole.md")
     assert.deepEqual(out.rows.slice(1), [
-      { type: "plan", result: "APPROVE", plan: "plan-sole.md", source: "session-prompt" },
+      {
+        type: "plan",
+        result: "APPROVE",
+        plan: "plan-sole.md",
+        planKey: keyOf(plansDir, "plan-sole.md"),
+        source: "session-prompt",
+      },
     ])
   })
 
@@ -187,9 +228,36 @@ describe("prompt admission: approval capture", () => {
         type: "plan",
         result: "APPROVE",
         plan: "issue-545-cc-capture.md",
+        planKey: keyOf(plansDir, "issue-545-cc-capture.md"),
         source: "session-prompt",
       },
     ])
+  })
+
+  test("a bound PLAN APPROVED journals its key and queues the durable record", () => {
+    const plansDir = makePlansDir({ "plan-a.md": "## Decomposition\n" })
+    const approvals = recordingApprovals()
+    const { deps } = makeDeps({ plansDir, approvals: approvals.port })
+    const state = freshState()
+    admitPrompt(promptPayload("PLAN APPROVED: plan-a.md"), state, deps)
+    assert.deepEqual(state.pendingApprovals, [
+      { name: "plan-a.md", key: keyOf(plansDir, "plan-a.md") },
+    ])
+    // Queued, not yet flushed: the port records nothing at capture time.
+    assert.deepEqual(approvals.records, [])
+  })
+
+  test("an unbound PLAN APPROVED queues nothing durable", () => {
+    const plansDir = makePlansDir({
+      "a.md": "## Decomposition\n",
+      "b.md": "## Decomposition\n",
+    })
+    const approvals = recordingApprovals()
+    const { deps } = makeDeps({ plansDir, approvals: approvals.port })
+    const state = freshState()
+    admitPrompt(promptPayload("PLAN APPROVED:"), state, deps)
+    assert.deepEqual(state.pendingApprovals, [])
+    assert.deepEqual(approvals.records, [])
   })
 
   test("an ambiguous issue number binds nothing and the prompt carries the notice", () => {
@@ -237,7 +305,13 @@ describe("prompt admission: approval capture", () => {
     assert.equal(state.approvedPlan, "issue-546-b.md")
     assert.equal(state.unboundApproval, false)
     assert.deepEqual(out.rows.slice(1), [
-      { type: "plan", result: "APPROVE", plan: "issue-546-b.md", source: "session-prompt" },
+      {
+        type: "plan",
+        result: "APPROVE",
+        plan: "issue-546-b.md",
+        planKey: keyOf(plansDir, "issue-546-b.md"),
+        source: "session-prompt",
+      },
     ])
   })
 

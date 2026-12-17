@@ -32,11 +32,13 @@ import {
 } from "./identity.ts"
 import { admitPrompt, ensembleWaived, type CcAdmissionState } from "./prompt-admission.ts"
 import { effectiveReviewerSet, isReviewerAgent } from "../../config/reviewers.ts"
+import { promptPlanNames } from "../../gates/plan-gate-status.ts"
 import {
   applyVerdictRow,
+  boundVerdictApproval,
   planGate,
   reviewGate,
-  soleDecomposedPlan,
+  type CcApprovalStore,
   type ReviewCapture,
   type ReviewGateDeps,
 } from "./profile.ts"
@@ -72,6 +74,10 @@ export interface EnforceDeps {
   store: JournalStore
   /** The absolute plans directory the plan gate scans. */
   plansDir: string
+  /** The absolute project directory the durable approval scope is keyed under. */
+  projectDir: string
+  /** The durable plan-approval port (probe at the gate, record at the flush). */
+  approvals: CcApprovalStore
   /** Reads a transcript file's final assistant message text, or null. */
   readFinalAssistantMessage(transcriptPath: string): string | null
   /** Stats a transcript file for the fingerprint, or null when unreadable. */
@@ -106,7 +112,7 @@ export interface EnforceDeps {
  * admission and policy injection), so a family written under a different
  * profile shape is visible in its `cc-snapshot` rows.
  */
-export const CC_CAPABILITIES_DIGEST = "cc-minimal-2"
+export const CC_CAPABILITIES_DIGEST = "cc-minimal-3"
 
 /** The session gate state one cycle rebuilds and extends. */
 interface CcSessionState extends CcAdmissionState {
@@ -118,6 +124,12 @@ interface CcSessionState extends CcAdmissionState {
    * match to earn credit; null when the family holds no child credit.
    */
   lastChildCredit: { kind: "gate" | "verdict"; marker: string } | null
+  /**
+   * The plan names the newest plan-reviewer dispatch prompt mentioned
+   * (replayed last-wins from the `plan-target` rows); the verdict capture's
+   * binding candidates.
+   */
+  planReviewCandidates: string[]
   /** The rows this cycle's gate earned. */
   newRows: CcRow[]
   /**
@@ -205,6 +217,7 @@ function replayRow(row: CcRow, deps: EnforceDeps, state: CcSessionState): void {
   }
   if (row.type === "plan-review") replayPlanReviewRow(row, state)
   else if (row.type === "plan") replayPlanApprovalRow(row, state)
+  else if (row.type === "plan-target") replayPlanTargetRow(row, state)
   else if (row.type === "waiver") replayWaiverRow(row, state)
   else if (row.type === "ensemble") replayEnsembleRow(row, state)
   else if (row.type === "policy") replayPolicyRow(row, state)
@@ -251,6 +264,10 @@ function replayVerdictRow(row: CcRow, deps: EnforceDeps, state: CcSessionState):
     journalTelemetry: deps.journalTelemetry,
   })
   if (typeof row.plan === "string" && row.plan !== "") state.approvedPlan = row.plan
+  // The approval-time content key rides the row when the capture bound a
+  // plan; a row without it (legacy shape) leaves the field as the replay
+  // found it, keeping the accept-once semantics for older approvals.
+  if (typeof row.planKey === "string") state.approvedPlanKey = row.planKey
 }
 
 /**
@@ -277,6 +294,7 @@ function replayPlanReviewRow(row: CcRow, state: CcSessionState): void {
   if (row.action === "reject") {
     state.planReviewPending = false
     state.approvedPlan = ""
+    state.approvedPlanKey = ""
     state.hasPlanVerdict = false
     state.policyInjected = false
     state.reviewerDispatches = 0
@@ -286,8 +304,9 @@ function replayPlanReviewRow(row: CcRow, state: CcSessionState): void {
 
 /**
  * Replays one human-approval `plan` row: an APPROVE row with a non-empty
- * plan name restores the approved plan and clears the unbound-approval
- * flag; an APPROVE row with no plan name sets the flag (the capture was
+ * plan name restores the approved plan (with its approval-time content key
+ * when the row journals one), and clears the unbound-approval flag; an
+ * APPROVE row with no plan name sets the flag (the capture was
  * seen but bound to nothing, so the plan gate's block message names the
  * binding requirement). Anything else restores nothing. Last-wins over the
  * chronological row order, so a later binding approval clears the flag.
@@ -299,9 +318,24 @@ function replayPlanApprovalRow(row: CcRow, state: CcSessionState): void {
   if (typeof row.plan === "string" && row.plan !== "") {
     state.approvedPlan = row.plan
     state.unboundApproval = false
+    if (typeof row.planKey === "string") state.approvedPlanKey = row.planKey
     return
   }
   state.unboundApproval = true
+}
+
+/**
+ * Replays one `plan-target` row: a candidates array restores the verdict
+ * capture's binding candidates (string entries only), last-wins over the
+ * chronological replay — an empty array is the legitimate "the prompt named
+ * no plan" and overrides older candidates. A non-array field restores
+ * nothing; a family without the row keeps the empty default.
+ * @param row The replayed row (lenient at the wire).
+ * @param state The session state being rebuilt.
+ */
+function replayPlanTargetRow(row: CcRow, state: CcSessionState): void {
+  if (!Array.isArray(row.candidates)) return
+  state.planReviewCandidates = row.candidates.filter((c): c is string => typeof c === "string")
 }
 
 /**
@@ -366,10 +400,14 @@ function enforceEvent(
   }
   if (event.kind === "tool" && event.phase === "before") {
     armPlanReview(payload, deps, state)
+    capturePlanTargets(payload, deps, state)
     countEnsemble(payload, deps, state)
     return planGate(event, {
       plansDir: deps.plansDir,
       approvedPlan: state.approvedPlan,
+      approvedPlanKey: state.approvedPlanKey,
+      projectDir: deps.projectDir,
+      approvals: deps.approvals,
       unboundApproval: state.unboundApproval,
       targetAgent: subagentTypeOf(payload, deps.stageNames),
       hasPlanVerdict: state.hasPlanVerdict,
@@ -468,7 +506,8 @@ function reviewGateSeams(
  * @param marker The credited marker text.
  * @param isStop True when the capture came from a Stop surface.
  * @param leg The payload's child leg key (`childKeyOf`), null when unattributable.
- * @param deps The enforcement deps (the plans dir for the verdict row's plan capture).
+ * @param deps The enforcement deps (the plans dir and replayed candidates
+ *     resolve the verdict row's plan binding).
  * @param state The session state (rows are pushed).
  */
 function recordCredit(
@@ -483,17 +522,26 @@ function recordCredit(
     recordStopCredit(kind, marker, deps, state)
     return
   }
-  if (kind === "verdict") state.hasPlanVerdict = true
-  state.newRows.push(
-    kind === "verdict"
-      ? {
-          type: "verdict",
-          marker,
-          plan: soleDecomposedPlan(deps.plansDir),
-          ...(leg === null ? {} : { leg }),
-        }
-      : { type: "gate-credit", marker, ...(leg === null ? {} : { leg }) },
-  )
+  if (kind === "verdict") {
+    state.hasPlanVerdict = true
+    // The binding resolves from the journaled dispatch candidates (falling
+    // back to the sole decomposed plan); the durable record is QUEUED, not
+    // written here: this seam runs inside the cycle's write unit, and the
+    // port's failure paths journal through the raw journaler, which would
+    // nest a second immediate transaction and roll the whole cycle (the
+    // credit row with it) back. The queue drains post-commit.
+    const bound = boundVerdictApproval(state.planReviewCandidates, deps.plansDir)
+    state.newRows.push({
+      type: "verdict",
+      marker,
+      plan: bound?.name ?? "",
+      ...(bound !== null ? { planKey: bound.key } : {}),
+      ...(leg === null ? {} : { leg }),
+    })
+    if (bound !== null) state.pendingApprovals.push(bound)
+    return
+  }
+  state.newRows.push({ type: "gate-credit", marker, ...(leg === null ? {} : { leg }) })
 }
 
 /**
@@ -554,6 +602,8 @@ function admitEvent(
     const outcome = admitPrompt(payload, state, {
       config: deps.config,
       plansDir: deps.plansDir,
+      projectDir: deps.projectDir,
+      approvals: deps.approvals,
       journalTelemetry: deps.journalTelemetry,
     })
     state.newRows.push(...outcome.rows)
@@ -581,6 +631,30 @@ function armPlanReview(payload: ClaudeCodePayload, deps: EnforceDeps, state: CcS
   if (state.planReviewPending) return
   state.planReviewPending = true
   state.newRows.push({ type: "plan-review", action: "pause" })
+}
+
+/**
+ * Captures the plan-reviewer dispatch's binding candidates at dispatch time:
+ * the dispatch prompt's plan names journal as one `plan-target` row, and the
+ * verdict capture replays them to bind the approval (the CC mirror of the
+ * OpenCode dispatch guard's `planReviewTarget` channel). Fires on every
+ * plan-reviewer dispatch regardless of `planUserReview`; any other target or
+ * a promptless dispatch journals nothing.
+ * @param payload The host payload (the dispatch target and prompt are read
+ *     from it).
+ * @param deps The enforcement deps (the stage-name set).
+ * @param state The session state (rows are pushed).
+ */
+function capturePlanTargets(
+  payload: ClaudeCodePayload,
+  deps: EnforceDeps,
+  state: CcSessionState,
+): void {
+  if (subagentTypeOf(payload, deps.stageNames) !== "plan-reviewer") return
+  state.newRows.push({
+    type: "plan-target",
+    candidates: promptPlanNames(dispatchPromptOf(payload)),
+  })
 }
 
 /**
@@ -679,15 +753,39 @@ function freshCcState(): CcSessionState {
   return {
     planReviewPending: false,
     approvedPlan: "",
+    approvedPlanKey: "",
     unboundApproval: false,
     hasPlanVerdict: false,
     waiverStages: null,
     policyInjected: false,
     reviewerDispatches: 0,
+    planReviewCandidates: [],
+    pendingApprovals: [],
     creditedLegs: new Set<string>(),
     lastChildCredit: null,
     newRows: [],
     verdict: ALLOW,
+  }
+}
+
+/**
+ * Drains the cycle's queued durable approval writes through the port, after
+ * the cycle's write unit committed: outside the unit the port's failure-path
+ * journals cannot nest a second immediate transaction. A cycle that failed
+ * never reaches this drain, so its pending writes drop with its rolled-back
+ * rows: nothing is recorded that the journal does not show. Guarded per row
+ * (mirroring the deferred-telemetry flush): a port fault journals one error
+ * row and never escapes enforcement.
+ * @param deps The enforcement deps (the port and the project scope).
+ * @param state The session state (the pending queue is read).
+ */
+function flushPendingApprovals(deps: EnforceDeps, state: CcSessionState): void {
+  for (const p of state.pendingApprovals) {
+    try {
+      deps.approvals.recordPlanApprovalDurable(p.name, p.key, deps.projectDir)
+    } catch (e) {
+      deps.journalTelemetry({ type: "error", error: `approval flush: ${String(e)}` })
+    }
   }
 }
 
@@ -769,6 +867,7 @@ function enforceWithState(
     journalCycleOverrun(deps, cycleError)
     return ALLOW
   }
+  flushPendingApprovals(deps, state)
   return state.verdict
 }
 

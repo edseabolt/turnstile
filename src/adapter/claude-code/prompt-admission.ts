@@ -21,7 +21,7 @@ import { parseWaiverScope } from "../../markers/markers.ts"
 import { issuePlanMatches, referencedPlans } from "../../gates/plan-gate-status.ts"
 import type { PlansScan } from "../../gates/plans-scan.ts"
 import { ccPolicyHeadFor } from "../../policy/policy.ts"
-import { soleDecomposedPlan, plansScan } from "./profile.ts"
+import { soleDecomposedPlan, plansScan, type CcApprovalStore } from "./profile.ts"
 import { CONFIGURED_AGENT_NAMES, type ClaudeCodePayload } from "./shim.ts"
 import type { CcRow } from "./state-cycle.ts"
 import type { ShimTelemetryRow } from "./shim.ts"
@@ -35,6 +35,13 @@ export interface CcAdmissionState {
   planReviewPending: boolean
   /** The approved plan file name ("" when nothing is approved). */
   approvedPlan: string
+  /**
+   * The approved plan's spec-region content key at approval time ("" when
+   * the approval is unbound or the row is a legacy shape with no journaled
+   * key); replayed from the approval row's `planKey` and cleared with the
+   * approval on a task-scope retirement.
+   */
+  approvedPlanKey: string
   /** True while the session has seen an approval literal that bound to no plan. */
   unboundApproval: boolean
   /** True while the session holds a credited plan-reviewer verdict approval. */
@@ -48,6 +55,12 @@ export interface CcAdmissionState {
   policyInjected: boolean
   /** The unwaived reviewer dispatch count so far (the ensemble counter). */
   reviewerDispatches: number
+  /**
+   * The durable approval writes this cycle earned, queued for the post-commit
+   * flush (the port's failure paths journal through the raw journaler, which
+   * cannot run inside the cycle's write unit).
+   */
+  pendingApprovals: { name: string; key: string }[]
 }
 
 /** The outcome of one admission: rows to persist and optional injected context. */
@@ -68,6 +81,10 @@ export interface AdmissionDeps {
   config: TurnstileConfig
   /** The absolute plans directory the approval binding resolves against. */
   plansDir: string
+  /** The absolute project directory the durable approval scope is keyed under. */
+  projectDir: string
+  /** The durable plan-approval port (the bound approval's record queues against it). */
+  approvals: CcApprovalStore
   /** Appends one telemetry row to the family-wide telemetry sink. */
   journalTelemetry(row: ShimTelemetryRow): void
 }
@@ -189,7 +206,20 @@ function captureApprovalBody(
     if (plan !== "") {
       state.approvedPlan = plan
       state.unboundApproval = false
-      rows.push({ type: "plan", result: "APPROVE", plan, source: "session-prompt" })
+      // The approval-time content key rides the row (the gate's staleness
+      // comparison replays it), and the durable record queues for the
+      // post-commit flush: the port is not called in-unit, so its failure
+      // paths cannot nest a second immediate transaction. The bound plan is
+      // a scan member, so its key exists.
+      const key = scan.fileKeys.get(plan)!
+      rows.push({
+        type: "plan",
+        result: "APPROVE",
+        plan,
+        planKey: key,
+        source: "session-prompt",
+      })
+      state.pendingApprovals.push({ name: plan, key })
       return undefined
     }
     state.unboundApproval = true
@@ -262,6 +292,7 @@ function capturePlanReviewBody(
       return
     }
     state.approvedPlan = ""
+    state.approvedPlanKey = ""
     state.hasPlanVerdict = false
     state.policyInjected = false
     state.reviewerDispatches = 0

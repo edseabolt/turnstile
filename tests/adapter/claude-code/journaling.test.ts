@@ -132,6 +132,11 @@ describe("in-cycle telemetry persistence", () => {
       journalTelemetry: (row) => journaler.journal(row as unknown as Record<string, unknown>),
       store: journaler.store,
       plansDir: path.join(makeTempDir(), "plans"),
+      projectDir: makeTempDir(),
+      approvals: {
+        planApprovalState: () => "absent",
+        recordPlanApprovalDurable: () => {},
+      },
       readFinalAssistantMessage: (p) =>
         p === "/tmp/child.jsonl" ? "VERDICT: APPROVE crit=0 high=0 med=0 low=0" : null,
       transcriptStat: () => ({ size: 10, mtimeMs: 1 }),
