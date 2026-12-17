@@ -327,7 +327,7 @@ function replayPlanApprovalRow(row: CcRow, state: CcSessionState): void {
 /**
  * Replays one `plan-target` row: a candidates array restores the verdict
  * capture's binding candidates (string entries only), last-wins over the
- * chronological replay — an empty array is the legitimate "the prompt named
+ * chronological replay: an empty array is the legitimate "the prompt named
  * no plan" and overrides older candidates. A non-array field restores
  * nothing; a family without the row keeps the empty default.
  * @param row The replayed row (lenient at the wire).
@@ -382,7 +382,8 @@ function replayPolicyRow(row: CcRow, state: CcSessionState): void {
  * the reviewer ensemble before the plan gate runs; everything else runs the
  * review gate. The gate's credit and verdict-row seams persist their effects
  * as journal rows, so the next cycle's replay restores them; a verdict
- * approval also captures the sole decomposed plan's name at approval time.
+ * approval binds the journaled dispatch candidates (or the sole decomposed
+ * plan) and journals the approval-time content key with it.
  * @param event The translated harness event.
  * @param payload The host payload (for the review capture channels).
  * @param deps The enforcement deps.

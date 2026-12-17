@@ -372,9 +372,9 @@ function durablePlanState(
  * Decides whether the session's bound approval is stale: the approval-time
  * spec key is compared against the plan's current key, so an edited or
  * removed plan (an `undefined` current key) reads stale. An approval with no
- * journaled key ("" — unbound or a legacy row) is never stale: with nothing
- * to compare, the OpenCode accept-once rule for an unstampable approval
- * applies.
+ * journaled key (an unbound or legacy-row approval) is never stale: with
+ * nothing to compare, the OpenCode accept-once rule for an unstampable
+ * approval applies.
  * @param deps The plan-gate deps (the approved plan and its key).
  * @param scan The current plans-dir scan.
  * @returns True when the bound approval no longer matches its plan's content.
