@@ -26,8 +26,9 @@ import { merkleRoot, recordHash, canonicalJson } from "./chain.ts"
 import { now, REPLAY_SESSION_RE } from "./journal-fs.ts"
 import { TRACE_DETAIL_BOUND } from "./schema.mjs"
 import type { AnchorRef, AnchorSink } from "../util/types.ts"
-import type { Journaler } from "./journal.ts"
-import type { JournalStore, WriteTx } from "./store.ts"
+import type { AnchorDrainJournaler, Journaler } from "./journal.ts"
+import { SESSION_STATE_SINK_ID } from "./anchor.ts"
+import type { EntryRow, JournalStore, WriteTx } from "./store.ts"
 
 /** Options for {@link createDbJournaler}. */
 export interface DbJournalerOptions {
@@ -277,6 +278,102 @@ function journalPublishErrors(
   journal: (entry: Record<string, unknown>) => void,
 ): void {
   for (const e of errors) journal({ type: "error", error: `anchor-publish: ${e.sink}: ${e.error}` })
+}
+
+/**
+ * Converts one stored `chain-epoch` row into its publishable anchor ref, or
+ * null when the payload is not a usable epoch commit (a corrupt or foreign
+ * payload is skipped, never fatal: the heal is a best-effort recovery).
+ * @param harness The journaler's harness data key.
+ * @param row The stored `chain-epoch` entry row.
+ * @returns The anchor ref (source is the composite `<harness>/<family>`
+ *     label), or null when the payload is unusable.
+ */
+function epochRefOfRow(harness: string, row: EntryRow): AnchorRef | null {
+  let payload: { epoch?: unknown; root?: unknown; head?: unknown }
+  try {
+    payload = JSON.parse(row.payload) as typeof payload
+  } catch {
+    return null
+  }
+  if (
+    typeof payload.epoch !== "number" ||
+    typeof payload.root !== "string" ||
+    typeof payload.head !== "string"
+  ) {
+    return null
+  }
+  return {
+    sink: "",
+    source: `${harness}/${row.family}`,
+    epoch: payload.epoch,
+    root: payload.root,
+    head: payload.head,
+    ts: row.ts,
+  }
+}
+
+/**
+ * Collects the committed-but-unanchored epoch refs for one harness: every
+ * `chain-epoch` row whose `(harness, source, epoch)` identity has no
+ * matching row in the `anchors` table. This is the durable recovery for a
+ * writer killed between an inline epoch close and its publish: the ref's
+ * committed row is the record, so a later invocation can re-publish what
+ * the dead process's in-memory pending list took with it. The `anchors`
+ * table is written only by the `session-state` sink, so this read is a
+ * witness only when that sink is part of the selection; callers gate on a
+ * bound `session-state` sink and otherwise skip the heal (a git-only
+ * selection has no store that records what it received, so a re-publish
+ * could not be bounded).
+ * @param store The storage port to read through.
+ * @param harness The harness data key to scan.
+ * @returns The unanchored refs, in commit order.
+ */
+function unanchoredEpochRefs(store: JournalStore, harness: string): AnchorRef[] {
+  const anchored = new Set(
+    store.anchorsForVerify().map((a) => `${a.harness}|${a.source}|${a.epoch}`),
+  )
+  const refs: AnchorRef[] = []
+  for (const row of store.readEntries({ harness, type: "chain-epoch" })) {
+    const ref = epochRefOfRow(harness, row)
+    if (ref === null) continue
+    if (anchored.has(`${harness}|${ref.source}|${ref.epoch}`)) continue
+    refs.push(ref)
+  }
+  return refs
+}
+
+/**
+ * Re-queues the committed-but-unanchored epoch refs onto the pending list,
+ * deduped against what is already queued (an epoch closed this invocation
+ * is pending, not stranded). Fail-open: a read problem journals one
+ * `anchor-heal:` error row and leaves the pending list as it was.
+ * @param store The storage port to read through.
+ * @param harness The harness data key to scan.
+ * @param pendingRefs The pending-ref list to heal onto (mutated).
+ * @param sessionStateBound Whether a `session-state` sink is bound (the
+ *     anchors-table witness the heal keys on).
+ * @param journal The journaler's append (for fail-open error rows).
+ */
+function healUnanchoredRefs(
+  store: JournalStore,
+  harness: string,
+  pendingRefs: AnchorRef[],
+  sessionStateBound: boolean,
+  journal: (entry: Record<string, unknown>) => void,
+): void {
+  if (!sessionStateBound) return
+  try {
+    const queued = new Set(pendingRefs.map((r) => `${r.source}#${r.epoch}`))
+    for (const ref of unanchoredEpochRefs(store, harness)) {
+      const key = `${ref.source}#${ref.epoch}`
+      if (queued.has(key)) continue
+      queued.add(key)
+      pendingRefs.push(ref)
+    }
+  } catch (e) {
+    journal({ type: "error", error: `anchor-heal: ${String(e)}` })
+  }
 }
 
 /**
@@ -551,11 +648,18 @@ interface AnchorFanout {
   noteFamily(family: string): void
   /** Binds the anchor sinks resolved at setup. */
   bind(sinks: AnchorSink[]): void
-  /** Closes partial epochs and fire-and-forget publishes the pending refs
-   * (no-op when tamper evidence is disabled). */
+  /** Re-queues committed-but-unanchored epoch refs (the stranded-ref heal),
+   *  then closes partial epochs and fire-and-forget publishes the pending
+   *  refs (no-op when tamper evidence is disabled). */
   anchor(journal: (entry: Record<string, unknown>) => void): void
   /** Awaitable {@link anchor} variant. */
   anchorAsync(journal: (entry: Record<string, unknown>) => void): Promise<void>
+  /** Publish-only drain: re-queues committed-but-unanchored epoch refs, then
+   * publishes the pending refs without closing any partial epoch (no-op when
+   * tamper evidence is disabled). The drain for short-lived writers whose
+   * cadence closes epochs inline; a caller that force-closed here would
+   * anchor per invocation instead of per cadence. */
+  drainAsync(journal: (entry: Record<string, unknown>) => void): Promise<void>
 }
 
 /**
@@ -580,6 +684,22 @@ function closeAllPartialEpochs(
 }
 
 /**
+ * Reports whether one resolved sink is the builtin `session-state` sink,
+ * reading its `id` defensively: a sink whose `id` getter throws (the
+ * resolution shape-check already read it once) must not break the bind,
+ * it just cannot witness anchoring.
+ * @param sink The resolved sink to inspect.
+ * @returns True when the sink's id names the session-state builtin.
+ */
+function isSessionStateSink(sink: AnchorSink): boolean {
+  try {
+    return sink.id === SESSION_STATE_SINK_ID
+  } catch {
+    return false
+  }
+}
+
+/**
  * Builds the anchor fan-out over the storage port.
  * @param store The storage port the partial-epoch closes write through.
  * @param harness The harness data key.
@@ -595,21 +715,34 @@ function createAnchorFanout(
 ): AnchorFanout {
   const pendingRefs: AnchorRef[] = []
   let boundSinks: AnchorSink[] = []
+  // Whether a `session-state` sink is bound: the anchors-table witness the
+  // unanchored-ref heal keys on (see `unanchoredEpochRefs`).
+  let sessionStateBound = false
   const families = new Set<string>()
+  const heal = (journal: (entry: Record<string, unknown>) => void): void =>
+    healUnanchoredRefs(store, harness, pendingRefs, sessionStateBound, journal)
   return {
     queueRefs: (refs: AnchorRef[]) => pendingRefs.push(...refs),
     noteFamily: (family: string) => families.add(family),
     bind: (sinks: AnchorSink[]) => {
       boundSinks = sinks
+      sessionStateBound = sinks.some(isSessionStateSink)
     },
     anchor(journal): void {
       if (!tamperEnabled) return
+      heal(journal)
       closeAllPartialEpochs(store, harness, families, pendingRefs, onDrop)
       publishPendingRefs(pendingRefs, boundSinks, journal)
     },
     async anchorAsync(journal): Promise<void> {
       if (!tamperEnabled) return
+      heal(journal)
       closeAllPartialEpochs(store, harness, families, pendingRefs, onDrop)
+      await publishPendingRefsAwait(pendingRefs, boundSinks, journal)
+    },
+    async drainAsync(journal): Promise<void> {
+      if (!tamperEnabled) return
+      heal(journal)
       await publishPendingRefsAwait(pendingRefs, boundSinks, journal)
     },
   }
@@ -699,11 +832,11 @@ function notifyStateChange(journaler: Journaler, entry: Record<string, unknown>)
  * @param options The journaler options (port, paths, harness, trace, tamper).
  * @returns The DB-backed journaler.
  */
-export function createDbJournaler(options: DbJournalerOptions): Journaler {
+export function createDbJournaler(options: DbJournalerOptions): AnchorDrainJournaler {
   const { store, harness } = options
   const degradation = createDegradationTracker(store)
   const anchors = createAnchorFanout(store, harness, options.tamper.enabled, degradation.recordDrop)
-  const journaler: Journaler = {
+  const journaler: AnchorDrainJournaler = {
     journalPath: options.dbPath,
     harness,
     store,
@@ -722,6 +855,9 @@ export function createDbJournaler(options: DbJournalerOptions): Journaler {
     },
     async anchorAsync(): Promise<void> {
       await anchors.anchorAsync((e) => journaler.journal(e))
+    },
+    async drainAnchorsAsync(journal): Promise<void> {
+      await anchors.drainAsync(journal)
     },
     traceEvent(agent: string, event: string, detail: string, sessionID?: string): void {
       if (!options.trace) return

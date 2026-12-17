@@ -18,7 +18,8 @@ import { defaultConfig, loadConfig } from "../../src/config/config.ts"
 import type { TurnstileConfig } from "../../src/util/types.ts"
 import { createJournalerForConfig } from "../../src/journal/journal.ts"
 import { runStartupGuards } from "../../src/journal/startup-guards.ts"
-import { CC_EPOCH_ENTRIES } from "../../src/adapter/claude-code/db-state.ts"
+import { resolveAnchorSinks } from "../../src/journal/anchor.ts"
+import { CC_HARNESS } from "../../src/adapter/claude-code/db-state.ts"
 import { runHook, stageNamesOf } from "../../src/adapter/claude-code/shim.ts"
 import type { ClaudeCodePayload, ShimDeps } from "../../src/adapter/claude-code/shim.ts"
 import { finalAssistantMessage } from "../../src/adapter/claude-code/profile.ts"
@@ -181,12 +182,13 @@ export function defaultDeps(): EnforceDeps {
   const env = process.env
   const { config, loadError, warnings } = resolveCcConfigDetailed()
   const notice = runStartupGuards(config, env)
-  // The never-close epoch cadence is the CC adapter's pinned decision (see
-  // CC_EPOCH_ENTRIES in db-state.ts): the hook wires no anchor sinks, so no
-  // CC write path may commit an epoch it could never publish.
+  // The epoch cadence is the config's `tamperEvidence.epochEntries`, the
+  // same value the OpenCode side uses: both CC write paths close epochs
+  // at that cadence and the shim binds the configured anchor sinks for
+  // harness "claude-code" (see `bindCcAnchorSinks`): every closed ref
+  // publishes, and each invocation drains pending refs before it exits.
   const journaler = createJournalerForConfig(config, env, "claude-code", {
     busyTimeoutMs: resolveShimBudgetMs(env),
-    epochEntries: CC_EPOCH_ENTRIES,
   })
   if (loadError !== null) {
     journaler.journal({ type: "error", error: `claude-code config: ${loadError}` })
@@ -207,6 +209,51 @@ export function defaultDeps(): EnforceDeps {
     lockBudgetMs: resolveShimBudgetMs(env),
     config,
     stageNames: stageNamesOf(config),
+    queueAnchorRefs: (refs) => journaler.queueAnchorRefs(refs),
+    bindAnchorSinks: (sinks) => journaler.bindAnchorSinks(sinks),
+    drainAnchors: () => journaler.drainAnchorsAsync((e) => journaler.journal(e)),
+  }
+}
+
+/**
+ * Resolves the configured anchor sinks for harness `claude-code` and binds
+ * them on the deps' journaler fan-out, mirroring the OpenCode setup's
+ * fail-open bind (a resolution problem journals and never blocks the hook).
+ * No-op for plain deps (tests, contract probes) and for enforce deps
+ * without a sink binder.
+ * @param deps The deps whose config, store, and journaler seams are used.
+ */
+export async function bindCcAnchorSinks(deps: ShimDeps): Promise<void> {
+  if (!isEnforceDeps(deps) || !deps.bindAnchorSinks) return
+  try {
+    const { sinks, warnings } = await resolveAnchorSinks(deps.config.tamperEvidence.anchor, {
+      store: deps.store,
+      harness: CC_HARNESS,
+      projectDir: process.env.CLAUDE_PROJECT_DIR ?? process.cwd(),
+    })
+    for (const warning of warnings) {
+      deps.journalTelemetry({ type: "error", error: warning })
+    }
+    deps.bindAnchorSinks(sinks)
+  } catch (e) {
+    deps.journalTelemetry({ type: "error", error: `anchor-sink: resolution failed: ${String(e)}` })
+  }
+}
+
+/**
+ * Drains the deps' pending anchor refs once, after the verdict output is
+ * written: the awaited publish guarantees closed refs land before the
+ * process exits. Fail-open: a rejecting drain journals one `anchor-drain:`
+ * error row (mirroring the bind path) and is contained, the exit code
+ * stands. No-op for plain deps and for enforce deps without a drain.
+ * @param deps The deps whose drain runs.
+ */
+async function drainCcAnchors(deps: ShimDeps): Promise<void> {
+  if (!isEnforceDeps(deps) || !deps.drainAnchors) return
+  try {
+    await deps.drainAnchors()
+  } catch (e) {
+    deps.journalTelemetry({ type: "error", error: `anchor-drain: ${String(e)}` })
   }
 }
 
@@ -301,17 +348,49 @@ export function startupBlockExit(io: { output: Writable; error?: Writable }, e: 
 }
 
 /**
+ * Writes the verdict to the CLI's streams per the CC contract and returns
+ * the exit code the caller should apply. On a block: exit 2, the blocking
+ * JSON on stdout shaped as `{"decision":"block","reason":<message>}` (the
+ * fields CC reads), and the message on stderr (the channel CC surfaces for
+ * exit 2). An allow carrying context prints the UserPromptSubmit injection
+ * shape (`hookSpecificOutput.additionalContext`), the channel CC reads
+ * model-facing context from. A context-less allow prints the plain verdict
+ * JSON (CC ignores unrecognized JSON keys on this surface; nothing is
+ * injected).
+ * @param verdict The resolved verdict.
+ * @param io The streams to write to.
+ * @returns The exit code the caller should apply.
+ */
+function writeVerdict(verdict: GateVerdict, io: { output: Writable; error?: Writable }): number {
+  if (verdict.action === "block") {
+    writeStdout(JSON.stringify({ decision: "block", reason: verdict.message }), io.output)
+    writeStdout(`${verdict.message}\n`, io.error ?? process.stderr)
+    return 2
+  }
+  if (verdict.action === "allow" && typeof verdict.context === "string") {
+    writeStdout(
+      JSON.stringify({
+        hookSpecificOutput: {
+          hookEventName: "UserPromptSubmit",
+          additionalContext: verdict.context,
+        },
+      }),
+      io.output,
+    )
+    return 0
+  }
+  writeStdout(JSON.stringify(verdict), io.output)
+  return 0
+}
+
+/**
  * The live CLI body: reads stdin, resolves the verdict, and prints it. The
  * production deps are built lazily so a deliberate startup hard stop (the
  * migration guard, the writability probe, or an unusable database) maps to
- * the block verdict instead of an unhandled rejection. On a block the CC
- * contract applies: exit 2, the blocking JSON on stdout shaped as
- * `{"decision":"block","reason":<message>}` (the fields CC reads), and the
- * message on stderr (the channel CC surfaces for exit 2). An allow carrying
- * context prints the UserPromptSubmit injection shape
- * (`hookSpecificOutput.additionalContext`), the channel CC reads model-facing
- * context from. A context-less allow prints the plain verdict JSON (CC
- * ignores unrecognized JSON keys on this surface; nothing is injected).
+ * the block verdict instead of an unhandled rejection. Before enforcement
+ * the resolved deps bind the configured anchor sinks (fail-open); after the
+ * verdict output is written the pending anchor refs drain once, so every
+ * closed epoch publishes before the process exits.
  * @param io The streams to read and write (defaults to the process's).
  * @param deps The shim deps to enforce with (defaults to the journaler
  *     wiring).
@@ -333,27 +412,12 @@ export async function runCliLive(
       return startupBlockExit(io, e)
     }
   }
+  await bindCcAnchorSinks(resolved)
   const raw = await readStdin(io.input)
   const verdict = await cliVerdict(raw, resolved)
-  if (verdict.action === "block") {
-    writeStdout(JSON.stringify({ decision: "block", reason: verdict.message }), io.output)
-    writeStdout(`${verdict.message}\n`, io.error ?? process.stderr)
-    return 2
-  }
-  if (verdict.action === "allow" && typeof verdict.context === "string") {
-    writeStdout(
-      JSON.stringify({
-        hookSpecificOutput: {
-          hookEventName: "UserPromptSubmit",
-          additionalContext: verdict.context,
-        },
-      }),
-      io.output,
-    )
-    return 0
-  }
-  writeStdout(JSON.stringify(verdict), io.output)
-  return 0
+  const exitCode = writeVerdict(verdict, io)
+  await drainCcAnchors(resolved)
+  return exitCode
 }
 
 /**

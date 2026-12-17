@@ -150,12 +150,20 @@ the OpenCode plugin runs.
   effects; a fingerprint change resets the cursor and forces a full
   re-replay, and only per-eventId idempotence keeps that re-replay from
   double-applying.
-- **The state cycle never closes epochs.** The CC hook wires no anchor
-  sinks, so an epoch closed on either CC write path could never publish its
-  ref and the verify fold would report it unanchored. Both paths leave the
-  family's epoch open: the cycle path never closes one, and the hook's
-  journaler passes the same never-close cadence (`CC_EPOCH_ENTRIES`), so no
-  CC write path ever commits an epoch ref (an open epoch folds ok).
+- **Epochs close at the configured cadence on both CC write paths.**
+  The state cycle's appends and the hook journaler's telemetry rows
+  both take `tamperEvidence.epochEntries`, so CC families commit
+  `chain-epoch` rows and Merkle roots like OpenCode families. The hook
+  shim resolves the configured anchor sinks for harness `claude-code`
+  at deps build and drains pending refs (publish without a partial
+  close) at the end of every hook invocation; the state cycle hands
+  its committed epoch refs to the journaler's fan-out. Every publish
+  path first re-queues committed-but-unanchored epoch refs (the
+  stranded-ref heal, witnessed by the `anchors` table when a
+  `session-state` sink is bound), so a ref stranded by a process
+  killed before its drain anchors on the next invocation. A family's
+  open tail epoch folds ok and stays unanchored until it fills (the
+  same residual the anchor cadence bounds on OpenCode).
 - **Snapshot rows are the persistence channel, not a header.** The old
   seven-field sink header is retired: its payload shape survives inside the
   `cc-snapshot` rows (the same shape the migration engine synthesizes, so

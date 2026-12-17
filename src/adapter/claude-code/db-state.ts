@@ -48,17 +48,6 @@ export const CC_SINK_BOUNDS: CcSinkBounds = {
 }
 
 /**
- * An epoch cadence that never closes: the CC adapter wires no anchor sinks,
- * so an epoch closed on any CC write path (the state cycle's appends or the
- * hook journaler's telemetry rows) could never publish its ref and the
- * verify fold would report it unanchored. Every CC write path therefore
- * leaves its family's epoch open (an open epoch folds ok; the leaf list
- * stays bounded by the family's row count). This constant is the canonical
- * statement of that decision; both CC write paths consume it.
- */
-export const CC_EPOCH_ENTRIES = Number.MAX_SAFE_INTEGER
-
-/**
  * The seven-field snapshot header a `cc-snapshot` row carries in its
  * payload. Four fields carry enforcement semantics (epoch,
  * transcriptFingerprint, capabilitiesDigest, lastAppliedEventId) and are the
@@ -129,21 +118,25 @@ export function ccSnapshotOf(row: EntryRow, sessionKey: string): CcSnapshotHeade
 
 /**
  * Appends rows to a session family's chain inside a caller-held write unit.
- * The rows chain onto the family's head; the epoch is never closed on this
- * path (see the cadence constant above). Fail-open is the caller's concern:
- * a throwing write unit rolls back and propagates to the cycle's guard.
+ * The rows chain onto the family's head and the epoch closes at the caller's
+ * cadence: both CC write paths take `tamperEvidence.epochEntries` and hand
+ * the committed refs to the journaler's anchor fan-out (the shim drains them
+ * per invocation). An open tail epoch folds ok until it fills. Fail-open is
+ * the caller's concern: a throwing write unit rolls back and propagates to
+ * the cycle's guard.
  * @param tx The transaction-scoped write view.
  * @param sessionKey The session family key.
  * @param entries The rows to append, in order (already stamped).
- * @returns The family's advanced head state.
+ * @param epochEntries The data-row cadence that closes an epoch.
+ * @returns The advanced head state and the committed epoch-close refs.
  */
 export function appendCcRows(
   tx: WriteTx,
   sessionKey: string,
   entries: ReadonlyArray<Record<string, unknown>>,
-): ChainedAppend["state"] {
-  const outcome = appendChainedRowsInTx(tx, CC_HARNESS, sessionKey, entries, CC_EPOCH_ENTRIES)
-  return outcome.state
+  epochEntries: number,
+): ChainedAppend {
+  return appendChainedRowsInTx(tx, CC_HARNESS, sessionKey, entries, epochEntries)
 }
 
 /**

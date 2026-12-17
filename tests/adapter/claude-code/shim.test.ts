@@ -29,8 +29,12 @@ import type {
 } from "../../../src/adapter/claude-code/shim.ts"
 import { defaultConfig } from "../../../src/config/config.ts"
 import { openDatabase } from "../../../src/journal/db.ts"
+import { appendChainedRowsInTx } from "../../../src/journal/db-journaler.ts"
+import { sessionStateSink } from "../../../src/journal/anchor.ts"
+import { verifyJournalChain } from "../../../src/journal/verify.ts"
 import {
   SHIM_BUDGET_MS,
+  bindCcAnchorSinks,
   defaultDeps,
   hookVerdict,
   isDirectInvocation,
@@ -640,22 +644,25 @@ describe("journaler-backed telemetry seam", () => {
     }
   })
 
-  test("CC telemetry appends never produce chain-epoch rows", () => {
+  test("CC telemetry appends close epochs at the configured cadence", () => {
     const home = makeTempDir()
     tempDirs.push(home)
     const prev = isolateEnv(home)
     try {
       const deps = defaultDeps()
-      // Past the default epoch cadence (512 data rows): a closing cadence
-      // would have committed chain-epoch rows no CC anchor sink could
-      // publish, so the claude-code families must hold none, ever.
+      // Past the default epoch cadence (512 data rows): the hook journaler
+      // closes the epoch inline like the OpenCode side, and the closed
+      // ref's anchor publishes through the shim's bound sinks and drain.
       for (let i = 0; i < 520; i++) {
         deps.journalTelemetry({ type: "unmatched-agent-type", agentType: `nobody-${i}` })
       }
       const epochs = deps.store
         .readEntries({ harness: "claude-code" })
         .filter((row) => row.type === "chain-epoch")
-      assert.deepEqual(epochs, [])
+      assert.equal(epochs.length, 1, "exactly the cadence close at row 512")
+      const payload = JSON.parse(epochs[0]!.payload) as { epoch: number; count: number }
+      assert.equal(payload.epoch, 0)
+      assert.equal(payload.count, 512)
     } finally {
       restoreIsolatedEnv(prev)
     }
@@ -742,5 +749,318 @@ describe("journaler-backed telemetry seam", () => {
     assert.equal(verdict.decision, "block")
     assert.match(verdict.reason ?? "", /not writable/)
     assert.match(errChunks.join(""), /not writable/)
+  })
+})
+
+describe("anchor sink binding and per-invocation drain", () => {
+  /** A stdin/stdout pair carrying one ended payload, with the output captured. */
+  function makeIo(payload: Record<string, unknown>): {
+    io: { input: PassThrough; output: Writable; error: Writable }
+    chunks: string[]
+  } {
+    const input = new PassThrough()
+    input.end(JSON.stringify(payload))
+    const chunks: string[] = []
+    const output = new Writable({
+      write(chunk: unknown, _enc: unknown, cb: () => void): void {
+        chunks.push(String(chunk))
+        cb()
+      },
+    })
+    const error = new Writable({
+      write(chunk: unknown, _enc: unknown, cb: () => void): void {
+        cb()
+      },
+    })
+    return { io: { input, output, error }, chunks }
+  }
+
+  /** Isolates the env with tamper evidence enabled at a small cadence. */
+  function isolateTamperEnv(home: string): Map<string, string | undefined> {
+    const file = join(home, "turnstile.json")
+    writeFileSync(file, JSON.stringify({ tamperEvidence: { enabled: true, epochEntries: 4 } }))
+    const prev = isolateEnv(home)
+    process.env.TURNSTILE_CONFIG = file
+    return prev
+  }
+
+  test("bindCcAnchorSinks binds the configured sinks and the drain publishes closed refs", async () => {
+    const home = makeTempDir()
+    tempDirs.push(home)
+    const prev = isolateTamperEnv(home)
+    try {
+      const deps = defaultDeps()
+      await bindCcAnchorSinks(deps)
+      for (let i = 0; i < 5; i++) {
+        deps.journalTelemetry({ type: "unmatched-agent-type", agentType: `nobody-${i}` })
+      }
+      await deps.drainAnchors!()
+      const anchors = deps.store.anchorsForVerify()
+      assert.ok(
+        anchors.some((a) => a.harness === "claude-code"),
+        "the closed epoch's ref landed in the anchors table under harness claude-code",
+      )
+    } finally {
+      restoreIsolatedEnv(prev)
+    }
+  })
+
+  test("bindCcAnchorSinks journals a resolution warning and keeps the deps usable", async () => {
+    const home = makeTempDir()
+    tempDirs.push(home)
+    const file = join(home, "turnstile.json")
+    const missing = join(home, "missing-sink.mjs")
+    writeFileSync(
+      file,
+      JSON.stringify({ tamperEvidence: { enabled: true, anchor: [{ plugin: missing }] } }),
+    )
+    const prev = isolateEnv(home)
+    process.env.TURNSTILE_CONFIG = file
+    try {
+      const deps = defaultDeps()
+      await bindCcAnchorSinks(deps)
+      const rows = deps.store
+        .readEntries({ harness: "claude-code", family: "shared" })
+        .map((row) => JSON.parse(row.payload) as { type?: string; error?: string })
+      const warnings = rows.filter((r) => r.type === "error" && /anchor-sink:/.test(r.error ?? ""))
+      assert.equal(warnings.length, 1, "the failed plugin import journaled its warning")
+      // The deps stay usable after the failed resolution.
+      deps.journalTelemetry({ type: "unmatched-agent-type", agentType: "nobody" })
+    } finally {
+      restoreIsolatedEnv(prev)
+    }
+  })
+
+  test("bindCcAnchorSinks contains a throwing binder and journals the failure", async () => {
+    const home = makeTempDir()
+    tempDirs.push(home)
+    const prev = isolateTamperEnv(home)
+    try {
+      const deps = defaultDeps()
+      const throwing = {
+        ...deps,
+        bindAnchorSinks: () => {
+          throw new Error("bind boom")
+        },
+      }
+      await bindCcAnchorSinks(throwing)
+      const rows = deps.store
+        .readEntries({ harness: "claude-code", family: "shared" })
+        .map((row) => JSON.parse(row.payload) as { type?: string; error?: string })
+      const errors = rows.filter(
+        (r) => r.type === "error" && /anchor-sink: resolution failed/.test(r.error ?? ""),
+      )
+      assert.equal(errors.length, 1, "the binder failure journaled its error row")
+    } finally {
+      restoreIsolatedEnv(prev)
+    }
+  })
+
+  test("runCliLive drains the anchor refs once, after the output write", async () => {
+    const home = makeTempDir()
+    tempDirs.push(home)
+    const prev = isolateTamperEnv(home)
+    try {
+      const deps = defaultDeps()
+      let drains = 0
+      let drainedAfterOutput = false
+      const spied = {
+        ...deps,
+        drainAnchors: (): Promise<void> => {
+          drains += 1
+          drainedAfterOutput = chunks.length > 0
+          return Promise.resolve()
+        },
+      }
+      const { io, chunks } = makeIo({ hook_event_name: "PreToolUse", tool_name: "Write" })
+      const code = await runCliLive(io, spied)
+      assert.equal(code, 0)
+      assert.equal(drains, 1, "exactly one drain per invocation")
+      assert.equal(drainedAfterOutput, true, "the drain ran after the verdict was written")
+    } finally {
+      restoreIsolatedEnv(prev)
+    }
+  })
+
+  test("runCliLive skips the drain for plain deps", async () => {
+    let drains = 0
+    const deps = {
+      ...makeFakeDeps(),
+      drainAnchors: (): Promise<void> => {
+        drains += 1
+        return Promise.resolve()
+      },
+    }
+    const { io } = makeIo({ hook_event_name: "PreToolUse", tool_name: "Write" })
+    const code = await runCliLive(io, deps)
+    assert.equal(code, 0)
+    assert.equal(drains, 0, "plain deps have no journaler to drain")
+  })
+
+  test("runCliLive contains a rejecting drain and keeps the exit code", async () => {
+    const home = makeTempDir()
+    tempDirs.push(home)
+    const prev = isolateTamperEnv(home)
+    try {
+      const deps = { ...defaultDeps(), drainAnchors: () => Promise.reject(new Error("boom")) }
+      const { io, chunks } = makeIo({ hook_event_name: "PreToolUse", tool_name: "Write" })
+      const code = await runCliLive(io, deps)
+      assert.equal(code, 0)
+      assert.match(chunks.join(""), /"action":"allow"/, "the verdict still printed")
+      const rows = deps.store
+        .readEntries({ harness: "claude-code", family: "shared" })
+        .map((row) => JSON.parse(row.payload) as { type?: string; error?: string })
+      assert.ok(
+        rows.some((r) => r.type === "error" && /anchor-drain:/.test(r.error ?? "")),
+        "the rejecting drain journaled its error row",
+      )
+    } finally {
+      restoreIsolatedEnv(prev)
+    }
+  })
+
+  test("enforce deps without a drain skip it without error", async () => {
+    const home = makeTempDir()
+    tempDirs.push(home)
+    const prev = isolateTamperEnv(home)
+    try {
+      const deps = { ...defaultDeps(), drainAnchors: undefined }
+      const { io } = makeIo({ hook_event_name: "PreToolUse", tool_name: "Write" })
+      const code = await runCliLive(io, deps)
+      assert.equal(code, 0)
+    } finally {
+      restoreIsolatedEnv(prev)
+    }
+  })
+
+  test("defaultDeps wires the anchor fan-out seams onto the journaler", async () => {
+    const home = makeTempDir()
+    tempDirs.push(home)
+    const prev = isolateTamperEnv(home)
+    try {
+      const deps = defaultDeps()
+      // The queue dep feeds the journaler's fan-out: a ref queued through it
+      // publishes through the bound sinks when the drain dep runs.
+      deps.bindAnchorSinks?.([
+        sessionStateSink({ store: deps.store, harness: "claude-code", projectDir: home }),
+      ])
+      deps.queueAnchorRefs?.([
+        {
+          sink: "",
+          source: "claude-code/shared",
+          epoch: 0,
+          root: "root-0",
+          head: "head-0",
+          ts: "2026-01-01T00:00:00.000Z",
+        },
+      ])
+      await deps.drainAnchors?.()
+      const anchors = deps.store.anchorsForVerify()
+      assert.ok(
+        anchors.some((a) => a.harness === "claude-code" && a.source === "claude-code/shared"),
+        "the queued ref published through the wired seams",
+      )
+      // A failed publish through the drain dep journals its error row (the
+      // drain's journal callback routes into the journaler): rebinding
+      // replaces the sink list, so the next drain publishes to the failing
+      // sink only.
+      deps.bindAnchorSinks?.([
+        {
+          id: "failing-sink",
+          trustDomain: "host",
+          publish: () => {
+            throw new Error("sink boom")
+          },
+          verify: () => ({ status: "ok" as const, anchoredAt: "t" }),
+        },
+      ])
+      deps.queueAnchorRefs?.([
+        {
+          sink: "",
+          source: "claude-code/shared",
+          epoch: 1,
+          root: "root-1",
+          head: "head-1",
+          ts: "2026-01-01T00:00:00.000Z",
+        },
+      ])
+      await deps.drainAnchors?.()
+      const rows = deps.store
+        .readEntries({ harness: "claude-code", family: "shared" })
+        .map((row) => JSON.parse(row.payload) as { type?: string; error?: string })
+      const errors = rows.filter((r) => r.type === "error" && /anchor-publish:/.test(r.error ?? ""))
+      assert.equal(errors.length, 1, "the failed publish journaled its error row")
+    } finally {
+      restoreIsolatedEnv(prev)
+    }
+  })
+
+  test("an existing open CC epoch closes and anchors cleanly after upgrade", async () => {
+    const home = makeTempDir()
+    tempDirs.push(home)
+    const prev = isolateTamperEnv(home)
+    try {
+      // Seed today's pre-upgrade shape: a claude-code family whose epoch
+      // never closed (the never-close cadence), via the port directly.
+      const db = openDatabase(join(home, "turnstile.db"), { busyTimeoutMs: 50 })
+      db.store.withImmediateWrite((tx) => {
+        appendChainedRowsInTx(
+          tx,
+          "claude-code",
+          "shared",
+          [
+            { type: "gate", n: 0 },
+            { type: "gate", n: 1 },
+          ],
+          Number.MAX_SAFE_INTEGER,
+        )
+      })
+      db.close()
+      const deps = defaultDeps()
+      await bindCcAnchorSinks(deps)
+      // The first post-upgrade close sweeps the seeded open window plus the
+      // new rows into one epoch; the drain publishes its ref.
+      for (let i = 0; i < 5; i++) {
+        deps.journalTelemetry({ type: "unmatched-agent-type", agentType: `nobody-${i}` })
+      }
+      await deps.drainAnchors!()
+      const report = await verifyJournalChain({
+        store: deps.store,
+        sinks: [sessionStateSink({ store: deps.store, harness: "claude-code", projectDir: home })],
+      })
+      assert.equal(report.ok, true, "no false unanchored report after the upgrade")
+    } finally {
+      restoreIsolatedEnv(prev)
+    }
+  })
+
+  test("an epoch stranded by a kill before the drain is healed by the next invocation", async () => {
+    const home = makeTempDir()
+    tempDirs.push(home)
+    const prev = isolateTamperEnv(home)
+    try {
+      // First invocation: the cadence closes an epoch inline, and the
+      // process "dies" before its drain — the ref lives only in the dead
+      // journaler's in-memory pending list, so no sink ever received it.
+      const killed = defaultDeps()
+      await bindCcAnchorSinks(killed)
+      for (let i = 0; i < 5; i++) {
+        killed.journalTelemetry({ type: "unmatched-agent-type", agentType: `nobody-${i}` })
+      }
+      assert.equal(killed.store.anchorsForVerify().length, 0, "nothing published before the kill")
+      // Second invocation: a fresh journaler with an empty pending list. Its
+      // drain re-queues the committed-but-unanchored ref from the
+      // chain-epoch row and publishes it, so the stranded epoch anchors.
+      const next = defaultDeps()
+      await bindCcAnchorSinks(next)
+      await next.drainAnchors!()
+      const report = await verifyJournalChain({
+        store: next.store,
+        sinks: [sessionStateSink({ store: next.store, harness: "claude-code", projectDir: home })],
+      })
+      assert.equal(report.ok, true, "the stranded epoch is anchored after the next invocation")
+    } finally {
+      restoreIsolatedEnv(prev)
+    }
   })
 })

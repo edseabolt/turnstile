@@ -480,14 +480,13 @@ export type AnchorSelection =
  */
 export interface TurnstileTamperEvidence {
   /**
-   * Master switch for the per-record journal hash chain. `false` (the
-   * default) restores the legacy unchained row shape byte-for-byte;
-   * `true` appends `seq`/`prevHash`/`hash` to every row and commits
-   * `chain-epoch` Merkle rows. When enabled, journal rows are
-   * append-chained and boot replay folds only chain-verified rows: a row
-   * whose hash does not verify, and every row after the first broken link
-   * in its file family, is excluded and journaled as a replay drop. Legacy
-   * unchained rows predate the chain and are excluded the same way.
+   * Master switch for the anchor fan-out and verified replay (the hash
+   * chain itself is always written). `false` (the default) keeps closed
+   * epoch refs unpublished and replay unverified; `true` publishes every
+   * closed epoch ref to the configured anchor sinks on both harnesses
+   * (OpenCode and Claude Code), and boot replay folds only chain-verified
+   * rows: a row whose hash does not verify, and every row after the first
+   * broken link in its family, is excluded and journaled as a replay drop.
    * Disabling this switch restores unverified replay and is the recovery
    * valve for a broken chain.
    */

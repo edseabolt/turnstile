@@ -10,7 +10,18 @@ committed epoch's ref (`{sink, source, epoch, root, head, ts}`) is
 published to independent durable stores (the anchor sinks) at the
 task-completion and session-end triggers, fire-and-forget: every publish runs concurrently,
 a rejection journals an `anchor-publish:` `error` row, and nothing blocks
-the pipeline. The `source` field carries the composite family label
+the pipeline.
+On the Claude Code adapter the triggers differ: the hook shim resolves
+the configured sinks for harness `claude-code` when its deps build,
+and each hook invocation drains pending refs at its end (publish
+only; the epoch cadence itself closes epochs). A ref stranded by a
+process killed before its drain is healed by the next publish path,
+which re-queues committed-but-unanchored refs (the `anchors` table is
+the witness; the residual window where that witness is absent is
+described in [the hash chain](chain.md)). The OpenCode
+session-end verify folds Claude Code families too, so it checks their
+refs against a `claude-code`-scoped session-state sink composed at
+verify time. The `source` field carries the composite family label
 `<harness>/<family>` (for example `opencode/shared`), the same label the
 verify report keys on. Sinks are selected by `tamperEvidence.anchor`:
 

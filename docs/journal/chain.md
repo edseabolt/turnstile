@@ -1,10 +1,8 @@
 # Tamper evidence: the journal hash chain
 
-When `tamperEvidence.enabled` is `true` (default `false`; the legacy
-unchained row shape stays the default so existing journal consumers are
-untouched), every journaled row carries three chain fields appended after
-the payload: `seq` (per-family monotonic counter, allocated by the storage
-port from 1), `prevHash`
+Every journaled row in the database journaler carries three chain fields
+appended after the payload: `seq` (per-family monotonic counter, allocated
+by the storage port from 1), `prevHash`
 (the previous row's hash, `""` for the first), and `hash`, the SHA-256 over
 the canonical JSON (RFC 8785-style: sorted keys, no whitespace) of
 `{prevHash, ts, payload}` (`src/journal/chain.ts`, `node:crypto` only, zero runtime
@@ -33,6 +31,34 @@ hashed with itself, the single survivor hashed with itself once more). The
 chain: `chain-epoch` (the commit above) and `chain-verify` (the session-end
 verdict; verification is described below, anchor sinks in
 [anchors.md](anchors.md)).
+
+Claude Code families close epochs at the same configured cadence: both
+CC write paths (the hook journaler and the state cycle) take
+`tamperEvidence.epochEntries`, and each hook invocation drains the closed
+refs to the configured sinks before it exits.
+
+**Stranded refs and the heal.** The pending-ref list is in-memory, so a
+writer killed between an inline epoch close and its publish leaves a
+committed `chain-epoch` ref that no sink received. Every publish path (the
+task-completion anchor, the session-end anchor, and the Claude Code drain)
+re-queues committed-but-unanchored refs first: `chain-epoch` rows whose
+`(harness, source, epoch)` identity has no matching `anchors`-table row are
+re-published, so the next invocation heals a stranded epoch. A re-publish
+is a no-op at the session-state sink once it lands (`INSERT OR IGNORE` on
+the identity key), and a publish that fails retries on the next publish
+path instead of stranding permanently. The `anchors` table is written only
+by the `session-state` sink, so the heal runs only when that sink is bound.
+Enabling tamper evidence after history has accumulated lands in the same
+heal: epochs closed while the flag was off stay unanchored until the next
+publish path runs, so the red verify clears on the next Claude Code
+invocation (or the next OpenCode task completion or session end), not at
+the moment the flag changes.
+That is the residual window, stated honestly: a git-only selection has no
+store that records what it received, so the heal cannot bound a re-publish
+and does not run; a ref stranded before its git publish there stays
+unanchored until something republishes it manually, and verify reports the
+family red in the meantime. The heal itself is fail-open: a read problem
+journals an `anchor-heal:` error row and the publish path continues.
 
 **Verification.** `verifyJournalChain` (`src/journal/verify.ts`) folds the
 journal database over the storage port: every distinct `(harness, family)`
@@ -121,8 +147,14 @@ broken. The append path closes that window at the database layer
   no file lock, and the durable approved-plan store lives in the database's
   serialized write units.
 
-Unchained rows (tamper evidence off, the default) are not locked: the
-defect is chain forking, which only exists under tamper evidence.
+Rows are chained unconditionally in the database journaler
+(`tamperEvidence.enabled` gates the anchor fan-out and verified replay,
+not the chain write), so the forking analysis applies to every row. The
+default-off consequence: with `enabled: false` closed epochs are committed
+but never published, so `prov --verify` (and `verifyOnSessionEnd`) report
+their refs unanchored regardless of the flag (verification checks the
+anchor stores, not the switch). Running verification without enabling the
+fan-out is not a meaningful configuration.
 
 **Differential characterization** (integration-tested in
 `tests/journal/tamper-matrix.test.ts`): for each mutation of a captured honest
