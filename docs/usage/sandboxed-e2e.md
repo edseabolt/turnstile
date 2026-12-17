@@ -18,11 +18,11 @@ Both tiers run the same three scenarios in-container:
 - `install`: clean clone of the mounted branch, `npm run init`,
   `npm run ci:installed`.
 - `oc`: the OpenCode pipeline (mechanical block on a false approval claim,
-  dormancy allow, verdict capture, replay allow), evidence read from
+  dormancy allow, verdict capture, replay), evidence read from
   `bin/cli.mjs status` and the session sinks.
 - `cc`: the Claude Code adapter (block before approval on hook stderr,
   plan-reviewer allowed while the gate is red, verdict captured to the
-  session sink, resumed replay allow).
+  session sink, resumed replay).
 
 ## Running it
 
@@ -64,9 +64,18 @@ Model names are defaults, not constants: `E2E_MODEL_NAME` (default
 provider). Without
 `E2E_MODEL_ENDPOINT` the run reports `E2E: SKIPPED
 reason=no-model-endpoint` and exits 0 — the same path the release job takes
-when the oMLX secret is absent. The assertions are unchanged: they read
-enforcement machinery only, so the real tier relies on the live model
-actually following the scenario prompts.
+when the oMLX secret is absent. The real tier asserts enforcement behavior
+for whatever the live model does, never model content: the engaged/review
+phases assert the verdict capture, and every dispatch phase asserts the
+journal pairing invariant (each blocked executor dispatch is backed by a
+`blocked`/`no-plan-verdict` row; a model that never dispatches leaves the
+window empty). An APPROVE is not guaranteed, and neither is a clean
+dispatch: a live model that BLOCKs the toy demo plan, implements directly
+instead of dispatching the executor, or edits the plan during
+implementation (legitimately staling the approval) all pass the suite,
+because the machinery allowed nothing unapproved. Only the stub tier pins
+APPROVE and the surfaced block text, because the stub scripts those
+deterministically.
 
 ## Summary markers
 

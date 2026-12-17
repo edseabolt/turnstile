@@ -293,6 +293,72 @@ export function journalRows(home) {
   }
 }
 
+/** Milliseconds between two reads of a busy journal database. */
+const JOURNAL_RETRY_MS = 200
+/** How many times a journal read retries before reporting unreadable. */
+const JOURNAL_RETRIES = 5
+
+/**
+ * Runs one journal database read, retrying briefly so a concurrent writer's
+ * lock cannot flip a read to an error.
+ * @param {string} home The scratch HOME.
+ * @param {(db: DatabaseSync) => object} read The read to run.
+ * @returns {object | null} The read's result, or null when the journal stays
+ *   unreadable after the retries.
+ */
+function readJournal(home, read) {
+  for (let attempt = 0; attempt <= JOURNAL_RETRIES; attempt++) {
+    let db
+    try {
+      db = new DatabaseSync(path.join(home, ".turnstile", "turnstile.db"), { readOnly: true })
+      return read(db)
+    } catch {
+      /* retry */
+    } finally {
+      try {
+        db?.close()
+      } catch {
+        /* already closed */
+      }
+    }
+    if (attempt < JOURNAL_RETRIES) {
+      Atomics.wait(new Int32Array(new SharedArrayBuffer(4)), 0, 0, JOURNAL_RETRY_MS)
+    }
+  }
+  return null
+}
+
+/**
+ * The journal's current cursor: the highest rowid in the entries table. The
+ * journal is append-only, so a phase window is `(cursor, now]`; a cursor
+ * baseline is robust where a row count is not (a failed count read would
+ * silently shrink the window and misattribute earlier phases' rows).
+ * @param {string} home The scratch HOME.
+ * @returns {number | null} The cursor, or null when the journal is unreadable.
+ */
+export function journalCursor(home) {
+  return readJournal(home, (db) => {
+    const row = db.prepare("SELECT COALESCE(MAX(rowid), 0) AS cursor FROM entries").get()
+    return Number(row?.cursor ?? 0)
+  })
+}
+
+/**
+ * The journal rows appended after a cursor, in insertion order.
+ * @param {string} home The scratch HOME.
+ * @param {number} cursor The cursor a previous `journalCursor` call returned.
+ * @returns {object[] | null} The parsed entry payloads, or null when the
+ *   journal is unreadable.
+ */
+export function journalRowsSince(home, cursor) {
+  return readJournal(home, (db) =>
+    db
+      .prepare("SELECT payload FROM entries WHERE rowid > ? ORDER BY rowid")
+      .all(cursor)
+      .map((x) => JSON.parse(x.payload)),
+  )
+}
+
 /**
  * Builds the `E2E: <tier> PASS` summary line, naming the resolved version
  * pair and the `shapes=off` tag when the run sits off the pinned line.

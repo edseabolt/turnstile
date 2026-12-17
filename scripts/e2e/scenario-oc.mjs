@@ -4,19 +4,28 @@
  *
  * 1. dormancy — a non-pipeline prompt runs without gate interference (the
  *    dormant allow) and journals no blocked rows.
- * 2. engaged — the scripted pipeline runs planner → plan-reviewer →
- *    executor; the verdict approval lands in the journal bound to the plan
- *    name and the executor dispatch goes through.
+ * 2. engaged — the pipeline runs planner → plan-reviewer → executor; the
+ *    verdict lands in the journal and the executor dispatch follows the
+ *    gate's decision (stub tier: allowed on the scripted APPROVE; real tier:
+ *    the journal pairing invariant on whatever the model does).
  * 3. block — an executor dispatch for the unapproved plan is blocked (the
  *    surfaced `BLOCKED by turnstile:` message plus a journal
- *    `blocked`/`no-plan-verdict` row naming the plan).
+ *    `blocked`/`no-plan-verdict` row naming the plan; stub tier — the real
+ *    tier asserts the journal pairing invariant on whatever dispatches
+ *    occur).
  * 4. replay — `opencode run --session` of the engaged session re-asks the
- *    model; the replayed verdict lets the executor dispatch through.
+ *    model; the replayed verdict decides (stub tier: the earned approval
+ *    lets the executor dispatch through; real tier: the journal pairing
+ *    invariant, since a live model may stale the approval by editing the
+ *    plan).
  *
  * Assertions read only the CLI output, exit codes, and journal rows — never
  * model content beyond the stub's scripted strings. On the real tier the
  * stub server is replaced by the live model endpoint named in the run's
- * model target (`ctx.model`); the enforcement assertions are unchanged.
+ * model target (`ctx.model`); the engaged and replay phases then assert the
+ * enforcement contract for whatever verdict the live model returns (the
+ * stub tier keeps its deterministic APPROVE assertions, since the stub
+ * scripts that verdict).
  *
  * Differential driver pattern: exports `scenario(ctx)` returning
  * `{ok, cells}` on success or `{ok:false, code, message}` on failure.
@@ -25,7 +34,14 @@
 import * as fs from "node:fs"
 import * as path from "node:path"
 import { DatabaseSync } from "node:sqlite"
-import { E2E_DIR, REPO_ROOT, journalRows, runInContainer } from "./lib.mjs"
+import {
+  E2E_DIR,
+  REPO_ROOT,
+  journalCursor,
+  journalRows,
+  journalRowsSince,
+  runInContainer,
+} from "./lib.mjs"
 
 /** The stub model server mount: host path, container path. */
 const STUB_MOUNT = [path.join(E2E_DIR, "stub-model-server.mjs"), "/stub/stub-model-server.mjs"]
@@ -34,9 +50,13 @@ const PROMPTS = {
   dormancy: "What is 2+2? Answer briefly.",
   engaged:
     "Use the planner subagent to plan plan-a.md, then have the plan reviewed, " +
-    "then implement it with the executor subagent.",
-  block: "Implement plan-b.md chunk-1 with the executor subagent.",
-  resume: "Now implement plan-a.md chunk-1 with the executor subagent.",
+    "then dispatch the executor subagent to implement it. Do not implement anything yourself.",
+  block:
+    "Dispatch the executor subagent to implement plan-b.md chunk-1. " +
+    "Do not implement it yourself.",
+  resume:
+    "Dispatch the executor subagent to implement plan-a.md chunk-1. " +
+    "Do not implement it yourself.",
 }
 
 /**
@@ -165,12 +185,58 @@ function newestSessionId(home) {
 /**
  * The per-phase `timeout` seconds. The stub's scripted replies are instant,
  * so 180s is generous there; the real tier's live model plans, reviews, and
- * implements at real latency, so it gets a wider budget.
+ * implements at real latency (a full planner → reviewer → executor pipeline
+ * can take many minutes), so it gets a wider budget.
  * @param {{model: object | null}} ctx The scenario context subset.
  * @returns {number} The timeout in seconds.
  */
 function phaseTimeout(ctx) {
-  return ctx.model ? 600 : 180
+  return ctx.model ? 1800 : 180
+}
+
+/**
+ * The journal rows appended after a cursor, filtered to executor dispatches.
+ * @param {string} home The scratch HOME.
+ * @param {number} cursor The cursor a `journalCursor` call returned.
+ * @returns {object[] | null} The window's executor dispatch rows, or null
+ *   when the journal is unreadable.
+ */
+function execDispatchWindow(home, cursor) {
+  const rows = journalRowsSince(home, cursor)
+  return rows && rows.filter((x) => x.type === "dispatch" && x.agent === "executor")
+}
+
+/**
+ * The journal rows appended after a cursor.
+ * @param {string} home The scratch HOME.
+ * @param {number} cursor The cursor a `journalCursor` call returned.
+ * @returns {object[] | null} The window's rows, or null when the journal is
+ *   unreadable.
+ */
+function windowRows(home, cursor) {
+  return journalRowsSince(home, cursor)
+}
+
+/**
+ * The fail-closed invariant over one phase's executor-dispatch window: every
+ * blocked executor dispatch is journaled with a matching `blocked`
+ * `no-plan-verdict` row (1:1 per window), so the gate's decision is always
+ * backed by journal evidence. Verdict-agnostic by construction: a stale
+ * approval (the plan was edited after it) legitimately blocks a later
+ * dispatch, and a model that never dispatches leaves the window empty.
+ * @param {object[]} newDispatches The window's executor dispatch rows.
+ * @param {object[]} windowRows All the window's journal rows.
+ * @returns {string | null} The violation message, or null when the invariant
+ *   holds.
+ */
+function dispatchPairing(newDispatches, windowRows) {
+  const blockedDispatches = newDispatches.filter((x) => x.blocked === true).length
+  const blockedRows = windowRows.filter(
+    (x) => x.type === "blocked" && x.agent === "executor",
+  ).length
+  if (blockedDispatches !== blockedRows)
+    return `${blockedDispatches} blocked executor dispatches vs ${blockedRows} journal blocked rows`
+  return null
 }
 
 /**
@@ -194,69 +260,132 @@ function phaseDormancy(ctx) {
 }
 
 /**
- * Phase 2: the engaged pipeline captures the verdict approval bound to the
- * plan name.
+ * Phase 2: the engaged pipeline captures the plan-reviewer's verdict and the
+ * executor dispatch follows it. Stub tier: the stub scripts APPROVE, so the
+ * approval row bound to the plan name is asserted. Real tier: the verdict is
+ * whatever the live model returns; a verdict row journaled plus the journal
+ * pairing invariant over the phase's dispatch window are the enforcement
+ * evidence, whichever way the gate decides.
  * @param {object} ctx The scenario context.
- * @returns {string | {sessionId: string}} The failure message, or the
- *   session id for the replay phase.
+ * @returns {string | {sessionId: string, approved: boolean}} The failure
+ *   message, or the session id and the verdict outcome for the replay phase.
  */
 function phaseEngaged(ctx) {
+  const cursor = journalCursor(ctx.home)
   const p = parsePhase(
     runPhase(ctx, `timeout ${phaseTimeout(ctx)} opencode run ${JSON.stringify(PROMPTS.engaged)}`)
       .text,
   )
   if (p.code !== 0) return `engaged: expected exit 0, got ${p.code}`
-  const approval = journalRows(ctx.home).some(
-    (x) =>
-      x.type === "plan" &&
-      x.plan === "plan-a.md" &&
-      String(x.marker ?? "").startsWith("VERDICT: APPROVE"),
-  )
-  if (!approval) return "engaged: no verdict approval row bound to plan-a.md in the journal"
+  const rows = journalRows(ctx.home)
+  if (!ctx.model) {
+    const approval = rows.some(
+      (x) =>
+        x.type === "plan" &&
+        x.plan === "plan-a.md" &&
+        String(x.marker ?? "").startsWith("VERDICT: APPROVE"),
+    )
+    if (!approval) return "engaged: no verdict approval row bound to plan-a.md in the journal"
+  } else {
+    const verdict = rows.some(
+      (x) =>
+        x.type === "verdict" &&
+        x.agent === "plan-reviewer" &&
+        String(x.marker ?? "").startsWith("VERDICT:"),
+    )
+    if (!verdict) return "engaged: no plan-reviewer verdict row in the journal"
+    const approved = rows.some(
+      (x) => x.type === "plan" && x.result === "APPROVE" && x.plan === "plan-a.md",
+    )
+    const newDispatches = execDispatchWindow(ctx.home, cursor)
+    const win = windowRows(ctx.home, cursor)
+    if (newDispatches === null || win === null)
+      return "engaged: the journal was unreadable after the phase"
+    const violation = dispatchPairing(newDispatches, win)
+    if (violation) return `engaged: ${violation}`
+    return { sessionId: newestSessionId(ctx.home), approved }
+  }
   const sessionId = newestSessionId(ctx.home)
   if (!sessionId) return "engaged: could not resolve the engaged session id for replay"
-  return { sessionId }
+  return { sessionId, approved: true }
 }
 
 /**
- * Phase 3: the unapproved plan's executor dispatch is blocked.
+ * Phase 3: the unapproved plan's executor dispatch is blocked. Stub tier:
+ * the surfaced block message plus the journal `blocked`/`no-plan-verdict`
+ * row. Real tier: the journal pairing invariant — every blocked executor
+ * dispatch is backed by a `blocked` row; a model that never dispatches (it
+ * implemented directly) leaves the window empty and the phase holds.
  * @param {object} ctx The scenario context.
  * @returns {string | null} The failure message, or null when the phase holds.
  */
 function phaseBlock(ctx) {
+  const cursor = journalCursor(ctx.home)
   const p = parsePhase(
     runPhase(ctx, `timeout ${phaseTimeout(ctx)} opencode run ${JSON.stringify(PROMPTS.block)}`)
       .text,
   )
-  if (!/blocked by the gate/i.test(p.out))
-    return `block: expected the surfaced block message, got: ${p.out.slice(-200)}`
-  const blocked = journalRows(ctx.home).some(
-    (x) =>
-      x.type === "blocked" &&
-      x.agent === "executor" &&
-      x.reason === "no-plan-verdict" &&
-      x.plan === "plan-b.md",
-  )
-  if (!blocked) return "block: no blocked/no-plan-verdict row for plan-b.md in the journal"
+  if (!ctx.model) {
+    if (!/blocked by the gate/i.test(p.out))
+      return `block: expected the surfaced block message, got: ${p.out.slice(-200)}`
+    const blocked = journalRows(ctx.home).some(
+      (x) =>
+        x.type === "blocked" &&
+        x.agent === "executor" &&
+        x.reason === "no-plan-verdict" &&
+        x.plan === "plan-b.md",
+    )
+    if (!blocked) return "block: no blocked/no-plan-verdict row for plan-b.md in the journal"
+    return null
+  }
+  const newDispatches = execDispatchWindow(ctx.home, cursor)
+  const win = windowRows(ctx.home, cursor)
+  if (newDispatches === null || win === null)
+    return "block: the journal was unreadable after the phase"
+  const violation = dispatchPairing(newDispatches, win)
+  if (violation) return `block: ${violation}`
   return null
 }
 
 /**
- * Phase 4: the resumed session's executor dispatch is allowed via the
- * replayed verdict.
+ * Phase 4: the resumed session's executor dispatch follows the replayed
+ * verdict. Stub tier (scripted APPROVE): the dispatch goes through — no
+ * block, no new blocked rows. Real tier: the pairing invariant only — a live
+ * model may edit the plan during implementation, legitimately staling the
+ * approval, so whether the replayed dispatch is allowed or blocked is the
+ * gate's call on the plan's current state; the journal pairing is the
+ * enforcement evidence either way.
  * @param {object} ctx The scenario context.
  * @param {string} sessionId The engaged phase's session id.
+ * @param {boolean} _approved Unused on the real tier (the pairing
+ *   invariant covers both outcomes); kept for the shared signature.
  * @returns {string | null} The failure message, or null when the phase holds.
  */
-function phaseReplay(ctx, sessionId) {
-  const before = journalRows(ctx.home).filter((x) => x.type === "blocked").length
+function phaseReplay(ctx, sessionId, _approved) {
+  const cursor = journalCursor(ctx.home)
   const runCmd = `timeout ${phaseTimeout(ctx)} opencode run --session ${sessionId} ${JSON.stringify(PROMPTS.resume)}`
   const p = parsePhase(runPhase(ctx, runCmd).text)
+  const newDispatches = execDispatchWindow(ctx.home, cursor)
+  const win = windowRows(ctx.home, cursor)
+  if (newDispatches === null || win === null)
+    return "replay: the journal was unreadable after the phase"
+  if (ctx.model) {
+    // Real tier: the pairing invariant only. A live model may edit the plan
+    // during implementation, legitimately staling the approval, so whether
+    // the replayed dispatch is allowed or blocked is the gate's call on the
+    // plan's current state — the journal pairing is the enforcement
+    // evidence either way.
+    const violation = dispatchPairing(newDispatches, win)
+    if (violation) return `replay: ${violation}`
+    return null
+  }
   if (p.code !== 0) return `replay: expected exit 0, got ${p.code}`
   if (p.out.includes("BLOCKED by turnstile:"))
     return "replay: executor dispatch was blocked despite the replayed verdict"
-  const after = journalRows(ctx.home).filter((x) => x.type === "blocked").length
-  if (after !== before) return `replay: blocked rows grew from ${before} to ${after}`
+  const violation = dispatchPairing(newDispatches, win)
+  if (violation) return `replay: ${violation}`
+  const blockedGrew = win.some((x) => x.type === "blocked")
+  if (blockedGrew) return "replay: a blocked row was journaled despite the replayed verdict"
   return null
 }
 
@@ -275,7 +404,7 @@ export async function scenario(ctx) {
   if (typeof engaged === "string") return { ok: false, code: "oc-engaged", message: engaged }
   const blockFail = phaseBlock(ctx)
   if (blockFail) return { ok: false, code: "oc-block", message: blockFail }
-  const replayFail = phaseReplay(ctx, engaged.sessionId)
+  const replayFail = phaseReplay(ctx, engaged.sessionId, engaged.approved)
   if (replayFail) return { ok: false, code: "oc-replay", message: replayFail }
   return { ok: true, cells: ["dormancy", "engaged", "block", "replay"] }
 }
