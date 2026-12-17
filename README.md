@@ -813,6 +813,20 @@ adapter's CI job. The skip contract makes the stage green when the CLI is
 unavailable; the version pin makes it red when the CLI drifts from the
 measured line, which is the signal to re-measure the payload shapes.
 
+### Sandboxed e2e suite
+
+`npm run test:e2e:stub` drives the full enforcement machinery (gate blocks,
+journal rows, verdict capture, replay) for both harnesses inside a
+container image with the `claude` and `opencode` CLIs at pinned versions,
+against a scripted model server, so the run is hermetic and on demand
+(`gh workflow run e2e.yml`), never part of the PR pipeline. The real tier
+(`npm run test:e2e:real`) runs the same scenarios against the live oMLX
+endpoint as a release-tag gate. Version overrides (`--claude-version` /
+`--opencode-version`) are a local-invocation feature; an override off the
+pinned Claude Code minor line runs tagged `shapes=off`, dropping only
+payload-shape assertions. See
+[docs/usage/sandboxed-e2e.md](docs/usage/sandboxed-e2e.md).
+
 ## More documentation
 
 - [`docs/architecture.md`](docs/architecture.md): the architecture

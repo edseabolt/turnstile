@@ -28,6 +28,7 @@ in [`journal.md`](journal.md).
 | Aggregate rollups (`stats`)                            | [usage/status.md](usage/status.md)                                               |
 | Field-tested on itself                                 | [usage/field-tested.md](usage/field-tested.md)                                   |
 | Differential characterization harness (worked example) | [usage/differential-characterization.md](usage/differential-characterization.md) |
+| Sandboxed e2e suite                                    | [usage/sandboxed-e2e.md](usage/sandboxed-e2e.md)                                 |
 
 ## Marker quick-reference
 
