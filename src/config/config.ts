@@ -867,9 +867,10 @@ function readDbLayer(
 }
 
 /**
- * Finalizes a merged config: applies the injected overrides, runs the
- * resolved invariants, derives the bare-output and reviewer sentinels, and
- * fails the load on unknown keys.
+ * Finalizes a merged config: applies the injected overrides, derives the
+ * reviewer set (the resolved invariants read the derived set), runs the
+ * resolved invariants, derives the bare-output sentinel, and fails the load
+ * on unknown keys.
  * @param config The merged config before finalization.
  * @param overrides Final-layer overrides (injected options; tests).
  * @param warnings The warning list to append to.
@@ -886,9 +887,9 @@ function finalizeConfig(
     resolved = merged.config
     warnings.push(...merged.warnings)
   }
+  resolveReviewers(resolved.agents)
   warnings.push(...validateResolved(resolved))
   deriveBareOutput(resolved.agents)
-  resolveReviewers(resolved.agents)
   failOnUnknownKeys(warnings)
   return resolved
 }

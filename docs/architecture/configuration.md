@@ -70,7 +70,12 @@ warned. Highlights:
 Known guarded interactions: `reviewEnsemble:"enforce"` with
 `maxReviewerRounds < 2` is clamped to 2 with a warning naming the original
 value: the ensemble would otherwise be mechanically unsatisfiable and the
-landing gate permanently red. A user `gateMarker`/`verdictMarker` that matches text the
+landing gate permanently red. With `reviewEnsembleDiversity:"agent"`, a
+resolved `agents.reviewerSet` with fewer than two distinct entries is warned
+at load: the two counted dispatches would then carry the same agent identity
+and every approval would be refused at delivery. The warning names both keys
+and the fix; `reviewEnsembleDiversity:"model"` is not checked at load (model
+IDs are observed at delivery). A user `gateMarker`/`verdictMarker` that matches text the
 shipped default rejects is warned as different from the default (a match-oracle
 probe; a disjoint custom syntax stays silent), and a capture-less source whose
 match would classify through the substring fallback is warned to add a capture
