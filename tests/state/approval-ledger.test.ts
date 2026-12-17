@@ -640,3 +640,81 @@ test("a re-approval refreshes the stored record and the probe cache", () => {
   )
   assert.ok(storedRecord(metricsDir, scope, newKey), "the new key's row is stored")
 })
+
+/** The read-only probe mode (`rekey: false`) finds a legacy whole-file
+ *  record live without re-keying: no spec-keyed row is written, the legacy
+ *  row stays in place, and no plan-rekey row lands. */
+test("a read-only probe finds a legacy record live without re-keying", () => {
+  const metricsDir = tmpDir()
+  const project = tmpDir()
+  const scope = scopeOf(project)
+  const specKey = keyOf("a")
+  const wholeKey = keyOf("b")
+  seedRow(metricsDir, { name: "plan.md", key: wholeKey, project: scope }, wholeKey)
+  const ledger = boot(metricsDir)
+  assert.equal(
+    ledger.planApprovalState("plan.md", specKey, wholeKey, project, "p1", { rekey: false }),
+    "live",
+    "the whole-file match proves the bytes unchanged",
+  )
+  assert.equal(storedRecord(metricsDir, scope, specKey), null, "no spec-keyed row was written")
+  assert.ok(storedRecord(metricsDir, scope, wholeKey), "the legacy row stays in place")
+  assert.equal(rekeyRows(metricsDir).length, 0, "no plan-rekey row")
+})
+
+/** The read-only probe mode finds an untagged record under the spec key live
+ *  without normalizing it to the tagged shape: the stored record is
+ *  unchanged and no plan-rekey row lands. */
+test("a read-only probe finds an untagged spec-key record live without normalizing", () => {
+  const metricsDir = tmpDir()
+  const project = tmpDir()
+  const scope = scopeOf(project)
+  const specKey = keyOf("a")
+  seedRow(metricsDir, { name: "plan.md", key: specKey, project: scope }, specKey)
+  const ledger = boot(metricsDir)
+  assert.equal(
+    ledger.planApprovalState("plan.md", specKey, keyOf("b"), project, "p1", { rekey: false }),
+    "live",
+    "the untagged spec key still matches",
+  )
+  const raw = storedRecord(metricsDir, scope, specKey)
+  assert.ok(raw)
+  assert.equal((JSON.parse(raw) as { scheme?: string }).scheme, undefined, "no scheme written")
+  assert.equal(rekeyRows(metricsDir).length, 0, "no plan-rekey row")
+})
+
+/** Without the read-only opt the probe still re-keys both record shapes: a
+ *  legacy whole-file row gains the tagged spec row (and a plan-rekey row),
+ *  and an untagged spec-key row normalizes to the tagged shape. */
+test("the default probe still re-keys both record shapes", () => {
+  const legacyDir = tmpDir()
+  const legacyProject = tmpDir()
+  const legacyScope = scopeOf(legacyProject)
+  const specKey = keyOf("a")
+  const wholeKey = keyOf("b")
+  seedRow(legacyDir, { name: "plan.md", key: wholeKey, project: legacyScope }, wholeKey)
+  const legacyLedger = boot(legacyDir)
+  assert.equal(
+    legacyLedger.planApprovalState("plan.md", specKey, wholeKey, legacyProject, "p1"),
+    "live",
+  )
+  assert.ok(storedRecord(legacyDir, legacyScope, specKey), "the legacy row was re-keyed")
+  assert.equal(rekeyRows(legacyDir).length, 1, "the re-key journals one plan-rekey row")
+
+  const untaggedDir = tmpDir()
+  const untaggedProject = tmpDir()
+  const untaggedScope = scopeOf(untaggedProject)
+  seedRow(untaggedDir, { name: "plan.md", key: specKey, project: untaggedScope }, specKey)
+  const untaggedLedger = boot(untaggedDir)
+  assert.equal(
+    untaggedLedger.planApprovalState("plan.md", specKey, keyOf("b"), untaggedProject, "p1"),
+    "live",
+  )
+  const raw = storedRecord(untaggedDir, untaggedScope, specKey)
+  assert.ok(raw)
+  assert.equal(
+    (JSON.parse(raw) as { scheme?: string }).scheme,
+    "spec",
+    "the untagged row normalized to the tagged shape",
+  )
+})

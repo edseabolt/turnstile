@@ -295,6 +295,9 @@ export interface GateLedger {
    * @param projectDir The project directory the identity is checked under.
    * @param sessionID Optional journal-row provenance for the re-key row;
    *     omitted or failing the replay ID shape, the row carries no sessionID.
+   * @param opts Optional probe mode: `rekey: false` runs the probe read-only
+   *     (no transparent re-key write; see {@link planApprovalStateOf}); the
+   *     default re-keys a content-verified legacy record.
    * @returns `live` when a record covers the identity (after any re-key),
    *     `stale-key` when a record matches neither key, `absent` otherwise.
    */
@@ -304,6 +307,7 @@ export interface GateLedger {
     wholeKey: string,
     projectDir: string,
     sessionID?: string,
+    opts?: { rekey?: boolean },
   ): DurablePlanApprovalState
   /**
    * Records a durable approval for a plan identity under a project: the bound
@@ -2688,7 +2692,7 @@ function createVerdictStore(
  * storage port the `approvals` table is read and written through, plus the
  * error and plan-rekey telemetry appends) and the probe cache.
  */
-interface ApprovalStoreState {
+export interface ApprovalStoreState {
   /** The ledger's journaler (see {@link LedgerMaps}). */
   journaler: LedgerJournaler
   /** The durable approved-plan probe cache (`project:name` → record). */
@@ -2862,6 +2866,12 @@ function journalPlanRekey(
  * @param wholeKey The plan's current whole-file sha256 key.
  * @param projectDir The current project directory (the scope key).
  * @param sessionID Optional journal-row provenance for the re-key.
+ * @param opts Optional probe mode: `rekey: false` runs the probe read-only
+ *     (a content-verified legacy or untagged record reports `live` without
+ *     the transparent re-key write); the default re-keys as before. The
+ *     read-only mode exists for the Claude Code plan gate, whose probe runs
+ *     inside a hook cycle's write unit where a chained append would nest a
+ *     second immediate transaction.
  * @returns The durable approval state for the plan.
  */
 function planApprovalStateOf(
@@ -2871,6 +2881,7 @@ function planApprovalStateOf(
   wholeKey: string,
   projectDir: string,
   sessionID?: string,
+  opts?: { rekey?: boolean },
 ): DurablePlanApprovalState {
   const n = sanitizePlanName(name)
   const k = sanitizePlanKey(key)
@@ -2883,14 +2894,14 @@ function planApprovalStateOf(
       return "live"
     }
     // An untagged record under the spec key normalizes to the tagged shape.
-    rekeyApprovalRecord(st, spec, k, sessionID)
+    if (opts?.rekey !== false) rekeyApprovalRecord(st, spec, k, sessionID)
     return "live"
   }
   const whole = sanitizePlanKey(wholeKey)
   if (whole !== "") {
     const legacy = readApprovalRecord(st, project, whole)
     if (legacy !== null) {
-      rekeyApprovalRecord(st, legacy, k, sessionID)
+      if (opts?.rekey !== false) rekeyApprovalRecord(st, legacy, k, sessionID)
       return "live"
     }
   }
@@ -2928,18 +2939,22 @@ function recordPlanApprovalDurableIn(
 
 /**
  * Creates the durable approved-plan store: the project-scoped, content-
- * verified probe (with transparent legacy re-keying) and the durable record.
- * The bodies live at module level; the factory only builds the state object.
+ * verified probe (with transparent legacy re-keying, skippable read-only via
+ * the probe's `rekey` opt) and the durable record. The bodies live at module
+ * level; the factory only builds the state object. Exported so the Claude
+ * Code adapter's deps factory builds its approval port over the real CC
+ * journaler instead of re-implementing the store (the sanitize, parse,
+ * scope, and key-scheme logic stays in this boundary).
  * @param deps The journaler and the probe cache.
  * @returns The `planApprovalState` and `recordPlanApprovalDurable` methods.
  */
-function createApprovalStore(
+export function createApprovalStore(
   deps: ApprovalStoreState,
 ): Pick<GateLedger, "planApprovalState" | "recordPlanApprovalDurable"> {
   const st = deps
   return {
-    planApprovalState: (name, key, wholeKey, projectDir, sessionID) =>
-      planApprovalStateOf(st, name, key, wholeKey, projectDir, sessionID),
+    planApprovalState: (name, key, wholeKey, projectDir, sessionID, opts) =>
+      planApprovalStateOf(st, name, key, wholeKey, projectDir, sessionID, opts),
     recordPlanApprovalDurable: (name, key, projectDir) =>
       recordPlanApprovalDurableIn(st, name, key, projectDir),
   }
