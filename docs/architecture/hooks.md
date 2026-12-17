@@ -463,7 +463,11 @@ shapes (the CC rows land in the session's journal family):
   approval (the `unboundApproval` flag, restored on replay), so the plan
   gate's block message names the binding requirement instead of only asking
   for a reviewer round. The `plan` APPROVE row replays into the
-  approved-plan state and the unbound flag.
+  approved-plan state and the unbound flag. A bound approval also journals
+  its approval-time content key (`planKey`) and queues the durable
+  `approvals`-table record (flushed after the hook cycle commits), so the
+  plan gate's staleness comparison and durable probe cover human approvals
+  too.
 - _Waiver capture._ A `USER WAIVER:` prompt parses its scope with the shared
   `parseWaiverScope` against the configured agent names and journals a
   `waiver` row. On CC the waiver is session-scoped (recorded once, restored

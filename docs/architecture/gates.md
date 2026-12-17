@@ -462,25 +462,33 @@ policy injection described in [hooks](hooks.md#claude-code-hook-surfaces).
   OpenCode retired-task re-arm analog, live and replayed), and the landing
   gate itself does not enforce on CC (no Bash hook).
 
-Design decision: CC plan approval is **name-based and session-scoped**. The
-approved record is the plan file's name, captured by the review gate's
-verdict credit and held in the session's own state; there is no content
-fingerprint. The verdict credit also carries an unattributed form: when the
-scan holds zero or multiple decomposed plans at approval time the credit
-binds no name, and the gate greens on the credit alone (the OpenCode
-guard's `hasPlanVerdict` rule) instead of staying red. This is still
-deliberately narrower than the OpenCode adapter's durable-key-stale scheme
-(spec-region hash plus a project-scoped record in the database
-`approvals` table): a CC session is a single
-process-scoped conversation, so the approval dies with the session, and an
-edited plan is caught by the next dispatch's fresh scan of the same name
-only when approval is re-earned. The credit path carries one further gap,
-accepted when it was introduced: CC has no plans-dir signature machinery
-(the guard's signature reconcile has no analog here), so a credited
-approval greens the gate even after the plans dir changes within the
-session. The trade-off is accepted: no approval-database
-state in a host turnstile does not own, in exchange for no cross-session
-approval durability.
+Design decision: CC plan approval is **name-based, session-scoped, and
+durable-record-backed**. The approved record is the plan file's name plus
+its approval-time content key, captured by the review gate's verdict
+credit and held in the session's own state. The binding comes from the
+plan-reviewer dispatch prompt: the dispatch journals a `plan-target` row
+carrying the prompt's plan names, and the verdict capture binds the unique
+candidate that exists in the current scan, falling back to the sole
+decomposed plan (the OpenCode `planApprovalBinding` rule and the
+pre-existing CC fallback). The approval-time spec key rides the row
+(`planKey`) and replays with it, so the plan gate detects a re-plan the
+same way the OpenCode reconcile does: a bound approval whose plan's
+current key differs, or whose file is gone, blocks the executor dispatch
+(an approval with no journaled key, the legacy shape, stays accept-once).
+A bound approval, verdict or human, is also recorded after the hook cycle
+commits in the database `approvals` table (project-scoped, content-keyed),
+the same record the OpenCode adapter writes, and the plan gate probes that
+record read-only: a `live` record greens a dispatch whose prompt names the
+plan even after a restart has aged the session credit out of the replay
+window. An `absent` record changes nothing, so session-scoped approvals
+keep their old behavior. The verdict credit still carries an unattributed
+form: when the candidates and the sole-plan fallback both resolve nothing,
+the credit binds no name and no key, and the gate greens on the credit
+alone. What stays narrower than the OpenCode adapter: CC has no plans-dir
+signature machinery and no task-scope reset, so an unbound credit detects
+no dir change, and the session credit still dies with the session (the
+durable record is the only cross-restart channel, and only for a
+prompt-named plan).
 
 Wiring: the profile gates run inside the state cycle
 (`src/adapter/claude-code/enforce.ts`). Each hook payload is one locked
@@ -490,9 +498,16 @@ and human-approval rows, the unbound-approval flag (an approval row with no
 plan name sets it, a bound row or a plan-review reject clears it), the
 plan-review pause flag, the waiver scope, the ensemble count max-wins, the
 policy-injection latch), the gate or the admission runs against that state,
-and the rows earned persist before the verdict returns. A verdict approval
-captures the sole decomposed plan's name at approval time (zero or multiple
-decomposed plans keep the approval unnamed); the credit itself restores on
+and the rows earned persist before the verdict returns. A plan-reviewer
+dispatch journals a `plan-target` row with the dispatch prompt's plan
+names (last-wins on replay), and a verdict approval binds the unique
+existing candidate, falling back to the sole decomposed plan; the
+approval-time spec key rides the row (`planKey`) and replays with it, so
+the gate blocks a dispatch when the bound plan's content has changed or
+the file is gone. When both binding rules resolve nothing the approval
+stays unnamed. A bound approval is also recorded durably after the cycle
+commits, and the gate probes the record read-only (a live record greens a
+prompt-named plan without session credit). The credit itself restores on
 replay whether or not a name was captured, so a reviewed pipeline run
 survives a restart. The transcript fallback channel is surface-scoped: a
 child result reads only `agent_transcript_path`, a Stop only
@@ -504,7 +519,7 @@ journaling its own `lock-overrun` telemetry row.
 The admission rows replay leniently at the wire: a wrong-typed field is
 ignored, and unknown row types carry no gate state, so families written under
 an older profile shape replay cleanly under the newer code (the
-`cc-snapshot` row's `capabilitiesDigest`, `cc-minimal-2`, makes the shape
+`cc-snapshot` row's `capabilitiesDigest`, `cc-minimal-3`, makes the shape
 visible, never validated). The `plan-review` and `plan` row shapes deliberately
 mirror the OpenCode journal entries of the same names (minus `sessionID`),
 so the audit trail reads the same on both hosts.
