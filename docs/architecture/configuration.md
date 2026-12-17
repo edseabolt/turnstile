@@ -73,7 +73,9 @@ value: the ensemble would otherwise be mechanically unsatisfiable and the
 landing gate permanently red. With `reviewEnsembleDiversity:"agent"`, a
 resolved `agents.reviewerSet` with fewer than two distinct entries is warned
 at load: the two counted dispatches would then carry the same agent identity
-and every approval would be refused at delivery. The warning names both keys
+and every approval would be refused at delivery. The warning fires only
+under `reviewEnsemble:"enforce"` (under `advise` the runtime credit path
+skips the diversity clause, so no warning fires). The warning names both keys
 and the fix; `reviewEnsembleDiversity:"model"` is not checked at load (model
 IDs are observed at delivery). A user `gateMarker`/`verdictMarker` that matches text the
 shipped default rejects is warned as different from the default (a match-oracle

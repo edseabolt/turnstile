@@ -403,7 +403,10 @@ function ensembleWarning(config: TurnstileConfig): string | undefined {
 function ensembleDiversityWarning(config: TurnstileConfig): string | undefined {
   if (config.reviewEnsemble !== "enforce" || config.reviewEnsembleDiversity !== "agent")
     return undefined
-  const distinct = new Set(effectiveReviewerSet(config.agents)).size
+  // Entries are trimmed before counting: the host resolves reviewer names
+  // trimmed, so a whitespace-padded duplicate is the same identity, not a
+  // second distinct entry.
+  const distinct = new Set(effectiveReviewerSet(config.agents).map((name) => name.trim())).size
   if (distinct >= REVIEW_ENSEMBLE_SIZE) return undefined
   return (
     `config: reviewEnsembleDiversity "agent" needs at least ${REVIEW_ENSEMBLE_SIZE} ` +

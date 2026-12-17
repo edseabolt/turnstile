@@ -1737,6 +1737,42 @@ test("loadConfig stays silent when the reviewer set has two distinct entries", (
   assert.ok(!warnings.some((w) => w.includes("reviewEnsembleDiversity")))
 })
 
+/** A configured set that excludes the scalar primary holds one entry before
+ *  derivation and two after: the diversity check reads the derived set (the
+ *  load derives reviewers before validating), so the combination stays
+ *  silent. */
+test("loadConfig validates agent diversity against the derived reviewer set", () => {
+  const file = path.join(xdgTmp, "diversity-derived.json")
+  fs.writeFileSync(file, "{}")
+  const { config, warnings } = loadConfig(
+    { [ENV_KEYS.config]: file },
+    {
+      reviewEnsemble: "enforce",
+      reviewEnsembleDiversity: "agent",
+      agents: { ...defaultConfig({}).agents, reviewerSet: ["reviewer2"] },
+    },
+  )
+  assert.deepEqual(config.agents.reviewerSet, ["reviewer", "reviewer2"])
+  assert.ok(!warnings.some((w) => w.includes("reviewEnsembleDiversity")))
+})
+
+/** The distinct count trims entries before counting: the host resolves
+ *  reviewer names trimmed, so a whitespace-padded duplicate is one identity,
+ *  not two. */
+test("loadConfig counts a whitespace-padded reviewerSet entry as a duplicate", () => {
+  const file = path.join(xdgTmp, "diversity-padded.json")
+  fs.writeFileSync(file, "{}")
+  const { warnings } = loadConfig(
+    { [ENV_KEYS.config]: file },
+    {
+      reviewEnsemble: "enforce",
+      reviewEnsembleDiversity: "agent",
+      agents: { ...defaultConfig({}).agents, reviewerSet: ["reviewer", " reviewer "] },
+    },
+  )
+  assert.ok(warnings.includes(DIVERSITY_WARNING))
+})
+
 /** A direct validateResolved call on the default-shaped config (the unset
  *  reviewer-set sentinel still in place) derives the scalar primary as the
  *  one-entry set and warns. */
