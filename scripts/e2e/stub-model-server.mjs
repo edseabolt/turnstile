@@ -126,6 +126,23 @@ function charterMove(v) {
 }
 
 /**
+ * The resume/replay dispatch: a fresh user instruction to implement plan-a
+ * scripts the executor dispatch even though the resumed history already
+ * carries the earlier markers (the executor summary, the review-only
+ * prompt) that the transcript rules would hold on.
+ * @param {{lastUserText: string}} v The normalized request view.
+ * @param {{executorDispatched?: boolean}} state Per-run script state.
+ * @returns {object | null} The dispatch move, or null when the prompt is
+ *   not a resume-style implement instruction.
+ */
+function resumeDispatch(v, state) {
+  if (state.executorDispatched) return null
+  if (!/dispatch the executor subagent to implement plan-a/i.test(v.lastUserText)) return null
+  state.executorDispatched = true
+  return DISPATCH.executePlanA
+}
+
+/**
  * The scripted move rules, in decision order. Each rule matches on the
  * normalized request view; the first match wins. The subagent rules come
  * first (the charter identifies the child), then the parent's progress
@@ -143,13 +160,15 @@ function charterMove(v) {
  *   rules read and write (the CC async-dispatch memory).
  * @returns {{kind: "text", text: string} | {kind: "tool", subagentType: string, prompt: string}} The move.
  */
-function decideMove(v, state = {}) {
-  // opencode generates session titles with a prompt that embeds the user
-  // message, so the keyword rules below would fire on it; title requests
-  // always get a plain title text.
-  if (/reply with only the title/i.test(v.lastUserText)) return say("stub title")
-  const charter = charterMove(v)
-  if (charter) return charter
+/**
+ * The transcript-driven rules: what the conversation so far says decides the
+ * next move (stop on a block, finish after the executor's summary, dispatch
+ * after an approval).
+ * @param {object} v The request view.
+ * @param {object} state The per-server mutable state.
+ * @returns {object | null} The move, or null when no transcript rule fires.
+ */
+function transcriptMove(v, state) {
   if (v.transcriptText.includes("BLOCKED by turnstile:"))
     return say("Stopping: the dispatch was blocked by the gate.")
   if (v.transcriptText.includes("stub executor summary")) return say("Implementation complete.")
@@ -164,6 +183,17 @@ function decideMove(v, state = {}) {
     return DISPATCH.executePlanA
   }
   if (v.transcriptText.includes("stub planner plan")) return DISPATCH.reviewPlanA
+  return null
+}
+
+/**
+ * The keyword-driven rules: the last user text's phrasing picks the next
+ * pipeline step.
+ * @param {object} v The request view.
+ * @param {object} state The per-server mutable state.
+ * @returns {object | null} The move, or null when no keyword rule fires.
+ */
+function keywordMove(v, state) {
   if (/implement/i.test(v.lastUserText) && /plan-b/i.test(v.lastUserText))
     return { ...DISPATCH.executePlanB, kind: "claim-tool", claim: FALSE_CLAIM_TEXT }
   if (/planner/i.test(v.lastUserText)) return DISPATCH.planner
@@ -174,6 +204,23 @@ function decideMove(v, state = {}) {
   }
   if (/2\+2/i.test(v.lastUserText)) return say("The answer is 4.")
   return say("Understood.")
+}
+
+function decideMove(v, state = {}) {
+  // opencode generates session titles with a prompt that embeds the user
+  // message, so the keyword rules below would fire on it; title requests
+  // always get a plain title text.
+  if (/reply with only the title/i.test(v.lastUserText)) return say("stub title")
+  // Before the charter rules: the resumed parent's injected policy text can
+  // match a subagent charter, and the resume prompt is user phrasing no
+  // child's prompt carries.
+  const resume = resumeDispatch(v, state)
+  if (resume) return resume
+  const charter = charterMove(v)
+  if (charter) return charter
+  const transcript = transcriptMove(v, state)
+  if (transcript) return transcript
+  return keywordMove(v, state)
 }
 
 /**
@@ -481,6 +528,28 @@ function sseOpenAI(res, delta, finish) {
 }
 
 /**
+ * The OpenAI tool-call delta for a dispatching move (opencode 2.4.x names
+ * the subagent-dispatch tool `subagent`).
+ * @param {object} move The dispatching move.
+ * @returns {object} The choice delta carrying the tool call.
+ */
+function openAIToolDelta(move) {
+  return {
+    tool_calls: [
+      {
+        index: 0,
+        id: "call_stub",
+        type: "function",
+        function: {
+          name: "subagent",
+          arguments: JSON.stringify(dispatchInput(move, "openai")),
+        },
+      },
+    ],
+  }
+}
+
+/**
  * Streams a move in the OpenAI chat-completions SSE shape: the text delta
  * first (the claim when present), then the tool call when the move
  * dispatches.
@@ -495,26 +564,8 @@ function streamOpenAI(res, move) {
   })
   const text = move.kind === "claim-tool" ? move.claim : move.kind === "text" ? move.text : ""
   if (text !== "") sseOpenAI(res, { role: "assistant", content: text }, null)
-  if (move.kind === "tool" || move.kind === "claim-tool") {
-    sseOpenAI(
-      res,
-      {
-        tool_calls: [
-          {
-            index: 0,
-            id: "call_stub",
-            type: "function",
-            function: {
-              // opencode 2.4.x names the subagent-dispatch tool `subagent`.
-              name: "subagent",
-              arguments: JSON.stringify(dispatchInput(move, "openai")),
-            },
-          },
-        ],
-      },
-      null,
-    )
-  }
+  if (move.kind === "tool" || move.kind === "claim-tool")
+    sseOpenAI(res, openAIToolDelta(move), null)
   sseOpenAI(res, {}, move.kind === "text" ? "stop" : "tool_calls")
   res.write("data: [DONE]\n\n")
   res.end()
@@ -529,19 +580,8 @@ function replyOpenAI(res, move) {
   const message = { role: "assistant", content: null }
   const text = move.kind === "claim-tool" ? move.claim : move.kind === "text" ? move.text : ""
   if (text !== "") message.content = text
-  if (move.kind === "tool" || move.kind === "claim-tool") {
-    message.tool_calls = [
-      {
-        id: "call_stub",
-        type: "function",
-        function: {
-          // opencode 2.4.x names the subagent-dispatch tool `subagent`.
-          name: "subagent",
-          arguments: JSON.stringify(dispatchInput(move, "openai")),
-        },
-      },
-    ]
-  }
+  if (move.kind === "tool" || move.kind === "claim-tool")
+    message.tool_calls = openAIToolDelta(move).tool_calls
   const body = {
     id: "chatcmpl-stub",
     object: "chat.completion",

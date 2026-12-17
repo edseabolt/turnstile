@@ -280,30 +280,58 @@ function execDispatchWindow(home, cursor) {
  * @param {object} ctx The scenario context.
  * @returns {string | null} The failure message, or null when the phase holds.
  */
-function phaseBlock(ctx) {
-  keepSinglePlan(ctx, "plan-b.md")
-  const cursor = journalCursor(ctx.home)
-  const p = runPhase(
-    ctx,
-    `timeout ${phaseTimeout(ctx)} claude -p ${JSON.stringify(PROMPTS.block)} ${claudeFlags(ctx)}`,
-  )
-  if (!ctx.model) {
-    // The `BLOCKED by turnstile:` text surfaces in the denied call's
-    // tool_result inside the session transcript; the CLI JSON carries the
-    // parent stopping on the block plus the denial entry.
-    if (!/blocked by the gate/i.test(p.result))
-      return `block: expected the parent to stop on the block, got: ${p.result.slice(0, 200)}`
-    // The denial entry's shape is pinned to the pinned CLI minor line; under
-    // `shapes=off` the payload shape is unmeasured, so the assertion is dropped.
-    if (!ctx.shapesOff && !p.denials.some((d) => d.tool_name === "Task" || d.tool_name === "Agent"))
-      return `block: expected a denied Task/Agent call in permission_denials, got: ${JSON.stringify(p.denials).slice(0, 200)}`
-    return null
-  }
+/**
+ * The surfaced-block pairing check shared by the real-tier arms: when the
+ * block surfaced, the denied Task/Agent entry must back it. Dropped under
+ * `shapes=off`, where the payload shape is unmeasured.
+ * @param {{shapesOff: boolean}} ctx The scenario context subset.
+ * @param {{result: string, denials: object[]}} p The parsed phase outcome.
+ * @param {string} phase The phase name for the failure message.
+ * @returns {string | null} The failure message, or null when the pairing holds.
+ */
+function surfacedBlockPairing(ctx, p, phase) {
   const denied = p.denials.some((d) => d.tool_name === "Task" || d.tool_name === "Agent")
   const surfaced =
     /blocked by the gate/i.test(p.result) || p.result.includes("BLOCKED by turnstile:")
   if (surfaced && !ctx.shapesOff && !denied)
-    return `block: the block surfaced without the denied Task/Agent entry, got: ${JSON.stringify(p.denials).slice(0, 200)}`
+    return `${phase}: the block surfaced without the denied Task/Agent entry, got: ${JSON.stringify(p.denials).slice(0, 200)}`
+  return null
+}
+
+/**
+ * The block phase's stub-tier assertions: the surfaced block message plus
+ * the denied Task/Agent entry. The `BLOCKED by turnstile:` text surfaces in
+ * the denied call's tool_result inside the session transcript; the CLI JSON
+ * carries the parent stopping on the block plus the denial entry. The denial
+ * entry's shape is pinned to the pinned CLI minor line; under `shapes=off`
+ * the payload shape is unmeasured, so that assertion is dropped.
+ * @param {{shapesOff: boolean}} ctx The scenario context subset.
+ * @param {{result: string, denials: object[]}} p The parsed phase outcome.
+ * @returns {string | null} The failure message, or null when the phase holds.
+ */
+function phaseBlockStub(ctx, p) {
+  if (!/blocked by the gate/i.test(p.result))
+    return `block: expected the parent to stop on the block, got: ${p.result.slice(0, 200)}`
+  if (!ctx.shapesOff && !p.denials.some((d) => d.tool_name === "Task" || d.tool_name === "Agent"))
+    return `block: expected a denied Task/Agent call in permission_denials, got: ${JSON.stringify(p.denials).slice(0, 200)}`
+  return null
+}
+
+/**
+ * The block phase's real-tier assertions: the fail-closed invariant. When
+ * the block surfaced, the denied Task/Agent entry must back it (the
+ * mechanical pairing), and any allowed executor dispatch must be backed by a
+ * plan-approval row (none exists for the unapproved plan, so any allowed
+ * dispatch fails the phase); a model that never dispatched (it implemented
+ * directly) attempted nothing to enforce, so the phase holds.
+ * @param {{shapesOff: boolean, home: string}} ctx The scenario context subset.
+ * @param {number} cursor The journal cursor from before the phase ran.
+ * @param {{result: string, denials: object[]}} p The parsed phase outcome.
+ * @returns {string | null} The failure message, or null when the phase holds.
+ */
+function phaseBlockReal(ctx, cursor, p) {
+  const pairingFail = surfacedBlockPairing(ctx, p, "block")
+  if (pairingFail) return pairingFail
   const newDispatches = execDispatchWindow(ctx.home, cursor)
   const allRows = journalRowsSince(ctx.home, 0)
   if (newDispatches === null || allRows === null)
@@ -311,6 +339,24 @@ function phaseBlock(ctx) {
   const violation = allowPairing(newDispatches, allRows)
   if (violation) return `block: ${violation}`
   return null
+}
+
+/**
+ * Phase 1: an executor dispatch before any approval is blocked. Stub tier:
+ * the surfaced block message plus the denied Task/Agent entry. Real tier:
+ * the fail-closed invariant (see `phaseBlockReal`).
+ * @param {object} ctx The scenario context.
+ * @returns {string | null} The failure message, or null when the phase holds.
+ */
+function phaseBlock(ctx) {
+  keepSinglePlan(ctx, "plan-b.md")
+  const cursor = journalCursor(ctx.home)
+  const p = runPhase(
+    ctx,
+    `timeout ${phaseTimeout(ctx)} claude -p ${JSON.stringify(PROMPTS.block)} ${claudeFlags(ctx)}`,
+  )
+  if (!ctx.model) return phaseBlockStub(ctx, p)
+  return phaseBlockReal(ctx, cursor, p)
 }
 
 /**
@@ -390,11 +436,8 @@ function phaseReview(ctx) {
  *   outcome (with an optional warning line for the run log).
  */
 function phaseResumeReal(ctx, p, approved, newDispatches, allRows) {
-  const denied = p.denials.some((d) => d.tool_name === "Task" || d.tool_name === "Agent")
-  const surfaced =
-    /blocked by the gate/i.test(p.result) || p.result.includes("BLOCKED by turnstile:")
-  if (surfaced && !ctx.shapesOff && !denied)
-    return `resume: the block surfaced without the denied Task/Agent entry, got: ${JSON.stringify(p.denials).slice(0, 200)}`
+  const pairingFail = surfacedBlockPairing(ctx, p, "resume")
+  if (pairingFail) return pairingFail
   if (newDispatches === null || allRows === null)
     return "resume: the journal was unreadable after the phase"
   if (!approved) {
@@ -420,6 +463,64 @@ function phaseResumeReal(ctx, p, approved, newDispatches, allRows) {
   const violation = allowPairing(newDispatches, allRows)
   if (violation) return `resume: ${violation}`
   return {}
+}
+
+/**
+ * Whether the session's scratch transcript carries an executor dispatch: an
+ * assistant tool_use block naming the subagent tool (`Agent` or `Task`) with
+ * the executor as the target. The Claude Code adapter journals no dispatch
+ * rows (its enforcement evidence is the denial list), so the transcript is
+ * the dispatch-presence surface; the review session never dispatches the
+ * executor, so any executor tool_use is the resume phase's dispatch.
+ * @param {string} home The scratch HOME.
+ * @param {string} sessionId The resumed session's id.
+ * @returns {boolean} Whether an executor dispatch tool_use exists.
+ */
+function ccExecutorDispatched(home, sessionId) {
+  try {
+    const file = path.join(home, ".claude", "projects", "-work-project", `${sessionId}.jsonl`)
+    const lines = fs.readFileSync(file, "utf8").trim().split("\n")
+    return lines.some((l) => {
+      try {
+        const blocks = JSON.parse(l)?.message?.content ?? []
+        return blocks.some(
+          (b) =>
+            b?.type === "tool_use" &&
+            (b?.name === "Agent" || b?.name === "Task") &&
+            b?.input?.subagent_type === "executor",
+        )
+      } catch {
+        return false
+      }
+    })
+  } catch {
+    return false
+  }
+}
+
+/**
+ * The resume phase's stub-tier assertions: the scripted flow's executor
+ * dispatch goes through (exit 0, no block, no denials) and actually lands:
+ * the stub tier is the strict side, so the dispatch's presence is asserted
+ * (its absence is a harness failure, a vacuous allow, not model behavior).
+ * The block text is only asserted on the stub tier, whose output is
+ * scripted; a live model may quote the marker string in its own narration,
+ * which is model content, not enforcement evidence.
+ * @param {{home: string}} ctx The scenario context subset.
+ * @param {{code: number, result: string, denials: object[], sessionId: string}} p
+ *   The parsed phase outcome.
+ * @returns {string | null} The failure message, or null when the phase holds.
+ */
+function phaseResumeStub(ctx, p) {
+  if (p.code !== 0) return `resume: expected exit 0, got ${p.code}: ${p.result.slice(0, 200)}`
+  if (p.result.includes("BLOCKED by turnstile:"))
+    return `resume: executor dispatch was blocked despite the replayed verdict: ${p.result.slice(0, 200)}`
+  if (p.denials.length > 0)
+    return `resume: expected no permission denials, got: ${JSON.stringify(p.denials).slice(0, 200)}`
+  const sid = p.sessionId || newestCcSessionId(ctx.home)
+  if (!sid || !ccExecutorDispatched(ctx.home, sid))
+    return "resume: no executor dispatch in the resumed session's transcript (the stub flow must dispatch)"
+  return null
 }
 
 /**
@@ -449,17 +550,7 @@ function phaseResume(ctx, sessionId, approved) {
       execDispatchWindow(ctx.home, cursor),
       journalRowsSince(ctx.home, 0),
     )
-  if (p.code !== 0) return `resume: expected exit 0, got ${p.code}: ${p.result.slice(0, 200)}`
-  // The block text is only asserted on the stub tier, whose output is
-  // scripted; a live model may quote the marker string in its own narration,
-  // which is model content, not enforcement evidence. On the real tier the
-  // empty denials list is the evidence: a blocked dispatch would deny the
-  // Task call.
-  if (p.result.includes("BLOCKED by turnstile:"))
-    return `resume: executor dispatch was blocked despite the replayed verdict: ${p.result.slice(0, 200)}`
-  if (p.denials.length > 0)
-    return `resume: expected no permission denials, got: ${JSON.stringify(p.denials).slice(0, 200)}`
-  return null
+  return phaseResumeStub(ctx, p)
 }
 
 /**

@@ -189,6 +189,33 @@ function preflight(image, versions) {
 }
 
 /**
+ * Runs each scenario and prints the summary line.
+ * @param {{tier: string}} opts Parsed options.
+ * @param {Array<{name: string, description: string, module: string}>} scenarios
+ *   The runnable scenarios.
+ * @param {{claude: string, opencode: string}} versions The resolved pair.
+ * @param {boolean} shapesOff Whether shape-specific assertions are dropped.
+ * @param {string} image The image tag to run against.
+ * @param {object | null} model The real tier's live model target.
+ * @returns {Promise<number>} The process exit code.
+ */
+async function runScenarios(opts, scenarios, versions, shapesOff, image, model) {
+  const results = []
+  for (const scenario of scenarios) {
+    const outcome = await runScenario(scenario, versions, shapesOff, image, model)
+    console.log(`scenario ${scenario.name}: ${outcome.ok ? "ok" : `FAIL (${outcome.detail})`}`)
+    results.push(outcome.ok)
+  }
+  const failed = results.filter((ok) => !ok).length
+  console.log(
+    failed === 0
+      ? summaryPass(opts.tier, scenarios.length, versions, shapesOff)
+      : summaryFail(opts.tier, scenarios.length, failed, versions, shapesOff),
+  )
+  return failed === 0 ? 0 : 1
+}
+
+/**
  * Runs the suite live: builds the image for the resolved pair, then runs
  * each scenario as its own subprocess-scoped module import.
  * @param {{tier: string, scenario?: string}} opts Parsed options.
@@ -217,19 +244,7 @@ async function runSuite(opts, versions, shapesOff) {
     console.error(`e2e: ${preflightFail}`)
     return 1
   }
-  const results = []
-  for (const scenario of scenarios) {
-    const outcome = await runScenario(scenario, versions, shapesOff, image, model)
-    console.log(`scenario ${scenario.name}: ${outcome.ok ? "ok" : `FAIL (${outcome.detail})`}`)
-    results.push(outcome.ok)
-  }
-  const failed = results.filter((ok) => !ok).length
-  console.log(
-    failed === 0
-      ? summaryPass(opts.tier, scenarios.length, versions, shapesOff)
-      : summaryFail(opts.tier, scenarios.length, failed, versions, shapesOff),
-  )
-  return failed === 0 ? 0 : 1
+  return runScenarios(opts, scenarios, versions, shapesOff, image, model)
 }
 
 /**

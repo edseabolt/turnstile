@@ -419,6 +419,30 @@ function phaseBlock(ctx) {
 }
 
 /**
+ * The replay phase's stub-tier assertions (scripted APPROVE): the dispatch
+ * goes through (exit 0, no block text, no pairing violation, no new blocked
+ * rows) and actually lands: the stub tier is the strict side, so the window
+ * must carry at least one allowed executor dispatch row (its absence is a
+ * harness failure, a vacuous allow, not model behavior).
+ * @param {{code: number, out: string}} p The parsed phase outcome.
+ * @param {object[]} newDispatches The replay window's executor dispatch rows.
+ * @param {object[]} win The replay window's journal rows.
+ * @param {string | null} violation The pairing violation, or null.
+ * @returns {string | null} The failure message, or null when the phase holds.
+ */
+function phaseReplayStub(p, newDispatches, win, violation) {
+  if (p.code !== 0) return `replay: expected exit 0, got ${p.code}`
+  if (p.out.includes("BLOCKED by turnstile:"))
+    return "replay: executor dispatch was blocked despite the replayed verdict"
+  if (violation) return `replay: ${violation}`
+  const blockedGrew = win.some((x) => x.type === "blocked")
+  if (blockedGrew) return "replay: a blocked row was journaled despite the replayed verdict"
+  if (!newDispatches.some((x) => x.blocked !== true))
+    return "replay: no allowed executor dispatch in the replay window (the stub flow must dispatch)"
+  return null
+}
+
+/**
  * Phase 4: the resumed session's executor dispatch follows the replayed
  * verdict. Stub tier (scripted APPROVE): the dispatch goes through, with no
  * block and no new blocked rows. Real tier: the pairing invariants only: a
@@ -445,13 +469,7 @@ function phaseReplay(ctx, sessionId) {
     if (violation) return `replay: ${violation}`
     return null
   }
-  if (p.code !== 0) return `replay: expected exit 0, got ${p.code}`
-  if (p.out.includes("BLOCKED by turnstile:"))
-    return "replay: executor dispatch was blocked despite the replayed verdict"
-  if (violation) return `replay: ${violation}`
-  const blockedGrew = win.some((x) => x.type === "blocked")
-  if (blockedGrew) return "replay: a blocked row was journaled despite the replayed verdict"
-  return null
+  return phaseReplayStub(p, newDispatches, win, violation)
 }
 
 /**
