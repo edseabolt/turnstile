@@ -293,11 +293,10 @@ test("converts jsonl families, anchors, approvals, trace, and evidence into the 
     assert.equal(bundles[0]!.sessionID, "cc1")
     const approval = db.store.getApproval("opencode", "0123456789abcdef", "a".repeat(64))
     assert.notEqual(approval, null)
-    assert.deepEqual(JSON.parse(approval!.record), {
-      name: "plan.md",
-      key: "a".repeat(64),
-      project: "0123456789abcdef",
-    })
+    assert.deepEqual(
+      { name: approval!.name, scheme: approval!.scheme },
+      { name: "plan.md", scheme: null },
+    )
     // Legacy files are never deleted (convert, not move).
     assert.equal(fs.existsSync(path.join(home, "opencode/turnstile.jsonl")), true)
   } finally {
@@ -1914,17 +1913,71 @@ test("approval conversion keeps same-key records apart per project, last-wins wi
   assert.equal(approvals.duplicates, 0)
   const db = openMigrated(home)
   try {
-    assert.deepEqual(JSON.parse(db.store.getApproval("opencode", "0".repeat(16), key)!.record), {
-      name: "plan.md",
-      key,
-      project: "0".repeat(16),
-      scheme: "spec",
-    })
-    assert.deepEqual(JSON.parse(db.store.getApproval("opencode", "1".repeat(16), key)!.record), {
-      name: "plan.md",
-      key,
-      project: "1".repeat(16),
-    })
+    const specRow = db.store.getApproval("opencode", "0".repeat(16), key)!
+    assert.deepEqual(
+      { name: specRow.name, scheme: specRow.scheme },
+      { name: "plan.md", scheme: "spec" },
+    )
+    const legacyRow = db.store.getApproval("opencode", "1".repeat(16), key)!
+    assert.deepEqual(
+      { name: legacyRow.name, scheme: legacyRow.scheme },
+      { name: "plan.md", scheme: null },
+    )
+  } finally {
+    closeDatabase(db)
+  }
+})
+
+test("one sidecar run converts same-key lines whose names differ (in-run tuple dedup)", async () => {
+  const { home, env } = fixtureEnv()
+  const key = "k".repeat(64)
+  writeLegacy(home, "opencode/approved-plans.jsonl", [
+    JSON.stringify({ name: "a.md", key, project: "0".repeat(16) }),
+    // Same content key, different name: the dedup key (the record's field
+    // tuple) differs, so the line converts too instead of deduping, and the
+    // database's last-wins upsert leaves the later file order's name.
+    JSON.stringify({ name: "b.md", key, project: "0".repeat(16) }),
+  ])
+  const report = await migrateHome({ env })
+  const approvals = report.sources.find((s) => s.kind === "approvals")!
+  assert.equal(approvals.rows, 2, "both lines convert: the names differ")
+  assert.equal(approvals.duplicates, 0)
+  const db = openMigrated(home)
+  try {
+    assert.equal(db.store.getApproval("opencode", "0".repeat(16), key)!.name, "b.md")
+  } finally {
+    closeDatabase(db)
+  }
+})
+
+test("a re-run with the same key but a different plan name converts, not dedups", async () => {
+  const { home, env } = fixtureEnv()
+  const key = "k".repeat(64)
+  writeLegacy(home, "opencode/approved-plans.jsonl", [
+    JSON.stringify({ name: "a.md", key, project: "0".repeat(16) }),
+  ])
+  const first = await migrateHome({ env })
+  const firstApprovals = first.sources.find((s) => s.kind === "approvals")!
+  assert.equal(firstApprovals.rows, 1)
+  // The sidecar gains a same-key record under a new name after the first
+  // run: the stored row's name differs, so the stored-record comparison
+  // must convert the line (the upsert's last-wins then renames the row),
+  // not count it a duplicate.
+  fs.appendFileSync(
+    path.join(home, "opencode/approved-plans.jsonl"),
+    JSON.stringify({ name: "b.md", key, project: "0".repeat(16) }) + "\n",
+  )
+  const rerun = await migrateHome({ env })
+  const rerunApprovals = rerun.sources.find((s) => s.kind === "approvals")!
+  assert.equal(rerunApprovals.rows, 1, "the new-name record converts")
+  assert.equal(rerunApprovals.duplicates, 1, "the unchanged first record dedups")
+  const db = openMigrated(home)
+  try {
+    assert.equal(
+      db.store.getApproval("opencode", "0".repeat(16), key)!.name,
+      "b.md",
+      "the converted row carries the new name",
+    )
   } finally {
     closeDatabase(db)
   }

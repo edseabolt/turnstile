@@ -629,37 +629,44 @@ test("approvals upsert, get, and delete per (harness, project, key)", () => {
       harness: "oc",
       project: "p1",
       key: "plan-1",
-      record: '{"v":1}',
+      name: "plan.md",
+      scheme: "spec",
       updatedAt: "t1",
     })
     assert.deepEqual(opened.store.getApproval("oc", "p1", "plan-1"), {
       harness: "oc",
       project: "p1",
       key: "plan-1",
-      record: '{"v":1}',
+      name: "plan.md",
+      scheme: "spec",
       updatedAt: "t1",
     })
+    // Re-upsert under one identity is last-wins on name, scheme, and
+    // updated_at; a null scheme (the legacy whole-file scheme) round-trips.
     opened.store.upsertApproval({
       harness: "oc",
       project: "p1",
       key: "plan-1",
-      record: '{"v":2}',
+      name: "renamed.md",
+      scheme: null,
       updatedAt: "t2",
     })
-    assert.equal(opened.store.getApproval("oc", "p1", "plan-1")?.record, '{"v":2}')
+    assert.equal(opened.store.getApproval("oc", "p1", "plan-1")?.name, "renamed.md")
+    assert.equal(opened.store.getApproval("oc", "p1", "plan-1")?.scheme, null)
     // The same content key under a second project is its own record.
     opened.store.upsertApproval({
       harness: "oc",
       project: "p2",
       key: "plan-1",
-      record: '{"v":3}',
+      name: "plan.md",
+      scheme: "spec",
       updatedAt: "t3",
     })
-    assert.equal(opened.store.getApproval("oc", "p2", "plan-1")?.record, '{"v":3}')
-    assert.equal(opened.store.getApproval("oc", "p1", "plan-1")?.record, '{"v":2}')
+    assert.equal(opened.store.getApproval("oc", "p2", "plan-1")?.name, "plan.md")
+    assert.equal(opened.store.getApproval("oc", "p1", "plan-1")?.name, "renamed.md")
     opened.store.deleteApproval("oc", "p1", "plan-1")
     assert.equal(opened.store.getApproval("oc", "p1", "plan-1"), null)
-    assert.equal(opened.store.getApproval("oc", "p2", "plan-1")?.record, '{"v":3}')
+    assert.equal(opened.store.getApproval("oc", "p2", "plan-1")?.scheme, "spec")
     opened.store.deleteApproval("oc", "p2", "plan-1")
   } finally {
     cleanup(opened, dir)

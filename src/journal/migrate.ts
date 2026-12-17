@@ -1455,11 +1455,18 @@ function prepareEvidenceLine(
 
 /**
  * Parses one approval sidecar line into its dedup key and approval row. The
- * key is the full canonical record: identical re-copies of an already
+ * key is the record's field tuple: identical re-copies of an already
  * converted record (rebrand-era copies) dedup, while two different records
  * under one content key both convert, and the database's upsert (keyed per
  * `(harness, project, key)`, the sidecar's `(project, plan)` identity plus
- * the content key) makes the last one win within one identity.
+ * the content key) makes the last one win within one identity. The tuple
+ * joins the raw sidecar values with NUL separators without escaping, so a
+ * NUL-bearing sidecar value could in principle collide two tuples (a
+ * property new to the field tuple; the old canonical-JSON key's JSON
+ * escaping prevented it). The fields are shape-validated downstream, and a
+ * collision keeps the first line and drops the second as a duplicate, where
+ * the old key let the upsert's last-wins decide, so the values are joined
+ * as-is.
  * @param source The approvals source the line belongs to.
  * @param line The raw line.
  * @returns The prepared record, or null when the line is not a usable
@@ -1471,16 +1478,17 @@ function prepareApprovalLine(
 ): PreparedLine<PreparedRecord> | null {
   const row = parseApprovalRow(line)
   if (row === null) return null
-  const record = canonicalJson(row)
+  const scheme = row.scheme === "spec" ? "spec" : null
   return {
-    key: `${source.harness}\u0000${record}`,
+    key: `${source.harness}\u0000${String(row.project)}\u0000${String(row.key)}\u0000${String(row.name)}\u0000${scheme ?? ""}`,
     record: {
       kind: "approvals",
       row: {
         harness: source.harness,
         project: String(row.project),
         key: String(row.key),
-        record,
+        name: String(row.name),
+        scheme,
         updatedAt: now(),
       },
     },
@@ -1547,16 +1555,17 @@ function markExistingNonEntryRows(
  * Whether the database already holds the approval record a prepared line
  * converts to: the upsert is last-wins, so re-writing an identical record
  * would be a silent no-op the summary would count as a converted row. The
- * comparison is the canonical record string, so a re-run after a lost meta
- * stamp counts the record a duplicate instead of re-upserting it.
+ * comparison is the record's name and scheme (project and key are the lookup
+ * identity and already equal), so a re-run after a lost meta stamp counts
+ * the record a duplicate instead of re-upserting it.
  * @param store The storage port to read through.
  * @param row The approval row the line converts to.
- * @returns True when an identical record is already stored under the row's
- *     `(harness, project, key)` identity.
+ * @returns True when a record with the same name and scheme is already
+ *     stored under the row's `(harness, project, key)` identity.
  */
 function approvalRecordStored(store: JournalStore, row: ApprovalRow): boolean {
   const stored = store.getApproval(row.harness, row.project, row.key)
-  return stored !== null && stored.record === row.record
+  return stored !== null && stored.name === row.name && stored.scheme === row.scheme
 }
 
 /** What one non-entry line's claim decided: the line was unusable, the
@@ -2109,8 +2118,8 @@ function completedSourcesCached(
 
 /**
  * Whether a meta-recorded source is skipped on a re-run: every kind but
- * approvals. The approvals sidecar re-runs because its per-record dedup (an
- * identical stored record counts as a duplicate, see
+ * approvals. The approvals sidecar re-runs because its per-record dedup (a
+ * stored row with the same name and scheme counts as a duplicate, see
  * {@link approvalRecordStored}) makes the conversion idempotent, and skipping
  * it would strand records the sidecar gained after its home's migration run
  * (a ledger version that still wrote the sidecar while entries lived in the

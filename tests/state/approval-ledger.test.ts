@@ -17,6 +17,7 @@ import { createLedgerForConfig, type GateLedger } from "../../src/state/ledger.t
 import { defaultConfig } from "../../src/config/config.ts"
 import { journalEntries, testJournaler, tmpDir } from "../support/helpers.ts"
 import type { Journaler } from "../../src/journal/journal.ts"
+import type { ApprovalRow } from "../../src/journal/store.ts"
 
 /**
  * A well-shaped sha256-hex content key with a stable, readable character.
@@ -63,21 +64,24 @@ function bootWith(journaler: Journaler): GateLedger {
 }
 
 /**
- * Reads one stored approval record through the port (null when absent).
+ * Reads one stored approval row through the port (null when absent).
  * @param metricsDir The temp metrics dir the ledger's journaler lives in.
  * @param project The project scope token.
  * @param key The content key.
- * @returns The stored record JSON string, or null.
+ * @returns The stored row, or null.
  */
-function storedRecord(metricsDir: string, project: string, key: string): string | null {
-  return testJournaler(metricsDir).store.getApproval("opencode", project, key)?.record ?? null
+function storedRecord(metricsDir: string, project: string, key: string) {
+  return testJournaler(metricsDir).store.getApproval("opencode", project, key)
 }
 
 /**
  * Seeds one approval row directly through the port, the way a pre-upgrade
- * writer or another host would have left it.
+ * writer or another host would have left it. The row identity is the `key`
+ * argument; the record object supplies the plan name, the project scope, and
+ * the optional scheme tag (its `key` field is inert, kept so the call sites
+ * read like the records they stand for).
  * @param metricsDir The temp metrics dir.
- * @param record The record object to store.
+ * @param record The record fields to store (`name`, `project`, `scheme`).
  * @param key The content key the row is identified under.
  */
 function seedRow(metricsDir: string, record: Record<string, unknown>, key: string): void {
@@ -85,7 +89,8 @@ function seedRow(metricsDir: string, record: Record<string, unknown>, key: strin
     harness: "opencode",
     project: String(record.project),
     key,
-    record: JSON.stringify(record),
+    name: String(record.name),
+    scheme: typeof record.scheme === "string" ? record.scheme : null,
     updatedAt: "2026-01-01T00:00:00.000Z",
   })
 }
@@ -125,13 +130,12 @@ test("a recorded approval persists as a project-scoped table record", () => {
     "live",
     "the record matches back",
   )
-  const raw = storedRecord(metricsDir, scopeOf(project), key)
-  assert.ok(raw, "one table row per record")
-  const record = JSON.parse(raw!) as { name: string; key: string; project: string; scheme?: string }
-  assert.equal(record.name, name, "the record keeps the plan name")
-  assert.equal(record.key, key, "the record keeps the content key")
-  assert.match(record.project, /^[0-9a-f]{16}$/, "the record carries the 16-hex project scope")
-  assert.equal(record.scheme, "spec", "the record carries the current key-scheme tag")
+  const row = storedRecord(metricsDir, scopeOf(project), key)
+  assert.ok(row, "one table row per record")
+  assert.equal(row!.name, name, "the record keeps the plan name")
+  assert.equal(row!.key, key, "the record keeps the content key")
+  assert.match(row!.project, /^[0-9a-f]{16}$/, "the record carries the 16-hex project scope")
+  assert.equal(row!.scheme, "spec", "the record carries the current key-scheme tag")
   assert.equal(journalEntries(metricsDir).length, 0, "a successful record journals nothing")
 })
 
@@ -226,15 +230,15 @@ test("records beyond the probe-cache cap still match through the table", () => {
   )
 })
 
-/** A corrupt stored record sanitizes away: the probe reads absent and
- *  nothing is journaled (the row is untrusted input). */
+/** A stored row whose name fails its shape check sanitizes away: the probe
+ *  reads absent and nothing is journaled (the row is untrusted input). */
 test("a corrupt stored record sanitizes away while a well-shaped one matches", () => {
   const metricsDir = tmpDir()
   const project = tmpDir()
   const scope = scopeOf(project)
   const key = keyOf("a")
   seedRow(metricsDir, { name: "good.md", key, project: scope, scheme: "spec" }, key)
-  seedRow(metricsDir, { name: "bad.md", key: "zz", project: scope }, keyOf("z"))
+  seedRow(metricsDir, { name: "sub/bad.md", key: keyOf("z"), project: scope }, keyOf("z"))
   const ledger = boot(metricsDir)
   assert.equal(
     ledger.planApprovalState("good.md", key, keyOf("b"), project),
@@ -244,72 +248,70 @@ test("a corrupt stored record sanitizes away while a well-shaped one matches", (
   assert.equal(
     ledger.planApprovalState("bad.md", keyOf("z"), keyOf("b"), project),
     "absent",
-    "a record whose key fails its shape check sanitizes away",
+    "a record whose name fails its shape check sanitizes away",
   )
   assert.equal(approvalLedgerErrors(metricsDir).length, 0, "sanitization journals nothing")
 })
 
-/** A stored record whose JSON does not parse sanitizes away: the probe
- *  reads absent and nothing is journaled. */
-test("a non-JSON stored record sanitizes away", () => {
-  const metricsDir = tmpDir()
-  const project = tmpDir()
-  const scope = scopeOf(project)
-  const key = keyOf("a")
-  testJournaler(metricsDir).store.upsertApproval({
-    harness: "opencode",
-    project: scope,
-    key,
-    record: "{not json",
-    updatedAt: "2026-01-01T00:00:00.000Z",
-  })
-  const ledger = boot(metricsDir)
-  assert.equal(
-    ledger.planApprovalState("plan.md", key, keyOf("b"), project),
-    "absent",
-    "a non-JSON record reads as absent",
-  )
-  assert.equal(approvalLedgerErrors(metricsDir).length, 0, "sanitization journals nothing")
-})
-
-/** Every stored-record malformation sanitizes away: a non-object JSON
- *  record, a record whose project scope fails its shape check, and a record
- *  whose own key disagrees with the row identity all read as absent. */
-test("hostile stored records sanitize away", () => {
+/** A hostile row whose key or project column fails its shape check sanitizes
+ *  away: the port's row is untrusted input, so a row that does not match its
+ *  lookup identity (only reachable from a store that returns arbitrary rows)
+ *  reads as absent and journals nothing. */
+test("hostile key and project columns sanitize away", () => {
   const metricsDir = tmpDir()
   const project = tmpDir()
   const scope = scopeOf(project)
   const journaler = testJournaler(metricsDir)
-  journaler.store.upsertApproval({
+  const realGet = journaler.store.getApproval.bind(journaler.store)
+  const hostile = (row: Partial<ApprovalRow>) => (): ApprovalRow => ({
     harness: "opencode",
     project: scope,
     key: keyOf("a"),
-    record: "42",
+    name: "plan.md",
+    scheme: null,
     updatedAt: "2026-01-01T00:00:00.000Z",
+    ...row,
   })
-  journaler.store.upsertApproval({
-    harness: "opencode",
-    project: scope,
-    key: keyOf("b"),
-    record: JSON.stringify({ name: "plan.md", key: keyOf("b"), project: "zz" }),
-    updatedAt: "2026-01-01T00:00:00.000Z",
-  })
-  journaler.store.upsertApproval({
-    harness: "opencode",
-    project: scope,
-    key: keyOf("c"),
-    record: JSON.stringify({ name: "plan.md", key: keyOf("d"), project: scope }),
-    updatedAt: "2026-01-01T00:00:00.000Z",
-  })
-  const ledger = boot(metricsDir)
-  for (const key of [keyOf("a"), keyOf("b"), keyOf("c")]) {
+  const ledger = bootWith(journaler)
+  for (const [label, row] of [
+    ["key", { key: "zz" }],
+    ["project", { project: "zz" }],
+  ] as const) {
+    ;(journaler.store as { getApproval: unknown }).getApproval = hostile(row)
     assert.equal(
-      ledger.planApprovalState("plan.md", key, keyOf("e"), project),
+      ledger.planApprovalState("plan.md", keyOf("a"), keyOf("b"), project),
       "absent",
-      "a hostile record reads as absent",
+      `a row whose ${label} column fails its shape check reads as absent`,
     )
   }
+  ;(journaler.store as { getApproval: unknown }).getApproval = realGet
   assert.equal(approvalLedgerErrors(metricsDir).length, 0, "sanitization journals nothing")
+})
+
+/** A non-"spec" non-null scheme column (a hand-edited or future-build value)
+ *  degrades to the legacy whole-file scheme: the dual-key match still
+ *  applies, so the record is honored and re-keyed to the tagged shape. */
+test("a hostile scheme value is treated as legacy", () => {
+  const metricsDir = tmpDir()
+  const project = tmpDir()
+  const scope = scopeOf(project)
+  const specKey = keyOf("a")
+  const wholeKey = keyOf("b")
+  seedRow(metricsDir, { name: "plan.md", key: wholeKey, project: scope, scheme: "spec2" }, wholeKey)
+  const ledger = boot(metricsDir)
+  assert.equal(
+    ledger.planApprovalState("plan.md", specKey, wholeKey, project, "p1"),
+    "live",
+    "the hostile scheme behaves as legacy",
+  )
+  assert.deepEqual(
+    {
+      name: storedRecord(metricsDir, scope, specKey)!.name,
+      scheme: storedRecord(metricsDir, scope, specKey)!.scheme,
+    },
+    { name: "plan.md", scheme: "spec" },
+    "the record was re-keyed to the tagged spec shape",
+  )
 })
 
 /** A fresh install has an empty store: nothing is durable, no row is
@@ -391,8 +393,11 @@ test("a legacy whole-file record matching unchanged bytes is honored and re-keye
   )
   const journaler = testJournaler(metricsDir)
   assert.deepEqual(
-    JSON.parse(journaler.store.getApproval("opencode", scope, specKey)!.record),
-    { name: "plan.md", key: specKey, project: scope, scheme: "spec" },
+    {
+      name: journaler.store.getApproval("opencode", scope, specKey)!.name,
+      scheme: journaler.store.getApproval("opencode", scope, specKey)!.scheme,
+    },
+    { name: "plan.md", scheme: "spec" },
     "the re-key stores the tagged record under the spec key",
   )
   assert.equal(
@@ -424,12 +429,11 @@ test("an untagged spec-key record is live and re-keyed to the tagged shape", () 
     "the untagged spec key still matches",
   )
   const journaler = testJournaler(metricsDir)
-  assert.deepEqual(JSON.parse(journaler.store.getApproval("opencode", scope, specKey)!.record), {
-    name: "plan.md",
-    key: specKey,
-    project: scope,
-    scheme: "spec",
-  })
+  const rekeyed = journaler.store.getApproval("opencode", scope, specKey)!
+  assert.deepEqual(
+    { name: rekeyed.name, scheme: rekeyed.scheme },
+    { name: "plan.md", scheme: "spec" },
+  )
   const rekeys = rekeyRows(metricsDir)
   assert.equal(rekeys.length, 1, "one plan-rekey row")
   assert.equal(rekeys[0]!.from, specKey, "the row records the unchanged key")
@@ -447,8 +451,11 @@ test("an already-tagged spec match re-keys nothing", () => {
   const ledger = boot(metricsDir)
   assert.equal(ledger.planApprovalState("plan.md", specKey, keyOf("b"), project, "p1"), "live")
   assert.deepEqual(
-    JSON.parse(storedRecord(metricsDir, scope, specKey)!),
-    { name: "plan.md", key: specKey, project: scope, scheme: "spec" },
+    {
+      name: storedRecord(metricsDir, scope, specKey)!.name,
+      scheme: storedRecord(metricsDir, scope, specKey)!.scheme,
+    },
+    { name: "plan.md", scheme: "spec" },
     "the stored record is unchanged",
   )
   assert.equal(rekeyRows(metricsDir).length, 0, "no plan-rekey row")
@@ -471,9 +478,14 @@ test("a record matching neither key reads absent without writes", () => {
     "absent",
     "neither scheme proves the spec region unchanged",
   )
-  assert.equal(
-    storedRecord(metricsDir, scope, keyOf("b")),
-    JSON.stringify({ name: "plan.md", key: keyOf("b"), project: scope }),
+  assert.deepEqual(
+    {
+      name: storedRecord(metricsDir, scope, keyOf("b"))!.name,
+      key: storedRecord(metricsDir, scope, keyOf("b"))!.key,
+      project: storedRecord(metricsDir, scope, keyOf("b"))!.project,
+      scheme: storedRecord(metricsDir, scope, keyOf("b"))!.scheme,
+    },
+    { name: "plan.md", key: keyOf("b"), project: scope, scheme: null },
     "a stale probe writes nothing",
   )
   assert.equal(rekeyRows(metricsDir).length, 0, "no plan-rekey row")
@@ -509,12 +521,11 @@ test("an unknown scheme value is treated as legacy", () => {
     "live",
     "the unknown scheme behaves as legacy",
   )
-  assert.deepEqual(JSON.parse(storedRecord(metricsDir, scope, specKey)!), {
-    name: "plan.md",
-    key: specKey,
-    project: scope,
-    scheme: "spec",
-  })
+  const rekeyed = storedRecord(metricsDir, scope, specKey)!
+  assert.deepEqual(
+    { name: rekeyed.name, scheme: rekeyed.scheme },
+    { name: "plan.md", scheme: "spec" },
+  )
 })
 
 /** A re-key persist failure fails open: the verdict keeps the content match
@@ -679,7 +690,7 @@ test("a read-only probe finds an untagged spec-key record live without normalizi
   )
   const raw = storedRecord(metricsDir, scope, specKey)
   assert.ok(raw)
-  assert.equal((JSON.parse(raw) as { scheme?: string }).scheme, undefined, "no scheme written")
+  assert.equal(raw!.scheme, null, "no scheme written")
   assert.equal(rekeyRows(metricsDir).length, 0, "no plan-rekey row")
 })
 
@@ -712,9 +723,5 @@ test("the default probe still re-keys both record shapes", () => {
   )
   const raw = storedRecord(untaggedDir, untaggedScope, specKey)
   assert.ok(raw)
-  assert.equal(
-    (JSON.parse(raw) as { scheme?: string }).scheme,
-    "spec",
-    "the untagged row normalized to the tagged shape",
-  )
+  assert.equal(raw!.scheme, "spec", "the untagged row normalized to the tagged shape")
 })

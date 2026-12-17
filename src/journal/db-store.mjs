@@ -593,10 +593,10 @@ function evidenceBundles(prepare, filter) {
  */
 function upsertApproval(prepare, row) {
   prepare(
-    "INSERT INTO approvals (harness, project, key, record, updated_at) VALUES (?, ?, ?, ?, ?)" +
-      " ON CONFLICT(harness, project, key) DO UPDATE SET record = excluded.record," +
-      " updated_at = excluded.updated_at",
-  ).run(row.harness, row.project, row.key, row.record, row.updatedAt)
+    "INSERT INTO approvals (harness, project, key, name, scheme, updated_at) VALUES (?, ?, ?, ?, ?, ?)" +
+      " ON CONFLICT(harness, project, key) DO UPDATE SET name = excluded.name," +
+      " scheme = excluded.scheme, updated_at = excluded.updated_at",
+  ).run(row.harness, row.project, row.key, row.name, row.scheme, row.updatedAt)
 }
 
 /**
@@ -626,7 +626,7 @@ function deleteApproval(prepare, harness, project, key) {
 function getApproval(prepare, harness, project, key) {
   const row = preparedGet(
     prepare,
-    "SELECT harness, project, key, record, updated_at FROM approvals" +
+    "SELECT harness, project, key, name, scheme, updated_at FROM approvals" +
       " WHERE harness = ? AND project = ? AND key = ?",
     [harness, project, key],
   )
@@ -636,7 +636,8 @@ function getApproval(prepare, harness, project, key) {
         harness: row.harness,
         project: row.project,
         key: row.key,
-        record: row.record,
+        name: row.name,
+        scheme: row.scheme,
         updatedAt: row.updated_at,
       }
 }

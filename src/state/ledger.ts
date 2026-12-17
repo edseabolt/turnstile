@@ -585,9 +585,8 @@ function newObservePeriod(): ObservePeriod {
   return { phases: new Map(), admitted: new Set(), observed: 0, wouldBlocks: 0, summary: false }
 }
 
-/** One durable approved-plan record (one `approvals` table row's `record`
- *  JSON): the bound plan identity plus the project scope it was recorded
- *  under. */
+/** One durable approved-plan record (one `approvals` table row): the bound
+ *  plan identity plus the project scope it was recorded under. */
 interface ApprovalRecord {
   /** The plan file name (path-free, sanitized). */
   name: string
@@ -2021,35 +2020,23 @@ function projectScope(projectDir: string): string {
 }
 
 /**
- * Parses one stored approval record's JSON into a durable approval record, or
- * null when it is not a well-shaped record (bad JSON, a non-object, or a
- * field that fails its shape check: the path-free plan-name alphabet, the
- * sha256-hex key, the 16-hex-char project scope). A `scheme` field of exactly
- * `"spec"` tags the record as spec-region-keyed; any other value (including
- * unknown strings) degrades to absent (the legacy whole-file scheme), so the
- * dual-key match still applies and nothing is dropped that could legitimately
- * match. The stored record is untrusted input: a torn or hostile row
- * sanitizes away rather than throwing.
- * @param raw The stored record JSON.
- * @param expectedKey The content key the row is identified under; a record
- *     whose own key disagrees is rejected.
- * @returns The parsed record, or null when malformed.
+ * Validates one stored approval row's columns into a durable approval record,
+ * or null when a column fails its shape check (the path-free plan-name
+ * alphabet, the sha256-hex key, the 16-hex-char project scope). A `scheme`
+ * column of exactly `"spec"` tags the record as spec-region-keyed; any other
+ * value (including null and unknown strings) degrades to the legacy
+ * whole-file scheme, so the dual-key match still applies and nothing is
+ * dropped that could legitimately match. The stored row is untrusted input: a
+ * torn or hostile row sanitizes away rather than throwing.
+ * @param row The stored approval row.
+ * @returns The validated record, or null when a column is malformed.
  */
-function parseApprovalRecord(raw: string, expectedKey: string): ApprovalRecord | null {
-  let parsed: unknown
-  try {
-    parsed = JSON.parse(raw)
-  } catch {
-    return null
-  }
-  if (typeof parsed !== "object" || parsed === null || Array.isArray(parsed)) return null
-  const entry = parsed as Record<string, unknown>
-  const name = sanitizePlanName(entry.name)
-  const key = sanitizePlanKey(entry.key)
-  const project =
-    typeof entry.project === "string" && PROJECT_SCOPE_RE.test(entry.project) ? entry.project : ""
-  if (name === "" || key === "" || project === "" || key !== expectedKey) return null
-  return entry.scheme === "spec" ? { name, key, project, scheme: "spec" } : { name, key, project }
+function approvalRecordFromRow(row: ApprovalRow): ApprovalRecord | null {
+  const name = sanitizePlanName(row.name)
+  const key = sanitizePlanKey(row.key)
+  const project = PROJECT_SCOPE_RE.test(row.project) ? row.project : ""
+  if (name === "" || key === "" || project === "") return null
+  return row.scheme === "spec" ? { name, key, project, scheme: "spec" } : { name, key, project }
 }
 
 /**
@@ -2722,24 +2709,32 @@ function readApprovalRecord(
     return null
   }
   if (row === null) return null
-  return parseApprovalRecord(row.record, row.key)
+  return approvalRecordFromRow(row)
 }
 
 /**
  * Upserts one durable approval row through the port. Fail-open: a database
  * write failure journals one `approval ledger:` error and reports false (the
- * caller fails toward the non-durable wall).
+ * caller fails toward the non-durable wall). The write path only persists
+ * tagged (spec-scheme) records: the two callers construct the record with
+ * `scheme: "spec"`, and an untagged stored record reaches the table only
+ * through the migration's port writes; a re-key then normalizes it through
+ * this helper to the tagged shape.
  * @param st The approval-store state.
- * @param record The record to persist.
+ * @param record The tagged record to persist.
  * @returns True when the write landed.
  */
-function upsertApprovalRecord(st: ApprovalStoreState, record: ApprovalRecord): boolean {
+function upsertApprovalRecord(
+  st: ApprovalStoreState,
+  record: ApprovalRecord & { scheme: "spec" },
+): boolean {
   try {
     st.journaler.store.upsertApproval({
       harness: st.journaler.harness,
       project: record.project,
       key: record.key,
-      record: JSON.stringify(record),
+      name: record.name,
+      scheme: record.scheme,
       updatedAt: now(),
     })
     return true
@@ -2804,7 +2799,7 @@ function rekeyApprovalRecord(
   key: string,
   sessionID?: string,
 ): void {
-  const updated: ApprovalRecord = {
+  const updated: ApprovalRecord & { scheme: "spec" } = {
     name: record.name,
     key,
     project: record.project,
@@ -2927,7 +2922,7 @@ function recordPlanApprovalDurableIn(
   const n = sanitizePlanName(name)
   const k = sanitizePlanKey(key)
   if (n === "" || k === "") return
-  const record: ApprovalRecord = {
+  const record: ApprovalRecord & { scheme: "spec" } = {
     name: n,
     key: k,
     project: projectScope(projectDir),
