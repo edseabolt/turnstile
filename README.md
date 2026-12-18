@@ -671,7 +671,16 @@ covers every head-moving operation: `post-commit` after a commit,
 `post-merge` after a pull or merge, and `post-rewrite` after a rebase or
 amend. Each runs the command above and stacks an evidence-only commit
 whenever the badge changed, including the first badge (an untracked pair
-is committed, not just a refresh). The hooks never amend; unset them if a
+is committed, not just a refresh). One exception: after a pull or merge,
+a refresh whose diff is only the volatile fields (the emit timestamp and
+the journal head; the substantive content is unchanged) is not
+committed. The hook restores the badge pair instead, so pulling never
+stacks a content-free badge commit. Post-commit and post-rewrite keep
+the re-stamp, which is what keeps multi-commit pull requests non-amber
+in CI. On a pull-request branch merged from base, re-run the emit and
+commit both files before pushing: the suppressed refresh leaves the
+badge predating the merge commit, and CI's staleness notice reads amber
+until a newer emit lands. The hooks never amend; unset them if a
 stacked commit would surprise you mid-rebase. `npm run ci:installed`
 reports a clone that has not activated the family as drift. A fresh clone
 gets this activation from `npm run init`; `npm run hooks` stays as the

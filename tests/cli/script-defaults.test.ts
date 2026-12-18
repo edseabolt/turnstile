@@ -559,7 +559,7 @@ describe("evidence git-hook family", () => {
       ["post-commit", "post-commit"],
       ["post-merge", "post-merge"],
       ["post-rewrite", "post-rewrite"],
-    ])
+    ] as const)
       assert.match(hook(name), new RegExp(`refresh-evidence\\.sh" ${arg}`))
   })
 
