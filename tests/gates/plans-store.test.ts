@@ -21,6 +21,7 @@ import {
   createPlansScanCache,
   ingestMissingDraftPlan,
   journalPlansUnreadable,
+  planNameFromHeading,
   planText,
   plansSignature,
   recordDraftPlan,
@@ -190,6 +191,43 @@ test("plans-store: recordDraftPlan supersedes an earlier row under the same name
   } finally {
     closeDatabase(opened)
   }
+})
+
+test("plans-store: an identical re-record keeps the existing row's scheme", () => {
+  const { port, opened } = openedStore()
+  try {
+    assert.equal(recordDraftPlan(port, "/p", "plan.md", PLAN), true)
+    // Approve the row (the durable store's scheme flip), then re-record the
+    // byte-identical plan: the approval must survive the re-record.
+    const scope = projectScope("/p")
+    const key = port.store.approvalsForProject("test", scope)[0]!.key
+    port.store.upsertApproval({
+      harness: "test",
+      project: scope,
+      key,
+      name: "plan.md",
+      scheme: "spec",
+      updatedAt: "2026-01-02T00:00:00.000Z",
+      createdAt: "2026-01-01T00:00:00.000Z",
+      plan: PLAN,
+    })
+    const approved = port.store.approvalsForProject("test", scope)[0]!
+    assert.equal(approved.scheme, "spec")
+    assert.equal(recordDraftPlan(port, "/p", "plan.md", PLAN), true)
+    const rows = port.store.approvalsForProject("test", scope)
+    assert.equal(rows.length, 1)
+    assert.equal(rows[0]!.scheme, "spec", "the approval scheme survived the re-record")
+    assert.equal(rows[0]!.createdAt, approved.createdAt, "createdAt survived the re-record")
+  } finally {
+    closeDatabase(opened)
+  }
+})
+
+test("plans-store: planNameFromHeading slugs the first heading and drops degenerate ones", () => {
+  assert.equal(planNameFromHeading("# Feature X!\n\nbody\n"), "feature-x.md")
+  assert.equal(planNameFromHeading("no heading\n"), "")
+  // A heading of only non-name characters slugs to nothing: no row name.
+  assert.equal(planNameFromHeading("# --- \n"), "")
 })
 
 test("plans-store: recordDraftPlan journals and reports false on a store error", () => {

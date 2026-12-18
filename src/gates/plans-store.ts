@@ -128,7 +128,10 @@ interface PlansCacheCell {
  * @returns The joined signature.
  */
 function rowsSignature(rows: ApprovalRow[]): string {
-  return rows.map((r) => `${r.key}:${r.updatedAt}`).join(",")
+  // Scheme + plan length ride beside the stamp as a cheap content
+  // discriminator: two rows sharing an `updated_at` but differing in
+  // approval state or text must not read as one signature.
+  return rows.map((r) => `${r.key}:${r.updatedAt}:${r.scheme}:${r.plan?.length ?? -1}`).join(",")
 }
 /**
  * Creates the instance-local plan-store scan cache. A rows-signature hit
@@ -171,8 +174,10 @@ export function journalPlansUnreadable(journaler: PlansStorePort, e: unknown): v
  * database under the text's spec-region content key with `scheme: "draft"`.
  * Recording a draft for a name replaces any other row carrying that name
  * (a re-recorded plan supersedes its earlier rows, the way replacing a
- * plan file superseded the old bytes). Fail-open: a database error journals
- * and reports false.
+ * plan file superseded the old bytes). An identical re-record (same name,
+ * same content key) keeps the existing row's scheme, so re-recording an
+ * already-approved plan never invalidates its durable approval. Fail-open:
+ * a database error journals and reports false.
  * @param journaler The telemetry writer (its storage port writes the row).
  * @param projectDir The current project directory (the scope key).
  * @param name The plan name (path-free; a hostile name is dropped).
@@ -190,7 +195,12 @@ export function recordDraftPlan(
   const key = sanitizePlanKey(specKeyOf(text))
   const project = projectScope(projectDir)
   try {
-    for (const row of journaler.store.approvalsForProject(journaler.harness, project)) {
+    const rows = journaler.store.approvalsForProject(journaler.harness, project)
+    // An identical re-record (same name, same content key) must not flip an
+    // approved row back to draft: the durable approval keyed on that row's
+    // scheme stays valid, so the row's scheme and creation time carry over.
+    const same = rows.find((r) => r.name === n && r.key === key)
+    for (const row of rows) {
       if (row.name === n && row.key !== key) {
         journaler.store.deleteApproval(journaler.harness, project, row.key)
       }
@@ -200,9 +210,9 @@ export function recordDraftPlan(
       project,
       key,
       name: n,
-      scheme: DRAFT_SCHEME,
+      scheme: same?.scheme ?? DRAFT_SCHEME,
       updatedAt: new Date().toISOString(),
-      createdAt: new Date().toISOString(),
+      createdAt: same?.createdAt ?? new Date().toISOString(),
       plan: text,
     })
     return true
@@ -232,6 +242,25 @@ export function ingestMissingDraftPlan(
   if (sanitizePlanName(name) === "") return false
   if (planText(journaler, projectDir, name) !== null) return true
   return recordDraftPlan(journaler, projectDir, name, text)
+}
+/**
+ * Derives a plan row name from a delivered plan's first `# ` heading: the
+ * heading text slugged (lowercased, non-name characters collapsed to `-`,
+ * trimmed) with the `.md` extension, then validated through the same name
+ * alphabet every row name passes. Used when a planner delivery names no
+ * plan file: the plan still needs a stable row identity.
+ * @param text The delivered plan text.
+ * @returns The derived name, or `""` when no heading yields a valid name.
+ */
+export function planNameFromHeading(text: string): string {
+  const line = text.split("\n").find((l) => l.startsWith("# "))
+  if (line === undefined) return ""
+  const slug = line
+    .slice(2)
+    .toLowerCase()
+    .replace(/[^a-z0-9._-]+/g, "-")
+    .replace(/^[-.]+|[-.]+$/g, "")
+  return slug === "" ? "" : sanitizePlanName(`${slug}.md`)
 }
 /**
  * Resolves the plan a task is working against: the most recently updated

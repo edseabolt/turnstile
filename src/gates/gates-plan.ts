@@ -1,7 +1,7 @@
 /**
  * @fileoverview Plan-domain enforcement decisions: the plan-approval gate and
  * the decomposition gate, built on a cached plan-store content scan (per
- * `createGates` instance). The scan cache lives in `src/gates/plans-scan.ts`,
+ * `createGates` instance). The scan cache lives in `src/gates/plans-store.ts`,
  * the status mirror and plan-scope surfaces in `src/gates/plan-gate-status.ts`,
  * and the enforcement bodies in `src/gates/plan-gate-enforce.ts`. Functions
  * here either

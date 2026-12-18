@@ -167,17 +167,26 @@ function assertSupportedVersion(version: string, filePath: string, allowUpgrade:
   )
 }
 /**
- * Applies every shipped upgrade step in order, then re-stamps the schema
- * version. Runs before the shape guard, so the guard sees the upgraded
- * shapes. A step that throws aborts the open with the database still
- * stamped at its old version, so the next open retries the upgrade from
- * the same point.
+ * Applies every shipped upgrade step whose `from` version is at or above
+ * the database's stored version, in order, then re-stamps the schema
+ * version. Steps are transactional and idempotent (see
+ * `schema-upgrade.mjs`), so an interrupted upgrade recovers on the next
+ * open. Exported for the upgrade tests, which drive it with synthetic step
+ * lists to pin the skip rule.
  * @param db The open database handle.
+ * @param stored The database's stamped version (a supported, in-place
+ *     upgradeable one; `assertSupportedVersion` admits it).
+ * @param steps The ordered upgrade steps (defaults to the shipped list).
  */
-function upgradeSchema(db: DatabaseSync): void {
-  // assertSupportedVersion admits only stored versions at or above the
-  // first step's `from`, so every shipped step applies: no skip arm exists.
-  for (const step of UPGRADE_STEPS) step.run(db)
+export function upgradeSchema(
+  db: DatabaseSync,
+  stored: number,
+  steps: readonly { from: number; run: (db: DatabaseSync) => void }[] = UPGRADE_STEPS,
+): void {
+  for (const step of steps) {
+    if (step.from < stored) continue
+    step.run(db)
+  }
   stampSchemaVersion(db)
 }
 
@@ -303,7 +312,7 @@ export function openDatabase(filePath: string, options: OpenDatabaseOptions = {}
       stampSchemaVersion(db)
     } else {
       const stored = assertSupportedVersion(version, filePath, true)
-      if (stored !== SCHEMA_VERSION) upgradeSchema(db)
+      if (stored !== SCHEMA_VERSION) upgradeSchema(db, stored)
       assertTableShapes(db, filePath)
       if (fts) applyFtsSchema(db)
     }

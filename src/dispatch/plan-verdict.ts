@@ -13,6 +13,7 @@ import type { GateLedger } from "../state/ledger.ts"
 import type { GateState } from "../util/types.ts"
 import type { Gates } from "../gates/gates.ts"
 import { approvalResetsScope } from "../state/task-scope.ts"
+import { ingestMissingDraftPlan } from "../gates/plans-store.ts"
 
 /**
  * The state the plan-verdict concern reads and mutates: the shared deps and
@@ -27,6 +28,9 @@ export interface PlanVerdictState {
   gates: Gates
   /** Parent → plan file names from its latest plan-reviewer dispatch. */
   planReviewTarget: Map<string, string[]>
+  /** Parent → the raw dispatch prompt of its latest plan-reviewer dispatch
+   *  (the ingestion body for the round's pre-bind candidate ingestion). */
+  planReviewPrompt: Map<string, string>
   /** Resolves the project directory via session.get, caching per session. */
   resolveProjectDir(sessionID: string): Promise<string>
   /** Clears a session's entire intent-nudge state. */
@@ -51,6 +55,10 @@ export interface PlanVerdictState {
  * @param projectDir The current project directory (for the plan-store scan).
  * @param candidates The plan names extracted from the dispatch prompt
  *     (the round's binding candidates).
+ * @param ingestText The raw text the candidates were extracted from (the
+ *     dispatch or approval prompt): the body each not-yet-recorded
+ *     candidate is ingested from before the binding resolves, so a plan
+ *     supplied outside the planner is in the store by the time it binds.
  */
 function stampPlanApprovalBody(
   st: PlanVerdictState,
@@ -58,8 +66,19 @@ function stampPlanApprovalBody(
   result: string,
   projectDir: string,
   candidates: string[],
+  ingestText: string,
 ): void {
   if (result === "APPROVE") {
+    // Pre-bind ingestion from the RAW candidate names (unfiltered by the
+    // scan): each not-yet-recorded candidate lands as a draft row first, so
+    // the binding below resolves against a scan that already holds it.
+    // Skipped when no ingestion body is threaded (the human-binding arm:
+    // its capture site already ingested the prompt).
+    if (ingestText !== "") {
+      for (const name of [...new Set(candidates)]) {
+        ingestMissingDraftPlan(st.journaler, projectDir, name, ingestText)
+      }
+    }
     s.plansSignature = st.gates.plansSignature(projectDir) ?? ""
     const b = st.gates.planApprovalBinding(projectDir, candidates)
     s.approvedPlan = b?.name ?? ""
@@ -135,6 +154,10 @@ function recordDurablePlanApprovalBody(
  * @param projectDir The current project directory (for the plan-store scan).
  * @param candidates The plan names the approval's dispatch prompt named.
  * @param human True when the approval provenance is a human prompt marker.
+ * @param ingestText The raw text the candidates were extracted from: the
+ *     body each not-yet-recorded candidate is ingested from before the
+ *     stamp resolves (empty for the human arm, whose capture site already
+ *     ingested the prompt).
  * @returns The approved bucket (post-reset when the scope changed).
  */
 function applyApprovalBindingBody(
@@ -143,11 +166,12 @@ function applyApprovalBindingBody(
   projectDir: string,
   candidates: string[],
   human: boolean,
+  ingestText = "",
 ): GateState {
   const s0 = st.ledger.state(sessionID)
   const priorActive = s0.activePlan
   let s = s0
-  stampPlanApprovalBody(st, s, "APPROVE", projectDir, candidates)
+  stampPlanApprovalBody(st, s, "APPROVE", projectDir, candidates, ingestText)
   const bound = s.approvedPlan
   if (approvalResetsScope(priorActive, bound, s0.taskComplete)) {
     // Reset-at-capture: snapshot the just-stamped identity, rebuild the
@@ -184,6 +208,10 @@ function applyApprovalBindingBody(
  * @param result The verdict result ("APPROVE" or "BLOCK").
  * @param projectDir The current project directory.
  * @param candidates The round's binding candidates.
+ * @param ingestText The raw text the candidates were extracted from (the
+ *     plan-reviewer dispatch prompt): the body each not-yet-recorded
+ *     candidate is ingested from before the stamp resolves. Empty for the
+ *     human-binding arm, whose capture site already ingested the prompt.
  * @returns The approved bucket (post-reset when the scope changed).
  */
 function stampPlanVerdict(
@@ -193,11 +221,12 @@ function stampPlanVerdict(
   result: "APPROVE" | "BLOCK",
   projectDir: string,
   candidates: string[],
+  ingestText: string,
 ): GateState {
   if (result === "APPROVE") {
-    return applyApprovalBindingBody(st, sessionID, projectDir, candidates, false)
+    return applyApprovalBindingBody(st, sessionID, projectDir, candidates, false, ingestText)
   }
-  stampPlanApprovalBody(st, s, result, projectDir, candidates)
+  stampPlanApprovalBody(st, s, result, projectDir, candidates, ingestText)
   return s
 }
 
@@ -233,7 +262,15 @@ async function journalPlanApprovalBody(
   const s = st.ledger.state(sid)
   s.hasPlanVerdict = result === "APPROVE"
   const projectDir = await st.resolveProjectDir(sid)
-  const approved = stampPlanVerdict(st, sid, s, result, projectDir, candidates)
+  const approved = stampPlanVerdict(
+    st,
+    sid,
+    s,
+    result,
+    projectDir,
+    candidates,
+    st.planReviewPrompt.get(sid) ?? "",
+  )
   st.journaler.journal({
     type: "plan",
     sessionID: sid,

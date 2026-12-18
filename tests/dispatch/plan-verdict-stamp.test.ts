@@ -43,6 +43,7 @@ function stateOverUnreadableStore(): {
       planApprovalBinding: (_projectDir: string, _candidates: string[]) => null,
     } as unknown as Gates,
     planReviewTarget: new Map([["p1", ["plan-a.md"]]]),
+    planReviewPrompt: new Map(),
     resolveProjectDir: async (_sid: string) => "/p",
     clearIntentNudge: () => {},
     resetTaskScope: () => {},

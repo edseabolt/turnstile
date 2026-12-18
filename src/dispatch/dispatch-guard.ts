@@ -55,6 +55,12 @@ export interface DispatchGuardState {
   planReviewerDispatch: Map<string, number>
   /** Parent → plan file names from its latest plan-reviewer dispatch. */
   planReviewTarget: Map<string, string[]>
+  /** Parent → plan file names from its latest planner dispatch (the
+   *  delivered plan's row-name candidates). */
+  plannerPlanTarget: Map<string, string[]>
+  /** Parent → the raw prompt of its latest plan-reviewer dispatch (the
+   *  plan-verdict pre-bind ingestion body). */
+  planReviewPrompt: Map<string, string>
   /** Per-plan maintenance dispatch counters. */
   maintenanceCounts: Map<string, number>
   /** Evicts oldest entries from planReviewerDispatch past the cap. */
@@ -133,10 +139,19 @@ function recordPlanReviewDispatch(
   agent: string,
   prompt: string,
 ): void {
+  if (agent === st.config.agents.planner) {
+    // The planner's prompt names the plan file(s) the delivered plan lands
+    // under: the delivery layer's row-name candidates (a unique candidate
+    // names the row; otherwise the plan's heading derives it).
+    st.plannerPlanTarget.set(sessionID, st.gates.promptPlanNames(prompt))
+    st.boundTargets()
+    return
+  }
   if (agent !== st.config.agents.planReviewer) return
   st.planReviewerDispatch.set(sessionID, Date.now())
   st.boundDispatches()
   st.planReviewTarget.set(sessionID, st.gates.promptPlanNames(prompt))
+  st.planReviewPrompt.set(sessionID, prompt)
   st.boundTargets()
 }
 

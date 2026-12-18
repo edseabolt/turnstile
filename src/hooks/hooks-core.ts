@@ -161,6 +161,12 @@ export interface TurnstileContext {
   planReviewerDispatch: Map<string, number>
   /** Parent → plan file names from its latest plan-reviewer dispatch. */
   planReviewTarget: Map<string, string[]>
+  /** Parent → the raw prompt of its latest plan-reviewer dispatch (the
+   *  plan-verdict pre-bind ingestion body). */
+  planReviewPrompt: Map<string, string>
+  /** Parent → plan file names from its latest planner dispatch (the
+   *  delivered plan's row-name candidates). */
+  plannerPlanTarget: Map<string, string[]>
   /** Parent → Date.now() of its latest admitted prompt (task window). */
   taskWindows: Map<string, number>
   /** Plan-gate permission asks, keyed by host request id. */
@@ -263,7 +269,8 @@ export interface TurnstileContext {
   boundDeltaWindows(): void
   /** Evicts oldest entries from planReviewerDispatch past the cap. */
   boundDispatches(): void
-  /** Evicts oldest entries from planReviewTarget past the cap. */
+  /** Evicts oldest entries from planReviewTarget (and planReviewPrompt,
+   *  which evicts with it) past the cap. */
   boundTargets(): void
   /** Evicts oldest entries from taskWindows past the cap. */
   boundTaskWindows(): void
@@ -500,6 +507,10 @@ interface CoreState {
   lookupReasonNoParentId: string
   planReviewerDispatch: Map<string, number>
   planReviewTarget: Map<string, string[]>
+  planReviewPrompt: Map<string, string>
+  /** Parent → plan file names from its latest planner dispatch (the
+   *  delivered plan's row-name candidates). */
+  plannerPlanTarget: Map<string, string[]>
   taskWindows: Map<string, number>
   planGateAsks: Map<string, { sessionID: string; recordedAt: number }>
   maxTrackedPlanAsks: number
@@ -900,6 +911,8 @@ function boundDispatches(st: CoreState): void {
 
 function boundTargets(st: CoreState): void {
   evictTo(st.planReviewTarget, st.maxTrackedLookups)
+  evictTo(st.planReviewPrompt, st.maxTrackedLookups)
+  evictTo(st.plannerPlanTarget, st.maxTrackedLookups)
 }
 
 function boundTaskWindows(st: CoreState): void {
@@ -2192,6 +2205,14 @@ function buildCoreDispatchMaps(st: CoreState): void {
   // + content key; anything else stays unbound). Capped via boundTargets,
   // the same eviction idiom as boundDispatches.
   st.planReviewTarget = new Map<string, string[]>()
+  // Parent → the raw prompt of its latest plan-reviewer dispatch: the
+  // ingestion body the round's plan-verdict pre-bind candidate ingestion
+  // reads (last-wins; cleared with planReviewTarget on task-scope reset).
+  // Capped via boundTargets, the same eviction idiom as boundDispatches.
+  st.planReviewPrompt = new Map<string, string>()
+  // Parent → plan file names from its latest planner dispatch: the delivery
+  // layer's row-name candidates (capped via boundTargets, same idiom).
+  st.plannerPlanTarget = new Map<string, string[]>()
 }
 
 function buildCoreTaskWindowMaps(st: CoreState): void {
@@ -2625,6 +2646,8 @@ type CoreMapViews = Pick<
   | "failedLookups"
   | "planReviewerDispatch"
   | "planReviewTarget"
+  | "planReviewPrompt"
+  | "plannerPlanTarget"
   | "taskWindows"
   | "planGateAsks"
   | "awaitingPlanAsk"
@@ -2655,6 +2678,8 @@ function coreMapViews(st: CoreState): CoreMapViews {
     failedLookups: st.failedLookups,
     planReviewerDispatch: st.planReviewerDispatch,
     planReviewTarget: st.planReviewTarget,
+    planReviewPrompt: st.planReviewPrompt,
+    plannerPlanTarget: st.plannerPlanTarget,
     taskWindows: st.taskWindows,
     planGateAsks: st.planGateAsks,
     awaitingPlanAsk: st.awaitingPlanAsk,

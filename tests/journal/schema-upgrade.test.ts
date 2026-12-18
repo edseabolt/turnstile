@@ -10,11 +10,25 @@ import assert from "node:assert/strict"
 import * as fs from "node:fs"
 import * as os from "node:os"
 import * as path from "node:path"
+import { fileURLToPath } from "node:url"
 import { DatabaseSync } from "node:sqlite"
 import { test } from "node:test"
-import { closeDatabase, openDatabase } from "../../src/journal/db.ts"
+import { spawnSync } from "node:child_process"
+import { closeDatabase, openDatabase, upgradeSchema } from "../../src/journal/db.ts"
 import { CORE_TABLE_COLUMNS, SCHEMA_VERSION } from "../../src/journal/schema.mjs"
 import { assertTableShapes } from "../../src/journal/shape-guard.mjs"
+import { SCOPE_REKEY_NOTICE_KEY, UPGRADE_STEPS } from "../../src/journal/schema-upgrade.mjs"
+import { projectScope } from "../../src/journal/project-scope.mjs"
+import { projectScope as ledgerProjectScope } from "../../src/state/ledger.ts"
+
+/** The repo-root status script path (spawned, never imported). */
+const statusScript = path.join(
+  path.dirname(fileURLToPath(import.meta.url)),
+  "..",
+  "..",
+  "scripts",
+  "status.mjs",
+)
 /** Creates an isolated temp directory for one test's database file. */
 function scratch(): string {
   return fs.mkdtempSync(path.join(os.tmpdir(), "turnstile-upgrade-test-"))
@@ -234,6 +248,139 @@ test("approvalsForProject lists one project's rows in updated_at order", () => {
     assert.equal(rows[1]!.plan, "plan k1")
   } finally {
     closeDatabase(opened)
+    fs.rmSync(dir, { recursive: true, force: true })
+  }
+})
+
+test("a torn pre-stamp state (column added, stamp still 5) recovers on the next open", () => {
+  const dir = scratch()
+  const file = path.join(dir, "turnstile.db")
+  const row = makeV5Database(file)
+  // Simulate a process death mid-5→6: created_at already appended, the stamp
+  // still on 5. The idempotent step must not fail the ALTER a second time.
+  const db = new DatabaseSync(file)
+  try {
+    db.exec("ALTER TABLE approvals ADD COLUMN created_at TEXT")
+  } finally {
+    db.close()
+  }
+  const opened = openDatabase(file)
+  try {
+    assert.equal(opened.store.getMeta("schema_version"), String(SCHEMA_VERSION))
+    assert.deepEqual(columnOrder(file, "approvals"), CORE_TABLE_COLUMNS.approvals)
+    const stored = opened.store.getApproval("opencode", row.project, row.key)
+    assert.equal(stored?.name, "plan.md")
+  } finally {
+    closeDatabase(opened)
+    fs.rmSync(dir, { recursive: true, force: true })
+  }
+})
+
+test("the 5→6 step sets the one-time scope-rekey notice, and status surfaces it", async () => {
+  const dir = scratch()
+  const file = path.join(dir, "turnstile.db")
+  makeV5Database(file)
+  const opened = openDatabase(file)
+  try {
+    assert.equal(opened.store.getMeta(SCOPE_REKEY_NOTICE_KEY), "1")
+  } finally {
+    closeDatabase(opened)
+  }
+  // A fresh database never ran the step: no notice.
+  const fresh = path.join(dir, "fresh.db")
+  const freshOpened = openDatabase(fresh)
+  try {
+    assert.equal(freshOpened.store.getMeta(SCOPE_REKEY_NOTICE_KEY), null)
+  } finally {
+    closeDatabase(freshOpened)
+  }
+  // status (spawned, its own process) prints the notice as an advisory line
+  // while the flag is set.
+  const res = spawnSync(process.execPath, [statusScript], {
+    env: {
+      ...process.env,
+      TURNSTILE_HOME: dir,
+      TURNSTILE_CLI_CONFIG: path.join(dir, "absent-cli.json"),
+    },
+    encoding: "utf8",
+  })
+  assert.equal(res.status, 0)
+  assert.match(String(res.stdout), /upgraded from schema 5/)
+  fs.rmSync(dir, { recursive: true, force: true })
+})
+
+test("an intermediate stamp skips already-applied steps (a v6 database never re-runs 5→6)", () => {
+  const dir = scratch()
+  const file = path.join(dir, "turnstile.db")
+  openDatabase(file).close()
+  const ran: string[] = []
+  const steps = [
+    { from: 5, run: (): void => void ran.push("step5") },
+    { from: 6, run: (): void => void ran.push("step6") },
+  ]
+  upgradeSchema(new DatabaseSync(file), 6, steps)
+  assert.deepEqual(ran, ["step6"])
+  fs.rmSync(dir, { recursive: true, force: true })
+})
+
+test("a step whose mid-transaction write fails rolls back and rethrows", () => {
+  const dir = scratch()
+  const file = path.join(dir, "turnstile.db")
+  makeV5Database(file)
+  // Drop the table the step alters: the first ALTER throws mid-transaction.
+  const db = new DatabaseSync(file)
+  try {
+    db.exec("DROP TABLE approvals")
+  } finally {
+    db.close()
+  }
+  const raw = new DatabaseSync(file)
+  try {
+    assert.throws(() => UPGRADE_STEPS[0]!.run(raw), /no such table/)
+    // The rolled-back transaction left no meta notice behind.
+    const meta = raw.prepare("SELECT value FROM meta WHERE key = ?").get(SCOPE_REKEY_NOTICE_KEY)
+    assert.equal(meta, undefined)
+  } finally {
+    raw.close()
+  }
+  fs.rmSync(dir, { recursive: true, force: true })
+})
+
+test("a step whose rollback itself fails still rethrows the original error", () => {
+  // A hostile handle: the ALTER throws mid-transaction and the ROLLBACK
+  // throws too (e.g. the connection died). The inner guard must swallow
+  // only the rollback failure and rethrow the original error.
+  const fake = {
+    exec: (sql: string) => {
+      if (sql.startsWith("ALTER")) throw new Error("alter boom")
+      if (sql === "ROLLBACK") throw new Error("rollback boom")
+    },
+    prepare: () => ({ all: () => [], run: () => {} }),
+  }
+  assert.throws(() => UPGRADE_STEPS[0]!.run(fake as never), /alter boom/)
+})
+
+test("the shared project scope matches the ledger's derivation, including symlinked paths", () => {
+  // The ledger re-exports the shared module; asserted on sample paths
+  // including the macOS /var → /private/var alias: a symlinked project
+  // directory and its realpath must key one scope, not two.
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), "turnstile-scope-test-"))
+  try {
+    const link = path.join(dir, "link")
+    fs.symlinkSync(dir, link)
+    for (const p of [dir, link, path.join(dir, "absent-sub")]) {
+      assert.equal(projectScope(p), ledgerProjectScope(p))
+    }
+    // The macOS temp prefix appears as /var/folders/... and resolves to
+    // /private/var/folders/...: both forms must key the same scope.
+    const varForm = dir.replace("/private/var/", "/var/")
+    if (varForm !== dir) {
+      assert.equal(projectScope(varForm), projectScope(dir))
+      assert.equal(ledgerProjectScope(varForm), ledgerProjectScope(dir))
+    }
+    // A symlinked alias and its target key one scope (the realpath fold).
+    assert.equal(projectScope(link), projectScope(dir))
+  } finally {
     fs.rmSync(dir, { recursive: true, force: true })
   }
 })

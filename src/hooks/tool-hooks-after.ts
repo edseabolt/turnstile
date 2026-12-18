@@ -11,6 +11,7 @@
 
 import { agentFromDeliveryEvent } from "../dispatch/child-registration.ts"
 import { dispatchStampKey } from "../dispatch/dispatch-guard.ts"
+import { planNameFromHeading, recordDraftPlan } from "../gates/plans-store.ts"
 import { asSessionID, classifyDelivery } from "./delivery.ts"
 import { isBashTool, isTaskTool, isWriteEditTool, writeEditTargets } from "./tool-normalize.ts"
 import { observeToolEvent } from "./surface-selfcheck.ts"
@@ -156,6 +157,40 @@ async function attributePlanDelivery(
 ): Promise<void> {
   if (effectiveAgent === ctx.config.agents.planReviewer) {
     await ctx.attributePlanVerdict(child, output)
+    return
+  }
+  if (effectiveAgent === ctx.config.agents.planner) {
+    recordPlannerPlanDelivery(ctx, child, output)
+  }
+}
+
+/**
+ * Records a delivered planner result as a plan-store draft row (the
+ * production write path for planner-produced plans): the row name is the
+ * planner dispatch prompt's unique `*.md` candidate when there is exactly
+ * one, otherwise the plan's first `# ` heading derives it; a delivery with
+ * neither names nothing and is dropped. Fail-open: any error journals and
+ * never touches the delivery. Exported for the fail-open test, which drives
+ * the guard with a hostile context.
+ * @param ctx The shared per-setup context.
+ * @param child The planner's child session ID (resolved to its parent for
+ *     the dispatch candidates and the project scope).
+ * @param output The delivered plan text.
+ */
+export function recordPlannerPlanDelivery(
+  ctx: TurnstileContext,
+  child: string,
+  output: string,
+): void {
+  try {
+    if (output === "") return
+    const parent = ctx.ledger.parentOf(child)
+    const candidates = [...new Set(ctx.plannerPlanTarget.get(parent) ?? [])]
+    const name = candidates.length === 1 ? candidates[0]! : planNameFromHeading(output)
+    if (name === "") return
+    recordDraftPlan(ctx.journaler, ctx.currentProjectDir(parent), name, output)
+  } catch (e) {
+    ctx.journaler.journal({ type: "error", error: `planner plan delivery: ${e}` })
   }
 }
 

@@ -908,10 +908,12 @@ test("a human approval naming the plan binds the active plan; same scope keeps s
     let snapshot = snapshotOf(await compact(h, "p1"))
     assert.match(snapshot, /plan: APPROVED plan=plan\.md/, "the human approval bound the plan")
     assert.match(snapshot, /waiver: ACTIVE/, "the shared-prompt waiver landed in the new scope")
-    // A prompt naming no existing plan binds nothing: a no-op for scope (the
+    // A prompt naming no plan at all binds nothing: a no-op for scope (the
     // pre-existing unbound-stamp semantics clear the displayed identity, but
-    // the scope identity and state are untouched).
-    await callSession(h, "prompt", { sessionID: "p1", text: "PLAN APPROVED: ghost.md ok" })
+    // the scope identity and state are untouched). A prompt naming an
+    // unrecorded plan would now ingest it (see the plan-delivery tests), so
+    // the unbound arm here names no *.md at all.
+    await callSession(h, "prompt", { sessionID: "p1", text: "PLAN APPROVED: ok" })
     // Same-scope prompts keep the state; the unbound mention never flips it.
     await callSession(h, "prompt", { sessionID: "p1", text: "carry on" })
     snapshot = snapshotOf(await compact(h, "p1"))

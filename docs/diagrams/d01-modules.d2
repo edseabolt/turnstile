@@ -43,7 +43,7 @@ core: "src/ — one concern per boundary" {
   childreg: "child-registration.ts\npipeline-child resolution: agent-name\nprecedence, edge + emitter fallback,\nfail-closed unknown"
   gates: "gates.ts\ncomposition: createGates + the Gates interface"
   gatesdispatch: "gates-dispatch.ts\ncomposition (budget in dispatch-budget.ts,\nreview gate in dispatch-review-gate.ts,\nmessages in gate-messages.ts)"
-  gatesplan: "gates-plan.ts\ncomposition (scan in plans-scan.ts,\nenforcement in plan-gate-enforce.ts,\nstatus mirror in plan-gate-status.ts)"
+  gatesplan: "gates-plan.ts\ncomposition (scan in plans-store.ts,\nenforcement in plan-gate-enforce.ts,\nstatus mirror in plan-gate-status.ts)"
   planregion: "plan-region.ts\nplanSpecRegion: spec-slice extractor —\nProgress section excluded from the\nhashed approval key"
   maintenance: "maintenance.ts\nmaintenance-dispatch rules: declaration,\nnon-src diff eligibility, marker guard"
   gatescommon: "gates-common.ts\nBlockError + waiver coverage semantics"

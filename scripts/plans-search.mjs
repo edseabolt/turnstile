@@ -13,13 +13,10 @@
 //
 //   opencode-turnstile plans <query> [--project <dir>] [--json] [--help]
 
-import { createHash } from "node:crypto"
-import * as fs from "node:fs"
-import * as path from "node:path"
-
 import { emitJson, emitJsonError, runWithRuntimeGuard } from "./envelope.mjs"
 import { resolveHome } from "./journal-read.mjs"
 import { openScriptsDatabase } from "./db.mjs"
+import { projectScope } from "../src/journal/project-scope.mjs"
 
 const USAGE = `Usage: opencode-turnstile plans <query> [--project <dir>] [--json] [--help]
 
@@ -56,23 +53,6 @@ function parseArgs(argv) {
     else throw new Error(`unexpected extra argument "${a}"`)
   }
   return out
-}
-
-/**
- * The project scope of a directory: the same canonicalized sha256 prefix the
- * plan store keys rows under (resolve, then realpath through symlinks; a
- * nonexistent path keeps the lexical resolve).
- * @param {string} dir The project directory.
- * @returns {string} The 16-hex-char project scope.
- */
-function projectScope(dir) {
-  let resolved = path.resolve(dir)
-  try {
-    resolved = fs.realpathSync(resolved)
-  } catch {
-    // keep the resolved path
-  }
-  return createHash("sha256").update(resolved).digest("hex").slice(0, 16)
 }
 
 /**

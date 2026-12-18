@@ -19,7 +19,7 @@ import type { TurnstileConfig } from "../../util/types.ts"
 import type { JournalStore } from "../../journal/store.ts"
 import { promptTextOf } from "../../hooks/delivery.ts"
 import { parseWaiverScope } from "../../markers/markers.ts"
-import { issuePlanMatches, referencedPlans } from "../../gates/plan-gate-status.ts"
+import { issuePlanMatches, promptPlanNames, referencedPlans } from "../../gates/plan-gate-status.ts"
 import type { PlansScan } from "../../gates/plans-store.ts"
 import { ingestMissingDraftPlan } from "../../gates/plans-store.ts"
 import { ccPolicyHeadFor } from "../../policy/policy.ts"
@@ -219,8 +219,10 @@ function recordBoundApproval(
 }
 
 /**
- * The human plan-approval capture: on the approval marker the plan name
- * binds into the session state and an APPROVE row journals. A prompt
+ * The human plan-approval capture: on the approval marker the prompt's raw
+ * plan-name candidates are ingested first (a plan supplied outside the
+ * planner lands in the store before binding), then the plan name binds into
+ * the session state and an APPROVE row journals. A prompt
  * binding nothing (zero or multiple candidates at every binding rule)
  * records the unbound-approval flag, journals the row with `plan: ""`, and
  * returns the additionalContext notice naming the re-statement shape: the
@@ -242,12 +244,17 @@ function captureApprovalBody(
 ): string | undefined {
   try {
     if (text.indexOf(deps.config.approvalMarker) === -1) return undefined
+    // Pre-bind ingestion from the RAW prompt names (unfiltered by the scan):
+    // a plan supplied outside the planner (named and carried by the approval
+    // prompt itself) lands in the store first, so the binding below resolves
+    // against a scan that already holds it. A name with an existing row is
+    // left untouched.
+    for (const name of [...new Set(promptPlanNames(text))]) {
+      ingestMissingDraftPlan(plansPort(deps), deps.projectDir, name, text)
+    }
     const scan = plansCacheFor(deps).get(deps.projectDir)
     const plan = boundPlanName(text, scan)
     if (plan !== "") {
-      // Pre-bind ingestion: a plan supplied outside the planner (named by
-      // the approval prompt itself) lands in the store before binding.
-      ingestMissingDraftPlan(plansPort(deps), deps.projectDir, plan, text)
       recordBoundApproval(plan, state, rows, scan)
       return undefined
     }

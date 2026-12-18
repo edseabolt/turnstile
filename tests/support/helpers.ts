@@ -7,7 +7,6 @@
 import * as fs from "node:fs"
 import assert from "node:assert/strict"
 import * as os from "node:os"
-import { createHash } from "node:crypto"
 import * as path from "node:path"
 import { DatabaseSync } from "node:sqlite"
 import type { TestContext } from "node:test"
@@ -16,6 +15,7 @@ import { orchestratorPolicyFor } from "../../src/policy/policy.ts"
 import { createLedgerForConfig, type GateLedger } from "../../src/state/ledger.ts"
 import { createJournalerForConfig, type Journaler } from "../../src/journal/journal.ts"
 import { closeDatabase, openDatabase } from "../../src/journal/db.ts"
+import { projectScope } from "../../src/journal/project-scope.mjs"
 import { recordDraftPlan, type PlansStorePort } from "../../src/gates/plans-store.ts"
 import type { JournalStore } from "../../src/journal/store.ts"
 import { canonicalJson, merkleRoot, recordHash } from "../../src/journal/chain.ts"
@@ -501,7 +501,7 @@ export function seedDraftPlans(
 export function removeDraftPlan(home: string, projectDir: string, name: string): void {
   const realDir = fs.realpathSync(projectDir)
   const db = openDatabase(path.join(home, "turnstile.db"))
-  const scope = createHash("sha256").update(path.resolve(realDir)).digest("hex").slice(0, 16)
+  const scope = projectScope(realDir)
   for (const row of db.store.approvalsForProject("opencode", scope)) {
     if (row.name === name) db.store.deleteApproval("opencode", scope, row.key)
   }

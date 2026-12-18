@@ -126,6 +126,7 @@ test("plans-store.ts exposes the store helpers and scan-cache factory", async ()
     "createPlansScanCache",
     "ingestMissingDraftPlan",
     "journalPlansUnreadable",
+    "planNameFromHeading",
     "planText",
     "plansSignature",
     "recordDraftPlan",
@@ -309,7 +310,7 @@ test("tool-hooks-before.ts exposes the before hook body", async () => {
  */
 test("tool-hooks-after.ts exposes the after hook body", async () => {
   const mod = await import("../../src/hooks/tool-hooks-after.ts")
-  assert.deepEqual(Object.keys(mod).sort(), ["toolHooksAfter"])
+  assert.deepEqual(Object.keys(mod).sort(), ["recordPlannerPlanDelivery", "toolHooksAfter"])
 })
 
 /**

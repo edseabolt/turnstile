@@ -38,6 +38,7 @@ import {
   searchMode,
   unopenableDatabaseMessage,
 } from "./db.mjs"
+import { SCOPE_REKEY_NOTICE, SCOPE_REKEY_NOTICE_KEY } from "../src/journal/schema-upgrade.mjs"
 import {
   resolveConfig,
   countGateWaivers,
@@ -1014,17 +1015,20 @@ function statusJsonDoc(base, parts) {
  * @param {string} home The turnstile home.
  * @param {number} replayTailLines The configured replay tail bound.
  * @returns {{ entries: Record<string, unknown>[], truncated: number | false,
- *     search: "full-text" | "sequential-scan" | null }} The tail entries
- *     oldest-first, the truncation marker, and the search mode (null when no
- *     database was opened).
+ *     search: "full-text" | "sequential-scan" | null, rekeyNotice: string | null }}
+ *     The tail entries oldest-first, the truncation marker, the search mode
+ *     (null when no database was opened), and the one-time scope-rekey
+ *     notice (null when the flag is absent or unreadable).
  */
 function readStatusTail(home, replayTailLines) {
   try {
     const db = openScriptsDatabase(process.env, home)
     try {
+      const flag = db.store.getMeta(SCOPE_REKEY_NOTICE_KEY)
       return {
         ...readTailEntries(db.store, replayTailLines),
         search: searchMode(db.store),
+        rekeyNotice: flag === null ? null : SCOPE_REKEY_NOTICE,
       }
     } finally {
       db.close()
@@ -1032,7 +1036,7 @@ function readStatusTail(home, replayTailLines) {
   } catch (e) {
     const msg = unopenableDatabaseMessage(process.env, home, e)
     if (msg !== null) process.stderr.write(`${msg}\n`)
-    return { entries: [], truncated: false, search: null }
+    return { entries: [], truncated: false, search: null, rekeyNotice: null }
   }
 }
 
@@ -1293,7 +1297,7 @@ async function main(argv) {
 
   const { home, tailLines: replayTailLines, observeSessions } = resolveStatusConfig(process.env)
   const dbPath = dbPathFor(process.env, home)
-  const { entries, truncated, search } = readStatusTail(home, replayTailLines)
+  const { entries, truncated, search, rekeyNotice } = readStatusTail(home, replayTailLines)
 
   const base = {
     journal: dbPath,
@@ -1302,7 +1306,9 @@ async function main(argv) {
     sessions: {},
   }
 
-  const advisory = autoacceptAdvisory(process.env)
+  const advisory = [autoacceptAdvisory(process.env), rekeyNotice]
+    .filter((line) => line !== null && line !== "")
+    .join("\n")
   const configBlock = flags.json ? resolveConfigBlock(process.env) : null
 
   if (entries.length === 0) {

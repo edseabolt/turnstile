@@ -24,6 +24,7 @@ import { shouldEngage } from "./engagement.ts"
 import { promptTextOf } from "../hooks/delivery.ts"
 import { provStatedEntry } from "../journal/decision-ledger.ts"
 import { keepsTaskScope } from "../state/task-scope.ts"
+import { ingestMissingDraftPlan } from "../gates/plans-store.ts"
 import { shouldCarryGate, worktreeFingerprint } from "../state/fingerprint.ts"
 
 /**
@@ -71,6 +72,12 @@ export interface PromptAdmissionState {
   planReviewerDispatch: Map<string, number>
   /** Parent → plan file names from its latest plan-reviewer dispatch. */
   planReviewTarget: Map<string, string[]>
+  /** Parent → plan file names from its latest planner dispatch (the
+   *  delivered plan's row-name candidates). */
+  plannerPlanTarget: Map<string, string[]>
+  /** Parent → the raw prompt of its latest plan-reviewer dispatch (the
+   *  plan-verdict pre-bind ingestion body). */
+  planReviewPrompt: Map<string, string>
   /** Evidence tracker (task-scoped correlation, cleared on scope change). */
   evidence: import("../policy/evidence.ts").EvidenceTracker
   /** Loop-guard cycle counters (the task-scoped kinds clear on reset). */
@@ -176,6 +183,8 @@ function dropTaskScopeBody(st: PromptAdmissionState, sessionID: string): void {
   // candidates cannot bind a new task's approval.
   st.planReviewerDispatch.delete(sessionID)
   st.planReviewTarget.delete(sessionID)
+  st.planReviewPrompt.delete(sessionID)
+  st.plannerPlanTarget.delete(sessionID)
   // Evidence is task-scoped, exactly like gate state: a task-scope change
   // drops the in-memory correlation.
   st.evidence.clear(sessionID)
@@ -427,6 +436,14 @@ function captureApprovalBody(
     const approvalText = promptTextOf(properties)
     if (approvalText.indexOf(st.config.approvalMarker) === -1) return
     const projectDir = st.currentProjectDir(sessionID)
+    // Pre-bind ingestion from the RAW prompt names (unfiltered by the scan):
+    // a plan supplied outside the planner (named and carried by the approval
+    // prompt itself) lands in the store first, so the binding below resolves
+    // against a scan that already holds it. A name with an existing row is
+    // left untouched.
+    for (const name of [...new Set(st.gates.promptPlanNames(approvalText))]) {
+      ingestMissingDraftPlan(st.journaler, projectDir, name, approvalText)
+    }
     const s = st.applyApprovalBinding(
       sessionID,
       projectDir,
