@@ -2318,7 +2318,7 @@ test("configDigest flips on test-overlap overrides", () => {
   assert.notEqual(configDigest(base), configDigest({ ...base, testOverlapExempt: ["docs/**"] }))
 })
 
-/** (o) the default reviewerSet derives to the scalar reviewer name plus the
+/** the default reviewerSet derives to the scalar reviewer name plus the
  *  shipped second reviewer. */
 test("loadConfig derives the default reviewerSet from the scalar reviewer", () => {
   const file = path.join(xdgTmp, "reviewer-set-default.json")
@@ -2331,7 +2331,7 @@ test("loadConfig derives the default reviewerSet from the scalar reviewer", () =
   assert.equal(warnings.filter((w) => w.includes("reviewerSet")).length, 0)
 })
 
-/** (o) a renamed scalar reviewer derives a two-element set from the new name
+/** a renamed scalar reviewer derives a two-element set from the new name
  *  plus the shipped second reviewer. */
 test("loadConfig derives the reviewerSet from a renamed scalar reviewer", () => {
   const file = path.join(xdgTmp, "reviewer-set-renamed.json")
@@ -2340,7 +2340,7 @@ test("loadConfig derives the reviewerSet from a renamed scalar reviewer", () => 
   assert.deepEqual(config.agents.reviewerSet, ["qc-rev", "reviewer2"])
 })
 
-/** (o) a scalar primary that already is the shipped second reviewer derives
+/** a scalar primary that already is the shipped second reviewer derives
  *  the one-element set (the pair would duplicate it). */
 test("loadConfig derives a one-element reviewerSet when the primary is the second reviewer", () => {
   const file = path.join(xdgTmp, "reviewer-set-second-primary.json")
@@ -2391,7 +2391,7 @@ test("loadConfig rejects a non-array reviewerSet with a warning", () => {
   )
 })
 
-/** (o) an explicit empty reviewerSet (the shipped example's shape) re-derives
+/** an explicit empty reviewerSet (the shipped example's shape) re-derives
  *  the default pair from the scalar primary. */
 test("loadConfig re-derives an explicit empty reviewerSet", () => {
   const file = path.join(xdgTmp, "reviewer-set-empty.json")
