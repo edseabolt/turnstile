@@ -3,7 +3,9 @@
 # post-merge, and post-rewrite shims: after any head-moving operation,
 # re-emit the evidence bundle only when the badge is stale. Evidence-only
 # commits (the emit's own commit) are skipped by the emitter's walk-back,
-# so this cannot loop.
+# so this cannot loop. A volatile-only refresh (exit 3: only the emit
+# timestamp and journal fields moved) is suppressed on post-merge by
+# restoring the badge pair; the other hooks re-stamp as before.
 [ -f scripts/evidence.mjs ] || exit 0
 
 # Never stack a badge commit on top of an in-progress git operation
@@ -28,7 +30,37 @@ fi
 # The emitter command is single-sourced so the failure hint below names the
 # same invocation the hook runs.
 emit="node scripts/evidence.mjs --task latest --out .turnstile/evidence.json --emit-if-stale"
-$emit >/dev/null 2>&1 || {
+# The badge pair's state before the emit: the post-merge suppression below
+# may only undo the emit's own write, never a pre-existing dirty state.
+pre=$(git status --porcelain -- .turnstile/evidence.json .turnstile/evidence.md)
+
+# True when the badge pair's working-tree state is only plain tracked
+# modifications (never an untracked or staged entry), so restoring from the
+# index cannot lose anything but the emit's own write.
+badge_pair_tracked_modified() {
+  status=$(git status --porcelain -- .turnstile/evidence.json .turnstile/evidence.md)
+  [ -n "$status" ] || return 1
+  [ -z "$(printf '%s\n' "$status" | grep -v '^ M ')" ]
+}
+
+$emit >/dev/null 2>&1
+rc=$?
+if [ "$rc" -eq 3 ]; then
+  # Exit 3 is the emitter's volatile-only signal: the rewrite moved only the
+  # volatile fields, so committing it would stack a content-free badge commit
+  # (after every pull whose merge commit was created elsewhere). On
+  # post-merge, when the pair was clean before the emit and is a plain
+  # tracked modification now, the diff is exactly the emit's own write, so
+  # the pair is restored instead of committed. Every other hook keeps the
+  # re-stamp: the post-commit re-stamp is what keeps multi-commit pull
+  # requests non-amber in CI.
+  if [ "$1" = "post-merge" ] && [ -z "$pre" ] && badge_pair_tracked_modified; then
+    git checkout -- .turnstile/evidence.json .turnstile/evidence.md && exit 0
+    # A failed restore falls through: the commit path below cleans the tree.
+  fi
+  rc=0
+fi
+[ "$rc" -eq 0 ] || {
   # The emit's own output is silenced (a stale badge is routine), but a
   # failing emitter must not vanish: name the command so running it by hand
   # shows the error.

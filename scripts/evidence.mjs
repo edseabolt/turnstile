@@ -65,7 +65,11 @@
 // journals the re-affirmation emit row, and a degraded window that drops
 // that row exits 1 (the success path exits 0), so re-running after every
 // head-moving operation is safe and the emit's own evidence-only commit
-// cannot loop. Every undecidable case (git absent or
+// cannot loop. A write the git-date arm forces while the substantive
+// projection already matches (only `generatedAt`, `emittedAt`, and the
+// journal fields move) exits 3 after the successful write: the volatile-only
+// signal a post-merge hook answers by restoring the badge pair instead of
+// committing it. Every undecidable case (git absent or
 // failing, no parseable timestamp, a walk exhausted on evidence-only
 // commits) conservatively emits.
 
@@ -115,8 +119,11 @@ Options:
                            longer matches the fresh document's substantive
                            projection; a fresh badge with a matching artifact
                            is a no-op that journals the re-affirmation emit
-                           row (exit 1 when that row cannot land). Conflicts
-                           with --validate
+                           row (exit 1 when that row cannot land). A write
+                           forced only by the git-date arm while the
+                           substantive projection matches exits 3 (the
+                           volatile-only signal the git hooks act on).
+                           Conflicts with --validate
   --help                   Show this help`
 
 const SCHEMA = "turnstile-evidence/v1"
@@ -1518,16 +1525,19 @@ async function main(argv) {
  *     The task's folded window.
  * @param {number} bar The reviewer ensemble bar.
  * @param {number} epochEntries The configured epoch-close cadence.
- * @returns {Promise<number>} The process exit code.
+ * @returns {Promise<number>} The process exit code (0 written or skipped,
+ *     1 degraded re-affirmation, 3 volatile-only refresh).
  */
 async function emitTaskWindow(flags, db, home, taskSid, window, bar, epochEntries) {
   if (flags.out !== null) {
     const harness = harnessOfTaskOrNull(db, taskSid)
+    let volatileOnly = false
     if (flags.emitIfStale) {
       const fresh = buildDoc(window, taskSid)
       // Projection first: a mismatch must fall through to the full re-emit
       // before badgeIsFresh prints its "not re-emitting" line.
-      if (artifactMatchesProjection(fresh, flags.out) && badgeIsFresh(fresh, process.cwd())) {
+      volatileOnly = artifactMatchesProjection(fresh, flags.out)
+      if (volatileOnly && badgeIsFresh(fresh, process.cwd())) {
         return reaffirmSkip(db, home, taskSid, epochEntries, harness)
       }
     }
@@ -1537,7 +1547,15 @@ async function emitTaskWindow(flags, db, home, taskSid, window, bar, epochEntrie
     const doc = buildDoc(window, taskSid)
     const written = await emit(flags, doc, mirrorDir, taskSid)
     if (written === 0 && harness !== null) recordBundleRow(db, harness, taskSid, doc)
-    return written
+    if (written !== 0) return written
+    if (volatileOnly) {
+      process.stdout.write(
+        "evidence: volatile-only refresh (the substantive projection already " +
+          "matches; only generatedAt, emittedAt, and the journal fields moved)\n",
+      )
+      return 3
+    }
+    return 0
   }
   return emit(flags, buildDoc(window, taskSid), mirrorDirFor(home), taskSid)
 }
