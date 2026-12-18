@@ -52,7 +52,7 @@ export const LANDING_REQUIREMENT =
  * switch itself; only the user may set `gitGates.evidenceFreshGate: false`.
  */
 export const EVIDENCE_REQUIREMENT =
-  "pushing requires a fresh evidence bundle: the journal recorded gate state after the last evidence emit; run `evidence --task latest --out .turnstile/evidence.json --emit-if-stale` (it writes the sibling .md), commit both files with the pushed change set, and push again; if the emit reports noTask, report this block to the user and stop; if the emit cannot journal (a degraded database window; the command exits 1), report this block to the user and stop; the user may set `gitGates.evidenceFreshGate: false`"
+  "pushing requires a fresh evidence bundle: the journal recorded gate state after the last evidence emit; run `evidence --task latest --out .turnstile/evidence.json --emit-if-stale` (it writes the sibling .md), commit both files with the pushed change set, and push again; an exit 3 wrote a volatile-only refresh (only the timestamp and journal fields moved): commit both files and push again; if the emit reports noTask, report this block to the user and stop; if the emit cannot journal (a degraded database window; the command exits 1), report this block to the user and stop; the user may set `gitGates.evidenceFreshGate: false`"
 
 /**
  * Core hands-on-gate text (enforce throw + ask message share it, so the two

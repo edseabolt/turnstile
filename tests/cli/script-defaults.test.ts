@@ -781,6 +781,18 @@ describe("evidence hook family in a temp repo", () => {
         encoding: "utf8",
       })
       assert.equal(status, "", "the restore leaves the tree clean")
+      // The rewrite path shares the re-stamp: an amend fires post-commit and
+      // post-rewrite, and the first hook to run with the armed trigger
+      // re-stamps and consumes it, so this leg proves the re-stamp survives
+      // the rewrite path (the $1 scoping pin proves the routing).
+      armVolatile(repo)
+      execFileSync("git", ["commit", "--amend", "--no-edit", "-q"], { cwd: repo })
+      assert.equal(badgeCount(repo), 3, "the rewrite path keeps the volatile re-stamp")
+      const statusAfterRewrite = execFileSync("git", ["status", "--porcelain"], {
+        cwd: repo,
+        encoding: "utf8",
+      })
+      assert.equal(statusAfterRewrite, "", "the rewrite re-stamp leaves the tree clean")
     } finally {
       fs.rmSync(repo, { recursive: true, force: true })
       fs.rmSync(fork, { recursive: true, force: true })
