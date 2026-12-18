@@ -2706,6 +2706,80 @@ test("evidence: --emit-if-stale is a byte-preserving no-op after the evidence co
   }
 })
 
+/**
+ * Backdates the newest `event:"emit"` row's timestamp by `deltaMs` (a negative
+ * delta moves it into the past), writing both the payload JSON and the `ts`
+ * column: the fold reads the entry from the stored payload, so a column-only
+ * update would leave the document's `emittedAt` at the original wall-clock
+ * stamp.
+ * @param dir The temp metrics directory (the journal database lives at
+ *     `<dir>/turnstile.db`).
+ * @param deltaMs Milliseconds to subtract from the row's timestamp.
+ */
+function backdateLastEmitRow(dir: string, deltaMs: number): void {
+  const db = new DatabaseSync(join(dir, "turnstile.db"))
+  try {
+    const row = db
+      .prepare(
+        "SELECT id, payload FROM entries WHERE type = 'evidence' " +
+          "ORDER BY id DESC LIMIT 1",
+      )
+      .get() as { id: number; payload: string }
+    assert.ok(row, "an emit row exists to backdate")
+    const entry = JSON.parse(row.payload) as { ts: string }
+    const backdated = new Date(Date.parse(entry.ts) + deltaMs).toISOString()
+    entry.ts = backdated
+    db.prepare("UPDATE entries SET payload = ?, ts = ? WHERE id = ?").run(
+      JSON.stringify(entry),
+      backdated,
+      row.id,
+    )
+  } finally {
+    db.close()
+  }
+}
+
+test("evidence: a volatile-only --emit-if-stale re-emit exits 3 and the next run skips", () => {
+  // docstring: when the on-disk artifact already carries the fresh document's
+  // substantive projection but the newest journaled timestamp predates the
+  // latest non-evidence commit, the git-date arm forces a rewrite that moves
+  // only the volatile fields (generatedAt, emittedAt, the journal fields).
+  // That rewrite exits 3 (the volatile-only signal the post-merge hook acts
+  // on) after journaling its emit row, and because that row postdates the
+  // code commit, the next run takes the normal fresh-skip path: the signal
+  // cannot loop.
+  const dir = metricsDir()
+  const cwd = gitRepo()
+  try {
+    seedDatedRows(dir, greenTask("sp-volatile"))
+    const out = join(cwd, ".turnstile", "evidence.json")
+    const first = runEvidence(dir, ["--task", "sp-volatile", "--out", out, "--emit-if-stale"], {
+      cwd,
+    })
+    assert.equal(code(first), 0)
+    git(cwd, "add .turnstile/evidence.json .turnstile/evidence.md")
+    git(cwd, "commit -m evidence")
+    backdateLastEmitRow(dir, -3_600_000) // first emit row one hour old
+    writeFileSync(join(cwd, "code.txt"), "code\n")
+    git(cwd, "add code.txt")
+    git(cwd, "commit -m code") // committer date now postdates every journal ts
+    const second = runEvidence(dir, ["--task", "sp-volatile", "--out", out, "--emit-if-stale"], {
+      cwd,
+    })
+    assert.equal(code(second), 3, "the git-date arm forced a volatile-only rewrite")
+    assert.match(second.stdout, /volatile-only refresh/)
+    assert.equal(emitRows(journalEntries(dir)).length, 2, "the rewrite journaled its emit row")
+    const third = runEvidence(dir, ["--task", "sp-volatile", "--out", out, "--emit-if-stale"], {
+      cwd,
+    })
+    assert.equal(code(third), 0, "the volatile row postdates the code commit: normal skip")
+    assert.match(third.stdout, /not re-emitting/)
+  } finally {
+    rmSync(dir, { recursive: true, force: true })
+    rmSync(cwd, { recursive: true, force: true })
+  }
+})
+
 test("evidence: a fresh badge with a drifted artifact takes the full re-emit, not the skip", () => {
   // docstring: the re-affirmation row asserts the on-disk bundle reflects
   // current journal state, so a journal state change after the last emit (a
