@@ -259,6 +259,13 @@ export interface WriteTx {
   /** Upserts one `meta` row inside the caller's write unit: the same write
    * the standalone `setMeta` member runs. */
   setMeta(key: string, value: string): void
+  /** Upserts one approval row inside the caller's write unit: the same
+   * insert the standalone `upsertApproval` member runs, so a plan row's
+   * supersede (delete the old rows, then upsert) commits in one unit. */
+  upsertApproval(row: ApprovalRow): void
+  /** Deletes one approval row inside the caller's write unit: the same
+   * delete the standalone `deleteApproval` member runs. */
+  deleteApproval(harness: string, project: string, key: string): void
 }
 
 /** The storage port. Every persistence consumer depends on this type only;

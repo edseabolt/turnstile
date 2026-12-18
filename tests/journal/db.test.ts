@@ -194,6 +194,34 @@ test("a read-only open serves reads without writing and refuses a versionless fi
   fs.rmSync(dir, { recursive: true, force: true })
 })
 
+test("a read-only open of an upgradeable older version names the one-time upgrade, not move-or-delete", () => {
+  const dir = scratch()
+  const file = path.join(dir, "turnstile.db")
+  // A healthy database stamped with the oldest upgradeable version is
+  // refused by a read-only open (it cannot run the upgrade writes), but the
+  // message names the one-time upgrade action instead of move-or-delete:
+  // any read-write turnstile open upgrades the file in place.
+  const opened = openDatabase(file)
+  opened.store.setMeta("schema_version", String(OLDEST_UPGRADEABLE))
+  closeDatabase(opened)
+  assert.throws(
+    () => openDatabase(file, { readOnly: true }),
+    (err: Error) => {
+      assert.match(err.message, /read-only/)
+      assert.match(err.message, /Run any turnstile session or command once/)
+      assert.doesNotMatch(err.message, /Move or delete the file/)
+      return true
+    },
+  )
+  // The refused open left the file untouched: a read-write open upgrades it.
+  const upgraded = openDatabase(file)
+  try {
+    assert.equal(upgraded.store.getMeta("schema_version"), String(SCHEMA_VERSION))
+  } finally {
+    closeDatabase(upgraded)
+  }
+  fs.rmSync(dir, { recursive: true, force: true })
+})
 test("a meta table without a version row recovers as a fresh init", () => {
   const dir = scratch()
   const file = path.join(dir, "turnstile.db")

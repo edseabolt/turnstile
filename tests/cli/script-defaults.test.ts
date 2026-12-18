@@ -345,24 +345,33 @@ describe("the scripts-side database open uses the shared sources", () => {
     }
   })
 
-  test("openScriptsDatabase refuses a database stamped with an older schema version", () => {
-    // docstring: the scripts-side guard is behavioral, not just a source
-    // shape: a database stamped SCHEMA_VERSION - 1 is a hard stop whose
-    // message directs the user to move or delete the file, the same path
-    // the plugin-side open takes.
-    const home = fs.mkdtempSync(join(os.tmpdir(), "turnstile-scripts-db-guard-"))
+  test("openScriptsDatabase upgrades a database stamped with an older upgradeable version", () => {
+    // docstring: the scripts-side open runs the shared version gate and the
+    // in-place upgrade before the shape guard, the same admission the
+    // plugin-side open takes: a database stamped with an upgradeable older
+    // version is upgraded and re-stamped on open, never refused with
+    // move-or-delete guidance.
+    const home = fs.mkdtempSync(join(os.tmpdir(), "turnstile-scripts-db-upgrade-"))
     try {
       const opened = scriptsDb.openScriptsDatabase({ TURNSTILE_HOME: home })
       opened.store.setMeta("schema_version", String(SCHEMA_VERSION - 1))
       opened.close()
-      assert.throws(
-        () => scriptsDb.openScriptsDatabase({ TURNSTILE_HOME: home }),
-        (err: Error) => {
-          assert.match(err.message, /cannot read/)
-          assert.match(err.message, /Move or delete the file/)
-          return true
-        },
-      )
+      const reopened = scriptsDb.openScriptsDatabase({ TURNSTILE_HOME: home })
+      try {
+        // The stamp is read through a raw connection: the scripts store
+        // type exposes setMeta only (the CLI surfaces never read meta).
+        const raw = new DatabaseSync(opened.dbPath, { readOnly: true })
+        try {
+          const row = raw.prepare("SELECT value FROM meta WHERE key = 'schema_version'").get() as {
+            value: string
+          }
+          assert.equal(row.value, String(SCHEMA_VERSION), "the open upgrades the stamp")
+        } finally {
+          raw.close()
+        }
+      } finally {
+        reopened.close()
+      }
     } finally {
       fs.rmSync(home, { recursive: true, force: true })
     }

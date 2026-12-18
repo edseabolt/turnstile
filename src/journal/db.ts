@@ -21,7 +21,7 @@ import { DatabaseSync } from "node:sqlite"
 
 import { createDbStore, probeFts } from "./db-store.mjs"
 import { assertTableShapes } from "./shape-guard.mjs"
-import { UPGRADE_STEPS } from "./schema-upgrade.mjs"
+import { assertSupportedVersion, stampSchemaVersion, upgradeSchema } from "./version-gate.mjs"
 import {
   BASE_STATEMENTS,
   FTS_BACKFILL_STATEMENTS,
@@ -48,7 +48,9 @@ export interface OpenDatabaseOptions {
   /**
    * Opens the file read-only: no pragmas (the journal-mode switch is a
    * write), no schema creation or version stamp, no FTS maintenance. The
-   * file must already exist and carry this build's schema version; the
+   * file must already exist and carry this build's schema version (an
+   * upgradeable older version is refused with guidance to run the one-time
+   * upgrade from a read-write open); the
    * returned store is for reads only. Serves the migration dry run's peek
    * at an already-migrated home's meta and rows.
    */
@@ -110,85 +112,12 @@ function applySchema(db: DatabaseSync, fts: boolean): void {
 }
 
 /**
- * Stamps the schema version into the `meta` table after a fresh init.
- * @param db The open database handle.
+ * The shared version admission and in-place upgrade live in
+ * `version-gate.mjs` (one decision for the plugin and the CLI scripts);
+ * `upgradeSchema` is re-exported for the upgrade tests, which drive it with
+ * synthetic step lists to pin the skip rule.
  */
-function stampSchemaVersion(db: DatabaseSync): void {
-  db.prepare(
-    "INSERT INTO meta (key, value) VALUES ('schema_version', ?)" +
-      " ON CONFLICT(key) DO UPDATE SET value = excluded.value",
-  ).run(String(SCHEMA_VERSION))
-}
-
-/**
- * The oldest stamped version an in-place upgrade can start from: the first
- * upgrade step's `from` version. A database stamped below this (or with an
- * unparseable stamp) keeps the version guard's refusal.
- */
-const OLDEST_UPGRADEABLE_VERSION = UPGRADE_STEPS[0]!.from
-/**
- * Refuses a database stamped with a version this build does not support.
- * A newer version means this build is older than the database; a version
- * below the oldest upgrade step, or an unparseable one, means the file was
- * not written by a compatible build. A version at or above the oldest step
- * but below this build's version is an error too when `allowUpgrade` is
- * false (a read-only open cannot run the upgrade writes); with the flag it
- * is returned so the caller upgrades it in place (see {@link upgradeSchema}).
- * Either refusal is a hard stop with
- * an actionable message; there is no fallback.
- * @param version The stamped version string.
- * @param filePath The database path, for the error message.
- * @param allowUpgrade When true, a version at or above the oldest upgrade
- *     step is returned for the caller's in-place upgrade.
- * @returns The parsed stored version (exact match, or upgradeable when
- *     `allowUpgrade`).
- * @throws {Error} When the version is newer than this build supports,
- *     below the oldest upgrade step (or unparseable, or below this build's
- *     version with `allowUpgrade` false).
- */
-function assertSupportedVersion(version: string, filePath: string, allowUpgrade: boolean): number {
-  // Strict digits: a corrupted stamp like "1abc" must not prefix-parse
-  // into a passing version.
-  const stored = /^\d+$/.test(version) ? Number.parseInt(version, 10) : Number.NaN
-  const upgradeable = allowUpgrade && stored >= OLDEST_UPGRADEABLE_VERSION
-  if (stored === SCHEMA_VERSION || (upgradeable && stored < SCHEMA_VERSION)) {
-    return stored
-  }
-  if (Number.isNaN(stored) || stored < SCHEMA_VERSION) {
-    throw new Error(
-      `turnstile: database at ${filePath} has schema version '${version}', which this build ` +
-        `(version ${SCHEMA_VERSION}) cannot read. Move or delete the file and re-run setup ` +
-        `(the "opencode-turnstile migrate" command arrives with the migration feature).`,
-    )
-  }
-  throw new Error(
-    `turnstile: database at ${filePath} has schema version ${stored}, newer than this build ` +
-      `(version ${SCHEMA_VERSION}) supports. Upgrade the opencode-turnstile package to open it.`,
-  )
-}
-/**
- * Applies every shipped upgrade step whose `from` version is at or above
- * the database's stored version, in order, then re-stamps the schema
- * version. Steps are transactional and idempotent (see
- * `schema-upgrade.mjs`), so an interrupted upgrade recovers on the next
- * open. Exported for the upgrade tests, which drive it with synthetic step
- * lists to pin the skip rule.
- * @param db The open database handle.
- * @param stored The database's stamped version (a supported, in-place
- *     upgradeable one; `assertSupportedVersion` admits it).
- * @param steps The ordered upgrade steps (defaults to the shipped list).
- */
-export function upgradeSchema(
-  db: DatabaseSync,
-  stored: number,
-  steps: readonly { from: number; run: (db: DatabaseSync) => void }[] = UPGRADE_STEPS,
-): void {
-  for (const step of steps) {
-    if (step.from < stored) continue
-    step.run(db)
-  }
-  stampSchemaVersion(db)
-}
+export { upgradeSchema } from "./version-gate.mjs"
 
 /**
  * Refuses a versionless database file that already holds tables this init
@@ -217,13 +146,17 @@ function assertNoForeignTables(db: DatabaseSync, filePath: string): void {
  * Opens an existing turnstile database read-only and returns the storage
  * port over it. No pragma, DDL, or stamp runs (every one of them writes);
  * a file with no stamped version is refused the same way an unsupported
- * one is, because this open cannot initialize it. Search capability is
+ * one is, because this open cannot initialize it. An upgradeable older
+ * version is refused too (this open cannot run the upgrade writes), with
+ * guidance to trigger the one-time in-place upgrade from any read-write
+ * turnstile open instead of move-or-delete. Search capability is
  * reported off: the read-only store serves reads only, and probing would
  * add nothing a read needs.
  * @param filePath Absolute path of the existing database file.
  * @returns The opened database: storage port, path, and close handle.
  * @throws {Error} When the file cannot be opened read-only, carries no or
- *     an unsupported schema version, or its table shapes disagree with the
+ *     an unsupported schema version (an upgradeable one names the one-time
+ *     upgrade action instead), or its table shapes disagree with the
  *     DDL this build ships.
  */
 function openReadOnly(filePath: string): OpenedDatabase {
@@ -282,7 +215,8 @@ function assertBusyTimeout(busyTimeoutMs: number | undefined): void {
  * Opens (creating if needed) the turnstile database at `filePath` and
  * returns the storage port over it. Fresh databases get the shared DDL
  * from `schema.mjs` and a stamped schema version; existing databases must
- * carry exactly this build's schema version. On every open where the FTS
+ * carry this build's schema version, or one an in-place upgrade step can
+ * bring there. On every open where the FTS
  * probe passes, the FTS schema is (re)applied idempotently so a database
  * created under a probe-failing runtime gains the index on reopen.
  * @param filePath Absolute path of the database file.

@@ -82,7 +82,12 @@ flush cannot resurrect the counter. A transient lock-contention failure
 (SQLITE_BUSY/SQLITE_LOCKED) counts the dropped write without latching
 degradation; only non-contention failures latch (see
 [journal/chain.md](../journal/chain.md)). The database open itself carries
-three hard stops of the same family: the version guard, the foreign-table
+three hard stops of the same family: the version guard (the shared
+admission in `src/journal/version-gate.mjs`: a version newer than the
+build, below the oldest upgrade step, or unparseable is refused; an
+upgradeable older version is upgraded in place on a read-write open and
+refused with one-time-upgrade guidance on a read-only one), the
+foreign-table
 guard, and the table-shape check (`assertTableShapes` in
 `src/journal/shape-guard.mjs`), which refuses a file whose version stamp
 matches but whose table columns do not match the DDL this build ships (see

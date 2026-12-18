@@ -80,19 +80,26 @@ export const UPGRADE_STEPS = [
      * approvals under a scope the current reads no longer select. The
      * stored scope is a hash, so the rows cannot be re-keyed in place; the
      * notice makes the one-time re-approval visible instead (`status`
-     * surfaces it).
+     * surfaces it). The notice is set only when the step actually added a
+     * column and the table held rows before the upgrade: a fresh or empty
+     * database has nothing that can be orphaned, so it never nags.
      * @param {import("node:sqlite").DatabaseSync} db The open database handle.
      */
     run: (db) => {
       db.exec("BEGIN IMMEDIATE")
       try {
+        const hadColumns =
+          columnsOf(db, "approvals").has("created_at") && columnsOf(db, "approvals").has("plan")
+        const preUpgradeRows = db.prepare("SELECT COUNT(*) AS n FROM approvals").get().n
         addColumnUnlessPresent(db, "approvals", "created_at", "created_at TEXT")
         addColumnUnlessPresent(db, "approvals", "plan", "plan TEXT")
         db.exec("UPDATE approvals SET created_at = updated_at WHERE created_at IS NULL")
-        db.prepare(
-          "INSERT INTO meta (key, value) VALUES (?, '1')" +
-            " ON CONFLICT(key) DO UPDATE SET value = '1'",
-        ).run(SCOPE_REKEY_NOTICE_KEY)
+        if (!hadColumns && preUpgradeRows > 0) {
+          db.prepare(
+            "INSERT INTO meta (key, value) VALUES (?, '1')" +
+              " ON CONFLICT(key) DO UPDATE SET value = '1'",
+          ).run(SCOPE_REKEY_NOTICE_KEY)
+        }
         db.exec("COMMIT")
       } catch (e) {
         try {

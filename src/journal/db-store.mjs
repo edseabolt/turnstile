@@ -998,6 +998,8 @@ export function createDbStore(db, options) {
       markEvidenceRecorded(prepare, harness, sessionID, bundleID, recordedAt),
     getMeta: (key) => getMeta(prepare, key),
     setMeta: (key, value) => setMeta(prepare, key, value),
+    upsertApproval: (row) => upsertApproval(prepare, row),
+    deleteApproval: (harness, project, key) => deleteApproval(prepare, harness, project, key),
   }
   return {
     capabilities: { fullTextSearch },

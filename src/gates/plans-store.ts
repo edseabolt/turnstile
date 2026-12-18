@@ -177,11 +177,10 @@ export function journalPlansUnreadable(journaler: PlansStorePort, e: unknown): v
  * plan file superseded the old bytes). An identical re-record (same name,
  * same content key) keeps the existing row's scheme, so re-recording an
  * already-approved plan never invalidates its durable approval. The
- * supersede path (delete the old row, then upsert) is two statements, not
- * one transaction: the store port's `withImmediateWrite` unit exposes no
- * approval members, so a crash between the delete and the upsert leaves the
- * plan briefly absent until it is re-recorded. Fail-open:
- * a database error journals and reports false.
+ * supersede path (delete the old rows, then upsert) runs inside one
+ * `withImmediateWrite` unit, so a crash cannot leave the plan deleted
+ * without its replacement. Fail-open: a database error journals and
+ * reports false.
  * @param journaler The telemetry writer (its storage port writes the row).
  * @param projectDir The current project directory (the scope key).
  * @param name The plan name (path-free; a hostile name is dropped).
@@ -204,20 +203,19 @@ export function recordDraftPlan(
     // approved row back to draft: the durable approval keyed on that row's
     // scheme stays valid, so the row's scheme and creation time carry over.
     const same = rows.find((r) => r.name === n && r.key === key)
-    for (const row of rows) {
-      if (row.name === n && row.key !== key) {
-        journaler.store.deleteApproval(journaler.harness, project, row.key)
-      }
-    }
-    journaler.store.upsertApproval({
-      harness: journaler.harness,
-      project,
-      key,
-      name: n,
-      scheme: same?.scheme ?? DRAFT_SCHEME,
-      updatedAt: new Date().toISOString(),
-      createdAt: same?.createdAt ?? new Date().toISOString(),
-      plan: text,
+    const superseded = rows.filter((r) => r.name === n && r.key !== key).map((r) => r.key)
+    journaler.store.withImmediateWrite((tx) => {
+      for (const k of superseded) tx.deleteApproval(journaler.harness, project, k)
+      tx.upsertApproval({
+        harness: journaler.harness,
+        project,
+        key,
+        name: n,
+        scheme: same?.scheme ?? DRAFT_SCHEME,
+        updatedAt: new Date().toISOString(),
+        createdAt: same?.createdAt ?? new Date().toISOString(),
+        plan: text,
+      })
     })
     return true
   } catch (e) {
@@ -230,11 +228,10 @@ export function recordDraftPlan(
  * plan has no row yet, its text (the prompt or dispatch text that carries
  * it) is recorded as a draft, so a plan supplied outside the planner is in
  * the database by the time the gate binds it. A plan that already has a row
- * is left untouched. A text that only names the plan (no plan-shaped body,
- * fenced or bare) ingests nothing, so an approval prompt is never recorded
- * as the plan's content. When a fenced block carries the plan, the fence's
- * body is recorded, not the surrounding prose. Fail-open (see
- * {@link recordDraftPlan}).
+ * is left untouched. The ingestion body is the strongest plan shape in the
+ * text ({@link ingestionBody}); a text with no plan-shaped body ingests
+ * nothing, so an approval prompt is never recorded as the plan's content.
+ * Fail-open (see {@link recordDraftPlan}).
  * @param journaler The telemetry writer.
  * @param projectDir The current project directory (the scope key).
  * @param name The plan name the prompt names.
@@ -249,48 +246,62 @@ export function ingestMissingDraftPlan(
 ): boolean {
   if (sanitizePlanName(name) === "") return false
   if (planText(journaler, projectDir, name) !== null) return true
-  for (const fence of text.matchAll(/```[^\n]*\n([\s\S]*?)```/g)) {
-    if (looksLikePlanBody(fence[1]!, true)) {
-      return recordDraftPlan(journaler, projectDir, name, fence[1]!)
-    }
-  }
-  if (looksLikePlanBody(text, false)) {
-    return recordDraftPlan(journaler, projectDir, name, text)
-  }
-  return false
+  const body = ingestionBody(text)
+  return body === null ? false : recordDraftPlan(journaler, projectDir, name, body)
+}
+/** A fenced code block: an info string line, then the body captured whole. */
+const FENCED_BLOCK_RE = /```[^\n]*\n([\s\S]*?)```/g
+/**
+ * Whether a body carries the plan-structure marker (`## Decomposition`).
+ * @param body The candidate plan text.
+ * @returns True when the body carries the marker.
+ */
+function carriesDecomposition(body: string): boolean {
+  return body.includes("## Decomposition")
 }
 /**
- * The shortest fenced body that can plausibly carry a plan when it carries
- * no plan-structure marker: a bare marker line such as
- * `GATE: PASS — approve notes.md` stays under it.
+ * Picks the strongest plan shape in a text: a fenced block carrying
+ * `## Decomposition` wins (scanning every fence, so an early fence carrying
+ * only a bare heading or a snippet comment can never shadow a real plan
+ * later in the same text); otherwise the whole text when it carries the
+ * marker; otherwise a fence-free text with an ATX heading (a planner-style
+ * bare plan prompt). A fenced text with no marker anywhere yields null: its
+ * fences are snippets, not plans.
+ * @param text The ingestion text.
+ * @returns The body to record, or null when nothing is plan-shaped.
  */
-const INGEST_MIN_BODY_CHARS = 64
-
+function ingestionBody(text: string): string | null {
+  for (const fence of text.matchAll(FENCED_BLOCK_RE)) {
+    if (carriesDecomposition(fence[1]!)) return fence[1]!
+  }
+  if (carriesDecomposition(text)) return text
+  if (!text.includes("```") && looksLikePlanBody(text)) return text
+  return null
+}
 /**
  * Whether a body reads as a plan rather than a bare marker line: it carries
- * a plan-structure marker (an ATX `#` heading, which includes
- * `## Decomposition`). The length heuristic applies only to a fenced-block
- * body (`allowLength`): an unfenced text must show a heading, so a prose
+ * an ATX `#` heading. Used for the fence-free ingestion path, so a prose
  * approval prompt that merely names a plan is never mistaken for the plan.
  * @param body The candidate plan text.
- * @param allowLength Whether a long body without a heading counts.
  * @returns True when the body is plausibly a plan.
  */
-function looksLikePlanBody(body: string, allowLength: boolean): boolean {
-  return /(?:^|\n)#{1,6} \S/.test(body) || (allowLength && body.length >= INGEST_MIN_BODY_CHARS)
+function looksLikePlanBody(body: string): boolean {
+  return /(?:^|\n)#{1,6} \S/.test(body)
 }
-
 /**
  * Derives a plan row name from a delivered plan's first `# ` heading: the
  * heading text slugged (lowercased, non-name characters collapsed to `-`,
  * trimmed) with the `.md` extension, then validated through the same name
- * alphabet every row name passes. Used when a planner delivery names no
+ * alphabet every row name passes. Fenced code blocks are skipped, so a
+ * fenced snippet's `# ` comment line is never taken for the plan's title.
+ * Used when a planner delivery names no
  * plan file: the plan still needs a stable row identity.
  * @param text The delivered plan text.
  * @returns The derived name, or `""` when no heading yields a valid name.
  */
 export function planNameFromHeading(text: string): string {
-  const line = text.split("\n").find((l) => l.startsWith("# "))
+  const unfenced = text.replace(FENCED_BLOCK_RE, "")
+  const line = unfenced.split("\n").find((l) => l.startsWith("# "))
   if (line === undefined) return ""
   const slug = line
     .slice(2)

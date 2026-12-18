@@ -309,6 +309,27 @@ test("the 5→6 step sets the one-time scope-rekey notice, and status surfaces i
   fs.rmSync(dir, { recursive: true, force: true })
 })
 
+test("the 5→6 step skips the scope-rekey notice on an empty v5 database", () => {
+  const dir = scratch()
+  const file = path.join(dir, "turnstile.db")
+  makeV5Database(file)
+  // Remove the populated row: an upgrade with nothing to orphan must not
+  // set the notice.
+  const raw = new DatabaseSync(file)
+  try {
+    raw.prepare("DELETE FROM approvals").run()
+  } finally {
+    raw.close()
+  }
+  const opened = openDatabase(file)
+  try {
+    assert.equal(opened.store.getMeta(SCOPE_REKEY_NOTICE_KEY), null)
+  } finally {
+    closeDatabase(opened)
+    fs.rmSync(dir, { recursive: true, force: true })
+  }
+})
+
 test("an intermediate stamp skips already-applied steps (a v6 database never re-runs 5→6)", () => {
   const dir = scratch()
   const file = path.join(dir, "turnstile.db")
@@ -355,7 +376,7 @@ test("a step whose rollback itself fails still rethrows the original error", () 
       if (sql.startsWith("ALTER")) throw new Error("alter boom")
       if (sql === "ROLLBACK") throw new Error("rollback boom")
     },
-    prepare: () => ({ all: () => [], run: () => {} }),
+    prepare: () => ({ all: () => [], get: () => ({ n: 0 }), run: () => {} }),
   }
   assert.throws(() => UPGRADE_STEPS[0]!.run(fake as never), /alter boom/)
 })

@@ -316,6 +316,131 @@ test("plans-store: ingestMissingDraftPlan ignores a short fenced block with no h
     closeDatabase(opened)
   }
 })
+test("plans-store: ingestMissingDraftPlan ignores a long fenced block with no plan-structure marker", () => {
+  const { port, opened } = openedStore()
+  try {
+    // A long fenced body without a heading is a log or snippet, not a plan:
+    // the length heuristic is gone, the marker is required for fences too.
+    const body = `${"error: retry failed; backing off; attempt "}`.repeat(4)
+    const carried = `\`\`\`\n${body}\n\`\`\``
+    assert.ok(body.length >= 64)
+    assert.doesNotMatch(body, /(?:^|\n)#{1,6} \S/)
+    assert.equal(ingestMissingDraftPlan(port, "/p", "notes.md", carried), false)
+    assert.equal(planText(port, "/p", "notes.md"), null)
+    assert.equal(port.store.approvalsForProject("test", projectScope("/p")).length, 0)
+  } finally {
+    closeDatabase(opened)
+  }
+})
+test("plans-store: ingestMissingDraftPlan skips a heading-less fence and records the plan that follows", () => {
+  const { port, opened } = openedStore()
+  try {
+    // The first fence must not shadow a real plan later in the same text:
+    // a heading-less fence is skipped and the plan after it is what lands.
+    const carried =
+      "```\nraw output without any heading, quite a lot of it to be sure\n```\n" +
+      `And here is the plan:\n\n\`\`\`md\n${PLAN}\`\`\`\n`
+    assert.equal(ingestMissingDraftPlan(port, "/p", "notes.md", carried), true)
+    assert.equal(planText(port, "/p", "notes.md"), PLAN)
+  } finally {
+    closeDatabase(opened)
+  }
+})
+
+test("plans-store: ingestMissingDraftPlan skips a heading fence and records the decomposition plan that follows", () => {
+  const { port, opened } = openedStore()
+  try {
+    // A fenced shell comment carries a `#` line but is not a plan: the
+    // fence carrying `## Decomposition` is the one that lands, wherever it
+    // sits in the text.
+    const carried =
+      "approve notes.md — steps:\n\n```bash\n# install deps\nnpm ci\n```\n\n" +
+      `Here is the plan:\n\n\`\`\`md\n${PLAN}\`\`\`\n`
+    assert.equal(ingestMissingDraftPlan(port, "/p", "notes.md", carried), true)
+    assert.equal(planText(port, "/p", "notes.md"), PLAN)
+  } finally {
+    closeDatabase(opened)
+  }
+})
+
+test("plans-store: ingestMissingDraftPlan ignores fences with headings but no decomposition", () => {
+  const { port, opened } = openedStore()
+  try {
+    // Heading-bearing fences without `## Decomposition` are snippets, not
+    // plans: nothing is ingested, and no fence shadows another.
+    const carried = "```\n# build\nmake all\n```\n\n```\n# deploy\nship it\n```\n"
+    assert.equal(ingestMissingDraftPlan(port, "/p", "notes.md", carried), false)
+    assert.equal(planText(port, "/p", "notes.md"), null)
+    assert.equal(port.store.approvalsForProject("test", projectScope("/p")).length, 0)
+  } finally {
+    closeDatabase(opened)
+  }
+})
+
+test("plans-store: recordDraftPlan supersedes inside one withImmediateWrite unit", () => {
+  const { port, opened } = openedStore()
+  try {
+    recordDraftPlan(port, "/p", "plan.md", PLAN)
+    const units: string[][] = []
+    const original = port.store.withImmediateWrite.bind(port.store)
+    port.store.withImmediateWrite = (fn) =>
+      original((tx) => {
+        const ops: string[] = []
+        const spy = {
+          ...tx,
+          deleteApproval: (h: string, p: string, k: string) => {
+            ops.push(`delete:${k}`)
+            tx.deleteApproval(h, p, k)
+          },
+          upsertApproval: (r: ApprovalRow) => {
+            ops.push(`upsert:${r.key}`)
+            tx.upsertApproval(r)
+          },
+        }
+        units.push(ops)
+        return fn(spy)
+      })
+    assert.equal(recordDraftPlan(port, "/p", "plan.md", "## Decomposition\n- chunk-1"), true)
+    assert.equal(units.length, 1)
+    // The delete and the upsert ran inside the same unit: a crash between
+    // them can no longer drop the plan.
+    assert.equal(units[0]!.length, 2)
+    assert.match(units[0]![0]!, /^delete:/)
+    assert.match(units[0]![1]!, /^upsert:/)
+    const rows = port.store.approvalsForProject("test", projectScope("/p"))
+    assert.equal(rows.length, 1)
+    assert.equal(rows[0]!.plan, "## Decomposition\n- chunk-1")
+  } finally {
+    closeDatabase(opened)
+  }
+})
+
+test("plans-store: recordDraftPlan journals and reports false when the write unit fails", () => {
+  const journal: unknown[] = []
+  const { port, opened } = openedStore()
+  try {
+    recordDraftPlan(port, "/p", "plan.md", PLAN)
+    const failing: PlansStorePort = {
+      ...port,
+      store: {
+        ...port.store,
+        withImmediateWrite: () => {
+          throw new Error("boom")
+        },
+      },
+      journal: (e) => journal.push(e),
+    }
+    assert.equal(recordDraftPlan(failing, "/p", "plan.md", "## Decomposition\n- chunk-2"), false)
+    assert.equal(journal.length, 1)
+  } finally {
+    closeDatabase(opened)
+  }
+})
+
+test("plans-store: planNameFromHeading ignores a heading inside a fenced block", () => {
+  const carried = "```\n# not a title\nmake all\n```\n\n# Real Title\n"
+  assert.equal(planNameFromHeading(carried), "real-title.md")
+})
 
 test("plans-store: activePlan returns the most recently updated plan", () => {
   const { port, opened } = openedStore()
