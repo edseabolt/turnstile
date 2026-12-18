@@ -86,6 +86,7 @@ test("config surfacing: the agent-diversity warning names the key and journals o
   const { h, dispose, metricsDir } = await boot({
     reviewEnsemble: "enforce",
     reviewEnsembleDiversity: "agent",
+    agents: { reviewerSet: ["reviewer"] },
   })
   try {
     const event = { tool: "read", sessionID: "s1", result: { output: "body" } }

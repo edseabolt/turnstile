@@ -386,7 +386,7 @@ function ensembleWarning(config: TurnstileConfig): string | undefined {
  * (`ensembleDiversityUnmet` in `src/dispatch/dispatch-review-gate.ts`).
  * Reads the post-derivation set (`finalizeConfig` derives reviewers before
  * validating); `effectiveReviewerSet` keeps a direct pre-derivation call
- * (tests) working by deriving the scalar primary from the unset sentinel.
+ * (tests) working by deriving the default set from the unset sentinel.
  * `reviewEnsembleDiversity: "model"` is deliberately unchecked: model IDs are
  * observed at delivery, not at config time. `reviewEnsemble: "advise"` is
  * unchecked: the credit path skips the diversity clause under advise.

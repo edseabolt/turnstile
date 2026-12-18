@@ -317,3 +317,49 @@ test("a grounded credit after an ungrounded refusal restores on replay", async (
     dispose()
   }
 })
+
+/** The default reviewer set carries the shipped second reviewer, so a
+ *  reviewer2 dispatch counts toward the ensemble and a grounded APPROVE from
+ *  the second leg credits the landing gate at the complete count, with no
+ *  ensemble-incomplete refusal. */
+test("a reviewer2 leg counts and credits under the default reviewer set", async () => {
+  const { h, dispose, metricsDir } = await boot({ reviewEnsemble: "enforce" })
+  try {
+    await seedGatePass(h, "p1")
+    await callTool(h, "execute.before", {
+      tool: "task",
+      sessionID: "p1",
+      input: { agent: "reviewer", prompt: "first" },
+    })
+    await callTool(h, "execute.before", {
+      tool: "task",
+      sessionID: "p1",
+      input: { agent: "reviewer2", prompt: "second" },
+    })
+    await callTool(h, "execute.after", {
+      tool: "task",
+      sessionID: "p1",
+      input: { agent: "reviewer2", prompt: "second" },
+      result: { output: `${APPROVE}\n` },
+    })
+    const counted = entriesOf(metricsDir, "ensemble").filter((e) => e.refusedApprove === undefined)
+    assert.deepEqual(
+      counted.map((e) => e.agent),
+      ["reviewer", "reviewer2"],
+      "both default-set members counted",
+    )
+    assert.equal(counted[1]!.count, 2)
+    assert.equal(
+      replayState(metricsDir, "p1").hasReviewApprove,
+      true,
+      "credited at the complete ensemble",
+    )
+    assert.equal(
+      entriesOf(metricsDir, "blocked").filter((e) => e.reason === "ensemble-incomplete").length,
+      0,
+      "no ensemble-incomplete refusal",
+    )
+  } finally {
+    dispose()
+  }
+})

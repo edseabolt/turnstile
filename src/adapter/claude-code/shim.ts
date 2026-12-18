@@ -17,6 +17,7 @@
  */
 
 import { BlockError } from "../../gates/gates.ts"
+import { DEFAULT_SECOND_REVIEWER } from "../../config/reviewers.ts"
 import { ALLOW } from "../core.ts"
 import type { GateVerdict, HarnessEvent } from "../core.ts"
 import type { TurnstileConfig } from "../../util/types.ts"
@@ -255,7 +256,10 @@ export function resolveStage(agentType: string, stageNames: ReadonlySet<string>)
  * every OpenCode ensemble surface reads) decides membership, and this fixed
  * set applies only when a config's effective reviewer set is empty.
  */
-export const CC_REVIEWER_AGENTS: ReadonlySet<string> = new Set(["reviewer", "reviewer2"])
+export const CC_REVIEWER_AGENTS: ReadonlySet<string> = new Set([
+  "reviewer",
+  DEFAULT_SECOND_REVIEWER,
+])
 
 /**
  * Builds the harness tool event for a PreToolUse payload: a before-phase

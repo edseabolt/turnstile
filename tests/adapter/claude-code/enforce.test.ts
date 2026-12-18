@@ -1548,13 +1548,16 @@ describe("enforcement wiring: reviewer ensemble counting", () => {
     )
   })
 
-  test("the default reviewer set counts the scalar primary only", () => {
+  test("the default reviewer set counts the scalar primary and the second reviewer", () => {
     const { deps, store } = makeDeps()
     runHookWithState(dispatchPayload("reviewer"), deps)
     runHookWithState(dispatchPayload("reviewer2"), deps)
     assert.deepEqual(
       stateRows(store, "sess-1").filter((r) => r.type === "ensemble"),
-      [{ type: "ensemble", agent: "reviewer", count: 1 }],
+      [
+        { type: "ensemble", agent: "reviewer", count: 1 },
+        { type: "ensemble", agent: "reviewer2", count: 2 },
+      ],
     )
   })
 

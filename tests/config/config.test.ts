@@ -777,7 +777,7 @@ test("loadConfig leaves the default bareOutput and digest unchanged", () => {
     [ENV_KEYS.projectConfig]: noProjectLayer,
   })
   assert.deepEqual(config.agents.bareOutput, ["test-runner", "reviewer", "plan-reviewer"])
-  assert.deepEqual(config.agents.reviewerSet, ["reviewer"])
+  assert.deepEqual(config.agents.reviewerSet, ["reviewer", "reviewer2"])
   assert.equal(config.readWarn, 8)
   assert.equal(config.readBlock, 15)
   const raw = defaultConfig({})
@@ -786,7 +786,7 @@ test("loadConfig leaves the default bareOutput and digest unchanged", () => {
     agents: {
       ...raw.agents,
       bareOutput: ["test-runner", "reviewer", "plan-reviewer"],
-      reviewerSet: ["reviewer"],
+      reviewerSet: ["reviewer", "reviewer2"],
     },
   }
   assert.equal(configDigest(config), configDigest(fullyDerivedDefault))
@@ -1684,12 +1684,12 @@ const DIVERSITY_WARNING =
   "agents.reviewerSet entries (got 1); add a second reviewer agent to " +
   'agents.reviewerSet or set reviewEnsembleDiversity "off"'
 
-/** Enforce mode plus agent diversity over the default one-entry reviewer set
- *  is unsatisfiable at delivery: the load keeps both values and warns with
- *  the exact fix-naming text. */
+/** Enforce mode plus agent diversity over an explicitly single-member
+ *  reviewer set is unsatisfiable at delivery: the load keeps both values and
+ *  warns with the exact fix-naming text. */
 test("loadConfig warns when agent diversity has a one-entry reviewer set", () => {
   const file = path.join(xdgTmp, "diversity-unsat.json")
-  fs.writeFileSync(file, "{}")
+  fs.writeFileSync(file, JSON.stringify({ agents: { reviewerSet: ["reviewer"] } }))
   const { config, warnings } = loadConfig(
     { [ENV_KEYS.config]: file },
     { reviewEnsemble: "enforce", reviewEnsembleDiversity: "agent" },
@@ -1773,11 +1773,13 @@ test("loadConfig counts a whitespace-padded reviewerSet entry as a duplicate", (
   assert.ok(warnings.includes(DIVERSITY_WARNING))
 })
 
-/** A direct validateResolved call on the default-shaped config (the unset
- *  reviewer-set sentinel still in place) derives the scalar primary as the
- *  one-entry set and warns. */
+/** A direct validateResolved call on a config whose scalar primary is the
+ *  shipped second reviewer (the unset reviewer-set sentinel still in place)
+ *  derives the one-entry set and warns: the default pair collapses when the
+ *  primary already is the second reviewer. */
 test("validateResolved warns for agent diversity on the unset-sentinel reviewer set", () => {
   const cfg = defaultConfig({})
+  cfg.agents.reviewer = "reviewer2"
   cfg.reviewEnsembleDiversity = "agent"
   const warnings = validateResolved(cfg).filter((w) => w.includes("reviewEnsembleDiversity"))
   assert.equal(warnings.length, 1)
@@ -2316,7 +2318,8 @@ test("configDigest flips on test-overlap overrides", () => {
   assert.notEqual(configDigest(base), configDigest({ ...base, testOverlapExempt: ["docs/**"] }))
 })
 
-/** (o) the default reviewerSet derives to exactly the scalar reviewer name. */
+/** the default reviewerSet derives to the scalar reviewer name plus the
+ *  shipped second reviewer. */
 test("loadConfig derives the default reviewerSet from the scalar reviewer", () => {
   const file = path.join(xdgTmp, "reviewer-set-default.json")
   fs.writeFileSync(file, "{}")
@@ -2324,16 +2327,26 @@ test("loadConfig derives the default reviewerSet from the scalar reviewer", () =
     [ENV_KEYS.config]: file,
     [ENV_KEYS.projectConfig]: noProjectLayer,
   })
-  assert.deepEqual(config.agents.reviewerSet, ["reviewer"])
+  assert.deepEqual(config.agents.reviewerSet, ["reviewer", "reviewer2"])
   assert.equal(warnings.filter((w) => w.includes("reviewerSet")).length, 0)
 })
 
-/** (o) a renamed scalar reviewer derives a one-element set from the new name. */
+/** a renamed scalar reviewer derives a two-element set from the new name
+ *  plus the shipped second reviewer. */
 test("loadConfig derives the reviewerSet from a renamed scalar reviewer", () => {
   const file = path.join(xdgTmp, "reviewer-set-renamed.json")
   fs.writeFileSync(file, JSON.stringify({ agents: { reviewer: "qc-rev" } }))
   const { config } = loadConfig({ [ENV_KEYS.config]: file })
-  assert.deepEqual(config.agents.reviewerSet, ["qc-rev"])
+  assert.deepEqual(config.agents.reviewerSet, ["qc-rev", "reviewer2"])
+})
+
+/** a scalar primary that already is the shipped second reviewer derives
+ *  the one-element set (the pair would duplicate it). */
+test("loadConfig derives a one-element reviewerSet when the primary is the second reviewer", () => {
+  const file = path.join(xdgTmp, "reviewer-set-second-primary.json")
+  fs.writeFileSync(file, JSON.stringify({ agents: { reviewer: "reviewer2" } }))
+  const { config } = loadConfig({ [ENV_KEYS.config]: file })
+  assert.deepEqual(config.agents.reviewerSet, ["reviewer2"])
 })
 
 /** (o) an explicit reviewerSet is kept verbatim (deduplicated), with the
@@ -2371,20 +2384,20 @@ test("loadConfig rejects a non-array reviewerSet with a warning", () => {
     [ENV_KEYS.config]: file,
     [ENV_KEYS.projectConfig]: noProjectLayer,
   })
-  assert.deepEqual(config.agents.reviewerSet, ["reviewer"])
+  assert.deepEqual(config.agents.reviewerSet, ["reviewer", "reviewer2"])
   assert.ok(
     warnings.some((w) => w.includes("agents.reviewerSet must be an array")),
     "the non-array value warns",
   )
 })
 
-/** (o) an explicit empty reviewerSet (the shipped example's shape) re-derives
- *  from the scalar primary. */
+/** an explicit empty reviewerSet (the shipped example's shape) re-derives
+ *  the default pair from the scalar primary. */
 test("loadConfig re-derives an explicit empty reviewerSet", () => {
   const file = path.join(xdgTmp, "reviewer-set-empty.json")
   fs.writeFileSync(file, JSON.stringify({ agents: { reviewer: "qc-rev", reviewerSet: [] } }))
   const { config } = loadConfig({ [ENV_KEYS.config]: file })
-  assert.deepEqual(config.agents.reviewerSet, ["qc-rev"])
+  assert.deepEqual(config.agents.reviewerSet, ["qc-rev", "reviewer2"])
 })
 
 /** (o) a whitespace-only scalar reviewer with an unset set derives the empty
