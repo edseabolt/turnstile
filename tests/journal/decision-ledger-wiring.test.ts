@@ -16,6 +16,7 @@ import { createHooksCore, type TurnstileContext } from "../../src/hooks/hooks-co
 import { createEventHandlers } from "../../src/hooks/event-stream-handlers.ts"
 import { journalProvWaiver } from "../../src/gates/gates-common.ts"
 import { defaultAgents } from "../../src/config/config-merge.ts"
+import { effectiveReviewerSet } from "../../src/config/reviewers.ts"
 import { planGateStages } from "../../src/gates/plan-gate-status.ts"
 import { turnstile } from "../../opencode/turnstile.ts"
 import type { TurnstileConfig } from "../../src/util/types.ts"
@@ -290,7 +291,8 @@ test("a waiver-covered executor dispatch journals prov:waiver with the plan-gate
 })
 
 /** A waiver-covered reviewer dispatch journals exactly one `prov:waiver`
- *  row whose stages name the configured reviewer agent. */
+ *  row whose stages name the derived default reviewer set (the waiver
+ *  covers every reviewer-set member). */
 test("a waiver-covered reviewer dispatch journals prov:waiver with the reviewer stage", async () => {
   const { h, dispose, metricsDir } = await bootWithPlan()
   try {
@@ -305,7 +307,7 @@ test("a waiver-covered reviewer dispatch journals prov:waiver with the reviewer 
         ts: undefined,
         type: "prov:waiver",
         sessionID: "p1",
-        stages: [defaultAgents().reviewer],
+        stages: effectiveReviewerSet(defaultAgents()),
       },
     ])
   } finally {
