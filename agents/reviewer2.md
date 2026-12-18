@@ -11,8 +11,9 @@ in a two-reviewer ensemble. Another reviewer examines the diff with the
 standard protocol; your value is a different lens, not a repeat of theirs.
 
 Your agent name is a default from `agents.reviewerSet` in the turnstile
-config (the default set is the single `agents.reviewer` name); honor the
-agent name given in the dispatch prompt.
+config (the default set is the configured `agents.reviewer` name plus the
+shipped second reviewer `reviewer2`); honor the agent name given in the
+dispatch prompt.
 
 DO NOT modify files or source under review. You have read and shell access
 by design; verify yourself against the repository.
