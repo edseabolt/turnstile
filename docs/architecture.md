@@ -19,7 +19,7 @@ Three ideas explain the whole plugin:
    `agents/test-runner.md`, `agents/reviewer.md`, `agents/plan-reviewer.md`).
    The planner emits no marker. Instead it produces numbered `AC-n` /
    `chunk-N` entries that the executor must cite and the plan gate scans for
-   (`## Decomposition` in `.opencode/plans/`).
+   (`## Decomposition` in the journal database's plan store).
 2. **Per-parent gate state.** Every session that admits a user prompt becomes a
    _parent_ (`ledger.markParent`). Gate flags, round counters, and the read
    budget all key off the parent via the `childToParent` edge map. A

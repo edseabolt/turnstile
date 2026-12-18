@@ -196,7 +196,6 @@ function assignScalar(config: TurnstileConfig, key: keyof TurnstileConfig, value
   else if (key === "tokenUsage") config.tokenUsage = value as "off" | "summary" | "per-message"
   else if (key === "waiverMarker") config.waiverMarker = value as string
   else if (key === "approvalMarker") config.approvalMarker = value as string
-  else if (key === "plansDir") config.plansDir = value as string
   else if (key === "gateMarker") config.gateMarker = value as string
   else if (key === "verdictMarker") config.verdictMarker = value as string
   else if (key === "gateEvidence") config.gateEvidence = value as TurnstileConfig["gateEvidence"]

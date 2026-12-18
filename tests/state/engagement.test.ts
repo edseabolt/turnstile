@@ -11,7 +11,6 @@
  */
 
 import * as fs from "node:fs"
-import * as path from "node:path"
 import { test } from "node:test"
 import assert from "node:assert/strict"
 
@@ -23,6 +22,7 @@ import { newState, formatGateSnapshot } from "../../src/state/state.ts"
 import {
   expectedPolicy,
   isolatedEnv,
+  seedDraftPlans,
   seedJournal,
   journalEntries,
   makeFakeHost,
@@ -47,15 +47,15 @@ async function boot(
   return { h, dispose, metricsDir }
 }
 
-/** Boots the plugin in a temp project dir whose plans dir holds one plan
- *  file, so a `PLAN APPROVED: … plan.md` prompt binds an active plan. */
+/** Boots the plugin in a temp project dir whose plan store (the journal
+ *  database) holds one draft plan row, so a `PLAN APPROVED: … plan.md`
+ *  prompt binds an active plan. */
 async function bootWithPlan(
   config: Record<string, any> = {},
 ): Promise<{ h: FakeHost; dispose: () => void; metricsDir: string; restore: () => void }> {
   const project = tmpDir()
-  fs.mkdirSync(path.join(project, ".opencode", "plans"), { recursive: true })
-  fs.writeFileSync(path.join(project, ".opencode", "plans", "plan.md"), "# P\n")
   const metricsDir = tmpDir()
+  seedDraftPlans(metricsDir, project, { "plan.md": "# P\n" })
   const h = makeFakeHost()
   const prev = process.cwd()
   process.chdir(project)
@@ -329,6 +329,9 @@ test("a dormant write never mints a gate bucket", () => {
 test("a dormant planner dispatch arms enforcement and is itself governed", async () => {
   const { h, dispose, metricsDir } = await boot()
   try {
+    // The dispatch resolves the process cwd as its project scope; a draft
+    // plan row there makes the executor dispatch hit the plan gate.
+    seedDraftPlans(metricsDir, process.cwd(), { "plan.md": "# P\n" })
     // No engaging prompt: the planner dispatch itself engages.
     await callTool(h, "execute.before", {
       tool: "task",

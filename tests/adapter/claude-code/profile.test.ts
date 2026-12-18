@@ -1,7 +1,7 @@
 /**
  * @fileoverview Tests for the Claude Code two-gate minimal profile: the
  * plan gate (deny/allow around a decomposed plan's approval, fail-open on
- * an unreadable plans dir), the review gate (size-banded capture, transcript
+ * an unreadable plan store), the review gate (size-banded capture, transcript
  * fallback to the final assistant message, re-prompt on an unreadable child
  * surface, a stop surface that never blocks, marker classification into
  * credit and no-credit BLOCK rows), the transcript parser, and the CLI's
@@ -9,7 +9,7 @@
  */
 
 import assert from "node:assert/strict"
-import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from "node:fs"
+import { mkdtempSync, rmSync, writeFileSync } from "node:fs"
 import { tmpdir } from "node:os"
 import { join } from "node:path"
 import { PassThrough, Writable } from "node:stream"
@@ -20,6 +20,7 @@ import {
   boundVerdictApproval,
   finalAssistantMessage,
   planGate,
+  plansPort,
   reviewGate,
   soleDecomposedPlan,
 } from "../../../src/adapter/claude-code/profile.ts"
@@ -29,17 +30,21 @@ import type {
   ReviewCapture,
   ReviewGateDeps,
 } from "../../../src/adapter/claude-code/profile.ts"
-import { plansScan } from "../../../src/adapter/claude-code/profile.ts"
+import { createPlansScanCache, scanFromRows } from "../../../src/gates/plans-store.ts"
+import { recordDraftPlan, type PlansStorePort } from "../../../src/gates/plans-store.ts"
+import type { OpenedDatabase } from "../../../src/journal/db.ts"
 import type { HarnessEvent } from "../../../src/adapter/core.ts"
 import { stageNamesOf } from "../../../src/adapter/claude-code/shim.ts"
 import type { ShimTelemetryRow } from "../../../src/adapter/claude-code/shim.ts"
 import type { EnforceDeps } from "../../../src/adapter/claude-code/enforce.ts"
 import { defaultConfig } from "../../../src/config/config.ts"
-import { openDatabase } from "../../../src/journal/db.ts"
+import { closeDatabase, openDatabase } from "../../../src/journal/db.ts"
 import { resolveCcConfig, runCliLive } from "../../../claude-code/bin/turnstile-hook.ts"
 
 const tempDirs: string[] = []
+const openDbs: OpenedDatabase[] = []
 after(() => {
+  for (const db of openDbs) closeDatabase(db)
   for (const dir of tempDirs) rmSync(dir, { recursive: true, force: true })
 })
 
@@ -49,21 +54,50 @@ function makeTempDir(): string {
   tempDirs.push(dir)
   return dir
 }
-
-/** Creates a plans dir holding one plan file with the given body. */
-function makePlansDir(planBody: string): string {
-  const dir = join(makeTempDir(), "plans")
-  mkdirSync(dir)
-  writeFileSync(join(dir, "plan-a.md"), planBody)
-  return dir
+/** Registers a fixture's database handle for after-suite cleanup. */
+function track(fx: PlansFixture): PlansFixture {
+  openDbs.push(fx.db)
+  return fx
 }
 
-/** Creates a plans dir holding one decomposed plan file per given name. */
-function makeMultiDecompPlansDir(...names: string[]): string {
-  const dir = join(makeTempDir(), "plans")
-  mkdirSync(dir)
-  for (const name of names) writeFileSync(join(dir, name), "## Decomposition\n")
-  return dir
+/** One DB-backed plan-store fixture: a temp database and a project dir. */
+interface PlansFixture {
+  port: PlansStorePort
+  projectDir: string
+  db: OpenedDatabase
+}
+/** Creates a plan-store fixture holding one plan with the given body. */
+function makePlansStore(planBody: string, name = "plan-a.md"): PlansFixture {
+  const dir = makeTempDir()
+  const db = openDatabase(join(dir, "turnstile.db"), { busyTimeoutMs: 50 })
+  const port: PlansStorePort = { harness: "test", store: db.store, journal: () => {} }
+  recordDraftPlan(port, dir, name, planBody)
+  return { port, projectDir: dir, db }
+}
+/** Creates a plan-store fixture holding one decomposed plan per given name. */
+function makeMultiDecompStore(...names: string[]): PlansFixture {
+  const dir = makeTempDir()
+  const db = openDatabase(join(dir, "turnstile.db"), { busyTimeoutMs: 50 })
+  const port: PlansStorePort = { harness: "test", store: db.store, journal: () => {} }
+  // Distinct bodies: the row key is the content hash, so identical
+  // plans would collapse onto one row.
+  for (const name of names) recordDraftPlan(port, dir, name, `## Decomposition\n\n- ${name}\n`)
+  return { port, projectDir: dir, db }
+}
+/** A fixture whose plan-store reads always fail (the unreadable-store arm). */
+function makeBrokenStore(): PlansFixture {
+  const dir = makeTempDir()
+  const db = openDatabase(join(dir, "turnstile.db"), { busyTimeoutMs: 50 })
+  const port: PlansStorePort = {
+    harness: "test",
+    store: {
+      approvalsForProject: () => {
+        throw new Error("boom")
+      },
+    } as never,
+    journal: () => {},
+  }
+  return { port, projectDir: dir, db }
 }
 
 /** A dispatch event for the given tool name (before phase). */
@@ -88,7 +122,7 @@ function fakeApprovals(
 
 /** Plan-gate deps with no approval recorded, dispatching the executor. */
 function planDeps(
-  plansDir: string,
+  fx: PlansFixture,
   approvedPlan = "",
   targetAgent = "executor",
   hasPlanVerdict = false,
@@ -96,10 +130,10 @@ function planDeps(
   unboundApproval = false,
 ): PlanGateDeps {
   return {
-    plansDir,
+    plans: createPlansScanCache(fx.port),
     approvedPlan,
     approvedPlanKey: "",
-    projectDir: makeTempDir(),
+    projectDir: fx.projectDir,
     approvals: fakeApprovals(),
     unboundApproval,
     targetAgent,
@@ -149,8 +183,8 @@ const VERDICT_APPROVE = "VERDICT: APPROVE crit=0 high=0 med=0 low=0"
 
 describe("plan gate", () => {
   test("denies an Agent dispatch while a decomposed plan lacks approval", () => {
-    const plansDir = makePlansDir("# Plan\n\n## Decomposition\n\n- chunk-1\n")
-    const verdict = planGate(dispatchEvent("Agent"), planDeps(plansDir))
+    const fx = track(makePlansStore("# Plan\n\n## Decomposition\n\n- chunk-1\n"))
+    const verdict = planGate(dispatchEvent("Agent"), planDeps(fx))
     assert.equal(verdict.action, "block")
     if (verdict.action === "block") {
       assert.match(verdict.message, /^BLOCKED by turnstile: no plan approval/)
@@ -159,63 +193,63 @@ describe("plan gate", () => {
   })
 
   test("denies a Task dispatch the same way", () => {
-    const plansDir = makePlansDir("## Decomposition\n")
-    const verdict = planGate(dispatchEvent("Task"), planDeps(plansDir))
+    const fx = track(makePlansStore("## Decomposition\n"))
+    const verdict = planGate(dispatchEvent("Task"), planDeps(fx))
     assert.equal(verdict.action, "block")
   })
 
   test("allows the dispatch when the approved plan exists in the scan", () => {
-    const plansDir = makePlansDir("## Decomposition\n")
-    const verdict = planGate(dispatchEvent("Agent"), planDeps(plansDir, "plan-a.md"))
+    const fx = track(makePlansStore("## Decomposition\n"))
+    const verdict = planGate(dispatchEvent("Agent"), planDeps(fx, "plan-a.md"))
     assert.deepEqual(verdict, { action: "allow" })
   })
 
   test("a credited verdict greens the gate with multiple decomposed plans", () => {
-    const plansDir = makeMultiDecompPlansDir("a.md", "b.md")
-    const deps = { ...planDeps(plansDir), hasPlanVerdict: true }
+    const fx = track(makeMultiDecompStore("a.md", "b.md"))
+    const deps = { ...planDeps(fx), hasPlanVerdict: true }
     assert.deepEqual(planGate(dispatchEvent("Agent"), deps), { action: "allow" })
   })
 
   test("a dispatch prompt naming the approved decomposed plan greens the gate", () => {
-    const plansDir = makeMultiDecompPlansDir("a.md", "b.md")
-    const deps = { ...planDeps(plansDir, "a.md"), prompt: "implement a.md" }
+    const fx = track(makeMultiDecompStore("a.md", "b.md"))
+    const deps = { ...planDeps(fx, "a.md"), prompt: "implement a.md" }
     assert.deepEqual(planGate(dispatchEvent("Agent"), deps), { action: "allow" })
   })
 
   test("a dispatch prompt naming an unapproved decomposed plan stays red", () => {
-    const plansDir = makeMultiDecompPlansDir("a.md", "b.md")
-    const deps = { ...planDeps(plansDir, "a.md"), prompt: "implement b.md" }
+    const fx = track(makeMultiDecompStore("a.md", "b.md"))
+    const deps = { ...planDeps(fx, "a.md"), prompt: "implement b.md" }
     assert.equal(planGate(dispatchEvent("Agent"), deps).action, "block")
   })
 
   test("a dispatch prompt naming two decomposed plans falls back to strict", () => {
-    const plansDir = makeMultiDecompPlansDir("a.md", "b.md")
-    const deps = { ...planDeps(plansDir), prompt: "see a.md and b.md" }
+    const fx = track(makeMultiDecompStore("a.md", "b.md"))
+    const deps = { ...planDeps(fx), prompt: "see a.md and b.md" }
     assert.equal(planGate(dispatchEvent("Agent"), deps).action, "block")
   })
 
   test("allows when no plan carries a Decomposition block", () => {
-    const plansDir = makePlansDir("# Plan\n\nNo decomposition here.\n")
-    const verdict = planGate(dispatchEvent("Agent"), planDeps(plansDir))
+    const fx = track(makePlansStore("# Plan\n\nNo decomposition here.\n"))
+    const verdict = planGate(dispatchEvent("Agent"), planDeps(fx))
     assert.deepEqual(verdict, { action: "allow" })
   })
 
   test("allows a plan-reviewer dispatch while the gate is red (executor-scoped)", () => {
-    const plansDir = makePlansDir("## Decomposition\n")
-    const verdict = planGate(dispatchEvent("Task"), planDeps(plansDir, "", "plan-reviewer"))
+    const fx = track(makePlansStore("## Decomposition\n"))
+    const verdict = planGate(dispatchEvent("Task"), planDeps(fx, "", "plan-reviewer"))
     assert.deepEqual(verdict, { action: "allow" })
   })
 
   test("allows a dispatch with no named target agent", () => {
-    const plansDir = makePlansDir("## Decomposition\n")
-    assert.deepEqual(planGate(dispatchEvent("Task"), planDeps(plansDir, "", "")), {
+    const fx = track(makePlansStore("## Decomposition\n"))
+    assert.deepEqual(planGate(dispatchEvent("Task"), planDeps(fx, "", "")), {
       action: "allow",
     })
   })
 
   test("allows non-dispatch tools and after-phase events", () => {
-    const plansDir = makePlansDir("## Decomposition\n")
-    assert.deepEqual(planGate(dispatchEvent("Bash"), planDeps(plansDir)), { action: "allow" })
+    const fx = track(makePlansStore("## Decomposition\n"))
+    assert.deepEqual(planGate(dispatchEvent("Bash"), planDeps(fx)), { action: "allow" })
     const after: HarnessEvent = {
       kind: "tool",
       phase: "after",
@@ -223,11 +257,11 @@ describe("plan gate", () => {
       toolOutputFidelity: "full",
       payload: {},
     }
-    assert.deepEqual(planGate(after, planDeps(plansDir)), { action: "allow" })
+    assert.deepEqual(planGate(after, planDeps(fx)), { action: "allow" })
   })
 
-  test("fails open with a journaled error row when the plans dir is unreadable", () => {
-    const deps = planDeps(join(makeTempDir(), "missing-plans"))
+  test("fails open with a journaled error row when the plan store is unreadable", () => {
+    const deps = planDeps(makeBrokenStore())
     const rows: ShimTelemetryRow[] = []
     const depsWithRows = { ...deps, journalTelemetry: (row: ShimTelemetryRow) => rows.push(row) }
     assert.deepEqual(planGate(dispatchEvent("Agent"), depsWithRows), { action: "allow" })
@@ -236,29 +270,26 @@ describe("plan gate", () => {
   })
 
   test("the block message names the binding requirement after an unbound approval", () => {
-    const plansDir = makePlansDir("## Decomposition\n")
-    const verdict = planGate(
-      dispatchEvent("Agent"),
-      planDeps(plansDir, "", "executor", false, "", true),
-    )
+    const fx = track(makePlansStore("## Decomposition\n"))
+    const verdict = planGate(dispatchEvent("Agent"), planDeps(fx, "", "executor", false, "", true))
     assert.equal(verdict.action, "block")
     if (verdict.action === "block") {
       assert.match(verdict.message, /bound to nothing/)
-      assert.match(verdict.message, /PLAN APPROVED: <plan-file>\.md/)
+      assert.match(verdict.message, /PLAN APPROVED: <plan-name>\.md/)
     }
   })
 
   test("the block message is unchanged without an unbound approval", () => {
-    const plansDir = makePlansDir("## Decomposition\n")
-    const verdict = planGate(dispatchEvent("Agent"), planDeps(plansDir))
+    const fx = track(makePlansStore("## Decomposition\n"))
+    const verdict = planGate(dispatchEvent("Agent"), planDeps(fx))
     assert.equal(verdict.action, "block")
     if (verdict.action === "block") assert.doesNotMatch(verdict.message, /bound to nothing/)
   })
 
   test("a stale bound credit blocks the executor with the stale message", () => {
-    const plansDir = makePlansDir("## Decomposition\n")
+    const fx = track(makePlansStore("## Decomposition\n"))
     const deps = {
-      ...planDeps(plansDir, "plan-a.md", "executor", true),
+      ...planDeps(fx, "plan-a.md", "executor", true),
       approvedPlanKey: "stale-key-hash",
       approvals: fakeApprovals(),
     }
@@ -271,18 +302,18 @@ describe("plan gate", () => {
   })
 
   test("a fresh bound credit greens the executor", () => {
-    const plansDir = makePlansDir("## Decomposition\n")
+    const fx = track(makePlansStore("## Decomposition\n"))
     const deps = {
-      ...planDeps(plansDir, "plan-a.md", "executor", true),
-      approvedPlanKey: keyOf(plansDir, "plan-a.md"),
+      ...planDeps(fx, "plan-a.md", "executor", true),
+      approvedPlanKey: keyOf(fx, "plan-a.md"),
     }
     assert.deepEqual(planGate(dispatchEvent("Agent"), deps), { action: "allow" })
   })
 
   test("a live durable record greens a prompt-named plan without session credit", () => {
-    const plansDir = makeMultiDecompPlansDir("a.md", "b.md")
+    const fx = track(makeMultiDecompStore("a.md", "b.md"))
     const deps = {
-      ...planDeps(plansDir),
+      ...planDeps(fx),
       prompt: "implement b.md",
       approvals: fakeApprovals({ "b.md": "live" }),
     }
@@ -290,9 +321,9 @@ describe("plan gate", () => {
   })
 
   test("an absent durable record leaves the prompt-named plan red without approval", () => {
-    const plansDir = makeMultiDecompPlansDir("a.md", "b.md")
+    const fx = track(makeMultiDecompStore("a.md", "b.md"))
     const approvals = fakeApprovals()
-    const deps = { ...planDeps(plansDir), prompt: "implement b.md", approvals }
+    const deps = { ...planDeps(fx), prompt: "implement b.md", approvals }
     assert.equal(planGate(dispatchEvent("Agent"), deps).action, "block")
     // The probe ran read-only against the prompt-named plan: the rekey opt
     // is off, so no write can nest inside the cycle's write unit.
@@ -300,9 +331,9 @@ describe("plan gate", () => {
   })
 
   test("a prompt naming a stale approved plan stays red", () => {
-    const plansDir = makePlansDir("## Decomposition\n")
+    const fx = track(makePlansStore("## Decomposition\n"))
     const deps = {
-      ...planDeps(plansDir, "plan-a.md"),
+      ...planDeps(fx, "plan-a.md"),
       prompt: "implement plan-a.md",
       approvedPlanKey: "stale-key-hash",
       approvals: fakeApprovals(),
@@ -311,9 +342,9 @@ describe("plan gate", () => {
   })
 
   test("a mention-less dispatch with a stale approved plan stays red", () => {
-    const plansDir = makePlansDir("## Decomposition\n")
+    const fx = track(makePlansStore("## Decomposition\n"))
     const deps = {
-      ...planDeps(plansDir, "plan-a.md"),
+      ...planDeps(fx, "plan-a.md"),
       approvedPlanKey: "stale-key-hash",
       approvals: fakeApprovals(),
     }
@@ -321,26 +352,40 @@ describe("plan gate", () => {
   })
 
   test("boundVerdictApproval resolves the unique candidate, else the sole plan, else null", () => {
-    const two = makeMultiDecompPlansDir("a.md", "b.md")
-    const one = makeMultiDecompPlansDir("plan-a.md")
-    assert.deepEqual(boundVerdictApproval(["b.md"], two), {
+    const two = track(makeMultiDecompStore("a.md", "b.md"))
+    const one = track(makeMultiDecompStore("plan-a.md"))
+    const twoScan = createPlansScanCache(two.port).get(two.projectDir)
+    const oneScan = createPlansScanCache(one.port).get(one.projectDir)
+    assert.deepEqual(boundVerdictApproval(["b.md"], twoScan), {
       name: "b.md",
-      key: keyOf(two, "b.md"),
+      key: twoScan.fileKeys.get("b.md"),
     })
-    assert.equal(boundVerdictApproval(["a.md", "b.md"], two), null)
-    assert.deepEqual(boundVerdictApproval([], one)?.name, "plan-a.md")
-    assert.equal(boundVerdictApproval([], two), null)
-    assert.equal(boundVerdictApproval([], join(makeTempDir(), "missing")), null)
+    assert.equal(boundVerdictApproval(["a.md", "b.md"], twoScan), null)
+    assert.deepEqual(boundVerdictApproval([], oneScan)?.name, "plan-a.md")
+    assert.equal(boundVerdictApproval([], twoScan), null)
+    assert.equal(boundVerdictApproval([], scanFromRows([])), null)
   })
 
-  test("soleDecomposedPlan yields the empty name for an unreadable plans dir", () => {
-    assert.equal(soleDecomposedPlan(join(makeTempDir(), "missing")), "")
+  test("soleDecomposedPlan yields the empty name for an empty scan", () => {
+    assert.equal(soleDecomposedPlan(scanFromRows([])), "")
+  })
+
+  test("the plan-store port forwards telemetry rows to the deps' sink", () => {
+    const rows: ShimTelemetryRow[] = []
+    const port = plansPort({
+      store: {} as never,
+      journalTelemetry: (row) => rows.push(row),
+    })
+    assert.equal(port.harness, "claude-code")
+    const row = { type: "error", error: "plans store unreadable" } as never
+    port.journal(row)
+    assert.deepEqual(rows, [row])
   })
 })
 
-/** The spec-region content key the shared scan computed for a plan file. */
-function keyOf(plansDir: string, name: string): string {
-  return plansScan.get(plansDir).fileKeys.get(name)!
+/** The spec-region content key the plan store computed for a plan. */
+function keyOf(fx: PlansFixture, name: string): string {
+  return createPlansScanCache(fx.port).get(fx.projectDir).fileKeys.get(name)!
 }
 
 describe("review gate capture sizing", () => {
@@ -873,7 +918,6 @@ describe("CLI block mapping", () => {
     const deps: EnforceDeps = {
       journalTelemetry: () => {},
       store: db.store,
-      plansDir: join(dir, "plans"),
       projectDir: dir,
       approvals: fakeApprovals(),
       readFinalAssistantMessage: () => null,

@@ -10,8 +10,6 @@
 
 import { test } from "node:test"
 import assert from "node:assert/strict"
-import * as fs from "node:fs"
-import * as path from "node:path"
 
 import { BlockError, createGates } from "../../src/gates/gates.ts"
 import { defaultConfig } from "../../src/config/config.ts"
@@ -26,6 +24,7 @@ import {
   isolatedEnv,
   journalEntries,
   makeFakeHost,
+  seedDraftPlans,
   tmpDir,
   type FakeHost,
 } from "../support/helpers.ts"
@@ -74,8 +73,8 @@ const PLANNER_OUT_OF_SCOPE_CLAUSE =
 const DISPATCH_BUDGET_MESSAGE =
   "BLOCKED by turnstile: task dispatch budget (16) exhausted — the pipeline is looping. STOP: do not dispatch further subagents. Escalate to the user: report the stuck pipeline and wait for new instructions (a new task resets the counters; raise maxTotalDispatches in your config to widen the budget)."
 
-/** Boots the plugin in a temp project dir containing a plan file, so the
- *  plan gate is live. */
+/** Boots the plugin in a temp project dir with a draft plan row in the
+ *  boot's journal database, so the plan gate is live. */
 async function bootWithPlan(): Promise<{
   h: FakeHost
   dispose: () => void
@@ -83,9 +82,8 @@ async function bootWithPlan(): Promise<{
   restore: () => void
 }> {
   const project = tmpDir()
-  fs.mkdirSync(path.join(project, ".opencode", "plans"), { recursive: true })
-  fs.writeFileSync(path.join(project, ".opencode", "plans", "plan.md"), "# P\n")
   const metricsDir = tmpDir()
+  seedDraftPlans(metricsDir, project, { "plan.md": "# P\n" })
   const h = makeFakeHost()
   const prev = process.cwd()
   process.chdir(project)

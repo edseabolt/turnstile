@@ -52,6 +52,7 @@ const psScript = join(repoRoot, "scripts/ps.mjs")
 const provScript = join(repoRoot, "scripts/prov.mjs")
 const provViewsScript = join(repoRoot, "scripts/prov-views.mjs")
 const reviewScript = join(repoRoot, "scripts/review.mjs")
+const plansSearchScript = join(repoRoot, "scripts/plans-search.mjs")
 const migrateScript = join(repoRoot, "scripts/migrate.mjs")
 const configScript = join(repoRoot, "scripts/config.mjs")
 
@@ -98,8 +99,11 @@ Commands:
              (plan verdicts, decomposition items with per-item evidence,
              files touched, gate history, reviewer verdicts, recovery rows)
              (read-only; review [sessionID|latest] defaults to the most recent
-             session; --json prints machine-readable output; --plans-dir
-             overrides the plan-file directory, default .opencode/plans)
+             session; --json prints machine-readable output)
+  plans      Search the turnstile plan store (the journal database's approvals
+             full-text index) and print one line per hit: name, updated_at,
+             snippet (read-only; plans <query> [--project <dir>]; --json
+             prints machine-readable output)
   migrate    Convert the legacy file journals into the journal database
              (migrate [--dry-run] [--prune] [--home <dir>]; --dry-run lists
              what would convert and writes nothing; --prune deletes the
@@ -801,6 +805,8 @@ const SPAWN_COMMANDS = new Map([
   // Read-only review-bundle surface over the journal database (writes
   // nothing).
   ["review", reviewScript],
+  // Read-only plan-store search surface (writes nothing).
+  ["plans", plansSearchScript],
   // The migration cutover surface: converts the legacy file journals into
   // the journal database through the storage port (scripts/migrate.mjs, the
   // thin bridge to the TS engine).

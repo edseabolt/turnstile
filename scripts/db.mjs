@@ -20,6 +20,11 @@ import { DatabaseSync } from "node:sqlite"
 import { createDbStore, probeFts } from "../src/journal/db-store.mjs"
 import { assertTableShapes } from "../src/journal/shape-guard.mjs"
 import {
+  assertSupportedVersion,
+  stampSchemaVersion,
+  upgradeSchema,
+} from "../src/journal/version-gate.mjs"
+import {
   BASE_STATEMENTS,
   FTS_BACKFILL_STATEMENTS,
   FTS_STATEMENTS,
@@ -97,31 +102,6 @@ function readSchemaVersion(db) {
 }
 
 /**
- * Refuses a database stamped with a version this build does not support (the
- * scripts-side twin of db.ts's guard; there is no file fallback to degrade
- * into, so either direction is a hard stop with an actionable message).
- * @param {string} version The stamped version string.
- * @param {string} filePath The database path, for the error message.
- * @throws {Error} When the version is not exactly this build's version.
- */
-function assertSupportedVersion(version, filePath) {
-  // Strict digits: a corrupted stamp like "1abc" must not prefix-parse
-  // into a passing version.
-  const stored = /^\d+$/.test(version) ? Number.parseInt(version, 10) : Number.NaN
-  if (stored === SCHEMA_VERSION) return
-  if (Number.isNaN(stored) || stored < SCHEMA_VERSION) {
-    throw new Error(
-      `turnstile: database at ${filePath} has schema version '${version}', which this build ` +
-        `(version ${SCHEMA_VERSION}) cannot read. Move or delete the file and re-run setup.`,
-    )
-  }
-  throw new Error(
-    `turnstile: database at ${filePath} has schema version ${stored}, newer than this build ` +
-      `(version ${SCHEMA_VERSION}) supports. Upgrade the opencode-turnstile package to open it.`,
-  )
-}
-
-/**
  * Refuses a versionless database file that already holds tables this init
  * does not create: such a file is someone else's database, and adopting it
  * would corrupt foreign data. The `sqlite_%` and FTS shadow names are
@@ -158,24 +138,14 @@ function applyFtsSchema(db) {
 }
 
 /**
- * Stamps the schema version into the `meta` table after a fresh init.
- * @param {DatabaseSync} db The open database handle.
- * @returns {void}
- */
-function stampSchemaVersion(db) {
-  db.prepare(
-    "INSERT INTO meta (key, value) VALUES ('schema_version', ?)" +
-      " ON CONFLICT(key) DO UPDATE SET value = excluded.value",
-  ).run(String(SCHEMA_VERSION))
-}
-
-/**
  * Opens (creating if needed) the turnstile database for the resolved home
  * and returns the shared storage port over it. Fresh databases get the
  * shared DDL from `src/journal/schema.mjs` and a stamped schema version;
- * existing databases must carry exactly this build's schema version. On
- * every open where the FTS probe passes, the FTS schema is (re)applied
- * idempotently. The open is read-write: the CLI surfaces create the database
+ * existing databases must carry this build's schema version, or one an
+ * in-place upgrade step can bring there (the shared version gate in
+ * `src/journal/version-gate.mjs` admits it and the upgrade runs before the
+ * shape guard). On every open where the FTS probe passes, the FTS schema
+ * is (re)applied idempotently. The open is read-write: the CLI surfaces create the database
  * on first use and the `trace` subcommand appends regardless of plugin
  * state.
  * @param {Record<string, string | undefined>} env Environment for the home
@@ -202,7 +172,8 @@ export function openScriptsDatabase(env, home = resolveHome(env)) {
       if (fts) applyFtsSchema(db)
       stampSchemaVersion(db)
     } else {
-      assertSupportedVersion(version, dbPath)
+      const stored = assertSupportedVersion(version, dbPath, true)
+      if (stored !== SCHEMA_VERSION) upgradeSchema(db, stored)
       assertTableShapes(db, dbPath)
       if (fts) applyFtsSchema(db)
     }

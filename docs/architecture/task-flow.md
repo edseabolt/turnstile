@@ -11,7 +11,7 @@ A typical enforced run:
    carries earned flags across a continuation prompt with an unchanged
    worktree fingerprint).
 2. The planner runs (subject only to loop caps); its `AC-n`/`chunk-N` plan
-   lands in `.opencode/plans/`. With `requirementsPhase: true` a
+   lands in the journal database's plan store. With `requirementsPhase: true` a
    non-trivial task first dispatches the requirements subagent, whose spec
    (after the Open Questions round-trip) is passed verbatim into the planner
    dispatch (see [Requirements phase](gates.md#requirements-phase-opt-in-ungated)).

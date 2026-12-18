@@ -1,0 +1,258 @@
+/**
+ * @fileoverview End-to-end plan-row production tests: the three real write
+ * paths land plan rows in the journal database with NO helper seeding (no
+ * test calls `recordDraftPlan` directly) — a planner result delivery records
+ * the draft under its dispatch-prompt candidate (or the plan's first
+ * heading), a human approval prompt carrying the plan text ingests it before
+ * the binding resolves, and the subsequent plan-reviewer APPROVE binds the
+ * ingested row (flipping it to the approved scheme).
+ */
+
+import { test } from "node:test"
+import assert from "node:assert/strict"
+import * as path from "node:path"
+
+import { turnstile } from "../../opencode/turnstile.ts"
+import {
+  callSession,
+  callTool,
+  isolatedEnv,
+  journalEntries,
+  makeFakeHost,
+  tmpDir,
+  waitUntil,
+  type FakeHost,
+} from "../support/helpers.ts"
+import { closeDatabase, openDatabase } from "../../src/journal/db.ts"
+import { projectScope } from "../../src/journal/project-scope.mjs"
+import { recordPlannerPlanDelivery } from "../../src/hooks/tool-hooks-after.ts"
+import type { TurnstileContext } from "../../src/hooks/hooks-core.ts"
+
+const PLAN_TEXT = "# Feature X\n\nBuild the thing.\n\n## Decomposition\n\n- step one\n"
+
+/** Boots a temp project with no seeded plan rows: every row in the asserts
+ *  below was produced by the production path under test. */
+async function boot(): Promise<{
+  h: FakeHost
+  metricsDir: string
+  project: string
+  restore: () => void
+}> {
+  const project = tmpDir()
+  const metricsDir = tmpDir()
+  const prev = process.cwd()
+  process.chdir(project)
+  const h = makeFakeHost()
+  const setup = turnstile(h.host, {
+    env: isolatedEnv(metricsDir),
+    config: { home: metricsDir, alwaysEnforce: true },
+  })
+  const dispose = (await setup(h.host)) as () => void
+  return {
+    h,
+    metricsDir,
+    project,
+    restore: (): void => {
+      dispose()
+      process.chdir(prev)
+    },
+  }
+}
+
+/** The plan rows the boot's journal database holds for the project. */
+function planRows(metricsDir: string, project: string): Array<Record<string, any>> {
+  const db = openDatabase(path.join(metricsDir, "turnstile.db"), { readOnly: true })
+  try {
+    return db.store.approvalsForProject("opencode", projectScope(project))
+  } finally {
+    closeDatabase(db)
+  }
+}
+
+const planEntries = (metricsDir: string): Array<Record<string, any>> =>
+  journalEntries(metricsDir).filter((l) => l.type === "plan")
+
+test("a planner delivery records its plan row and a later plan-reviewer APPROVE binds it", async () => {
+  const { h, metricsDir, project, restore } = await boot()
+  try {
+    await h.pushEvent({
+      type: "session.created",
+      data: { sessionID: "c1", parentID: "p1", agent: "planner" },
+    })
+    // Dispatch the planner with the plan file named in the prompt: the
+    // unique candidate is the row name the delivery records under.
+    await callTool(h, "execute.before", {
+      tool: "task",
+      sessionID: "p1",
+      input: { agent: "planner", prompt: "Produce the plan for feature-x.md." },
+    })
+    await callTool(h, "execute.after", {
+      tool: "task",
+      sessionID: "c1",
+      input: { agent: "planner" },
+      result: { output: PLAN_TEXT },
+    })
+    const rows = planRows(metricsDir, project)
+    assert.equal(rows.length, 1)
+    assert.equal(rows[0]!.name, "feature-x.md")
+    assert.equal(rows[0]!.scheme, "draft")
+    assert.equal(rows[0]!.plan, PLAN_TEXT)
+
+    // The plan-reviewer round over the now-existing row binds it.
+    await h.pushEvent({
+      type: "session.created",
+      data: { sessionID: "c2", parentID: "p1", agent: "plan-reviewer" },
+    })
+    await callTool(h, "execute.before", {
+      tool: "task",
+      sessionID: "p1",
+      input: { agent: "plan-reviewer", prompt: "Review feature-x.md for scope." },
+    })
+    await callTool(h, "execute.after", {
+      tool: "task",
+      sessionID: "c2",
+      input: { agent: "plan-reviewer" },
+      result: { output: "\nVERDICT: APPROVE crit=0 high=0 med=0 low=0\n" },
+    })
+    await waitUntil(() => planEntries(metricsDir).some((l) => l.result === "APPROVE"))
+    const approval = planEntries(metricsDir).at(-1)!
+    assert.equal(approval.plan, "feature-x.md")
+    assert.ok(typeof approval.planKey === "string" && approval.planKey !== "")
+    // The bound approval flipped the row to the approved scheme.
+    const approved = planRows(metricsDir, project).find((r) => r.name === "feature-x.md")!
+    assert.equal(approved.scheme, "spec")
+  } finally {
+    restore()
+  }
+})
+
+test("a planner delivery with no unique dispatch candidate derives the row name from the heading", async () => {
+  const { h, metricsDir, project, restore } = await boot()
+  try {
+    await h.pushEvent({
+      type: "session.created",
+      data: { sessionID: "c1", parentID: "p1", agent: "planner" },
+    })
+    await callTool(h, "execute.before", {
+      tool: "task",
+      sessionID: "p1",
+      input: { agent: "planner", prompt: "Write the plan. No file named." },
+    })
+    await callTool(h, "execute.after", {
+      tool: "task",
+      sessionID: "c1",
+      input: { agent: "planner" },
+      result: { output: PLAN_TEXT },
+    })
+    const rows = planRows(metricsDir, project)
+    assert.equal(rows.length, 1)
+    assert.equal(rows[0]!.name, "feature-x.md")
+    assert.equal(rows[0]!.plan, PLAN_TEXT)
+  } finally {
+    restore()
+  }
+})
+
+test("a planner delivery with no candidate and no heading records nothing", async () => {
+  const { h, metricsDir, project, restore } = await boot()
+  try {
+    await h.pushEvent({
+      type: "session.created",
+      data: { sessionID: "c1", parentID: "p1", agent: "planner" },
+    })
+    await callTool(h, "execute.before", {
+      tool: "task",
+      sessionID: "p1",
+      input: { agent: "planner", prompt: "Write the plan." },
+    })
+    await callTool(h, "execute.after", {
+      tool: "task",
+      sessionID: "c1",
+      input: { agent: "planner" },
+      result: { output: "No heading here, just prose." },
+    })
+    assert.deepEqual(planRows(metricsDir, project), [])
+    // The drop is observable: one journal row names the delivery.
+    const drops = journalEntries(metricsDir).filter(
+      (l) => l.type === "error" && String(l.error).includes("planner plan delivery dropped"),
+    )
+    assert.equal(drops.length, 1)
+    assert.match(String(drops[0]!.error), /c1/)
+  } finally {
+    restore()
+  }
+})
+
+test("a planner delivery whose context throws journals one error and fails open", () => {
+  const journaled: Record<string, unknown>[] = []
+  const ctx = {
+    ledger: {
+      parentOf: () => {
+        throw new Error("boom")
+      },
+    },
+    plannerPlanTarget: new Map(),
+    journaler: { journal: (row: Record<string, unknown>) => void journaled.push(row) },
+  } as unknown as TurnstileContext
+  assert.doesNotThrow(() => recordPlannerPlanDelivery(ctx, "c1", PLAN_TEXT))
+  assert.equal(journaled.length, 1)
+  assert.equal(journaled[0]!.type, "error")
+  assert.match(String(journaled[0]!.error), /planner plan delivery: .*boom/)
+})
+
+test("a plan-reviewer APPROVE ingests a plan supplied only in its dispatch prompt", async () => {
+  const { h, metricsDir, project, restore } = await boot()
+  try {
+    await h.pushEvent({
+      type: "session.created",
+      data: { sessionID: "c1", parentID: "p1", agent: "plan-reviewer" },
+    })
+    const prompt = "Review supplied-plan.md:\n\n# Supplied Plan\n\nDo the thing.\n"
+    await callTool(h, "execute.before", {
+      tool: "task",
+      sessionID: "p1",
+      input: { agent: "plan-reviewer", prompt },
+    })
+    await callTool(h, "execute.after", {
+      tool: "task",
+      sessionID: "c1",
+      input: { agent: "plan-reviewer" },
+      result: { output: "\nVERDICT: APPROVE crit=0 high=0 med=0 low=0\n" },
+    })
+    await waitUntil(() => planEntries(metricsDir).some((l) => l.result === "APPROVE"))
+    const rows = planRows(metricsDir, project)
+    assert.equal(rows.length, 1)
+    assert.equal(rows[0]!.name, "supplied-plan.md")
+    assert.equal(rows[0]!.scheme, "spec")
+    const approval = planEntries(metricsDir).at(-1)!
+    assert.equal(approval.plan, "supplied-plan.md")
+  } finally {
+    restore()
+  }
+})
+
+test("a human approval prompt carrying the plan text lands the row and binds the approval", async () => {
+  const { h, metricsDir, project, restore } = await boot()
+  try {
+    await callSession(h, "prompt", {
+      sessionID: "p1",
+      messageID: "msg_1",
+      text: "PLAN APPROVED: feature-y.md\n\n# Feature Y\n\nDo it.\n",
+    })
+    await waitUntil(() =>
+      planEntries(metricsDir).some((l) => l.result === "APPROVE" && l.source === "session-prompt"),
+    )
+    const rows = planRows(metricsDir, project)
+    assert.equal(rows.length, 1)
+    assert.equal(rows[0]!.name, "feature-y.md")
+    // The raw approval prompt is the ingestion body: the row carries it
+    // verbatim (the spec-region key derivation handles the marker line).
+    assert.equal(rows[0]!.plan, "PLAN APPROVED: feature-y.md\n\n# Feature Y\n\nDo it.\n")
+    const approval = planEntries(metricsDir).find(
+      (l) => l.result === "APPROVE" && l.source === "session-prompt",
+    )!
+    assert.equal(approval.plan, "feature-y.md")
+  } finally {
+    restore()
+  }
+})

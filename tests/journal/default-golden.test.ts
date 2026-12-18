@@ -7,9 +7,7 @@
  * execution host hostname; `model` stays absent with no observed snapshot).
  */
 
-import * as fs from "node:fs"
 import * as os from "node:os"
-import * as path from "node:path"
 
 import { test } from "node:test"
 import assert from "node:assert/strict"
@@ -22,6 +20,7 @@ import {
   isolatedEnv,
   journalEntries,
   makeFakeHost,
+  seedDraftPlans,
   tmpDir,
   traceText,
   type FakeHost,
@@ -315,18 +314,17 @@ test("golden: the block messages are byte-identical", async () => {
   dispose()
 })
 
-/** Boots a temp project dir whose `.opencode/plans` holds one plan file, and
- *  the plugin over a fake host with a temp metrics dir (chdir-scoped), so the
- *  gate state keys off a private project rather than the repo root. */
+/** Boots a temp project dir with one plan row in the metrics home's journal
+ *  database, and the plugin over a fake host (chdir-scoped), so the gate
+ *  state keys off a private project rather than the repo root. */
 async function bootDefaultPlan(): Promise<{
   h: FakeHost
   dispose: () => void
   metricsDir: string
 }> {
   const project = tmpDir()
-  fs.mkdirSync(path.join(project, ".opencode", "plans"), { recursive: true })
-  fs.writeFileSync(path.join(project, ".opencode", "plans", "plan.md"), "# Plan\n\nBody text.\n")
   const metricsDir = tmpDir()
+  seedDraftPlans(metricsDir, project, { "plan.md": "# Plan\n\nBody text.\n" })
   const h = makeFakeHost()
   const prev = process.cwd()
   process.chdir(project)
@@ -350,7 +348,7 @@ async function bootDefaultPlan(): Promise<{
 
 /** Golden: a `PLAN APPROVED:` marker in the user prompt journals a plan
  *  APPROVE entry from the prompt channel (`source:"session-prompt"`), stamped
- *  with the current plans-dir signature (no bound identity — the prompt
+ *  with the current row-based plan signature (no bound identity — the prompt
  *  carries no plan-name candidates). */
 test("golden: prompt-channel PLAN APPROVED plan entry shape", async () => {
   const { h, dispose, metricsDir } = await bootDefaultPlan()

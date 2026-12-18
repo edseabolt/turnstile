@@ -35,7 +35,6 @@ const NON_EMPTY_STRING_KEYS = [
   "taskDoneMarker",
   "planReviewAcceptMarker",
   "planReviewRejectMarker",
-  "plansDir",
 ] as const
 
 /** The definitive literal-set keys with their exact warning wording. */

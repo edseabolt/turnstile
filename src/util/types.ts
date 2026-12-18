@@ -921,7 +921,7 @@ export interface GateState {
    * sha256 hex of the bound plan file's bytes at approval time; "" = unknown.
    * A bound approval is stale when the bound plan's current file hash differs
    * (`plan-edited`) or the file no longer exists (`plan-missing`); changes to
-   * other plans-dir files do not invalidate it. Paired with `approvedPlan`
+   * other plan-store rows do not invalidate it. Paired with `approvedPlan`
    * across replay and the grace-prompt carry.
    */
   approvedPlanKey: string
@@ -1216,8 +1216,6 @@ export interface TurnstileConfig {
    * a plan-reviewer verdict. Defaults to `PLAN APPROVED:`.
    */
   approvalMarker: string
-  /** Project-relative directory scanned for `## Decomposition` plans. */
-  plansDir: string
   /** Whether the human-readable trace file is written (JSONL journal always). */
   trace: boolean
   /**

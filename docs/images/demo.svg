@@ -80,7 +80,7 @@
   <text x="382" y="300" font-family="ui-monospace, SFMono-Regular, Menlo, monospace" font-size="21" fill="#A6ADC8">dispatch planner</text>
 
   <text x="196" y="338" font-family="ui-monospace, SFMono-Regular, Menlo, monospace" font-size="21" fill="#CBA6F7">planner ▸</text>
-  <text x="314" y="338" font-family="ui-monospace, SFMono-Regular, Menlo, monospace" font-size="21" fill="#A6ADC8">.opencode/plans/retry-backoff.md — ## Decomposition chunk-1 chunk-2</text>
+  <text x="314" y="338" font-family="ui-monospace, SFMono-Regular, Menlo, monospace" font-size="21" fill="#A6ADC8">plan row "retry-backoff.md" (draft) — ## Decomposition chunk-1 chunk-2</text>
 
   <!-- 2 · plan review: executor jumps the gun -->
   <text x="196" y="376" font-family="ui-monospace, SFMono-Regular, Menlo, monospace" font-size="21" fill="#CBA6F7">orchestrator ▸</text>

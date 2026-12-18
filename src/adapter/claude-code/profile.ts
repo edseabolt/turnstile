@@ -4,19 +4,23 @@
  * approval) and the review gate (child result/stop marker capture with a
  * size-banded transcript fallback and a stop surface that never blocks: the
  * Stop hook fires for the parent session, which has no marker of its own).
- * The plan gate reuses the shared plans-dir scan (`src/gates/plans-scan.ts`)
+ * The plan gate reuses the shared DB-backed plan store (`src/gates/plans-store.ts`)
  * for its `## Decomposition` detection; the marker regexes are imported from
  * `src/markers/markers.ts`, never duplicated. Both gates return
  * `GateVerdict`s: a deliberate `BlockError` maps to a block verdict (the
  * core's before-phase mapping); every internal error is journaled and
  * allows (fail-open).
  */
-
 import { BlockError } from "../../gates/gates.ts"
 import { bindingForScan, referencedPlans } from "../../gates/plan-gate-status.ts"
-import { createPlansScanCache } from "../../gates/plans-scan.ts"
-import type { PlansScan } from "../../gates/plans-scan.ts"
+import {
+  createPlansScanCache,
+  type PlansScan,
+  type PlansStorePort,
+} from "../../gates/plans-store.ts"
+import type { JournalStore } from "../../journal/store.ts"
 import type { DurablePlanApprovalState } from "../../state/ledger.ts"
+import { CC_HARNESS } from "./db-state.ts"
 import {
   GATE_RE,
   VERDICT_RE,
@@ -24,7 +28,6 @@ import {
   normalizeMarker,
   verdictResultOf,
 } from "../../markers/markers.ts"
-import type { TurnstileConfig } from "../../util/types.ts"
 import { ALLOW } from "../core.ts"
 import type { GateVerdict, HarnessEvent } from "../core.ts"
 import type { ShimTelemetryRow } from "./shim.ts"
@@ -64,9 +67,9 @@ export interface CcApprovalStore {
  * empty string means nothing is approved.
  */
 export interface PlanGateDeps {
-  /** The absolute plans directory to scan for this dispatch. */
-  plansDir: string
-  /** The approved plan file name, or "" when no approval is recorded. */
+  /** The plan-store scan cache (the project's plan rows, DB-backed). */
+  plans: { get(projectDir: string): PlansScan }
+  /** The approved plan name, or "" when no approval is recorded. */
   approvedPlan: string
   /**
    * The approved plan's spec-region content key at approval time, replayed
@@ -107,64 +110,87 @@ export interface PlanGateDeps {
 }
 
 /**
- * The shared plans-dir scan cache. Only `get(dir)` is called (with an
- * absolute directory from the deps), so the config stub exists solely to
- * satisfy the factory; the scan itself — `## Decomposition` detection,
- * hashing, caching — is the shared plans-scan boundary's, never copied.
- * Exported so the prompt-admission module resolves approval bindings
- * against the same cache instance instead of building a second one.
+ * The deps slice the plan-store port binds from: the journal database's
+ * storage port and the telemetry sink the fail-open rows ride.
  */
-export const plansScan = createPlansScanCache({ plansDir: "." } as TurnstileConfig)
-
+export interface CcPlansPortDeps {
+  /** The storage port (the approvals table reads and writes). */
+  store: JournalStore
+  /** Appends one telemetry row to the family-wide telemetry sink. */
+  journalTelemetry(row: ShimTelemetryRow): void
+}
 /**
- * Resolves the plan name a verdict approval captures: the sole decomposed
- * plan in the current scan. Zero or multiple decomposed plans yield ""
- * (the approval stays unnamed), so the plan gate stays red rather than
- * guessing which plan the reviewer approved. An unreadable plans dir also
- * yields "" (the scan's own fail-open contract).
- * @param plansDir The plans directory to scan.
- * @returns The sole decomposed plan name, or "".
+ * Builds the plan-store port over the CC journal families: harness
+ * `claude-code`, the deps' storage port, and the telemetry sink cast to the
+ * port's record shape (the fail-open rows are `{type:"error", error}`).
+ * @param deps The deps the port binds from.
+ * @returns The plan-store port.
  */
-export function soleDecomposedPlan(plansDir: string): string {
-  try {
-    const scan = plansScan.get(plansDir)
-    return scan.decomp.size === 1 ? [...scan.decomp][0]! : ""
-  } catch {
-    return ""
+export function plansPort(deps: CcPlansPortDeps): PlansStorePort {
+  return {
+    harness: CC_HARNESS,
+    store: deps.store,
+    journal: (e) => deps.journalTelemetry(e as unknown as ShimTelemetryRow),
   }
 }
-
+/** One built plan-store scan cache, memoized per storage port. */
+type PlansCache = ReturnType<typeof createPlansScanCache>
+/** The per-store memo: one cache instance per journal database. */
+const plansCaches = new WeakMap<JournalStore, PlansCache>()
+/**
+ * Returns the plan-store scan cache for the deps' journal database, built
+ * once per store and memoized, so every surface (plan gate, admission
+ * binding, verdict credit) reads the same instance's cache cell.
+ * @param deps The deps the port binds from.
+ * @returns The memoized scan cache.
+ */
+export function plansCacheFor(deps: CcPlansPortDeps): PlansCache {
+  let cache = plansCaches.get(deps.store)
+  if (cache === undefined) {
+    cache = createPlansScanCache(plansPort(deps))
+    plansCaches.set(deps.store, cache)
+  }
+  return cache
+}
+/**
+ * Resolves the plan name a verdict approval captures: the sole decomposed
+ * plan in the scan. Zero or multiple decomposed plans yield "" (the
+ * approval stays unnamed), so the plan gate stays red rather than guessing
+ * which plan the reviewer approved.
+ * @param scan The current plan-store scan.
+ * @returns The sole decomposed plan name, or "".
+ */
+export function soleDecomposedPlan(scan: PlansScan): string {
+  return scan.decomp.size === 1 ? [...scan.decomp][0]! : ""
+}
 /**
  * Resolves the plan identity a verdict approval binds, by the first rule
  * that resolves: the journaled dispatch candidates intersected with the
  * current scan (`bindingForScan`, the OpenCode `planApprovalBinding` rule),
  * else the sole decomposed plan (the pre-existing CC fallback), else
- * nothing. An unreadable plans dir leaves the approval unbound (fail-open).
+ * nothing.
  * @param candidates The plan names the plan-reviewer dispatch prompt
  *     mentioned (replayed from the session's `plan-target` row).
- * @param plansDir The plans directory to scan.
+ * @param scan The current plan-store scan.
  * @returns The bound identity, or null when nothing binds.
  */
 export function boundVerdictApproval(
   candidates: string[],
-  plansDir: string,
-): { name: string; key: string } | null {
-  try {
-    const scan = plansScan.get(plansDir)
-    const bound = bindingForScan(scan, candidates)
-    if (bound !== undefined) return bound
-    const sole = soleDecomposedPlan(plansDir)
-    // The sole plan is a scan member, so its key exists.
-    if (sole !== "") return { name: sole, key: scan.fileKeys.get(sole)! }
-  } catch {
-    // Unreadable plans dir: the approval stays unbound (fail-open).
-  }
+  scan: PlansScan,
+): {
+  name: string
+  key: string
+} | null {
+  const bound = bindingForScan(scan, candidates)
+  if (bound !== undefined) return bound
+  const sole = soleDecomposedPlan(scan)
+  // The sole plan is a scan member, so its key exists.
+  if (sole !== "") return { name: sole, key: scan.fileKeys.get(sole)! }
   return null
 }
-
 /**
  * The plan gate: denies an executor dispatch while a plan in the scanned
- * plans dir carries a `## Decomposition` block and no approval covers it.
+ * plan store carries a `## Decomposition` block and no approval covers it.
  * Two credit channels green the gate before that deny, mirroring the
  * OpenCode dispatch guard (`planGateStatus` in
  * `src/gates/plan-gate-status.ts`): a credited plan-reviewer verdict
@@ -174,7 +200,7 @@ export function boundVerdictApproval(
  * and decomposition gates run only on the executor branch): the
  * plan-reviewer dispatch that earns the approval, and every other pipeline
  * stage, dispatch freely. A dispatch of any other tool, an after-phase
- * event, or a plans dir with no decomposed plan allows. An unreadable plans
+ * event, or a plan store with no decomposed plan allows. An unreadable plans
  * dir fails open (journaled).
  * @param event The harness event to enforce.
  * @param deps The plan-gate deps.
@@ -196,13 +222,13 @@ export function planGate(event: HarnessEvent, deps: PlanGateDeps): GateVerdict {
  * Builds the plan-review-pending block message: the OpenCode pause prose
  * (`planReviewPendingBlockBody` in `src/dispatch/dispatch-guard.ts`), the
  * same second-source precedent the plan-gate block message documents.
- * @param deps The plan-gate deps (the plans dir and the two literals).
+ * @param deps The plan-gate deps (the plan store and the two literals).
  * @returns The block message.
  */
 function planReviewPendingMessage(deps: PlanGateDeps): string {
   return (
     `BLOCKED by turnstile: user plan review is enabled (planUserReview) and the planner ` +
-    `wrote a plan for this task. Present the plan file(s) under ${deps.plansDir} to ` +
+    `wrote a plan for this task. Present the plan (in the turnstile plan store) to ` +
     `the user for review and edits; dispatch this plan-reviewer only after the user's ` +
     `OWN prompt contains ${deps.planReviewAcceptMarker} (accept — the edited file is ` +
     `what the reviewer reads), or ${deps.planReviewRejectMarker} to abort/regenerate ` +
@@ -221,22 +247,22 @@ function planReviewPendingMessage(deps: PlanGateDeps): string {
  * deps carry no marker today and widening their surface for prose is not
  * worth the coupling, consistent with the default verdict-marker prose the
  * base message already hardcodes.
- * @param deps The plan-gate deps (the plans dir and the unbound flag are
+ * @param deps The plan-gate deps (the plan store and the unbound flag are
  *     read from them).
  * @returns The block message.
  */
 function noPlanApprovalMessage(deps: PlanGateDeps): string {
   const base =
-    "BLOCKED by turnstile: no plan approval for the decomposed plan(s) in " +
-    `${deps.plansDir}. Dispatch the plan-reviewer subagent first; proceed with ` +
+    "BLOCKED by turnstile: no plan approval for the decomposed plan(s) in the " +
+    `turnstile plan store. Dispatch the plan-reviewer subagent first; proceed with ` +
     "executor only after its first line is " +
     "`VERDICT: APPROVE crit=<n> high=<n> med=<n> low=<n>`."
   if (deps.unboundApproval !== true) return base
   return (
     base +
-    ` An approval literal was captured earlier, but it named no plan file under ` +
-    `${deps.plansDir}, so it bound to nothing. Re-state the approval with the plan ` +
-    `filename, for example: PLAN APPROVED: <plan-file>.md.`
+    ` An approval literal was captured earlier, but it named no plan in the ` +
+    `turnstile plan store, so it bound to nothing. Re-state the approval with the ` +
+    `plan name, for example: PLAN APPROVED: <plan-name>.md.`
   )
 }
 
@@ -253,7 +279,7 @@ function staleApprovalMessage(deps: PlanGateDeps): string {
   return (
     "BLOCKED by turnstile: the approved plan " +
     deps.approvedPlan +
-    " no longer matches its approved content (the file was edited or " +
+    " no longer matches its approved content (the plan was edited or " +
     "removed since the approval). Dispatch the plan-reviewer subagent " +
     "again; proceed with executor only after its first line is " +
     "`VERDICT: APPROVE crit=<n> high=<n> med=<n> low=<n>`."
@@ -288,7 +314,7 @@ function planGateDecision(deps: PlanGateDeps): GateVerdict {
   // earned — the same scoping as the OpenCode dispatch guard's executor
   // branch.
   if (deps.targetAgent !== "executor") return ALLOW
-  return executorPlanVerdict(deps, plansScan.get(deps.plansDir))
+  return executorPlanVerdict(deps, deps.plans.get(deps.projectDir))
 }
 
 /**
@@ -300,7 +326,7 @@ function planGateDecision(deps: PlanGateDeps): GateVerdict {
  * no resolvable mention the bound plan name covers the rest under the same
  * staleness guard; anything else blocks.
  * @param deps The plan-gate deps.
- * @param scan The current plans-dir scan.
+ * @param scan The current plan-store scan.
  * @returns The allow verdict, or throws the deliberate block.
  * @throws BlockError when a decomposed plan lacks approval, or when a bound
  *     approval no longer matches its plan's content.
@@ -330,7 +356,7 @@ function executorPlanVerdict(deps: PlanGateDeps, scan: PlansScan): GateVerdict {
  * bound credit greens only while the plan's content still matches the
  * approval-time key, and blocks with the stale message otherwise.
  * @param deps The plan-gate deps (the approved plan and its key).
- * @param scan The current plans-dir scan.
+ * @param scan The current plan-store scan.
  * @returns The allow verdict, or throws the deliberate block.
  * @throws BlockError when the bound approval is stale.
  */
@@ -349,7 +375,7 @@ function creditedPlanVerdict(deps: PlanGateDeps, scan: PlansScan): GateVerdict {
  * verified legacy record still reports `live`.
  * @param name The plan file name the dispatch prompt resolved.
  * @param deps The plan-gate deps (the port and the project scope).
- * @param scan The current plans-dir scan (the candidate content keys).
+ * @param scan The current plan-store scan (the candidate content keys).
  * @returns The durable approval state for the plan.
  */
 function durablePlanState(
@@ -376,7 +402,7 @@ function durablePlanState(
  * nothing to compare, the OpenCode accept-once rule for an unstampable
  * approval applies.
  * @param deps The plan-gate deps (the approved plan and its key).
- * @param scan The current plans-dir scan.
+ * @param scan The current plan-store scan.
  * @returns True when the bound approval no longer matches its plan's content.
  */
 function approvalStale(deps: PlanGateDeps, scan: PlansScan): boolean {
@@ -390,7 +416,7 @@ function approvalStale(deps: PlanGateDeps, scan: PlansScan): boolean {
  * distinct decomposed mentions resolve nothing (the strict fallback), so an
  * ambiguous prompt can never green the gate.
  * @param prompt The dispatch prompt text.
- * @param scan The current plans-dir scan.
+ * @param scan The current plan-store scan.
  * @returns The single named decomposed plan, or "".
  */
 function promptActivePlan(prompt: string, scan: PlansScan): string {

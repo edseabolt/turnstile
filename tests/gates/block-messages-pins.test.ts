@@ -9,8 +9,6 @@
 
 import { test } from "node:test"
 import assert from "node:assert/strict"
-import * as fs from "node:fs"
-import * as path from "node:path"
 
 import {
   capBlockMessage,
@@ -25,6 +23,7 @@ import {
   callTool,
   isolatedEnv,
   makeFakeHost,
+  seedDraftPlans,
   tmpDir,
   type FakeHost,
 } from "../support/helpers.ts"
@@ -32,14 +31,13 @@ import {
 /** The resolved default config the message builders render agent names from. */
 const config = defaultConfig({})
 
-/** Boots the plugin over a fake host in a temp project with one plan file,
- *  so the plan gate resolves exactly that plan (the repo's own plans dir
+/** Boots the plugin over a fake host in a temp project with one plan row,
+ *  so the plan gate resolves exactly that plan (the repo's own plan rows
  *  must not leak into the pinned bytes). */
 async function boot(): Promise<{ h: FakeHost; dispose: () => void }> {
   const metricsDir = tmpDir()
   const project = tmpDir()
-  fs.mkdirSync(path.join(project, ".opencode", "plans"), { recursive: true })
-  fs.writeFileSync(path.join(project, ".opencode", "plans", "plan.md"), "# P\n")
+  seedDraftPlans(metricsDir, project, { "plan.md": "# P\n" })
   const h = makeFakeHost()
   const prevCwd = process.cwd()
   process.chdir(project)

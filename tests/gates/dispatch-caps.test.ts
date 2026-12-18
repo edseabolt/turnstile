@@ -244,7 +244,7 @@ test("executor/debugger/unknown draw down only the budget, then block", async ()
   fs.mkdirSync(path.join(project, ".opencode", "plans"), { recursive: true })
   process.chdir(project)
   try {
-    // Boot over an empty plans dir: the plan/decomposition gates are no-ops,
+    // Boot over an empty plan store: the plan/decomposition gates are no-ops,
     // so only the total budget applies to executor/debugger/unknown names.
     const { h, dispose, metricsDir } = await boot({ maxTotalDispatches: 2 })
     try {

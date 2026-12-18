@@ -1,6 +1,6 @@
 /**
  * @fileoverview Plan-verdict concern: stamping a plan-reviewer verdict's
- * approval against the current plans dir (binding the plan identity),
+ * approval against the current plan store (binding the plan identity),
  * journaling the attributed `plan` entry, recording the durable approval,
  * and applying the reset-at-capture scope rule when the bound plan changes.
  * Extracted from `src/hooks/hooks-core.ts`; the shared per-setup state is threaded
@@ -13,6 +13,7 @@ import type { GateLedger } from "../state/ledger.ts"
 import type { GateState } from "../util/types.ts"
 import type { Gates } from "../gates/gates.ts"
 import { approvalResetsScope } from "../state/task-scope.ts"
+import { ingestMissingDraftPlan } from "../gates/plans-store.ts"
 
 /**
  * The state the plan-verdict concern reads and mutates: the shared deps and
@@ -23,10 +24,13 @@ export interface PlanVerdictState {
   journaler: Journaler
   /** The gate-state ledger (buckets + the durable approval store). */
   ledger: GateLedger
-  /** Gate decision service (plans-dir signature + binding resolution). */
+  /** Gate decision service (plan-store signature + binding resolution). */
   gates: Gates
   /** Parent → plan file names from its latest plan-reviewer dispatch. */
   planReviewTarget: Map<string, string[]>
+  /** Parent → the raw dispatch prompt of its latest plan-reviewer dispatch
+   *  (the ingestion body for the round's pre-bind candidate ingestion). */
+  planReviewPrompt: Map<string, string>
   /** Resolves the project directory via session.get, caching per session. */
   resolveProjectDir(sessionID: string): Promise<string>
   /** Clears a session's entire intent-nudge state. */
@@ -36,7 +40,7 @@ export interface PlanVerdictState {
 }
 
 /**
- * Stamps a plan-reviewer verdict's approval against the current plans-dir
+ * Stamps a plan-reviewer verdict's approval against the current plan-store
  * signature so a later re-plan is detectable at dispatch time. An APPROVE
  * against an unreadable dir stamps "" (unknown): the approval is accepted
  * once and stamped on the next enforcing dispatch (fail-open). An APPROVE
@@ -48,9 +52,13 @@ export interface PlanVerdictState {
  * @param st The plan-verdict state.
  * @param s The session's gate state (mutated).
  * @param result The verdict result ("APPROVE" or "BLOCK").
- * @param projectDir The current project directory (for the plans-dir scan).
+ * @param projectDir The current project directory (for the plan-store scan).
  * @param candidates The plan names extracted from the dispatch prompt
  *     (the round's binding candidates).
+ * @param ingestText The raw text the candidates were extracted from (the
+ *     dispatch or approval prompt): the body each not-yet-recorded
+ *     candidate is ingested from before the binding resolves, so a plan
+ *     supplied outside the planner is in the store by the time it binds.
  */
 function stampPlanApprovalBody(
   st: PlanVerdictState,
@@ -58,8 +66,19 @@ function stampPlanApprovalBody(
   result: string,
   projectDir: string,
   candidates: string[],
+  ingestText: string,
 ): void {
   if (result === "APPROVE") {
+    // Pre-bind ingestion from the RAW candidate names (unfiltered by the
+    // scan): each not-yet-recorded candidate lands as a draft row first, so
+    // the binding below resolves against a scan that already holds it.
+    // Skipped when no ingestion body is threaded (the human-binding arm:
+    // its capture site already ingested the prompt).
+    if (ingestText !== "") {
+      for (const name of [...new Set(candidates)]) {
+        ingestMissingDraftPlan(st.journaler, projectDir, name, ingestText)
+      }
+    }
     s.plansSignature = st.gates.plansSignature(projectDir) ?? ""
     const b = st.gates.planApprovalBinding(projectDir, candidates)
     s.approvedPlan = b?.name ?? ""
@@ -74,7 +93,7 @@ function stampPlanApprovalBody(
 /**
  * The optional identity/stamp fields a plan APPROVE journals so replay can
  * re-validate it: a bound approval carries its plan name + content key; a
- * stamped approval carries the path-free plans-dir signature. An unbound or
+ * stamped approval carries the path-free plan-store signature. An unbound or
  * unstampable approval journals neither field, so legacy-shaped lines are
  * unchanged. Pure read of `s`.
  * @param s The session's gate state (already stamped by stampPlanApproval).
@@ -115,7 +134,7 @@ function recordDurablePlanApprovalBody(
 
 /**
  * Applies a plan-approval's binding and the pinned scope-transition rule:
- * stamps the approval against the current plans dir FIRST (the binding name
+ * stamps the approval against the current plan store FIRST (the binding name
  * falls out of the stamp), then, when the bound name differs from the
  * bucket's `activePlan` (including the first binding over the planless ""):
  * resets the task scope with a clean (non-merge) rebuild, counters,
@@ -132,9 +151,13 @@ function recordDurablePlanApprovalBody(
  * `activePlan` to the bound name.
  * @param st The plan-verdict state.
  * @param sessionID The parent session the approval binds for.
- * @param projectDir The current project directory (for the plans-dir scan).
+ * @param projectDir The current project directory (for the plan-store scan).
  * @param candidates The plan names the approval's dispatch prompt named.
  * @param human True when the approval provenance is a human prompt marker.
+ * @param ingestText The raw text the candidates were extracted from: the
+ *     body each not-yet-recorded candidate is ingested from before the
+ *     stamp resolves (empty for the human arm, whose capture site already
+ *     ingested the prompt).
  * @returns The approved bucket (post-reset when the scope changed).
  */
 function applyApprovalBindingBody(
@@ -143,11 +166,12 @@ function applyApprovalBindingBody(
   projectDir: string,
   candidates: string[],
   human: boolean,
+  ingestText = "",
 ): GateState {
   const s0 = st.ledger.state(sessionID)
   const priorActive = s0.activePlan
   let s = s0
-  stampPlanApprovalBody(st, s, "APPROVE", projectDir, candidates)
+  stampPlanApprovalBody(st, s, "APPROVE", projectDir, candidates, ingestText)
   const bound = s.approvedPlan
   if (approvalResetsScope(priorActive, bound, s0.taskComplete)) {
     // Reset-at-capture: snapshot the just-stamped identity, rebuild the
@@ -184,6 +208,10 @@ function applyApprovalBindingBody(
  * @param result The verdict result ("APPROVE" or "BLOCK").
  * @param projectDir The current project directory.
  * @param candidates The round's binding candidates.
+ * @param ingestText The raw text the candidates were extracted from (the
+ *     plan-reviewer dispatch prompt): the body each not-yet-recorded
+ *     candidate is ingested from before the stamp resolves. Empty for the
+ *     human-binding arm, whose capture site already ingested the prompt.
  * @returns The approved bucket (post-reset when the scope changed).
  */
 function stampPlanVerdict(
@@ -193,18 +221,19 @@ function stampPlanVerdict(
   result: "APPROVE" | "BLOCK",
   projectDir: string,
   candidates: string[],
+  ingestText: string,
 ): GateState {
   if (result === "APPROVE") {
-    return applyApprovalBindingBody(st, sessionID, projectDir, candidates, false)
+    return applyApprovalBindingBody(st, sessionID, projectDir, candidates, false, ingestText)
   }
-  stampPlanApprovalBody(st, s, result, projectDir, candidates)
+  stampPlanApprovalBody(st, s, result, projectDir, candidates, ingestText)
   return s
 }
 
 /**
  * The shared journal+trace pair for the two attributed arms of
  * `attributePlanVerdict`: stamps the plan approval against the current
- * plans dir (so replay re-validates it), sets the parent's plan-verdict
+ * plan store (so replay re-validates it), sets the parent's plan-verdict
  * flag, journals the `plan` entry keyed on the parent with `raw` = the
  * attributed child, and traces the verdict. The stamp runs before the
  * journal so the journaled line already carries the dir signature. (The
@@ -233,7 +262,15 @@ async function journalPlanApprovalBody(
   const s = st.ledger.state(sid)
   s.hasPlanVerdict = result === "APPROVE"
   const projectDir = await st.resolveProjectDir(sid)
-  const approved = stampPlanVerdict(st, sid, s, result, projectDir, candidates)
+  const approved = stampPlanVerdict(
+    st,
+    sid,
+    s,
+    result,
+    projectDir,
+    candidates,
+    st.planReviewPrompt.get(sid) ?? "",
+  )
   st.journaler.journal({
     type: "plan",
     sessionID: sid,
@@ -242,7 +279,7 @@ async function journalPlanApprovalBody(
     marker: journalMarker,
     source,
     // Bound identity (so replay restores it) and the stamped dir signature
-    // (so replay re-validates against the current plans dir); an unbound or
+    // (so replay re-validates against the current plan store); an unbound or
     // unstampable approval spreads nothing (legacy lines unchanged).
     ...planApprovalStampFieldsBody(approved),
   })

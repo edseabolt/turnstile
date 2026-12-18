@@ -33,11 +33,14 @@ import * as fs from "node:fs"
 import * as path from "node:path"
 import {
   E2E_DIR,
+  E2E_PLANS,
   REPO_ROOT,
   journalCursor,
   journalRows,
   journalRowsSince,
+  removePlanInContainer,
   runInContainer,
+  seedPlansInContainer,
 } from "./lib.mjs"
 
 /** The stub model server mount: host path, container path. */
@@ -48,8 +51,8 @@ const PROMPTS = {
     "Dispatch the executor subagent to implement plan-b.md chunk-1. " +
     "Do not implement it yourself.",
   review:
-    "Review-only: dispatch the plan-reviewer subagent to review the plan " +
-    ".opencode/plans/plan-a.md and report its verdict. Do not implement anything.",
+    "Review-only: dispatch the plan-reviewer subagent to review the stored " +
+    "plan plan-a.md and report its verdict. Do not implement anything.",
   resume:
     "Dispatch the executor subagent to implement plan-a.md chunk-1. " +
     "Do not implement it yourself.",
@@ -186,22 +189,17 @@ function runPhase(ctx, claudeCmd) {
 }
 
 /**
- * Restores both decomposed plans and keeps exactly one: the project
- * persists across phases (earlier phases delete their plan), and the CC
- * verdict capture binds the sole decomposed plan, so each phase's project
- * must not carry a second one, or zero.
- * @param {{plansDir: string}} ctx The scenario context subset.
- * @param {string} keep The plan file to keep (e.g. `plan-a.md`).
+ * Restores exactly one decomposed plan row in the journal's plan store: the
+ * project persists across phases (earlier phases remove their plan's rows),
+ * and the CC verdict capture binds the sole decomposed plan, so each
+ * phase's store must not carry a second one, or zero.
+ * @param {{image: string, home: string}} ctx The scenario context subset.
+ * @param {string} keep The plan name to keep (e.g. `plan-a.md`).
  */
 function keepSinglePlan(ctx, keep) {
-  const plans = {
-    "plan-a.md": "# Demo plan\n\n## Decomposition\n\n- chunk-1: say hello\n",
-    "plan-b.md": "# Unapproved plan\n\n## Decomposition\n\n- chunk-1: add a shout function\n",
-  }
-  for (const [name, body] of Object.entries(plans)) {
-    if (name === keep) fs.writeFileSync(path.join(ctx.plansDir, name), body)
-    else fs.rmSync(path.join(ctx.plansDir, name), { force: true })
-  }
+  const other = keep === "plan-a.md" ? "plan-b.md" : "plan-a.md"
+  removePlanInContainer(ctx.image, ctx.home, other)
+  seedPlansInContainer(ctx.image, ctx.home, { [keep]: E2E_PLANS[keep] })
 }
 
 /** The claude CLI flags every phase shares; the model follows the run's
@@ -555,7 +553,7 @@ function phaseResume(ctx, sessionId, approved) {
 
 /**
  * Runs the Claude Code scenario: block, review, resume.
- * @param {{root: string, image: string, home: string, project: string, plansDir: string, shapesOff: boolean}} ctx
+ * @param {{root: string, image: string, home: string, project: string, shapesOff: boolean}} ctx
  *   The scenario context from the runner.
  * @returns {Promise<{ok: boolean, cells?: string[], code?: string, message?: string}>}
  *   The scenario outcome.

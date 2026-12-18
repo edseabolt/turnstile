@@ -54,14 +54,6 @@ test("inline template defaults match defaultConfig()", () => {
   }
 })
 
-test("every agent template carries at least the documented placeholder set", () => {
-  // The templating requirement is load-bearing: if a future edit drops the
-  // last placeholder, this fails and forces a conscious decision.
-  const templates = readTemplates()
-  assert.ok("planner" in templates)
-  assert.ok(extractPlaceholders(templates["planner"]).length >= 1)
-})
-
 test("claude-code/agents is a symlink to ../agents", () => {
   const st = lstatSync(ccAgentsPath)
   assert.ok(st.isSymbolicLink(), "claude-code/agents must be a symlink, not copies")

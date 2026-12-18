@@ -55,6 +55,12 @@ export interface DispatchGuardState {
   planReviewerDispatch: Map<string, number>
   /** Parent → plan file names from its latest plan-reviewer dispatch. */
   planReviewTarget: Map<string, string[]>
+  /** Parent → plan file names from its latest planner dispatch (the
+   *  delivered plan's row-name candidates). */
+  plannerPlanTarget: Map<string, string[]>
+  /** Parent → the raw prompt of its latest plan-reviewer dispatch (the
+   *  plan-verdict pre-bind ingestion body). */
+  planReviewPrompt: Map<string, string>
   /** Per-plan maintenance dispatch counters. */
   maintenanceCounts: Map<string, number>
   /** Evicts oldest entries from planReviewerDispatch past the cap. */
@@ -133,10 +139,19 @@ function recordPlanReviewDispatch(
   agent: string,
   prompt: string,
 ): void {
+  if (agent === st.config.agents.planner) {
+    // The planner's prompt names the plan file(s) the delivered plan lands
+    // under: the delivery layer's row-name candidates (a unique candidate
+    // names the row; otherwise the plan's heading derives it).
+    st.plannerPlanTarget.set(sessionID, st.gates.promptPlanNames(prompt))
+    st.boundTargets()
+    return
+  }
   if (agent !== st.config.agents.planReviewer) return
   st.planReviewerDispatch.set(sessionID, Date.now())
   st.boundDispatches()
   st.planReviewTarget.set(sessionID, st.gates.promptPlanNames(prompt))
+  st.planReviewPrompt.set(sessionID, prompt)
   st.boundTargets()
 }
 
@@ -310,22 +325,6 @@ async function enforceExecutorGatesBody(
 }
 
 /**
- * The configured plans dir as a repo-relative path for one project dir: a
- * relative `plansDir` is used as-is; an absolute one is relativized against
- * the project dir (a dir outside the project yields a `..`-based path that
- * the eligibility rule treats as matching nothing: fail closed). Single
- * source for the maintenance eligibility call sites.
- * @param st The dispatch-guard state.
- * @param projectDir The session's project directory.
- * @returns The repo-relative plans dir.
- */
-function maintenancePlansDirRel(st: DispatchGuardState, projectDir: string): string {
-  return path.isAbsolute(st.config.plansDir)
-    ? path.relative(projectDir, st.config.plansDir)
-    : st.config.plansDir
-}
-
-/**
  * Runs the repo's `scripts/check-markers.mjs` guard: the marker-drift CI
  * check, executed against the project's current tree. A missing script, a
  * non-zero exit, or a run exceeding the 10s spawn timeout fails the guard
@@ -404,7 +403,7 @@ async function maintenanceApprovalFresh(
  * The whole-diff eligibility probe for a maintenance dispatch: lists the
  * working-tree's changed files, runs the marker guard only when a
  * marker-validated surface is touched, and applies the pure eligibility
- * rules against the configured plans dir.
+ * rules.
  * @param st The dispatch-guard state.
  * @param dir The session's project directory.
  * @returns True when every touched file is an allowed surface.
@@ -412,11 +411,7 @@ async function maintenanceApprovalFresh(
 function maintenanceDiffAllowed(st: DispatchGuardState, dir: string): boolean {
   const files = gitWorkingTreeFiles(dir)
   const needsGuard = files !== null && files.some(maintenanceMarkerSensitive)
-  return maintenanceDiffEligible(
-    files,
-    needsGuard ? markerGuardPasses(dir) : false,
-    maintenancePlansDirRel(st, dir),
-  )
+  return maintenanceDiffEligible(files, needsGuard ? markerGuardPasses(dir) : false)
 }
 
 /**
@@ -682,7 +677,7 @@ function armPlanReviewBody(st: DispatchGuardState, sessionID: string): void {
 /**
  * The user-review pause arm for a plan-reviewer dispatch: while the pending
  * flag holds (and `planUserReview` is on), the dispatch is blocked with a
- * deliberate `BLOCKED by turnstile:` error naming the plans dir and both
+ * deliberate `BLOCKED by turnstile:` error naming the plan store and both
  * literals: fail-toward-strict, consistent with the plan-approval gate it
  * precedes. Returns without throwing when the feature is off or nothing is
  * pending; otherwise journals the blocked row and throws (never returns
@@ -701,7 +696,7 @@ function planReviewPendingBlockBody(st: DispatchGuardState, sessionID: string): 
   })
   throw new BlockError(
     `BLOCKED by turnstile: user plan review is enabled (planUserReview) and the planner ` +
-      `wrote a plan for this task. Present the plan file(s) under ${st.config.plansDir} to ` +
+      `recorded a plan for this task in the turnstile plan store. Present the plan to ` +
       `the user for review and edits; dispatch this ${st.config.agents.planReviewer} only ` +
       `after the user's OWN prompt contains ${st.config.planReviewAcceptMarker} (accept — ` +
       `the edited file is what the reviewer reads), or ${st.config.planReviewRejectMarker} ` +

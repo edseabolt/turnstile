@@ -57,7 +57,6 @@ const NON_EMPTY_STRING_KEYS: readonly (keyof TurnstileConfig)[] = [
   "planReviewAcceptMarker",
   "planReviewRejectMarker",
   "questionCancelMarker",
-  "plansDir",
 ]
 
 /** Config keys accepting a fixed literal set, with the accepted literals.
@@ -341,7 +340,7 @@ function readBudgetWarning(config: TurnstileConfig): string | undefined {
 
 /**
  * Checks the path-shaped invariants: an explicit empty `bareOutput` about to
- * be re-derived, a relative `home`, and an absolute `plansDir`.
+ * be re-derived, and a relative `home`.
  * @param config The resolved config to check.
  * @returns One warning per violated path invariant, in field order.
  */
@@ -355,11 +354,6 @@ function pathWarnings(config: TurnstileConfig): string[] {
   if (!path.isAbsolute(config.home)) {
     warnings.push(
       `config: home "${config.home}" is relative; journaling falls back to the default turnstile home`,
-    )
-  }
-  if (path.isAbsolute(config.plansDir)) {
-    warnings.push(
-      `config: plansDir "${config.plansDir}" is absolute; enforced as-is (the project directory is ignored)`,
     )
   }
   return warnings

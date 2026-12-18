@@ -36,6 +36,7 @@ import { promptPlanNames } from "../../gates/plan-gate-status.ts"
 import {
   applyVerdictRow,
   boundVerdictApproval,
+  plansCacheFor,
   planGate,
   reviewGate,
   type CcApprovalStore,
@@ -73,8 +74,6 @@ export interface EnforceDeps {
   journalTelemetry(row: ShimTelemetryRow): void
   /** The storage port holding the Claude Code journal families. */
   store: JournalStore
-  /** The absolute plans directory the plan gate scans. */
-  plansDir: string
   /** The absolute project directory the durable approval scope is keyed under. */
   projectDir: string
   /** The durable plan-approval port (probe at the gate, record at the flush). */
@@ -391,7 +390,7 @@ function planGateDepsOf(
   state: CcSessionState,
 ): PlanGateDeps {
   return {
-    plansDir: deps.plansDir,
+    plans: plansCacheFor(deps),
     approvedPlan: state.approvedPlan,
     approvedPlanKey: state.approvedPlanKey,
     projectDir: deps.projectDir,
@@ -526,7 +525,7 @@ function reviewGateSeams(
  * @param marker The credited marker text.
  * @param isStop True when the capture came from a Stop surface.
  * @param leg The payload's child leg key (`childKeyOf`), null when unattributable.
- * @param deps The enforcement deps (the plans dir and replayed candidates
+ * @param deps The enforcement deps (the plan store and replayed candidates
  *     resolve the verdict row's plan binding).
  * @param state The session state (rows are pushed).
  */
@@ -541,7 +540,7 @@ function reviewGateSeams(
  * with it) back. The queue drains post-commit.
  * @param marker The credited marker text.
  * @param leg The payload's child leg key, null when unattributable.
- * @param deps The enforcement deps (the plans dir resolves the binding).
+ * @param deps The enforcement deps (the plan store resolves the binding).
  * @param state The session state (the credit, the row, and the queue).
  */
 function recordVerdictCredit(
@@ -551,7 +550,10 @@ function recordVerdictCredit(
   state: CcSessionState,
 ): void {
   state.hasPlanVerdict = true
-  const bound = boundVerdictApproval(state.planReviewCandidates, deps.plansDir)
+  const bound = boundVerdictApproval(
+    state.planReviewCandidates,
+    plansCacheFor(deps).get(deps.projectDir),
+  )
   state.newRows.push({
     type: "verdict",
     marker,
@@ -638,7 +640,7 @@ function admitEvent(
   try {
     const outcome = admitPrompt(payload, state, {
       config: deps.config,
-      plansDir: deps.plansDir,
+      store: deps.store,
       projectDir: deps.projectDir,
       approvals: deps.approvals,
       journalTelemetry: deps.journalTelemetry,

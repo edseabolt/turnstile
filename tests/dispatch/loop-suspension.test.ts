@@ -13,9 +13,6 @@
 
 import { test } from "node:test"
 import assert from "node:assert/strict"
-import * as fs from "node:fs"
-import * as path from "node:path"
-
 import { GATE_RE, VERDICT_RE } from "../../src/markers/markers.ts"
 import {
   createVerdictCapture,
@@ -35,6 +32,7 @@ import {
   isolatedEnv,
   journalEntries,
   makeFakeHost,
+  seedDraftPlans,
   tmpDir,
   type FakeHost,
 } from "../support/helpers.ts"
@@ -189,18 +187,16 @@ test("loop observation: a throwing loopGuard journals an error fail-open", () =>
   assert.ok(rows.some((r) => r.type === "verdict"))
 })
 
-/** Seeds the boot's isolated plans dir with one pending decomposed plan, so
- *  the executor dispatches in these tests block on the plan gates
- *  deterministically instead of on whatever the repo's own plans dir
- *  happens to hold.
- * @param plansDir The absolute plans dir to create and seed.
+/** Seeds one pending decomposed plan row into the boot's isolated journal
+ *  database, so the executor dispatches in these tests block on the plan
+ *  gates deterministically instead of on whatever plans the running repo's
+ *  scope happens to hold.
+ * @param home The turnstile home directory holding the journal database.
  */
-function seedPendingPlan(plansDir: string): void {
-  fs.mkdirSync(plansDir, { recursive: true })
-  fs.writeFileSync(
-    path.join(plansDir, "plan.md"),
-    "# Loop-guard suspension plan\nbody\n## Decomposition\n\n- chunk-1\n",
-  )
+function seedPendingPlan(home: string): void {
+  seedDraftPlans(home, process.cwd(), {
+    "plan.md": "# Loop-guard suspension plan\nbody\n## Decomposition\n\n- chunk-1\n",
+  })
 }
 
 /** Boots the plugin over a fake host with a small test/review threshold. */
@@ -208,14 +204,12 @@ async function boot(
   config: Record<string, any> = {},
 ): Promise<{ h: FakeHost; dispose: () => void; metricsDir: string }> {
   const metricsDir = tmpDir()
-  const plansDir = path.join(metricsDir, "plans")
-  seedPendingPlan(plansDir)
+  seedPendingPlan(metricsDir)
   const h = makeFakeHost()
   const setup = turnstile(h.host, {
     env: isolatedEnv(metricsDir),
     config: {
       home: metricsDir,
-      plansDir,
       alwaysEnforce: true,
       loopGuard: {
         enabled: true,
@@ -394,11 +388,10 @@ function coreWith(config: Record<string, unknown> = {}): {
   metricsDir: string
 } {
   const metricsDir = tmpDir()
-  const plansDir = path.join(metricsDir, "plans")
-  seedPendingPlan(plansDir)
+  seedPendingPlan(metricsDir)
   const ctx = createHooksCore({
     env: isolatedEnv(metricsDir),
-    config: { home: metricsDir, plansDir, alwaysEnforce: true, ...config },
+    config: { home: metricsDir, alwaysEnforce: true, ...config },
   })
   return { ctx, metricsDir }
 }

@@ -36,11 +36,13 @@ import * as path from "node:path"
 import { DatabaseSync } from "node:sqlite"
 import {
   E2E_DIR,
+  E2E_PLANS,
   REPO_ROOT,
   journalCursor,
   journalRows,
   journalRowsSince,
   runInContainer,
+  seedPlansInContainer,
 } from "./lib.mjs"
 
 /** The stub model server mount: host path, container path. */
@@ -481,6 +483,8 @@ function phaseReplay(ctx, sessionId) {
  */
 export async function scenario(ctx) {
   ocSetup(ctx)
+  const seeded = seedPlansInContainer(ctx.image, ctx.home, E2E_PLANS, "opencode")
+  if (!seeded.ok) return { ok: false, code: "oc-seed", message: seeded.text }
   const dormancyFail = phaseDormancy(ctx)
   if (dormancyFail) return { ok: false, code: "oc-dormancy", message: dormancyFail }
   const engaged = phaseEngaged(ctx)

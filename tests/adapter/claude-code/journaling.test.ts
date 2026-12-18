@@ -131,7 +131,6 @@ describe("in-cycle telemetry persistence", () => {
     const deps: EnforceDeps = {
       journalTelemetry: (row) => journaler.journal(row as unknown as Record<string, unknown>),
       store: journaler.store,
-      plansDir: path.join(makeTempDir(), "plans"),
       projectDir: makeTempDir(),
       approvals: {
         planApprovalState: () => "absent",

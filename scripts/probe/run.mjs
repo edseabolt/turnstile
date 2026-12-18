@@ -26,6 +26,7 @@
  */
 
 import { spawnSync } from "node:child_process"
+import { createHash } from "node:crypto"
 import { DatabaseSync } from "node:sqlite"
 import * as fs from "node:fs"
 import * as os from "node:os"
@@ -99,7 +100,7 @@ export function resolveClaudeCli(spawn = spawnSync) {
  * @param {string} scratchDir The scratch directory used as HOME/USERPROFILE.
  * @param {string} [entry] The shim entry path (defaults to the repo's).
  * @param {{projectDir?: string, timeoutMs?: number}} [opts] Overrides: the
- *   project dir the shim resolves its plans dir under (defaults to the
+ *   project dir the shim scopes its plan store under (defaults to the
  *   scratch dir), and a spawn timeout whose expiry SIGKILLs the child
  *   (crash-injection for the replay probe; default no timeout).
  * @returns {{code: number, stdout: string, stderr: string, killed: boolean}} Spawn result.
@@ -118,7 +119,7 @@ export function runShim(stdinText, scratchDir, entry = SHIM_ENTRY, opts = {}) {
   }
   env.HOME = scratchDir
   env.USERPROFILE = scratchDir
-  // Pin the project dir so the plan gate scans the probe's own plans dir,
+  // Pin the project dir so the plan gate scans the probe's own plan scope,
   // never the invoking repo's.
   env.CLAUDE_PROJECT_DIR = opts.projectDir ?? scratchDir
   const res = spawnSync(process.execPath, ["--experimental-strip-types", entry], {
@@ -274,7 +275,37 @@ function probeBlockReasonExitTwo(ctx) {
 }
 
 /**
- * Probe: gate state survives a SIGKILL. In a scratch project whose plan
+ * Seeds one draft plan row into the scratch home's journal database, the
+ * store the shim's plan gate reads. The shim's first invocation creates the
+ * database (schema included), so an absent file is bootstrapped with one
+ * throwaway shim run before the insert.
+ * @param {{scratchDir: string}} ctx The probe context.
+ * @param {string} projectDir The project directory the plan scope keys under.
+ * @param {string} name The plan name.
+ * @param {string} text The plan text.
+ */
+function seedDraftPlanRow(ctx, projectDir, name, text) {
+  const dbPath = path.join(ctx.scratchDir, ".turnstile", "turnstile.db")
+  if (!fs.existsSync(dbPath))
+    runShim(UNMATCHED_STOP_PAYLOAD, ctx.scratchDir, SHIM_ENTRY, { projectDir })
+  const db = new DatabaseSync(dbPath)
+  try {
+    const scope = createHash("sha256")
+      .update(fs.realpathSync(projectDir))
+      .digest("hex")
+      .slice(0, 16)
+    const key = createHash("sha256").update(text, "utf8").digest("hex")
+    const now = new Date().toISOString()
+    db.prepare(
+      "INSERT OR REPLACE INTO approvals (harness, project, key, name, scheme, updated_at, created_at, plan) VALUES (?, ?, ?, ?, 'draft', ?, ?, ?)",
+    ).run("claude-code", scope, key, name, now, now, text)
+  } finally {
+    db.close()
+  }
+}
+
+/**
+ * Probe: gate state survives a SIGKILL. In a scratch project whose plan row
  * carries a Decomposition block, a Task dispatch blocks; the plan-reviewer's
  * child result earns the approval; a shim is SIGKILLed mid-flight; and a
  * fresh shim invocation replays the persisted verdict row and allows the
@@ -284,8 +315,8 @@ function probeBlockReasonExitTwo(ctx) {
  */
 function probeSigkillReplay(ctx) {
   const projectDir = path.join(ctx.scratchDir, "proj")
-  fs.mkdirSync(path.join(projectDir, ".opencode", "plans"), { recursive: true })
-  fs.writeFileSync(path.join(projectDir, ".opencode", "plans", "plan-a.md"), "## Decomposition\n")
+  fs.mkdirSync(projectDir, { recursive: true })
+  seedDraftPlanRow(ctx, projectDir, "plan-a.md", "## Decomposition\n")
   const run = (stdinText, opts = {}) =>
     runShim(stdinText, ctx.scratchDir, SHIM_ENTRY, { projectDir, ...opts })
   // 1. The dispatch blocks while the decomposed plan lacks approval.

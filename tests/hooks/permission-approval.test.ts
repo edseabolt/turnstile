@@ -1,7 +1,7 @@
 /**
  * @fileoverview Permission-approval tests: the
  * `permission.evaluate` escalation handler (red plan gate only, action
- * matching, plan file + head message, trace redaction, fail-open), the
+ * matching, plan name + head message, trace redaction, fail-open), the
  * prompt-channel `PLAN APPROVED:` marker wiring, the `permission.asked`/
  * `permission.replied` stream replay consumption (once/always/reject), the
  * execute.before once-grant short-circuit (consumed by exactly one dispatch),
@@ -12,6 +12,7 @@
 import { test } from "node:test"
 import assert from "node:assert/strict"
 import { spawnSync } from "node:child_process"
+import { DatabaseSync } from "node:sqlite"
 import * as fs from "node:fs"
 import * as path from "node:path"
 import { tmpdir } from "node:os"
@@ -20,7 +21,7 @@ import { fileURLToPath } from "node:url"
 import { turnstile } from "../../opencode/turnstile.ts"
 import { createHooksCore } from "../../src/hooks/hooks-core.ts"
 import { BlockError, createGates } from "../../src/gates/gates.ts"
-import { seedJournal } from "../support/helpers.ts"
+import { removeDraftPlan, seedDraftPlans, seedJournal } from "../support/helpers.ts"
 import { defaultConfig } from "../../src/config/config.ts"
 import type { GateLedger } from "../../src/state/ledger.ts"
 import { LANDING_REQUIREMENT } from "../../src/tool-policy/tool-policy.ts"
@@ -62,10 +63,10 @@ function code(res: { status: number | null; exitCode?: number | null }): number 
 }
 
 /**
- * Boots a temp project dir whose `.opencode/plans` holds one plan file, and the
+ * Boots a temp project dir with one draft plan row in the temp home, and the
  * plugin over a fake host with a temp metrics dir.
  * @param config Injected turnstile config overrides.
- * @param planBody The plan file body (head = its non-heading lines).
+ * @param planBody The plan body (head = its non-heading lines).
  * @returns The host, metrics dir, project dir, and a cwd-restoring disposer.
  */
 async function bootWithPlan(
@@ -73,9 +74,8 @@ async function bootWithPlan(
   planBody = "# Plan\n\nSome plan body text.\n",
 ): Promise<{ h: FakeHost; metricsDir: string; project: string; restore: () => void }> {
   const project = tmpDir()
-  fs.mkdirSync(path.join(project, ".opencode", "plans"), { recursive: true })
-  fs.writeFileSync(path.join(project, ".opencode", "plans", "plan.md"), planBody)
   const metricsDir = tmpDir()
+  seedDraftPlans(metricsDir, project, { "plan.md": planBody })
   const h = makeFakeHost()
   const prev = process.cwd()
   process.chdir(project)
@@ -155,23 +155,22 @@ function makeGates(metricsDir: string): {
   return { gates: createGates(defaultConfig(), journaler), ledger }
 }
 
-/** Writes an unreadable "plans dir" (a regular file) at the expected path. */
-function writePlansDirAsFile(project: string): void {
-  const opencode = path.join(project, ".opencode")
-  fs.mkdirSync(opencode, { recursive: true })
-  const plansPath = path.join(opencode, "plans")
-  // plans may already be a directory (from the plan file); replace it with a
-  // file so readdirSync on it throws ENOTDIR — the unreadable plans-dir case.
-  fs.rmSync(plansPath, { recursive: true, force: true })
-  fs.writeFileSync(plansPath, "not a dir")
-}
+/** The build DDL of the approvals table (the plan store). */
+const APPROVALS_DDL = `CREATE TABLE IF NOT EXISTS approvals (
+  harness TEXT NOT NULL, project TEXT NOT NULL, key TEXT NOT NULL,
+  name TEXT NOT NULL, scheme TEXT, updated_at TEXT NOT NULL,
+  created_at TEXT, plan TEXT, PRIMARY KEY (harness, project, key))`
 
-/** Writes a plans dir that exists but holds no plan files. */
-function writeEmptyPlansDir(project: string): void {
-  const plansDir = path.join(project, ".opencode", "plans")
-  fs.mkdirSync(plansDir, { recursive: true })
-  // Remove any existing plan files so the dir holds no plans.
-  for (const entry of fs.readdirSync(plansDir)) fs.rmSync(path.join(plansDir, entry))
+/**
+ * Makes the plan store unreadable on the live handles: dropping the approvals
+ * table makes every row read throw until the table is rebuilt.
+ * @param metricsDir The temp metrics dir holding the journal database.
+ * @returns The raw connection (the caller rebuilds and closes it).
+ */
+function dropApprovalsTable(metricsDir: string): InstanceType<typeof DatabaseSync> {
+  const raw = new DatabaseSync(path.join(metricsDir, "turnstile.db"))
+  raw.exec("DROP TABLE approvals")
+  return raw
 }
 
 /**
@@ -181,12 +180,9 @@ function writeEmptyPlansDir(project: string): void {
  * any cwd/telemetry state later tests establish — it only needs a booted plugin.
  */
 test("evaluate: a nullish event payload escalates nothing and never throws", async () => {
-  const fs = await import("node:fs")
-  const path = await import("node:path")
   const project = tmpDir()
-  fs.mkdirSync(path.join(project, ".opencode", "plans"), { recursive: true })
-  fs.writeFileSync(path.join(project, ".opencode", "plans", "plan.md"), "# Plan\n\nbody\n")
   const metricsDir = tmpDir()
+  seedDraftPlans(metricsDir, project, { "plan.md": "# Plan\n\nbody\n" })
   const h = makeFakeHost()
   await turnstile(h.host, {
     env: isolatedEnv(metricsDir),
@@ -208,11 +204,10 @@ test("evaluate: a nullish event payload escalates nothing and never throws", asy
  * plan with no approval is red with the plan's file + head preview.
  */
 test("planGateStatus / planSummary: the five red-gate outcomes", () => {
-  // Present plan (red) — the summary names the file and its body head.
+  // Present plan (red) — the summary names the plan and its body head.
   const project = tmpDir()
-  fs.mkdirSync(path.join(project, ".opencode", "plans"), { recursive: true })
-  fs.writeFileSync(path.join(project, ".opencode", "plans", "plan.md"), "# Plan\n\nBody text.\n")
   const metricsDir = tmpDir()
+  seedDraftPlans(metricsDir, project, { "plan.md": "# Plan\n\nBody text.\n" })
   const { gates, ledger } = makeGates(metricsDir)
 
   const red = gates.planGateStatus(project, ledger, "p1")
@@ -232,34 +227,37 @@ test("planGateStatus / planSummary: the five red-gate outcomes", () => {
   ledger.state("approved").hasPlanVerdict = true
   assert.deepEqual(gates.planGateStatus(project, ledger, "approved"), { red: false })
 
-  // Absent plans dir — not red, no summary.
+  // A project with no plan rows — not red, no summary.
   const noDir = tmpDir()
   assert.equal(gates.planSummary(noDir), undefined)
   assert.deepEqual(gates.planGateStatus(noDir, ledger, "p1"), { red: false })
 
-  // Empty plans dir (no plans) — not red, no summary.
-  writeEmptyPlansDir(project)
+  // No plan rows left in the project (the plan was removed) — not red.
+  removeDraftPlan(metricsDir, project, "plan.md")
   assert.equal(gates.planSummary(project), undefined)
   assert.deepEqual(gates.planGateStatus(project, ledger, "p1"), { red: false })
 
-  // Unreadable plans dir — fail open: not red, no summary, error journaled.
-  writePlansDirAsFile(project)
+  // Unreadable plan store — fail open: not red, no summary, error journaled.
+  seedDraftPlans(metricsDir, project, { "plan.md": "# Plan\n\nBody text.\n" })
+  const raw = dropApprovalsTable(metricsDir)
   assert.equal(gates.planSummary(project), undefined)
   assert.deepEqual(gates.planGateStatus(project, ledger, "p1"), { red: false })
+  raw.exec(APPROVALS_DDL)
+  raw.close()
   assert.ok(
     journalEntries(metricsDir).some(
-      (l) => l.type === "error" && /plans dir unreadable: Error: ENOTDIR/.test(l.error),
+      (l) => l.type === "error" && /plan store unreadable/.test(l.error),
     ),
   )
 })
 
 /**
  * A red plan gate on an executor dispatch escalates to the human via a forced
- * `ask`, naming the plan file + head, and journals the ask (trace on shows the
+ * `ask`, naming the plan and its head, and journals the ask (trace on shows the
  * body; trace redacts it). The handler mutates only `task` actions and a green
  * gate is left untouched.
  */
-test("evaluate: red plan gate forces an ask naming the plan file + head", async () => {
+test("evaluate: red plan gate forces an ask naming the plan and its head", async () => {
   const { h, restore, metricsDir } = await bootWithPlan({}, "# Plan\n\nSensitive body line.\n")
   try {
     const event: Record<string, any> = { sessionID: "p1", action: "task" }
@@ -267,7 +265,7 @@ test("evaluate: red plan gate forces an ask naming the plan file + head", async 
     // Effect + message are set in place; the message carries the file + head.
     assert.equal(event.effect, "ask")
     assert.equal(event.message, "turnstile: plan approval required — plan.md: Sensitive body line.")
-    // The ask is journaled for later reply matching; it names the plan file.
+    // The ask is journaled for later reply matching; it names the plan.
     const ask = journalEntries(metricsDir).find(
       (l) => l.type === "permission" && l.action === "ask",
     )
@@ -315,7 +313,7 @@ test("evaluate: block mode keeps the red plan-gate task arm inert", async () => 
 
 /** The plan-gate ask arm also fires when the host spells the dispatch
  *  action `subagent` (current hosts) instead of `task` (older hosts):
- *  same forced ask naming the plan file, and still inert under the
+ *  same forced ask naming the plan, and still inert under the
  *  default `escalation: "block"`. */
 test("evaluate: the plan-gate ask arm also fires on the 'subagent' action spelling", async () => {
   const { h, restore, metricsDir } = await bootWithPlan({}, "# Plan\n\nSensitive body line.\n")
@@ -350,7 +348,7 @@ test("evaluate: block mode keeps the red plan-gate task arm inert on the 'subage
   }
 })
 
-/** Under trace:false the ask still names the plan file but redacts the body. */
+/** Under trace:false the ask still names the plan but redacts the body. */
 test("evaluate: trace:false redacts the plan body out of the ask message", async () => {
   const { h, restore } = await bootWithPlan({ trace: false }, "# Plan\n\nSensitive body line.\n")
   try {
@@ -1084,9 +1082,8 @@ test("evaluate: the awaiting-ask map stays bounded across 51 escalations", async
  */
 test("replay: a session-prompt PLAN APPROVE restores across restart with grace", async () => {
   const project = tmpDir()
-  fs.mkdirSync(path.join(project, ".opencode", "plans"), { recursive: true })
-  fs.writeFileSync(path.join(project, ".opencode", "plans", "plan.md"), "# P\n")
   const metricsDir = tmpDir()
+  seedDraftPlans(metricsDir, project, { "plan.md": "# P\n" })
   testJournaler(metricsDir).journal({
     ts: "t",
     type: "plan",

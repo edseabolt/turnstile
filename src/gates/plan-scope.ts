@@ -109,10 +109,10 @@ export function classifyPlanImpact(
 ): PlanImpact {
   const normalized = normalizePathToken(target)
   const planPath = normalizePathToken(planFilePath)
-  // The self rule matches the plan file by its plans-dir-relative path (e.g.
-  // `.opencode/plans/foo.md`): a bare-name trailing-segment match would
-  // false-positive on any same-named file elsewhere in the repo, so the
-  // caller passes the plans-dir-relative path and the comparison is exact.
+  // The self rule matches the active plan by exact identity (the plan row's
+  // own name/path as the caller threads it): a bare-name trailing-segment
+  // match would false-positive on any same-named file elsewhere in the
+  // repo, so the comparison is exact equality on the normalized target.
   if (planPath !== "" && normalized === planPath) return "structural"
   const inSet = (set: Set<string>): boolean =>
     matchInText ? [...set].some((p) => normalized.includes(p)) : set.has(normalized)

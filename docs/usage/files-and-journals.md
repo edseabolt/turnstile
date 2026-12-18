@@ -59,8 +59,9 @@
   bounds the `entries` table only: the `evidence` bundles, `trace_events`,
   and `anchors` tables have no pruning surface yet and grow unbounded
   (bounding them is a separate decision).
-- `.opencode/plans/*.md` containing `## Decomposition` are load-bearing:
-  their presence activates the executor chunk-citation gate.
+- The journal database's plan store (the `approvals` table's draft rows)
+  is load-bearing: a row whose text contains `## Decomposition` activates
+  the executor chunk-citation gate.
 - The journal also carries `{type:"ensemble", sessionID, agent, count}`
   entries: one per unwaived `task -> reviewer` dispatch, carrying the
   running `count`. Under `reviewEnsemble: enforce`, declining a

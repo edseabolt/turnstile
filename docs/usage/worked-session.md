@@ -20,7 +20,7 @@ What happens, mechanically:
   task), no waiver/approval literals are found.
 - The orchestrator dispatches the **planner** (loop cap: 3 per task). The
   planner writes a plan with numbered `AC-n` / `chunk-N` entries under
-  `## Decomposition` to `.opencode/plans/`.
+  `## Decomposition` into the journal database's plan store.
 - The planner's delivery comes back with the status tail:
 
 ```text
@@ -182,9 +182,9 @@ last journaled value.
 Set `"planUserReview": true` in `~/.config/opencode/turnstile.json` to insert
 a human checkpoint between the planner and the plan-reviewer: after the
 planner dispatch is admitted, the plan-reviewer dispatch is blocked with a
-`BLOCKED by turnstile:` message naming the plans directory, and you resolve
+`BLOCKED by turnstile:` message naming the pending plan, and you resolve
 the pause from your own prompt: `PLAN REVIEWED:` accepts the written plan
-(edit the plan file first if you wish; the edited file is what the reviewer
+(edit the plan text first if you wish; the edited text is what the reviewer
 reads), `PLAN REJECTED:` rejects it (the task scope is retired with no
 counted plan-reviewer dispatch; a new planner dispatch re-arms the pause).
 

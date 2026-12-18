@@ -260,13 +260,11 @@ Two sanctioned ways to change the pipeline:
 - **Fork the repo.** To change the pipeline content itself, fork and edit
   `agents/*.md` there; your installer serves your fork.
 
-One coupling to know when customizing either way: the shipped definitions
-reference `.opencode/plans/` as turnstile's **default** `plansDir`, not a
-constant: the plan path travels in the dispatch prompt, and the agents are
-instructed to honor it over the default (see the frontmatter comment in
-`agents/planner.md`). If you reconfigure `plansDir`,
-update your agent definitions' write permission (planner) accordingly; a
-copy-mode user edits their installed copies, a fork edits `agents/*.md`.
+One coupling to know when customizing either way: the plan text lives in the
+journal database's plan store (the `approvals` table's draft rows), not in a
+plans directory, so there is no plans path to reconfigure; the plan name
+travels in the dispatch prompt, and the agents are instructed to honor the
+names the dispatch carries (see `agents/planner.md`).
 
 ### Updating
 

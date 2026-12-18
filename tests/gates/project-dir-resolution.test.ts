@@ -11,8 +11,6 @@
 
 import { test } from "node:test"
 import assert from "node:assert/strict"
-import * as fs from "node:fs"
-import * as path from "node:path"
 
 import { turnstile } from "../../opencode/turnstile.ts"
 import type { TurnstileConfig } from "../../src/util/types.ts"
@@ -22,6 +20,7 @@ import {
   isolatedEnv,
   journalEntries,
   makeFakeHost,
+  seedDraftPlans,
   tmpDir,
   type FakeHost,
 } from "../support/helpers.ts"
@@ -49,9 +48,9 @@ function recordWith(candidate: string, dir: string): Record<string, unknown> {
 }
 
 /**
- * Boots two temp project dirs (seed A with plan.md, sibling B with other.md),
- * a temp metrics dir, and a fake host backed by an empty session-record map;
- * chdir A so process.cwd() is the seed. Populate the returned
+ * Boots two temp project dirs (seed A with plan.md, sibling B with other.md
+ * plan rows), a temp metrics dir, and a fake host backed by an empty
+ * session-record map; chdir A so process.cwd() is the seed. Populate the returned
  * `sessionRecords` (read by session.get at call time) after boot.
  * @param opts Optional host behavior: throwingGet, observeSessionMove, and
  *     withSession (host session surface).
@@ -72,11 +71,9 @@ async function boot(opts?: {
 }> {
   const projectA = tmpDir()
   const projectB = tmpDir()
-  fs.mkdirSync(path.join(projectA, ".opencode", "plans"), { recursive: true })
-  fs.writeFileSync(path.join(projectA, ".opencode", "plans", "plan.md"), "# A\n")
-  fs.mkdirSync(path.join(projectB, ".opencode", "plans"), { recursive: true })
-  fs.writeFileSync(path.join(projectB, ".opencode", "plans", "other.md"), "# B\n")
   const metricsDir = tmpDir()
+  seedDraftPlans(metricsDir, projectA, { "plan.md": "# A\n" })
+  seedDraftPlans(metricsDir, projectB, { "other.md": "# B\n" })
   const sessionRecords = new Map<string, unknown>()
   const h = makeFakeHost({
     sessionRecords,
@@ -124,7 +121,7 @@ const blocksOn =
 /**
  * The executor dispatch resolves the directory from session.get's
  * location.directory, so with a stale seed A (plan.md) and a record pointing at
- * B (other.md) the block names B's plan file, proving the seed is not used.
+ * B (other.md) the block names B's plan row, proving the seed is not used.
  */
 test("executor dispatch resolves the directory from session.get location.directory", async () => {
   const { h, restore, projectB, sessionRecords } = await boot()
@@ -281,7 +278,7 @@ test("session_move invalidates the cache under both observeSessionMove configs",
 /**
  * A root session.created carrying a directory seeds both the seed and the
  * per-session cache, so a subsequent dispatch for that root session (with no
- * session record) resolves to the seeded directory's plans dir.
+ * session record) resolves to the seeded directory's plan rows.
  */
 test("root session.created seeds the per-session directory cache", async () => {
   const { h, restore, projectB } = await boot()
@@ -308,7 +305,7 @@ test("root session.created seeds the per-session directory cache", async () => {
  * A session with no cache entry and no session record falls back to the
  * process cwd, never to a directory carried by another root session's created
  * event: after p1's created event seeds B, dispatching p2 (no record) blocks
- * on the cwd's plan file.
+ * on the cwd's plan row.
  */
 test("another session's fallback is the process cwd, not a seeded directory", async () => {
   const { h, restore, projectB } = await boot()
@@ -335,7 +332,7 @@ test("another session's fallback is the process cwd, not a seeded directory", as
  * When the resolver replaces a session's cached directory with a different one
  * (a move the session_move tool hook did not witness), it journals a loud
  * session_move telemetry entry: after a record flip from B to A the next
- * dispatch blocks on A's plan file, the journal holds exactly one
+ * dispatch blocks on A's plan row, the journal holds exactly one
  * session_move entry carrying reason "re-resolved", and no type:"error"
  * entries are added.
  */
@@ -470,7 +467,7 @@ test("per-session directory cache is bounded by eviction", async () => {
 /**
  * The sync evaluate arm reads the cached directory when session.get would be
  * silent: after the executor primes the cache to B, the evaluate ask names B's
- * plan file even though the seed is still A.
+ * plan row even though the seed is still A.
  */
 test("evaluate arm uses the cached directory", async () => {
   const { h, restore, projectB, sessionRecords } = await boot()

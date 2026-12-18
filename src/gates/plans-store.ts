@@ -1,0 +1,379 @@
+/**
+ * @fileoverview The DB-backed plan store: the single source for plan text
+ * and plan identity, replacing the plan-store row scan. Plans live as rows
+ * in the `approvals` table (`plan` column, `scheme: "draft"` until a
+ * plan-reviewer or human approval flips the row to `"spec"`); every read
+ * surface (decomposition gate, plan echo, dispatch guards, CLI search)
+ * resolves through this module, and no plan is ever pulled from a path.
+ * Bound to the injected plan-store port like the other gate modules; every
+ * read/write fails open (a database error journals and reads as absent).
+ */
+import { createHash } from "node:crypto"
+import type { JournalStore } from "../journal/store.ts"
+import type { ApprovalRow } from "../journal/store.ts"
+import { projectScope, sanitizePlanKey, sanitizePlanName } from "../state/ledger.ts"
+import { planSpecRegion } from "./plan-region.ts"
+/**
+ * The port the plan store reads and writes through: the Journaler shape's
+ * members it needs (structural, so the Claude Code adapter can bind one
+ * from its narrower deps without a full Journaler).
+ */
+export interface PlansStorePort {
+  /** The harness value the approval rows are keyed under. */
+  harness: string
+  /** The storage port (the approvals table reads and writes). */
+  store: JournalStore
+  /** The journal sink (the fail-open error rows). */
+  journal(entry: Record<string, unknown>): void
+}
+/** The scheme tag of a recorded-but-unapproved plan row. */
+export const DRAFT_SCHEME = "draft"
+/**
+ * What one plan-store scan establishes for both plan gates: the same shape
+ * the plan-store scan used to build, now derived from the project's plan
+ * rows. `key` is the path-free content signature (`name:sha256hex,…` over
+ * the rows' spec regions, `"empty"` when there are none); `fileKeys` and
+ * `wholeFileKeys` hash the row text's spec region and whole text, the same
+ * key shapes the durable approval probe matches against.
+ */
+export interface PlansScan {
+  /** Content signature of the project's plan rows (see above). */
+  key: string
+  /** Sorted plan names (empty when the project holds no plans). */
+  names: string[]
+  /**
+   * First (sorted) plan carrying a `## Decomposition` block, or null.
+   * Derived from `decomp` for the legacy no-ledger rule; superseded by
+   * active-plan resolution when a plan is bound or named.
+   */
+  decompFile: string | null
+  /** Every plan name whose text carries a `## Decomposition` block. */
+  decomp: Set<string>
+  /** Every plan name → sha256 hex of its spec region (the bound-staleness
+   * key; `# Progress` content is excluded, see `src/plan-region.ts`). */
+  fileKeys: Map<string, string>
+  /** Every plan name → sha256 hex of its whole text (the legacy
+   * pre-spec-region approval key). */
+  wholeFileKeys: Map<string, string>
+  /** Every plan name → its full text (the preview, scope, and echo
+   * surfaces read from here; no file reads). */
+  texts: Map<string, string>
+}
+/**
+ * sha256 hex of a plan text's spec region: the per-plan content identity
+ * that both the scan key and a bound approval's key are built from.
+ * @param text The plan text.
+ * @returns The hex digest.
+ */
+function specKeyOf(text: string): string {
+  return createHash("sha256")
+    .update(planSpecRegion(Buffer.from(text, "utf8")))
+    .digest("hex")
+}
+/**
+ * sha256 hex of a plan text's whole body: the legacy pre-spec-region
+ * approval key.
+ * @param text The plan text.
+ * @returns The hex digest.
+ */
+function wholeKeyOf(text: string): string {
+  return createHash("sha256").update(Buffer.from(text, "utf8")).digest("hex")
+}
+/**
+ * Builds the scan record from one read of the project's plan rows: the
+ * pieces derive from the same rows so the key and the per-name maps can
+ * never disagree. Rows whose `plan` is null (pre-plan-store rows) carry no
+ * text and are skipped: they still hold their approval state, but they are
+ * not plan sources until re-recorded.
+ * @param rows The project's approval rows (`updated_at` order).
+ * @returns The scan record.
+ */
+export function scanFromRows(rows: ApprovalRow[]): PlansScan {
+  const withText = rows.filter((r) => r.plan !== null && sanitizePlanName(r.name) !== "")
+  const names = withText.map((r) => r.name).sort()
+  const decomp = new Set(
+    withText.filter((r) => r.plan!.includes("## Decomposition")).map((r) => r.name),
+  )
+  return {
+    key:
+      names.length === 0
+        ? "empty"
+        : withText
+            .map((r) => `${r.name}:${specKeyOf(r.plan!)}`)
+            .sort()
+            .join(","),
+    names,
+    decomp,
+    fileKeys: new Map(withText.map((r) => [r.name, specKeyOf(r.plan!)])),
+    wholeFileKeys: new Map(withText.map((r) => [r.name, wholeKeyOf(r.plan!)])),
+    texts: new Map(withText.map((r) => [r.name, r.plan!])),
+    decompFile: names.find((n) => decomp.has(n)) ?? null,
+  }
+}
+/**
+ * The mutable cache cell owned by one `createPlansScanCache` instance: the
+ * last scan keyed by the project's row signature (names + `updated_at`
+ * pairs), or null before the first scan. A hit returns the cached scan
+ * without re-hashing any text; a miss rebuilds.
+ */
+interface PlansCacheCell {
+  entry: { project: string; rowsSig: string; scan: PlansScan } | null
+}
+/**
+ * The project's rows signature: names joined with their `updated_at`
+ * stamps. Any insert, update, or delete changes it; a no-op rewrite of the
+ * same row keeps it (and the cached scan stays valid, since the row content
+ * is unchanged too).
+ * @param rows The project's approval rows.
+ * @returns The joined signature.
+ */
+function rowsSignature(rows: ApprovalRow[]): string {
+  // Scheme + plan length ride beside the stamp as a cheap content
+  // discriminator: two rows sharing an `updated_at` but differing in
+  // approval state or text must not read as one signature.
+  return rows.map((r) => `${r.key}:${r.updatedAt}:${r.scheme}:${r.plan?.length ?? -1}`).join(",")
+}
+/**
+ * Creates the instance-local plan-store scan cache. A rows-signature hit
+ * returns the cached scan and skips every hash; a miss re-reads the
+ * project's rows and rebuilds. Any database error throws to the caller's
+ * fail-open.
+ * @param journaler The telemetry writer (its storage port reads the rows).
+ * @returns `get(projectDir)` (the cached scan for the project's plan rows).
+ */
+export function createPlansScanCache(journaler: PlansStorePort): {
+  get(projectDir: string): PlansScan
+} {
+  const cell: PlansCacheCell = { entry: null }
+  return {
+    get: (projectDir) => {
+      const project = projectScope(projectDir)
+      const rows = journaler.store.approvalsForProject(journaler.harness, project)
+      const rowsSig = rowsSignature(rows)
+      const cached = cell.entry
+      if (cached !== null && cached.project === project && cached.rowsSig === rowsSig) {
+        return cached.scan
+      }
+      const scan = scanFromRows(rows)
+      cell.entry = { project, rowsSig, scan }
+      return scan
+    },
+  }
+}
+/**
+ * Journals the fail-open for an unreadable plan store so it stays
+ * observable. Shared shape for every plan-gate consumer's catch arm.
+ * @param journaler The telemetry writer.
+ * @param e The caught error.
+ */
+export function journalPlansUnreadable(journaler: PlansStorePort, e: unknown): void {
+  journaler.journal({ type: "error", error: `plan store unreadable: ${e}` })
+}
+/**
+ * Records (or updates) one plan row as a draft: the plan text enters the
+ * database under the text's spec-region content key with `scheme: "draft"`.
+ * Recording a draft for a name replaces any other row carrying that name
+ * (a re-recorded plan supersedes its earlier rows, the way replacing a
+ * plan file superseded the old bytes). An identical re-record (same name,
+ * same content key) keeps the existing row's scheme, so re-recording an
+ * already-approved plan never invalidates its durable approval. The
+ * supersede path (delete the old rows, then upsert) runs inside one
+ * `withImmediateWrite` unit, so a crash cannot leave the plan deleted
+ * without its replacement. Fail-open: a database error journals and
+ * reports false.
+ * @param journaler The telemetry writer (its storage port writes the row).
+ * @param projectDir The current project directory (the scope key).
+ * @param name The plan name (path-free; a hostile name is dropped).
+ * @param text The plan text to store.
+ * @returns True when the row landed.
+ */
+export function recordDraftPlan(
+  journaler: PlansStorePort,
+  projectDir: string,
+  name: string,
+  text: string,
+): boolean {
+  const n = sanitizePlanName(name)
+  if (n === "" || text === "") return false
+  const key = sanitizePlanKey(specKeyOf(text))
+  const project = projectScope(projectDir)
+  try {
+    const rows = journaler.store.approvalsForProject(journaler.harness, project)
+    // An identical re-record (same name, same content key) must not flip an
+    // approved row back to draft: the durable approval keyed on that row's
+    // scheme stays valid, so the row's scheme and creation time carry over.
+    const same = rows.find((r) => r.name === n && r.key === key)
+    const superseded = rows.filter((r) => r.name === n && r.key !== key).map((r) => r.key)
+    journaler.store.withImmediateWrite((tx) => {
+      for (const k of superseded) tx.deleteApproval(journaler.harness, project, k)
+      tx.upsertApproval({
+        harness: journaler.harness,
+        project,
+        key,
+        name: n,
+        scheme: same?.scheme ?? DRAFT_SCHEME,
+        updatedAt: new Date().toISOString(),
+        createdAt: same?.createdAt ?? new Date().toISOString(),
+        plan: text,
+      })
+    })
+    return true
+  } catch (e) {
+    journalPlansUnreadable(journaler, e)
+    return false
+  }
+}
+/**
+ * Ingests a user-provided plan at an approval/binding site: when the named
+ * plan has no row yet, its text (the prompt or dispatch text that carries
+ * it) is recorded as a draft, so a plan supplied outside the planner is in
+ * the database by the time the gate binds it. A plan that already has a row
+ * is left untouched. The ingestion body is the strongest plan shape in the
+ * text ({@link ingestionBody}); a text with no plan-shaped body ingests
+ * nothing, so an approval prompt is never recorded as the plan's content.
+ * Fail-open (see {@link recordDraftPlan}).
+ * @param journaler The telemetry writer.
+ * @param projectDir The current project directory (the scope key).
+ * @param name The plan name the prompt names.
+ * @param text The text the plan is carried in (the ingestion body).
+ * @returns True when a row exists for the name after the call.
+ */
+export function ingestMissingDraftPlan(
+  journaler: PlansStorePort,
+  projectDir: string,
+  name: string,
+  text: string,
+): boolean {
+  if (sanitizePlanName(name) === "") return false
+  if (planText(journaler, projectDir, name) !== null) return true
+  const body = ingestionBody(text)
+  return body === null ? false : recordDraftPlan(journaler, projectDir, name, body)
+}
+/** A fenced code block: an info string line, then the body captured whole. */
+const FENCED_BLOCK_RE = /```[^\n]*\n([\s\S]*?)```/g
+/**
+ * Whether a body carries the plan-structure marker (`## Decomposition`).
+ * @param body The candidate plan text.
+ * @returns True when the body carries the marker.
+ */
+function carriesDecomposition(body: string): boolean {
+  return body.includes("## Decomposition")
+}
+/**
+ * Picks the strongest plan shape in a text: a fenced block carrying
+ * `## Decomposition` wins (scanning every fence, so an early fence carrying
+ * only a bare heading or a snippet comment can never shadow a real plan
+ * later in the same text); otherwise the whole text when it carries the
+ * marker; otherwise a fence-free text with an ATX heading (a planner-style
+ * bare plan prompt). A fenced text with no marker anywhere yields null: its
+ * fences are snippets, not plans.
+ * @param text The ingestion text.
+ * @returns The body to record, or null when nothing is plan-shaped.
+ */
+function ingestionBody(text: string): string | null {
+  for (const fence of text.matchAll(FENCED_BLOCK_RE)) {
+    if (carriesDecomposition(fence[1]!)) return fence[1]!
+  }
+  if (carriesDecomposition(text)) return text
+  if (!text.includes("```") && looksLikePlanBody(text)) return text
+  return null
+}
+/**
+ * Whether a body reads as a plan rather than a bare marker line: it carries
+ * an ATX `#` heading. Used for the fence-free ingestion path, so a prose
+ * approval prompt that merely names a plan is never mistaken for the plan.
+ * @param body The candidate plan text.
+ * @returns True when the body is plausibly a plan.
+ */
+function looksLikePlanBody(body: string): boolean {
+  return /(?:^|\n)#{1,6} \S/.test(body)
+}
+/**
+ * Derives a plan row name from a delivered plan's first `# ` heading: the
+ * heading text slugged (lowercased, non-name characters collapsed to `-`,
+ * trimmed) with the `.md` extension, then validated through the same name
+ * alphabet every row name passes. Fenced code blocks are skipped, so a
+ * fenced snippet's `# ` comment line is never taken for the plan's title.
+ * Used when a planner delivery names no
+ * plan file: the plan still needs a stable row identity.
+ * @param text The delivered plan text.
+ * @returns The derived name, or `""` when no heading yields a valid name.
+ */
+export function planNameFromHeading(text: string): string {
+  const unfenced = text.replace(FENCED_BLOCK_RE, "")
+  const line = unfenced.split("\n").find((l) => l.startsWith("# "))
+  if (line === undefined) return ""
+  const slug = line
+    .slice(2)
+    .toLowerCase()
+    .replace(/[^a-z0-9._-]+/g, "-")
+    .replace(/^[-.]+|[-.]+$/g, "")
+  return slug === "" ? "" : sanitizePlanName(`${slug}.md`)
+}
+/**
+ * Resolves the plan a task is working against: the most recently updated
+ * plan row for the project (draft or approved), replacing the plans-scan's
+ * "newest .md" heuristic. Fail-open: a database error journals and reads as
+ * absent.
+ * @param journaler The telemetry writer.
+ * @param projectDir The current project directory (the scope key).
+ * @returns The active plan's name, or undefined when the project has none.
+ */
+export function activePlan(journaler: PlansStorePort, projectDir: string): string | undefined {
+  try {
+    const rows = journaler.store
+      .approvalsForProject(journaler.harness, projectScope(projectDir))
+      .filter((r) => r.plan !== null)
+    return rows.at(-1)?.name
+  } catch (e) {
+    journalPlansUnreadable(journaler, e)
+    return undefined
+  }
+}
+/**
+ * Returns one plan's text from the database; null when the name has no row
+ * (or its row predates the plan store and carries no text). No file
+ * fallback: with the draft-time write there is no legacy file-only state.
+ * Fail-open: a database error journals and reads as absent.
+ * @param journaler The telemetry writer.
+ * @param projectDir The current project directory (the scope key).
+ * @param name The plan name.
+ * @returns The plan text, or null when absent.
+ */
+export function planText(
+  journaler: PlansStorePort,
+  projectDir: string,
+  name: string,
+): string | null {
+  const n = sanitizePlanName(name)
+  if (n === "") return null
+  try {
+    const rows = journaler.store
+      .approvalsForProject(journaler.harness, projectScope(projectDir))
+      .filter((r) => r.name === n && r.plan !== null)
+    return rows.at(-1)?.plan ?? null
+  } catch (e) {
+    journalPlansUnreadable(journaler, e)
+    return null
+  }
+}
+/**
+ * Returns the project's plan-store signature for approval-time stamping:
+ * the path-free content signature of the project's plan rows (identical
+ * iff the rows' names and texts are identical), or null when the store is
+ * unreadable (fail-open: an unstampable approval behaves as unknown and is
+ * validated on the next enforcing dispatch).
+ * @param journaler The telemetry writer.
+ * @param projectDir The current project directory (the scope key).
+ * @returns The content signature, or null when unreadable.
+ */
+export function plansSignature(journaler: PlansStorePort, projectDir: string): string | null {
+  try {
+    return scanFromRows(
+      journaler.store.approvalsForProject(journaler.harness, projectScope(projectDir)),
+    ).key
+  } catch (e) {
+    journalPlansUnreadable(journaler, e)
+    return null
+  }
+}

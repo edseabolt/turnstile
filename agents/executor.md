@@ -35,7 +35,7 @@ Work the plan chunk in this order, without deliberating about process:
 
 1. Read the requirements specification and the implementation plan at the
    path the task provides (always use the path the task provides, never a
-   default location (the plans directory is configurable). If either is
+   default location). If either is
    missing (non-git directory, no plan produced, or not provided), report
    which is absent and stop. Read the source files the chunk names, their
    immediate interfaces, callers, and tests. Record the starting state:

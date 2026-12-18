@@ -93,7 +93,7 @@ test("classifyPlanImpact: the plan file's own path classifies structural", () =>
     "structural",
   )
   // A same-named file elsewhere in the repo is NOT the plan file: the
-  // comparison is exact against the plans-dir-relative path.
+  // comparison is exact against the store-relative path.
   assert.equal(
     classifyPlanImpact("docs/plan-x.md", scope, ".opencode/plans/plan-x.md", false),
     "none",

@@ -27,7 +27,6 @@ export type PolicyConfig = Pick<
   | "maxTotalDispatches"
   | "waiverMarker"
   | "approvalMarker"
-  | "plansDir"
   | "planUserReview"
   | "requirementsPhase"
   | "maxRequirementsRounds"
@@ -91,7 +90,7 @@ function waiversSection(c: PolicyConfig): string {
  * @returns The plan gate line.
  */
 function planGateSection(c: PolicyConfig): string {
-  return `Plan gate: dispatch executor only after this task's plan-reviewer first line is \`VERDICT: APPROVE crit=<n> high=<n> med=<n> low=<n>\`, or a human approval (see waivers and approvals above: a \`${c.approvalMarker}\` in the user's prompt, or a \`${c.waiverMarker}\` waiver). If no approval holds, the executor dispatch is blocked: STOP, report back, and obtain the human approval or waiver; do not re-dispatch in a loop or attempt to bypass or auto-approve. plan-file changes invalidate the approval (re-plan, then re-dispatch plan-reviewer before resuming executor work). Plans live in \`${c.plansDir}\` (your \`plansDir\` config): dispatch the planner with a prompt naming a path under that directory, never another location: the plugin blocks a planner write outside it.`
+  return `Plan gate: dispatch executor only after this task's plan-reviewer first line is \`VERDICT: APPROVE crit=<n> high=<n> med=<n> low=<n>\`, or a human approval (see waivers and approvals above: a \`${c.approvalMarker}\` in the user's prompt, or a \`${c.waiverMarker}\` waiver). If no approval holds, the executor dispatch is blocked: STOP, report back, and obtain the human approval or waiver; do not re-dispatch in a loop or attempt to bypass or auto-approve. Plan changes invalidate the approval (re-plan, then re-dispatch plan-reviewer before resuming executor work). Write the plan to the turnstile plan store (the database), not to a file; the executor and reviewers read it from there.`
 }
 
 /**
@@ -199,7 +198,7 @@ export function intentNudge(kind: IntentKind): string {
   return (
     `[turnstile] Advisory reminder (not a block): the user's latest prompt reads as ` +
     `implementation work (signal: ${intentNudgeSignals()[kind]}). Before editing code, ` +
-    `enter the pipeline: create or choose a plan file in the plans directory and ` +
+    `enter the pipeline: create or choose a plan in the plan store and ` +
     `dispatch the planner subagent to begin it, then follow the pipeline order through ` +
     `reviewer approval. If this is not implementation work, ignore this reminder.`
   )
@@ -238,15 +237,15 @@ export function planImpactAdvisory(plan: string, impact: "advisory" | "structura
  * The literals are deliberately written WITHOUT backticks so the line can
  * never be mistaken for (or trip) a marker template in the marker-drift
  * check.
- * @param c The resolved config slice (plans dir and the two literals).
+ * @param c The resolved config slice (the two literals).
  * @returns The user plan-review line.
  */
 function planUserReviewSection(c: PolicyConfig): string {
   return (
-    `User plan review: after the planner writes the plan, present the plan file path ` +
+    `User plan review: after the planner writes the plan, present the plan name ` +
     `(and a short summary) to the user and STOP; the plan-reviewer dispatch is blocked ` +
     `until the user's own prompt contains ${c.planReviewAcceptMarker} (accept: edit the ` +
-    `plan file first if they wish; the edited file is what the reviewer reads) or ` +
+    `plan text first if they wish; the edited text is what the reviewer reads) or ` +
     `${c.planReviewRejectMarker} (abort/regenerate). These literals work only in the ` +
     `user's own prompt; waivers do not bypass this pause.`
   )

@@ -82,7 +82,12 @@ flush cannot resurrect the counter. A transient lock-contention failure
 (SQLITE_BUSY/SQLITE_LOCKED) counts the dropped write without latching
 degradation; only non-contention failures latch (see
 [journal/chain.md](../journal/chain.md)). The database open itself carries
-three hard stops of the same family: the version guard, the foreign-table
+three hard stops of the same family: the version guard (the shared
+admission in `src/journal/version-gate.mjs`: a version newer than the
+build, below the oldest upgrade step, or unparseable is refused; an
+upgradeable older version is upgraded in place on a read-write open and
+refused with one-time-upgrade guidance on a read-only one), the
+foreign-table
 guard, and the table-shape check (`assertTableShapes` in
 `src/journal/shape-guard.mjs`), which refuses a file whose version stamp
 matches but whose table columns do not match the DDL this build ships (see
@@ -131,7 +136,7 @@ the OpenCode plugin runs.
   and the row shape is unchanged for telemetry consumers.
 - **Serialization cost and growth**: the cycle's gate evaluation runs
   inside its `BEGIN IMMEDIATE` write unit, which serializes writers across
-  every family in the database, so a long gate scan (a large plans dir) can
+  every family in the database, so a long gate scan (a large plan store) can
   delay other sessions' writers, and a busy-timeout loser fails open with
   its gate skipped. Family growth is unbounded in this design: a changing
   transcript fingerprint appends a `cc-snapshot` row per hook call, and the

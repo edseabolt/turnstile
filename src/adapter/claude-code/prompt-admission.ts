@@ -16,12 +16,14 @@
 
 import type { PromptHookProperties } from "../../util/types.ts"
 import type { TurnstileConfig } from "../../util/types.ts"
+import type { JournalStore } from "../../journal/store.ts"
 import { promptTextOf } from "../../hooks/delivery.ts"
 import { parseWaiverScope } from "../../markers/markers.ts"
-import { issuePlanMatches, referencedPlans } from "../../gates/plan-gate-status.ts"
-import type { PlansScan } from "../../gates/plans-scan.ts"
+import { issuePlanMatches, promptPlanNames, referencedPlans } from "../../gates/plan-gate-status.ts"
+import type { PlansScan } from "../../gates/plans-store.ts"
+import { ingestMissingDraftPlan } from "../../gates/plans-store.ts"
 import { ccPolicyHeadFor } from "../../policy/policy.ts"
-import { soleDecomposedPlan, plansScan, type CcApprovalStore } from "./profile.ts"
+import { plansCacheFor, plansPort, soleDecomposedPlan, type CcApprovalStore } from "./profile.ts"
 import { CONFIGURED_AGENT_NAMES, type ClaudeCodePayload } from "./shim.ts"
 import type { CcRow } from "./state-cycle.ts"
 import type { ShimTelemetryRow } from "./shim.ts"
@@ -85,8 +87,8 @@ export interface AdmissionOutcome {
 export interface AdmissionDeps {
   /** The resolved layered config (the markers, switches, and agent names). */
   config: TurnstileConfig
-  /** The absolute plans directory the approval binding resolves against. */
-  plansDir: string
+  /** The journal database's storage port (the plan-store writes). */
+  store: JournalStore
   /** The absolute project directory the durable approval scope is keyed under. */
   projectDir: string
   /** The durable plan-approval port (the bound approval's record queues against it). */
@@ -112,22 +114,21 @@ function agentNamesOf(config: TurnstileConfig): readonly unknown[] {
 /**
  * Resolves the plan name a human approval binds, by the first rule that
  * resolves: the prompt's `*.md` mentions resolved against the current
- * plans-dir scan (a unique existing mention binds), else the issue number
+ * plan-store scan (a unique existing mention binds), else the issue number
  * the literal names when exactly one decomposed plan's filename carries it,
  * else the sole decomposed plan. Zero or multiple candidates at every rule
  * yield "", so the approval stays unnamed and the plan gate stays red
  * rather than guessing.
  * @param text The prompt text scanned for candidates.
- * @param scan The current plans-dir scan the caller fetched.
- * @param plansDir The plans directory the sole-plan fallback resolves.
+ * @param scan The current plan-store scan the caller fetched.
  * @returns The bound plan name, or "" when nothing binds.
  */
-function boundPlanName(text: string, scan: PlansScan, plansDir: string): string {
+function boundPlanName(text: string, scan: PlansScan): string {
   const hits = referencedPlans(text, scan)
   if (hits.length === 1) return hits[0]!
   const issueHits = issuePlanMatches(text, scan)
   if (issueHits.length === 1) return issueHits[0]!
-  return soleDecomposedPlan(plansDir)
+  return soleDecomposedPlan(scan)
 }
 
 /**
@@ -161,8 +162,8 @@ function injectPolicyBody(
  * Builds the additionalContext notice for an approval literal that bound
  * to no plan: it names the re-statement shape and the decomposed plan
  * files the literal could have named.
- * @param deps The admission deps (the plans dir and the marker).
- * @param scan The plans-dir scan the caller already fetched.
+ * @param deps The admission deps (the plan store and the marker).
+ * @param scan The plan-store scan the caller already fetched.
  * @returns The notice text.
  */
 function unboundApprovalNotice(deps: AdmissionDeps, scan: PlansScan): string {
@@ -171,14 +172,14 @@ function unboundApprovalNotice(deps: AdmissionDeps, scan: PlansScan): string {
   if (names.length === 0) {
     return (
       `Turnstile: the approval marker in this prompt (${marker}) did not bind to any ` +
-      `plan file, and no decomposed plan exists under ${deps.plansDir}. Re-state the ` +
-      `approval naming the plan file once the plan is written.`
+      `plan, and no decomposed plan exists in the turnstile plan store. Re-state the ` +
+      `approval naming the plan once it is written.`
     )
   }
   return (
-    `Turnstile: the approval marker in this prompt (${marker}) did not bind to any plan ` +
-    `file, so the plan gate stays red. Re-state the approval naming the plan file, for ` +
-    `example: ${marker} ${names[0]}. Decomposed plans under ${deps.plansDir}: ` +
+    `Turnstile: the approval marker in this prompt (${marker}) did not bind to any ` +
+    `plan, so the plan gate stays red. Re-state the approval naming the plan, for ` +
+    `example: ${marker} ${names[0]}. Decomposed plans in the turnstile plan store: ` +
     `${names.join(", ")}.`
   )
 }
@@ -193,7 +194,7 @@ function unboundApprovalNotice(deps: AdmissionDeps, scan: PlansScan): string {
  * @param plan The bound plan file name.
  * @param state The session state (the approval and the queue are mutated).
  * @param rows The outcome's row list (the approval row is appended).
- * @param scan The plans-dir scan the binding resolved against.
+ * @param scan The plan-store scan the binding resolved against.
  */
 function recordBoundApproval(
   plan: string,
@@ -218,8 +219,10 @@ function recordBoundApproval(
 }
 
 /**
- * The human plan-approval capture: on the approval marker the plan name
- * binds into the session state and an APPROVE row journals. A prompt
+ * The human plan-approval capture: on the approval marker the prompt's raw
+ * plan-name candidates are ingested first (a plan supplied outside the
+ * planner lands in the store before binding), then the plan name binds into
+ * the session state and an APPROVE row journals. A prompt
  * binding nothing (zero or multiple candidates at every binding rule)
  * records the unbound-approval flag, journals the row with `plan: ""`, and
  * returns the additionalContext notice naming the re-statement shape: the
@@ -241,8 +244,16 @@ function captureApprovalBody(
 ): string | undefined {
   try {
     if (text.indexOf(deps.config.approvalMarker) === -1) return undefined
-    const scan = plansScan.get(deps.plansDir)
-    const plan = boundPlanName(text, scan, deps.plansDir)
+    // Pre-bind ingestion from the RAW prompt names (unfiltered by the scan):
+    // a plan supplied outside the planner (named and carried by the approval
+    // prompt itself) lands in the store first, so the binding below resolves
+    // against a scan that already holds it. A name with an existing row is
+    // left untouched.
+    for (const name of [...new Set(promptPlanNames(text))]) {
+      ingestMissingDraftPlan(plansPort(deps), deps.projectDir, name, text)
+    }
+    const scan = plansCacheFor(deps).get(deps.projectDir)
+    const plan = boundPlanName(text, scan)
     if (plan !== "") {
       recordBoundApproval(plan, state, rows, scan)
       return undefined

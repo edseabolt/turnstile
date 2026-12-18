@@ -21,15 +21,20 @@
  * artifact-write time, not a git push), and version 5 replaces the
  * `approvals.record` JSON column with first-class `name` and `scheme`
  * columns (the JSON duplicated the plan name and scheme tag beside a
- * primary key that already carried the key and project).
+ * primary key that already carried the key and project), and version 6
+ * adds the `approvals.created_at` and `approvals.plan` columns (the plan
+ * store: plans live in the database, so the table carries the plan text
+ * and its creation time beside the approval state).
  * `CREATE TABLE IF NOT EXISTS` never
  * adds a column or a primary-key part to an existing table, so a database
- * stamped with an older version is discarded on the version guard's "Move or
- * delete the file" path (no release has shipped a database yet, so
- * pre-release databases carry no data worth altering in place).
+ * stamped with a version below the oldest upgrade step is discarded on the
+ * version guard's "Move or delete the file" path; versions at or above the
+ * oldest step are upgraded in place by `schema-upgrade.mjs` (no release
+ * has shipped a database yet, so pre-release databases carry no data worth
+ * preserving beyond what the upgrade steps convert).
  * @type {number}
  */
-export const SCHEMA_VERSION = 5
+export const SCHEMA_VERSION = 6
 
 /**
  * Upper bound on a stored trace detail, matching the file trace contract.
@@ -158,6 +163,8 @@ export const BASE_STATEMENTS = [
     name TEXT NOT NULL,
     scheme TEXT,
     updated_at TEXT NOT NULL,
+    created_at TEXT,
+    plan TEXT,
     PRIMARY KEY (harness, project, key)
   )`,
   `CREATE TABLE IF NOT EXISTS follow_cursors (
@@ -191,13 +198,16 @@ export const FTS_STATEMENTS = [
   "CREATE VIRTUAL TABLE IF NOT EXISTS entries_fts USING fts5(text, tokenize='porter unicode61')",
   "CREATE VIRTUAL TABLE IF NOT EXISTS trace_fts USING fts5(text, tokenize='porter unicode61')",
   "CREATE VIRTUAL TABLE IF NOT EXISTS evidence_fts USING fts5(text, tokenize='porter unicode61')",
+  "CREATE VIRTUAL TABLE IF NOT EXISTS approvals_fts USING fts5(text, tokenize='porter unicode61')",
 ]
 
 /**
- * Insert/delete triggers that keep the FTS tables in step with their source
- * tables. The indexed text is `entries.payload`, `trace_events.detail`, and
- * `evidence.doc`. Applied together with the virtual tables, never without
- * them. @type {string[]}
+ * Insert/update/delete triggers that keep the FTS tables in step with their
+ * source tables. The indexed text is `entries.payload`, `trace_events.detail`,
+ * `evidence.doc`, and `approvals.plan`. Applied together with the virtual
+ * tables, never without them. The approvals update trigger deletes the old
+ * rowid entry and inserts the new text, since approvals upsert in place.
+ * @type {string[]}
  */
 export const FTS_TRIGGERS = [
   `CREATE TRIGGER IF NOT EXISTS entries_fts_insert AFTER INSERT ON entries BEGIN
@@ -218,6 +228,18 @@ export const FTS_TRIGGERS = [
   `CREATE TRIGGER IF NOT EXISTS evidence_fts_delete AFTER DELETE ON evidence BEGIN
     DELETE FROM evidence_fts WHERE rowid = old.rowid;
   END;`,
+  `CREATE TRIGGER IF NOT EXISTS approvals_fts_insert AFTER INSERT ON approvals BEGIN
+    INSERT INTO approvals_fts (rowid, text)
+      SELECT new.rowid, new.plan WHERE new.plan IS NOT NULL;
+  END;`,
+  `CREATE TRIGGER IF NOT EXISTS approvals_fts_update AFTER UPDATE ON approvals BEGIN
+    DELETE FROM approvals_fts WHERE rowid = old.rowid;
+    INSERT INTO approvals_fts (rowid, text)
+      SELECT new.rowid, new.plan WHERE new.plan IS NOT NULL;
+  END;`,
+  `CREATE TRIGGER IF NOT EXISTS approvals_fts_delete AFTER DELETE ON approvals BEGIN
+    DELETE FROM approvals_fts WHERE rowid = old.rowid;
+  END;`,
 ]
 
 /**
@@ -234,6 +256,9 @@ export const FTS_BACKFILL_STATEMENTS = [
     " SELECT id, detail FROM trace_events WHERE id NOT IN (SELECT rowid FROM trace_fts)",
   "INSERT INTO evidence_fts (rowid, text)" +
     " SELECT rowid, doc FROM evidence WHERE rowid NOT IN (SELECT rowid FROM evidence_fts)",
+  "INSERT INTO approvals_fts (rowid, text)" +
+    " SELECT rowid, plan FROM approvals" +
+    " WHERE plan IS NOT NULL AND rowid NOT IN (SELECT rowid FROM approvals_fts)",
 ]
 
 /**

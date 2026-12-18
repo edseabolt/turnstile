@@ -173,16 +173,15 @@ it.
 It is read-only: it writes nothing (no journal row, unlike `evidence --out`,
 which journals an emit event) and never touches the trace store, so it works
 with `trace: false`. The window is scoped to the task's session tree and is
-read from the journal database. The plan file itself is read
-from `.opencode/plans/` under the cwd (override with `--plans-dir`); when it
-is absent or the plan row is unbound, the decomposition section says so
-honestly and the identity fields still render.
+read from the journal database. The plan text itself is read from the
+journal database's plan store (the newest text-bearing row bound to the
+session's project); when it is absent or the plan row is unbound, the
+decomposition section says so honestly and the identity fields still render.
 
 ```
 opencode-turnstile review                 # most recent session
 opencode-turnstile review <sessionID>     # a specific session
 opencode-turnstile review --json          # machine-readable output
-opencode-turnstile review --plans-dir <path>
 opencode-turnstile review --tail <n>      # bound the shared-file side
 ```
 

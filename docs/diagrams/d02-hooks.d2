@@ -29,7 +29,7 @@ tool: "tool.hook (hooks-tool.ts)" {
 before-task: "task/subagent: dispatch budget ▸ per-leg caps\n(planner/plan-reviewer/test-runner/requirements) ▸\nreviewer gate ▸ once-grant short-circuit ▸ plan-gate ▸\ndecomposition ▸ dispatch counted + journaled at guard exit\n▸ waiver-covered dispatch → journalProvWaiver →\nprov:waiver (decisionLedger.enabled)"
 before-read: "read: parent-keyed horizon — check +\nincrement atomically; warn @8 block @15"
 before-bash: "bash/shell: denylist ▸ commit lint ▸ bash write gate\n(guardBashWrite, default-on) ▸ landing gate"
-before-write: "write/edit: path denylist ▸ pipeline-child\nexempt (child write → childWrite telemetry row\n+ override-adjacency record; planner child confined\nto the configured plansDir — outside it journals\nblocked/planner-write-outside-plans-dir and throws) or scratch exempt ▸\nhands-on gate (parent sessions only — a registered\npipeline child's write/edit never gates; released by\nwaiver/always/once-grant; first block throws,\nrepeat arms the ask in both escalation modes —\nthe block-throw is the no-human fallback)"
+before-write: "write/edit: path denylist ▸ pipeline-child\nexempt (child write → childWrite telemetry row\n+ override-adjacency record) or scratch exempt ▸\nhands-on gate (parent sessions only — a registered\npipeline child's write/edit never gates; released by\nwaiver/always/once-grant; first block throws,\nrepeat arms the ask in both escalation modes —\nthe block-throw is the no-human fallback)"
 
 after-task: "task delivery: classifyDelivery ▸\nparseMarkers(task-result) ▸\nattributePlanVerdict ▸ ensemble-gated\nhasReviewApprove ▸ PIPELINE status append\n(per delivery) ▸ policy prepend (once)"
 after-read: "read: correct the read-counter charge\nwhen the read produced no output (before\nguard charged it)"
@@ -47,7 +47,7 @@ eventloop: "event.subscribe stream loop (hooks-events.ts,\nthrow-only 5-restart 
 }
 
 cc: "Claude Code command hooks\n(claude-code/hooks/hooks.json →\nbin/turnstile-hook.ts: stdin payload in,\nverdict JSON out; block = exit 2 deny)" {
-  ccpre: "PreToolUse (Task + write tools)\n→ shim: agent_type short-circuit →\nplan gate (decomposed plan without\napproval denies; plan-reviewer denied\nwhile the user plan-review pause is\npending; fail-open on an unreadable\nplans dir)"
+  ccpre: "PreToolUse (Task + write tools)\n→ shim: agent_type short-circuit →\nplan gate (decomposed plan without\napproval denies; plan-reviewer denied\nwhile the user plan-review pause is\npending; fail-open on an unreadable\nplan store)"
   ccstop: "SubagentStop / Stop → review gate:\n30 KB band capture, transcript\nfinal-assistant-message fallback\n(capture-fallback row), marker credit,\nnever blocks a stop;\nVERDICT: BLOCK journals a no-credit\nverdict row"
   ccprompt: "UserPromptSubmit → prompt admission:\npolicy head inject once per session\n(additionalContext channel) ▸ capture\nPLAN APPROVED: / USER WAIVER: /\nplan-review accept·reject (last-wins,\nonly while the pause holds) —\nfail-open captures"
   ccevidence: "PostToolUse (Bash)\n→ evidence arm: exit extraction\n(exit · exitCode), shared gate\n(exit-0 · evidencePattern),\nevidence row on a qualifying run,\nevidence-capture-skip row when no\nexit is observable (the documented\nBash response carries none);\nobservation never blocks"

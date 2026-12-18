@@ -22,7 +22,6 @@
   "observeSessions": 0,
   "waiverMarker": "USER WAIVER:",
   "approvalMarker": "PLAN APPROVED:",
-  "plansDir": ".opencode/plans",
   "trace": true,
   "sessionSummary": "quiet",
   "tokenUsage": "summary",

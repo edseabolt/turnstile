@@ -27,7 +27,7 @@ import {
 } from "../support/helpers.ts"
 
 /**
- * Boots the plugin in an isolated temp project with a readable plans dir, so
+ * Boots the plugin in an isolated temp project with a readable plan store, so
  * the compaction hook hydrates a live ledger bucket from `process.cwd()`.
  * @param config Override config spread over the per-test metrics directory.
  * @returns The fake host, the dispose callback, the metrics directory, and a

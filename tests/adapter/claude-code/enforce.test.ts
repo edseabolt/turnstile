@@ -16,7 +16,7 @@
  */
 
 import assert from "node:assert/strict"
-import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from "node:fs"
+import { mkdtempSync, rmSync, writeFileSync } from "node:fs"
 import { tmpdir } from "node:os"
 import { join } from "node:path"
 import { after, describe, test } from "node:test"
@@ -29,13 +29,18 @@ import {
   statTranscript,
   type EnforceDeps,
 } from "../../../src/adapter/claude-code/enforce.ts"
-import { plansScan, type CcApprovalStore } from "../../../src/adapter/claude-code/profile.ts"
-import { createApprovalStore } from "../../../src/state/ledger.ts"
+import type { CcApprovalStore } from "../../../src/adapter/claude-code/profile.ts"
+import {
+  createPlansScanCache,
+  recordDraftPlan,
+  type PlansStorePort,
+} from "../../../src/gates/plans-store.ts"
+import { createApprovalStore, projectScope } from "../../../src/state/ledger.ts"
 import { stageNamesOf, type ClaudeCodePayload } from "../../../src/adapter/claude-code/shim.ts"
 import type { ShimTelemetryRow } from "../../../src/adapter/claude-code/shim.ts"
 import { defaultConfig } from "../../../src/config/config.ts"
 import type { TurnstileConfig } from "../../../src/util/types.ts"
-import { defaultDeps, resolvePlansDir } from "../../../claude-code/bin/turnstile-hook.ts"
+import { defaultDeps } from "../../../claude-code/bin/turnstile-hook.ts"
 
 const tempDirs: string[] = []
 const opened: OpenedDatabase[] = []
@@ -72,21 +77,20 @@ function makeStore(): JournalStore {
 
 /** Enforce deps over an isolated journal database, with the seams the tests control. */
 function makeDeps(opts?: {
-  plansDir?: string
+  plans?: PlansFixture
   store?: JournalStore
   readFinalAssistantMessage?: (p: string) => string | null
   config?: Partial<TurnstileConfig>
   projectDir?: string
   approvals?: CcApprovalStore
 }): { deps: EnforceDeps; telemetry: ShimTelemetryRow[]; store: JournalStore } {
-  const store = opts?.store ?? makeStore()
+  const store = opts?.store ?? opts?.plans?.store ?? makeStore()
   const { rows, seam } = recordingTelemetry()
   const config = { ...defaultConfig({}), ...opts?.config }
-  const projectDir = opts?.projectDir ?? makeTempDir()
+  const projectDir = opts?.projectDir ?? opts?.plans?.projectDir ?? makeTempDir()
   const deps: EnforceDeps = {
     journalTelemetry: seam,
     store,
-    plansDir: opts?.plansDir ?? join(makeTempDir(), "plans"),
     projectDir,
     approvals:
       opts?.approvals ??
@@ -141,20 +145,36 @@ function stopPayload(extra: Record<string, unknown> = {}): Record<string, unknow
   return { hook_event_name: "Stop", session_id: "sess-1", ...extra }
 }
 
-/** Creates a plans dir holding one plan file with the given body. */
-function makePlansDir(body: string, name = "plan-a.md"): string {
-  const dir = join(makeTempDir(), "plans")
-  mkdirSync(dir, { recursive: true })
-  writeFileSync(join(dir, name), body)
-  return dir
+/** One DB-backed plan-store fixture: a temp database and a project dir. */
+interface PlansFixture {
+  port: PlansStorePort
+  store: JournalStore
+  projectDir: string
+}
+/** Creates a plan-store fixture holding one plan with the given body. */
+function makePlansDir(body: string, name = "plan-a.md"): PlansFixture {
+  const dir = makeTempDir()
+  const port: PlansStorePort = {
+    harness: "claude-code",
+    store: makeStore(),
+    journal: () => {},
+  }
+  recordDraftPlan(port, dir, name, body)
+  return { port, store: port.store, projectDir: dir }
 }
 
-/** Creates a plans dir holding one decomposed plan file per given name. */
-function makeMultiDecompPlansDir(...names: string[]): string {
-  const dir = join(makeTempDir(), "plans")
-  mkdirSync(dir, { recursive: true })
-  for (const name of names) writeFileSync(join(dir, name), "## Decomposition\n")
-  return dir
+/** Creates a plan-store fixture holding one decomposed plan per given name. */
+function makeMultiDecompPlansDir(...names: string[]): PlansFixture {
+  const dir = makeTempDir()
+  const port: PlansStorePort = {
+    harness: "claude-code",
+    store: makeStore(),
+    journal: () => {},
+  }
+  // Distinct bodies: the row key is the content hash, so identical
+  // plans would collapse onto one row.
+  for (const name of names) recordDraftPlan(port, dir, name, `## Decomposition\n\n- ${name}\n`)
+  return { port, store: port.store, projectDir: dir }
 }
 
 /** A PreToolUse payload dispatching the plan-reviewer with the given prompt. */
@@ -167,9 +187,9 @@ function planReviewerDispatch(prompt: string): Record<string, unknown> {
   }
 }
 
-/** The spec-region content key the shared scan computed for a plan file. */
-function specKeyOf(plansDir: string, name: string): string {
-  return plansScan.get(plansDir).fileKeys.get(name)!
+/** The spec-region content key the plan store computed for a plan. */
+function specKeyOf(fx: PlansFixture, name: string): string {
+  return createPlansScanCache(fx.port).get(fx.projectDir).fileKeys.get(name)!
 }
 
 /** The last state row of the given type in a session family. */
@@ -242,14 +262,14 @@ const GATE_PASS = "GATE: PASS tests=3 passed=3 failed=0"
 
 describe("enforcement wiring: plan gate", () => {
   test("blocks a Task dispatch while a decomposed plan lacks approval", () => {
-    const { deps } = makeDeps({ plansDir: makePlansDir("## Decomposition\n") })
+    const { deps } = makeDeps({ plans: makePlansDir("## Decomposition\n") })
     const verdict = runHookWithState(taskPayload(), deps)
     assert.equal(verdict.action, "block")
     if (verdict.action === "block") assert.equal(verdict.gate, "plan-gate")
   })
 
   test("allows a plan-reviewer dispatch while the gate is red (executor-scoped)", () => {
-    const { deps } = makeDeps({ plansDir: makePlansDir("## Decomposition\n") })
+    const { deps } = makeDeps({ plans: makePlansDir("## Decomposition\n") })
     const payload = {
       hook_event_name: "PreToolUse",
       session_id: "sess-1",
@@ -260,7 +280,7 @@ describe("enforcement wiring: plan gate", () => {
   })
 
   test("blocks a namespaced executor dispatch while a decomposed plan lacks approval", () => {
-    const { deps } = makeDeps({ plansDir: makePlansDir("## Decomposition\n") })
+    const { deps } = makeDeps({ plans: makePlansDir("## Decomposition\n") })
     const payload = {
       hook_event_name: "PreToolUse",
       session_id: "sess-1",
@@ -273,7 +293,7 @@ describe("enforcement wiring: plan gate", () => {
   })
 
   test("allows a namespaced plan-reviewer dispatch while the gate is red", () => {
-    const { deps } = makeDeps({ plansDir: makePlansDir("## Decomposition\n") })
+    const { deps } = makeDeps({ plans: makePlansDir("## Decomposition\n") })
     const payload = {
       hook_event_name: "PreToolUse",
       session_id: "sess-1",
@@ -285,7 +305,7 @@ describe("enforcement wiring: plan gate", () => {
 
   test("a config-renamed agent name matches through the derived stage set", () => {
     const { deps, telemetry } = makeDeps({
-      plansDir: makePlansDir("## Decomposition\n"),
+      plans: makePlansDir("## Decomposition\n"),
       config: { agents: { ...defaultConfig({}).agents, executor: "impl" } },
     })
     const payload = {
@@ -302,7 +322,7 @@ describe("enforcement wiring: plan gate", () => {
   })
 
   test("allows a dispatch whose tool_input names no subagent type", () => {
-    const { deps } = makeDeps({ plansDir: makePlansDir("## Decomposition\n") })
+    const { deps } = makeDeps({ plans: makePlansDir("## Decomposition\n") })
     const noField = {
       hook_event_name: "PreToolUse",
       session_id: "sess-1",
@@ -315,13 +335,13 @@ describe("enforcement wiring: plan gate", () => {
   })
 
   test("allows the dispatch when no plan carries a Decomposition block", () => {
-    const { deps } = makeDeps({ plansDir: makePlansDir("# Plan\nnothing here\n") })
+    const { deps } = makeDeps({ plans: makePlansDir("# Plan\nnothing here\n") })
     assert.deepEqual(runHookWithState(taskPayload(), deps), { action: "allow" })
   })
 
   test("a replayed verdict approval allows the dispatch (SIGKILL-replay contract)", () => {
-    const plansDir = makePlansDir("## Decomposition\n")
-    const { deps, store } = makeDeps({ plansDir })
+    const fx = makePlansDir("## Decomposition\n")
+    const { deps, store } = makeDeps({ plans: fx })
     // One invocation: the plan-reviewer's child result carries the approval.
     const approve = runHookWithState(
       childStopPayload("VERDICT: APPROVE crit=0 high=0 med=0 low=0"),
@@ -335,7 +355,7 @@ describe("enforcement wiring: plan gate", () => {
         type: "verdict",
         marker: "VERDICT: APPROVE crit=0 high=0 med=0 low=0",
         plan: "plan-a.md",
-        planKey: specKeyOf(plansDir, "plan-a.md"),
+        planKey: specKeyOf(fx, "plan-a.md"),
       },
     ])
     // A fresh invocation (the crashed session restarted) replays the approval.
@@ -343,14 +363,9 @@ describe("enforcement wiring: plan gate", () => {
   })
 
   test("an approval with zero or multiple decomposed plans stays unnamed", () => {
-    const none = makeDeps({ plansDir: makePlansDir("# no decomposition\n") })
+    const none = makeDeps({ plans: makePlansDir("# no decomposition\n") })
     runHookWithState(childStopPayload("VERDICT: APPROVE crit=0 high=0 med=0 low=0"), none.deps)
-    const multiDir = makeTempDir()
-    const plansDir = join(multiDir, "plans")
-    mkdirSync(plansDir, { recursive: true })
-    writeFileSync(join(plansDir, "a.md"), "## Decomposition\n")
-    writeFileSync(join(plansDir, "b.md"), "## Decomposition\n")
-    const multi = makeDeps({ plansDir })
+    const multi = makeDeps({ plans: makeMultiDecompPlansDir("a.md", "b.md") })
     runHookWithState(childStopPayload("VERDICT: APPROVE crit=0 high=0 med=0 low=0"), multi.deps)
     const planOf = (d: typeof none): string => {
       const rows = stateRows(d.store, "sess-1")
@@ -362,14 +377,14 @@ describe("enforcement wiring: plan gate", () => {
   })
 
   test("a credited verdict allows the executor dispatch without a plan name", () => {
-    const plansDir = makeMultiDecompPlansDir("a.md", "b.md")
-    const { deps } = makeDeps({ plansDir })
+    const fx = makeMultiDecompPlansDir("a.md", "b.md")
+    const { deps } = makeDeps({ plans: fx })
     runHookWithState(childStopPayload("VERDICT: APPROVE crit=0 high=0 med=0 low=0"), deps)
     assert.deepEqual(runHookWithState(taskPayload(), deps), { action: "allow" })
   })
 
   test("a non-string dispatch prompt resolves no plan mention", () => {
-    const { deps } = makeDeps({ plansDir: makePlansDir("## Decomposition\n") })
+    const { deps } = makeDeps({ plans: makePlansDir("## Decomposition\n") })
     const payload = {
       hook_event_name: "PreToolUse",
       session_id: "sess-1",
@@ -380,8 +395,8 @@ describe("enforcement wiring: plan gate", () => {
   })
 
   test("an unnamed verdict row restores credit across a restart", () => {
-    const plansDir = makeMultiDecompPlansDir("a.md", "b.md")
-    const { deps, store } = makeDeps({ plansDir })
+    const fx = makeMultiDecompPlansDir("a.md", "b.md")
+    const { deps, store } = makeDeps({ plans: fx })
     seedRows(store, "sess-1", [
       { type: "verdict", marker: "VERDICT: APPROVE crit=0 high=0 med=0 low=0", plan: "" },
     ])
@@ -389,8 +404,8 @@ describe("enforcement wiring: plan gate", () => {
   })
 
   test("a replayed BLOCK verdict row restores no credit", () => {
-    const plansDir = makeMultiDecompPlansDir("a.md", "b.md")
-    const { deps, store } = makeDeps({ plansDir })
+    const fx = makeMultiDecompPlansDir("a.md", "b.md")
+    const { deps, store } = makeDeps({ plans: fx })
     seedRows(store, "sess-1", [
       { type: "verdict", marker: "VERDICT: BLOCK crit=1 high=0 med=0 low=0", plan: "" },
     ])
@@ -398,8 +413,8 @@ describe("enforcement wiring: plan gate", () => {
   })
 
   test("a replayed reject after a verdict row keeps the gate red", () => {
-    const plansDir = makeMultiDecompPlansDir("a.md", "b.md")
-    const { deps, store } = makeDeps({ plansDir })
+    const fx = makeMultiDecompPlansDir("a.md", "b.md")
+    const { deps, store } = makeDeps({ plans: fx })
     seedRows(store, "sess-1", [
       { type: "verdict", marker: "VERDICT: APPROVE crit=0 high=0 med=0 low=0", plan: "" },
       { type: "plan-review", action: "reject" },
@@ -417,8 +432,8 @@ describe("enforcement wiring: plan gate", () => {
 
 describe("enforcement wiring: plan-approval binding and durable record", () => {
   test("a plan-reviewer dispatch journals its prompt's plan candidates", () => {
-    const plansDir = makeMultiDecompPlansDir("a.md", "b.md")
-    const { deps, store } = makeDeps({ plansDir })
+    const fx = makeMultiDecompPlansDir("a.md", "b.md")
+    const { deps, store } = makeDeps({ plans: fx })
     runHookWithState(planReviewerDispatch("review .opencode/plans/b.md"), deps)
     assert.deepEqual(lastRow(store, "sess-1", "plan-target"), {
       type: "plan-target",
@@ -427,7 +442,7 @@ describe("enforcement wiring: plan-approval binding and durable record", () => {
   })
 
   test("a non-plan-reviewer dispatch journals no plan-target row", () => {
-    const { deps, store } = makeDeps({ plansDir: makeMultiDecompPlansDir("a.md") })
+    const { deps, store } = makeDeps({ plans: makeMultiDecompPlansDir("a.md") })
     runHookWithState(taskPayload(), deps)
     assert.equal(lastRow(store, "sess-1", "plan-target"), undefined)
     // A promptless plan-reviewer dispatch journals an empty candidates row
@@ -440,8 +455,8 @@ describe("enforcement wiring: plan-approval binding and durable record", () => {
   })
 
   test("a verdict binds the journaled candidate, journals its key, and flushes the durable row", () => {
-    const plansDir = makeMultiDecompPlansDir("a.md", "b.md")
-    const { deps, store, telemetry } = makeDeps({ plansDir })
+    const fx = makeMultiDecompPlansDir("a.md", "b.md")
+    const { deps, store, telemetry } = makeDeps({ plans: fx })
     runHookWithState(planReviewerDispatch("review b.md"), deps)
     runHookWithState(
       childStopPayload("VERDICT: APPROVE crit=0 high=0 med=0 low=0", "plan-reviewer"),
@@ -449,7 +464,7 @@ describe("enforcement wiring: plan-approval binding and durable record", () => {
     )
     const row = lastRow(store, "sess-1", "verdict") as { plan?: string; planKey?: string }
     assert.equal(row.plan, "b.md")
-    assert.equal(row.planKey, specKeyOf(plansDir, "b.md"))
+    assert.equal(row.planKey, specKeyOf(fx, "b.md"))
     // The flush landed after the cycle committed: the durable record probes
     // live under the CC harness and the deps' project scope.
     assert.equal(
@@ -470,23 +485,23 @@ describe("enforcement wiring: plan-approval binding and durable record", () => {
   })
 
   test("the post-commit flush calls the port with the bound name, key, and project dir", () => {
-    const plansDir = makeMultiDecompPlansDir("a.md", "b.md")
+    const fx = makeMultiDecompPlansDir("a.md", "b.md")
     const fake = fakeApprovals()
-    const { deps } = makeDeps({ plansDir, approvals: fake.port })
+    const { deps } = makeDeps({ plans: fx, approvals: fake.port })
     runHookWithState(planReviewerDispatch("review b.md"), deps)
     runHookWithState(
       childStopPayload("VERDICT: APPROVE crit=0 high=0 med=0 low=0", "plan-reviewer"),
       deps,
     )
     assert.deepEqual(fake.recorded, [
-      { name: "b.md", key: specKeyOf(plansDir, "b.md"), projectDir: deps.projectDir },
+      { name: "b.md", key: specKeyOf(fx, "b.md"), projectDir: deps.projectDir },
     ])
   })
 
   test("an unbound verdict carries no key and queues no durable record", () => {
-    const plansDir = makeMultiDecompPlansDir("a.md", "b.md")
+    const fx = makeMultiDecompPlansDir("a.md", "b.md")
     const fake = fakeApprovals()
-    const { deps, store } = makeDeps({ plansDir, approvals: fake.port })
+    const { deps, store } = makeDeps({ plans: fx, approvals: fake.port })
     // No dispatch capture preceded the verdict: zero candidates and two
     // decomposed plans resolve nothing.
     runHookWithState(
@@ -500,9 +515,9 @@ describe("enforcement wiring: plan-approval binding and durable record", () => {
   })
 
   test("a port fault at flush time journals one error and never escapes", () => {
-    const plansDir = makeMultiDecompPlansDir("a.md")
+    const fx = makeMultiDecompPlansDir("a.md")
     const { deps, telemetry } = makeDeps({
-      plansDir,
+      plans: fx,
       approvals: {
         planApprovalState: () => "absent",
         recordPlanApprovalDurable: () => {
@@ -521,9 +536,9 @@ describe("enforcement wiring: plan-approval binding and durable record", () => {
   })
 
   test("a flush whose telemetry seam also throws stays contained", () => {
-    const plansDir = makeMultiDecompPlansDir("a.md")
+    const fx = makeMultiDecompPlansDir("a.md")
     const { deps } = makeDeps({
-      plansDir,
+      plans: fx,
       approvals: {
         planApprovalState: () => "absent",
         recordPlanApprovalDurable: () => {
@@ -550,9 +565,9 @@ describe("enforcement wiring: plan-approval binding and durable record", () => {
   })
 
   test("a failed cycle drops its pending durable writes", () => {
-    const plansDir = makeMultiDecompPlansDir("a.md", "b.md")
+    const fx = makeMultiDecompPlansDir("a.md", "b.md")
     const fake = fakeApprovals()
-    const { deps } = makeDeps({ plansDir, approvals: fake.port })
+    const { deps } = makeDeps({ plans: fx, approvals: fake.port })
     runHookWithState(planReviewerDispatch("review b.md"), deps)
     // The write unit commits, then faults: the cycle returns null, so the
     // queued durable write drops with the rolled-back rows.
@@ -575,9 +590,9 @@ describe("enforcement wiring: plan-approval binding and durable record", () => {
   })
 
   test("a replayed candidates array binds the verdict; the arms are lenient", () => {
-    const plansDir = makeMultiDecompPlansDir("a.md", "b.md")
+    const fx = makeMultiDecompPlansDir("a.md", "b.md")
     // Non-string entries filter out; the unique survivor binds.
-    const mixed = makeDeps({ plansDir })
+    const mixed = makeDeps({ plans: fx })
     seedRows(mixed.store, "sess-1", [{ type: "plan-target", candidates: ["b.md", 42] }])
     runHookWithState(
       childStopPayload("VERDICT: APPROVE crit=0 high=0 med=0 low=0", "plan-reviewer"),
@@ -585,7 +600,7 @@ describe("enforcement wiring: plan-approval binding and durable record", () => {
     )
     assert.equal((lastRow(mixed.store, "sess-1", "verdict") as { plan?: string }).plan, "b.md")
     // A non-array candidates field restores nothing; a later valid row binds.
-    const nonArray = makeDeps({ plansDir })
+    const nonArray = makeDeps({ plans: fx })
     seedRows(nonArray.store, "sess-1", [
       { type: "plan-target", candidates: "junk" },
       { type: "plan-target", candidates: ["b.md"] },
@@ -596,7 +611,7 @@ describe("enforcement wiring: plan-approval binding and durable record", () => {
     )
     assert.equal((lastRow(nonArray.store, "sess-1", "verdict") as { plan?: string }).plan, "b.md")
     // An empty candidates array is the legitimate last-wins "named no plan".
-    const emptied = makeDeps({ plansDir })
+    const emptied = makeDeps({ plans: fx })
     seedRows(emptied.store, "sess-1", [
       { type: "plan-target", candidates: ["b.md"] },
       { type: "plan-target", candidates: [] },
@@ -609,8 +624,8 @@ describe("enforcement wiring: plan-approval binding and durable record", () => {
   })
 
   test("an executor dispatch is blocked when the bound plan's content changed", () => {
-    const plansDir = makeMultiDecompPlansDir("a.md", "b.md")
-    const { deps, store } = makeDeps({ plansDir })
+    const fx = makeMultiDecompPlansDir("a.md", "b.md")
+    const { deps, store } = makeDeps({ plans: fx })
     // Seed the approval the way an earlier session left it: the dispatch
     // candidates row and a bound verdict row carrying the approval-time key.
     seedRows(store, "sess-1", [
@@ -619,12 +634,12 @@ describe("enforcement wiring: plan-approval binding and durable record", () => {
         type: "verdict",
         marker: "VERDICT: APPROVE crit=0 high=0 med=0 low=0",
         plan: "b.md",
-        planKey: specKeyOf(plansDir, "b.md"),
+        planKey: specKeyOf(fx, "b.md"),
       },
     ])
-    // The plan is rewritten on disk: a fresh spec key. Pure replay + scan,
-    // the cross-restart shape.
-    writeFileSync(join(plansDir, "b.md"), "## Decomposition\nrewritten\n")
+    // The plan is rewritten in the store: a fresh spec key. Pure replay +
+    // scan, the cross-restart shape.
+    recordDraftPlan(fx.port, fx.projectDir, "b.md", "## Decomposition\nrewritten\n")
     const verdict = runHookWithState(taskPayload(), deps)
     assert.equal(verdict.action, "block")
     if (verdict.action === "block") {
@@ -634,17 +649,17 @@ describe("enforcement wiring: plan-approval binding and durable record", () => {
   })
 
   test("an executor dispatch is blocked when the bound plan's file is gone", () => {
-    const plansDir = makeMultiDecompPlansDir("a.md", "b.md")
-    const { deps, store } = makeDeps({ plansDir })
+    const fx = makeMultiDecompPlansDir("a.md", "b.md")
+    const { deps, store } = makeDeps({ plans: fx })
     seedRows(store, "sess-1", [
       {
         type: "verdict",
         marker: "VERDICT: APPROVE crit=0 high=0 med=0 low=0",
         plan: "b.md",
-        planKey: specKeyOf(plansDir, "b.md"),
+        planKey: specKeyOf(fx, "b.md"),
       },
     ])
-    rmSync(join(plansDir, "b.md"))
+    fx.port.store.deleteApproval("claude-code", projectScope(fx.projectDir), specKeyOf(fx, "b.md"))
     const verdict = runHookWithState(taskPayload(), deps)
     assert.equal(verdict.action, "block")
     if (verdict.action === "block") {
@@ -653,39 +668,39 @@ describe("enforcement wiring: plan-approval binding and durable record", () => {
   })
 
   test("a bound approval with a matching key greens the gate across a restart", () => {
-    const plansDir = makeMultiDecompPlansDir("a.md", "b.md")
-    const { deps, store } = makeDeps({ plansDir })
+    const fx = makeMultiDecompPlansDir("a.md", "b.md")
+    const { deps, store } = makeDeps({ plans: fx })
     seedRows(store, "sess-1", [
       {
         type: "verdict",
         marker: "VERDICT: APPROVE crit=0 high=0 med=0 low=0",
         plan: "b.md",
-        planKey: specKeyOf(plansDir, "b.md"),
+        planKey: specKeyOf(fx, "b.md"),
       },
     ])
     assert.deepEqual(runHookWithState(taskPayload(), deps), { action: "allow" })
   })
 
   test("a human plan row's key replays and a reject retires it", () => {
-    const plansDir = makeMultiDecompPlansDir("a.md", "b.md")
+    const fx = makeMultiDecompPlansDir("a.md", "b.md")
     // A seeded human approval row with a matching key greens the gate.
-    const bound = makeDeps({ plansDir })
+    const bound = makeDeps({ plans: fx })
     seedRows(bound.store, "sess-1", [
-      { type: "plan", result: "APPROVE", plan: "b.md", planKey: specKeyOf(plansDir, "b.md") },
+      { type: "plan", result: "APPROVE", plan: "b.md", planKey: specKeyOf(fx, "b.md") },
     ])
     assert.deepEqual(runHookWithState(taskPayload(), bound.deps), { action: "allow" })
     // A reject after the approval retires the task scope, key included.
-    const rejected = makeDeps({ plansDir })
+    const rejected = makeDeps({ plans: fx })
     seedRows(rejected.store, "sess-1", [
-      { type: "plan", result: "APPROVE", plan: "b.md", planKey: specKeyOf(plansDir, "b.md") },
+      { type: "plan", result: "APPROVE", plan: "b.md", planKey: specKeyOf(fx, "b.md") },
       { type: "plan-review", action: "reject" },
     ])
     assert.equal(runHookWithState(taskPayload(), rejected.deps).action, "block")
   })
 
   test("a live durable record greens a prompt-named plan after the session credit aged out", () => {
-    const plansDir = makeMultiDecompPlansDir("a.md", "b.md")
-    const { deps } = makeDeps({ plansDir })
+    const fx = makeMultiDecompPlansDir("a.md", "b.md")
+    const { deps } = makeDeps({ plans: fx })
     // One session approves b.md (the durable record lands post-commit)…
     runHookWithState(planReviewerDispatch("review b.md"), deps)
     runHookWithState(
@@ -694,7 +709,7 @@ describe("enforcement wiring: plan-approval binding and durable record", () => {
     )
     // …and a fresh session (empty replay) dispatches the executor naming the
     // plan: the durable probe greens it without any session credit.
-    const fresh = makeDeps({ plansDir, store: deps.store, projectDir: deps.projectDir })
+    const fresh = makeDeps({ plans: fx, store: deps.store, projectDir: deps.projectDir })
     const payload = {
       hook_event_name: "PreToolUse",
       session_id: "sess-2",
@@ -736,7 +751,7 @@ describe("enforcement wiring: review gate", () => {
   })
 
   test("a marker-less parent stop allows after a bare child result and a blocked dispatch", () => {
-    const { deps, store } = makeDeps({ plansDir: makePlansDir("## Decomposition\n") })
+    const { deps, store } = makeDeps({ plans: makePlansDir("## Decomposition\n") })
     runHookWithState(childStopPayload("bare result", "test-runner"), deps)
     assert.equal(runHookWithState(taskPayload(), deps).action, "block") // plan gate, unchanged
     assert.deepEqual(runHookWithState(stopPayload(), deps), { action: "allow" })
@@ -744,7 +759,7 @@ describe("enforcement wiring: review gate", () => {
   })
 
   test("a stop relaying VERDICT: BLOCK journals a no-credit verdict row and allows", () => {
-    const { deps, store } = makeDeps({ plansDir: makePlansDir("## Decomposition\n") })
+    const { deps, store } = makeDeps({ plans: makePlansDir("## Decomposition\n") })
     const verdict = runHookWithState(
       stopPayload({ output: "VERDICT: BLOCK crit=0 high=1 med=1 low=1" }),
       deps,
@@ -1138,7 +1153,7 @@ describe("enforcement wiring: fail-open paths", () => {
   })
 
   test("a payload without a transcript fingerprints empty and still enforces", () => {
-    const { deps } = makeDeps({ plansDir: makePlansDir("## Decomposition\n") })
+    const { deps } = makeDeps({ plans: makePlansDir("## Decomposition\n") })
     assert.equal(runHookWithState(taskPayload(), deps).action, "block")
   })
 
@@ -1162,8 +1177,8 @@ describe("enforcement wiring: fail-open paths", () => {
   })
 
   test("a stop relaying a recorded APPROVE greens the executor dispatch", () => {
-    const plansDir = makePlansDir("## Decomposition\n")
-    const { deps, store, telemetry } = makeDeps({ plansDir })
+    const fx = makePlansDir("## Decomposition\n")
+    const { deps, store, telemetry } = makeDeps({ plans: fx })
     const marker = "VERDICT: APPROVE crit=0 high=0 med=0 low=0"
     // The plan-reviewer's child result earns the verdict credit first.
     runHookWithState(
@@ -1178,7 +1193,7 @@ describe("enforcement wiring: fail-open paths", () => {
         type: "verdict",
         marker,
         plan: "plan-a.md",
-        planKey: specKeyOf(plansDir, "plan-a.md"),
+        planKey: specKeyOf(fx, "plan-a.md"),
         leg: "/tmp/c.jsonl",
       },
     ])
@@ -1190,7 +1205,7 @@ describe("enforcement wiring: fail-open paths", () => {
   })
 
   test("a fabricated stop APPROVE with no child result earns no credit and keeps the plan gate red", () => {
-    const { deps, store, telemetry } = makeDeps({ plansDir: makePlansDir("## Decomposition\n") })
+    const { deps, store, telemetry } = makeDeps({ plans: makePlansDir("## Decomposition\n") })
     const marker = "VERDICT: APPROVE crit=0 high=0 med=0 low=0"
     assert.deepEqual(runHookWithState(stopPayload({ output: marker }), deps), { action: "allow" })
     assert.deepEqual(stateRows(store, "sess-1"), [])
@@ -1481,8 +1496,8 @@ describe("enforcement wiring: user plan review", () => {
   })
 
   test("the reject literal clears the pause and the approved plan", () => {
-    const plansDir = makePlansDir("## Decomposition\n")
-    const { deps } = makeDeps({ plansDir, config: { planUserReview: true } })
+    const fx = makePlansDir("## Decomposition\n")
+    const { deps } = makeDeps({ plans: fx, config: { planUserReview: true } })
     runHookWithState(dispatchPayload("planner"), deps)
     runHookWithState(promptPayload(`PLAN APPROVED: plan-a.md`), deps)
     assert.deepEqual(runHookWithState(dispatchPayload("executor"), deps), { action: "allow" })
@@ -1491,8 +1506,8 @@ describe("enforcement wiring: user plan review", () => {
   })
 
   test("a plan-review reject retires a credited verdict", () => {
-    const plansDir = makeMultiDecompPlansDir("a.md", "b.md")
-    const { deps } = makeDeps({ plansDir, config: { planUserReview: true } })
+    const fx = makeMultiDecompPlansDir("a.md", "b.md")
+    const { deps } = makeDeps({ plans: fx, config: { planUserReview: true } })
     runHookWithState(dispatchPayload("planner"), deps)
     runHookWithState(childStopPayload("VERDICT: APPROVE crit=0 high=0 med=0 low=0"), deps)
     runHookWithState(promptPayload(`${REJECT} redo it`), deps)
@@ -1502,8 +1517,8 @@ describe("enforcement wiring: user plan review", () => {
 
 describe("enforcement wiring: human approval and waiver admission", () => {
   test("a PLAN APPROVED prompt satisfies the plan gate for the sole decomposed plan", () => {
-    const plansDir = makePlansDir("## Decomposition\n")
-    const { deps } = makeDeps({ plansDir })
+    const fx = makePlansDir("## Decomposition\n")
+    const { deps } = makeDeps({ plans: fx })
     assert.equal(runHookWithState(dispatchPayload("executor"), deps).action, "block")
     runHookWithState(promptPayload("PLAN APPROVED: go"), deps)
     assert.deepEqual(runHookWithState(dispatchPayload("executor"), deps), { action: "allow" })
@@ -1643,8 +1658,8 @@ describe("enforcement wiring: reviewer ensemble counting", () => {
 
 describe("enforcement wiring: replay leniency", () => {
   test("a seeded sink with malformed admission rows replays leniently", () => {
-    const plansDir = makePlansDir("## Decomposition\n")
-    const { deps, store } = makeDeps({ plansDir })
+    const fx = makePlansDir("## Decomposition\n")
+    const { deps, store } = makeDeps({ plans: fx })
     seedRows(store, "sess-1", [
       // A plan row that is not an APPROVE restores nothing.
       { type: "plan", result: "BLOCK", plan: "plan-a.md" },
@@ -1671,17 +1686,17 @@ describe("enforcement wiring: replay leniency", () => {
   })
 
   test("an unbound APPROVE row sets the flag; a later bound row clears it", () => {
-    const plansDir = makePlansDir("## Decomposition\n")
+    const fx = makePlansDir("## Decomposition\n")
     // The unbound row alone leaves the flag set, so the executor block
     // message names the binding requirement.
-    const unbound = makeDeps({ plansDir })
+    const unbound = makeDeps({ plans: fx })
     seedRows(unbound.store, "sess-1", [{ type: "plan", result: "APPROVE", plan: "" }])
     const blocked = runHookWithState(dispatchPayload("executor"), unbound.deps)
     assert.equal(blocked.action, "block")
     if (blocked.action === "block") assert.match(blocked.message, /bound to nothing/)
     // A later bound row clears the flag and restores the approved plan, so
     // the same executor dispatch greens the gate after a restart.
-    const bound = makeDeps({ plansDir })
+    const bound = makeDeps({ plans: fx })
     seedRows(bound.store, "sess-1", [
       { type: "plan", result: "APPROVE", plan: "" },
       { type: "plan", result: "APPROVE", plan: "plan-a.md" },
@@ -1692,8 +1707,8 @@ describe("enforcement wiring: replay leniency", () => {
   })
 
   test("a replayed plan-review reject clears the unbound flag", () => {
-    const plansDir = makePlansDir("## Decomposition\n")
-    const { deps, store } = makeDeps({ plansDir })
+    const fx = makePlansDir("## Decomposition\n")
+    const { deps, store } = makeDeps({ plans: fx })
     seedRows(store, "sess-1", [
       { type: "plan", result: "APPROVE", plan: "" },
       { type: "plan-review", action: "reject" },
@@ -1850,33 +1865,8 @@ describe("production deps factory", () => {
     }
   })
 
-  test("resolvePlansDir honors CLAUDE_PROJECT_DIR over the working directory", () => {
-    const dir = makeTempDir()
-    const prev = process.env.CLAUDE_PROJECT_DIR
-    process.env.CLAUDE_PROJECT_DIR = dir
-    try {
-      assert.equal(resolvePlansDir(), join(dir, ".opencode", "plans"))
-    } finally {
-      if (prev === undefined) delete process.env.CLAUDE_PROJECT_DIR
-      else process.env.CLAUDE_PROJECT_DIR = prev
-    }
-  })
-
-  test("resolvePlansDir falls back to the working directory", () => {
-    const prev = process.env.CLAUDE_PROJECT_DIR
-    delete process.env.CLAUDE_PROJECT_DIR
-    try {
-      assert.equal(resolvePlansDir(), join(process.cwd(), ".opencode", "plans"))
-    } finally {
-      if (prev !== undefined) process.env.CLAUDE_PROJECT_DIR = prev
-    }
-  })
-
   test("defaultDeps wires a working approval port and the resolved project dir", () => {
     const dir = makeTempDir()
-    const plansDir = join(dir, ".opencode", "plans")
-    mkdirSync(plansDir, { recursive: true })
-    writeFileSync(join(plansDir, "plan-a.md"), "## Decomposition\n")
     const prev = withIsolatedHome()
     const prevProject = process.env.CLAUDE_PROJECT_DIR
     process.env.CLAUDE_PROJECT_DIR = dir
@@ -1885,7 +1875,7 @@ describe("production deps factory", () => {
       assert.equal(deps.projectDir, dir)
       // The port records and probes against the real journal database under
       // the CC harness.
-      const key = specKeyOf(plansDir, "plan-a.md")
+      const key = "a".repeat(64)
       deps.approvals.recordPlanApprovalDurable("plan-a.md", key, deps.projectDir)
       assert.equal(
         deps.approvals.planApprovalState("plan-a.md", key, "zz", deps.projectDir),

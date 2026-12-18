@@ -268,7 +268,13 @@ function runStatusWithMalformedInstalled(dir: string, args: string[] = []) {
   ]) {
     copyFileSync(join(repoRoot, "scripts", f), join(pkgRoot, "scripts", f))
   }
-  for (const f of ["db-store.mjs", "schema.mjs", "shape-guard.mjs"]) {
+  for (const f of [
+    "db-store.mjs",
+    "schema.mjs",
+    "shape-guard.mjs",
+    "schema-upgrade.mjs",
+    "version-gate.mjs",
+  ]) {
     copyFileSync(join(repoRoot, "src", "journal", f), join(pkgRoot, "src", "journal", f))
   }
   writeFileSync(join(pkgRoot, "package.json"), JSON.stringify({ version: "not-a-version" }))

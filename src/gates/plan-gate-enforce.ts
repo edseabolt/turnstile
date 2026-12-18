@@ -10,22 +10,20 @@
  * plan dirs are journaled, never fatal).
  */
 
-import * as fs from "node:fs"
-
 import type { Journaler } from "../journal/journal.ts"
 import type { GateLedger } from "../state/ledger.ts"
 import type { GateState, TurnstileConfig } from "../util/types.ts"
 import { BlockError, journalProvWaiver, waiverCovers, waiverStateNote } from "./gates-common.ts"
 import type { PlanGateRed } from "./plan-gate-status.ts"
 import { decompFallback, planGateStages, referencedPlans } from "./plan-gate-status.ts"
-import { journalPlansUnreadable, type PlansScan } from "./plans-scan.ts"
+import { journalPlansUnreadable, type PlansScan } from "./plans-store.ts"
 
 /**
  * The plans a decomposition-gate dispatch resolves, in exclusive fallback
  * order: the prompt's unique referenced existing plan, else the session's
  * bound plan when it still exists, else the decomposition fallback
  * (byte-identical to the legacy rule, including no-ledger calls).
- * @param scan The current plans-dir scan.
+ * @param scan The current plan-store scan.
  * @param prompt The dispatch prompt text.
  * @param s The session's gate state, or null on a no-ledger call.
  * @param projectDir The current project directory (the scope key).
@@ -180,8 +178,8 @@ interface PlanGateEnforceState {
   config: TurnstileConfig
   /** The telemetry writer for gate and blocked entries. */
   journaler: Journaler
-  /** The instance-local plans-dir scan cache. */
-  cache: { get(dir: string): PlansScan; resolvePlansDir(projectDir: string): string }
+  /** The instance-local plan-store scan cache. */
+  cache: { get(projectDir: string): PlansScan }
   /** The plan gate's guarding stage group (see {@link planGateStages}). */
   stages: string[]
   /** The status mirror capability (`planGateStatus`). */
@@ -204,7 +202,7 @@ interface PlanGateEnforceState {
  * first sorted decomposed plan that is still pending (a durably-approved
  * decomposed plan no longer forces chunk citations for unrelated work);
  * a no-ledger call enforces the first sorted decomposed plan
- * byte-identically (the legacy rule). Unreadable plans dirs fail open.
+ * byte-identically (the legacy rule). Unreadable plan stores fail open.
  * @param st The shared plan-gate enforce state.
  * @param sessionID The parent session ID (used in journal entries).
  * @param prompt The dispatch prompt text to check for chunk citations.
@@ -223,16 +221,14 @@ function enforceDecomposition(
   ledger?: GateLedger,
 ): void {
   if (/\b(?:chunk-\d+[a-z]?|AC-\d+)\b/.test(prompt)) return
-  const plansDir = st.cache.resolvePlansDir(projectDir)
   try {
-    if (!fs.existsSync(plansDir)) return
-    const scan = st.cache.get(plansDir)
+    const scan = st.cache.get(projectDir)
     const s = ledger ? ledger.state(sessionID) : null
     const target = resolveDecompTarget(scan, prompt, s, projectDir, sessionID, ledger)
     if (target !== null && scan.decomp.has(target)) blockMissingChunkRef(st, sessionID, target, s)
   } catch (e) {
     if (e instanceof BlockError) throw e
-    // Journal the fail-open so an unreadable plans dir stays observable.
+    // Journal the fail-open so an unreadable plan store stays observable.
     journalPlansUnreadable(st.journaler, e)
   }
 }
@@ -273,7 +269,7 @@ function blockMissingChunkRef(
  * plan-reviewer `VERDICT: APPROVE` for the session (or a waiver) for the
  * plans the dispatch resolves: the prompt-referenced existing plans, else
  * the session's bound plan, else (nothing resolvable) every pending plan;
- * a plans dir holding only unrelated stale plans no longer blocks a
+ * a plan store holding only unrelated stale plans no longer blocks a
  * dispatch whose own plan approval is live. A plan
  * is pending when its bytes carry no live durable, project-scoped approval in
  * the ledger's approval store: a legacy whole-file record whose bytes are
@@ -284,7 +280,7 @@ function blockMissingChunkRef(
  * survives replay-aging, a process restart, and a new-task-scope reset. A
  * bound approval (the session's plan identity) is invalidated only when
  * THAT plan's content changes or the file disappears; unbound approvals
- * invalidate on any plans-dir change (the dir-signature rule). A stale
+ * invalidate on any plan-store change (the dir-signature rule). A stale
  * verdict is dropped loudly, journaling a replay-inert `STALE` plan entry
  * rather than a silent mismatch. The blocker set is an exclusive
  * fallback, not a union: the prompt-referenced pending plans in prompt
@@ -333,14 +329,13 @@ function enforcePlanApproval(
  * level; the factory only builds the shared state object.
  * @param config The resolved plugin configuration.
  * @param journaler The telemetry writer for gate and blocked entries.
- * @param cache The instance-local plans-dir scan cache.
+ * @param cache The instance-local plan-store scan cache.
  * @param status The status mirror capability (`planGateStatus`).
  * @returns `enforceDecomposition` and `enforcePlanApproval`.
  */
-/** The plans-dir scan cache capability `createPlanGateEnforce` reads. */
+/** The plan-store scan cache capability `createPlanGateEnforce` reads. */
 interface PlanGateScanCache {
-  get(dir: string): PlansScan
-  resolvePlansDir(projectDir: string): string
+  get(projectDir: string): PlansScan
 }
 
 /** The status-mirror capability `createPlanGateEnforce` reads. */

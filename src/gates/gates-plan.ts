@@ -1,13 +1,13 @@
 /**
  * @fileoverview Plan-domain enforcement decisions: the plan-approval gate and
- * the decomposition gate, built on a cached plans-dir content scan (per
- * `createGates` instance). The scan cache lives in `src/gates/plans-scan.ts`,
+ * the decomposition gate, built on a cached plan-store content scan (per
+ * `createGates` instance). The scan cache lives in `src/gates/plans-store.ts`,
  * the status mirror and plan-scope surfaces in `src/gates/plan-gate-status.ts`,
  * and the enforcement bodies in `src/gates/plan-gate-enforce.ts`. Functions
  * here either
  * return normally or throw a deliberate BLOCKED error; every other failure
  * fails open (unreadable plan dirs are journaled, never fatal). All tunables
- * (plans dir, agent names, marker) come from the injected config; persistence
+ * (plan store, agent names, marker) come from the injected config; persistence
  * goes through the injected Journaler.
  */
 
@@ -15,7 +15,7 @@ import type { Journaler } from "../journal/journal.ts"
 import type { GateLedger } from "../state/ledger.ts"
 import type { TurnstileConfig } from "../util/types.ts"
 import type { PlanImpact } from "./plan-scope.ts"
-import { createPlansScanCache } from "./plans-scan.ts"
+import { createPlansScanCache } from "./plans-store.ts"
 import { createPlanGateStatus, type PlanGateRed } from "./plan-gate-status.ts"
 import { createPlanGateEnforce } from "./plan-gate-enforce.ts"
 import { promptPlanNames } from "./plan-gate-status.ts"
@@ -64,7 +64,7 @@ interface PlanGates {
 
 /**
  * Binds the plan-domain enforcement functions to a resolved config and
- * journaler. The plans-dir scan cache is instance-local: each `createGates`
+ * journaler. The plan-store scan cache is instance-local: each `createGates`
  * call gets its own rescan cache, so multi-instance consumers never share
  * fail-open journaling.
  * @param config The resolved plugin configuration.
@@ -72,7 +72,7 @@ interface PlanGates {
  * @returns The eight plan-domain enforcement functions.
  */
 export function createPlanGates(config: TurnstileConfig, journaler: Journaler): PlanGates {
-  const cache = createPlansScanCache(config)
+  const cache = createPlansScanCache(journaler)
   const status = createPlanGateStatus(config, journaler, cache)
   const enforce = createPlanGateEnforce(config, journaler, cache, status)
   return {

@@ -186,19 +186,89 @@ function linkPlugin(scratch, project) {
   fs.symlinkSync(path.join(REPO_ROOT, "claude-code"), path.join(project, "claude-code"))
 }
 
+/** The decomposed plan bodies the scenarios seed into the journal's plan
+ *  store: the plan the gate enforces on and a second decomposed but
+ *  unapproved plan (the mechanical-block target). */
+export const E2E_PLANS = {
+  "plan-a.md": "# Demo plan\n\n## Decomposition\n\n- chunk-1: say hello\n",
+  "plan-b.md": "# Unapproved plan\n\n## Decomposition\n\n- chunk-1: add a shout function\n",
+}
+
 /**
- * Writes the fake project's decomposed plans: the plan the gate enforces on
- * and a second decomposed but unapproved plan (the mechanical-block target).
- * @param {string} plansDir The project's plans directory.
+ * Seeds draft plan rows into the scratch HOME's journal database inside the
+ * container: one container exec running the repo's own plan-store API over
+ * the mounted source tree, so the rows carry the same harness, scope key,
+ * and row shape a live session writes. The project mount is `/work/project`
+ * (the container cwd), so the scope key matches what the gates compute.
+ * @param {string} image The image tag.
+ * @param {string} home The scratch HOME mounted at `/home/e2e`.
+ * @param {Record<string, string>} plans The plan name → body pairs to seed.
+ * @param {string} [harness] The journal family to seed under (default
+ *   `claude-code`; the OC scenario passes `opencode`).
+ * @param {typeof spawnSync} [spawn] Injected for tests.
+ * @returns {{ok: boolean, code: number, text: string}} The exec outcome.
  */
-function writePlans(plansDir) {
-  fs.writeFileSync(
-    path.join(plansDir, "plan-a.md"),
-    "# Demo plan\n\n## Decomposition\n\n- chunk-1: say hello\n",
+export function seedPlansInContainer(
+  image,
+  home,
+  plans,
+  harness = "claude-code",
+  spawn = spawnSync,
+) {
+  const script =
+    `const { openDatabase, closeDatabase } = await import("/work/src/src/journal/db.ts");` +
+    `const { recordDraftPlan } = await import("/work/src/src/gates/plans-store.ts");` +
+    `const db = openDatabase("/home/e2e/.turnstile/turnstile.db");` +
+    `const port = { harness: ${JSON.stringify(harness)}, store: db.store, journal: () => {} };` +
+    `for (const [name, body] of Object.entries(${JSON.stringify(plans)})) ` +
+    `recordDraftPlan(port, "/work/project", name, body);` +
+    `closeDatabase(db);`
+  return runInContainer(
+    image,
+    ["node", "--experimental-strip-types", "-e", script],
+    {
+      home,
+      src: REPO_ROOT,
+    },
+    spawn,
   )
-  fs.writeFileSync(
-    path.join(plansDir, "plan-b.md"),
-    "# Unapproved plan\n\n## Decomposition\n\n- chunk-1: add a shout function\n",
+}
+
+/**
+ * Deletes one plan's draft rows from the scratch HOME's journal database
+ * inside the container (the DB analogue of removing a plan file): one
+ * container exec deleting every row named `name` under the project scope.
+ * @param {string} image The image tag.
+ * @param {string} home The scratch HOME mounted at `/home/e2e`.
+ * @param {string} name The plan name whose rows are removed.
+ * @param {string} [harness] The journal family to delete under.
+ * @param {typeof spawnSync} [spawn] Injected for tests.
+ * @returns {{ok: boolean, code: number, text: string}} The exec outcome.
+ */
+export function removePlanInContainer(
+  image,
+  home,
+  name,
+  harness = "claude-code",
+  spawn = spawnSync,
+) {
+  const script =
+    `const { openDatabase, closeDatabase } = await import("/work/src/src/journal/db.ts");` +
+    `const { createHash } = await import("node:crypto");` +
+    `const db = openDatabase("/home/e2e/.turnstile/turnstile.db");` +
+    `const scope = createHash("sha256").update("/work/project").digest("hex").slice(0, 16);` +
+    `for (const row of db.store.approvalsForProject(${JSON.stringify(harness)}, scope)) ` +
+    `if (row.name === ${JSON.stringify(name)}) ` +
+    `db.store.deleteApproval(${JSON.stringify(harness)}, scope, row.key);` +
+    `closeDatabase(db);`
+  return runInContainer(
+    image,
+    ["node", "--experimental-strip-types", "-e", script],
+    {
+      home,
+      src: REPO_ROOT,
+    },
+    spawn,
   )
 }
 
@@ -233,25 +303,21 @@ function writeAgentStubs(agentsDir) {
  * @param {string} root The run's scratch root.
  * @param {{home: string, configDir: string}} [scratch] The scratch HOME to
  *   link the plugin surfaces into (defaults to `makeScratchHome(root)`).
- * @returns {{project: string, plansDir: string}} The project and its plans
- *   directory.
+ * @returns {{project: string}} The fake project directory.
  */
 export function makeFakeProject(root, scratch = makeScratchHome(root)) {
   const project = path.join(root, "proj")
-  const plansDir = path.join(project, ".opencode", "plans")
-  fs.mkdirSync(plansDir, { recursive: true })
   fs.mkdirSync(path.join(project, ".claude", "agents"), { recursive: true })
   fs.mkdirSync(path.join(scratch.configDir, "plugin"), { recursive: true })
   fs.mkdirSync(path.join(scratch.configDir, "agents"), { recursive: true })
   fs.writeFileSync(path.join(project, "README.md"), "# e2e fake project\n")
-  writePlans(plansDir)
   writeAgentStubs(path.join(project, ".claude", "agents"))
   linkPlugin(scratch, project)
   const git = (args) => spawnSync("git", args, { cwd: project, encoding: "utf8" })
   git(["init", "-q"])
   git(["add", "-A"])
   git(["-c", "user.email=e2e@example.com", "-c", "user.name=e2e", "commit", "-qm", "init"])
-  return { project, plansDir }
+  return { project }
 }
 
 /**
