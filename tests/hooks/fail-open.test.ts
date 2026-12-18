@@ -1,13 +1,14 @@
 /**
  * @fileoverview Fail-open and error-path tests: every uncovered defensive
  * branch in the plugin (hook-registration failures, hostile hook payloads,
- * unreadable plans dirs, broken telemetry sinks, bounds
+ * unreadable plan stores, broken telemetry sinks, bounds
  * eviction, and the legacy module shim) is driven here and must journal or
  * stay silent instead of throwing, per the fail-open contract.
  */
 
 import { test } from "node:test"
 import assert from "node:assert/strict"
+import { DatabaseSync } from "node:sqlite"
 import * as fs from "node:fs"
 import * as path from "node:path"
 
@@ -32,6 +33,7 @@ import {
   ledgerOverJournalerRows,
   makeFakeHost,
   parseSeedLines,
+  seedDraftPlans,
   seedJournal as seedJournalEntries,
   tmpDir,
   waitUntil,
@@ -182,21 +184,25 @@ test("the truncation probe fails open when its read throws", () => {
   assert.equal(replayErrors(metricsDir).length, 1, "one replay error row is journaled")
 })
 
-/** pathsSignature fails open (null) when the plans dir is unreadable. */
-test("plansSignature fails open on an unreadable plans dir", () => {
+/** plansSignature fails open (null) when the plan store is unreadable. */
+test("plansSignature fails open on an unreadable plan store", () => {
   const project = tmpDir()
-  const plans = path.join(project, ".opencode", "plans")
-  fs.mkdirSync(plans, { recursive: true })
   const metricsDir = tmpDir()
+  seedDraftPlans(metricsDir, project, { "plan.md": "# P\n" })
   const g = createGates(defaultConfig(), testJournaler(metricsDir))
-  fs.chmodSync(plans, 0o000)
+  const raw = new DatabaseSync(path.join(metricsDir, "turnstile.db"))
+  raw.exec("DROP TABLE approvals")
   try {
     assert.equal(g.plansSignature(project), null)
   } finally {
-    fs.chmodSync(plans, 0o755)
+    raw.exec(`CREATE TABLE IF NOT EXISTS approvals (
+      harness TEXT NOT NULL, project TEXT NOT NULL, key TEXT NOT NULL,
+      name TEXT NOT NULL, scheme TEXT, updated_at TEXT NOT NULL,
+      created_at TEXT, plan TEXT, PRIMARY KEY (harness, project, key))`)
+    raw.close()
   }
   const errors = journalEntries(metricsDir).filter((e) => e.type === "error")
-  assert.ok(errors.some((e) => String(e.error).includes("plans dir unreadable")))
+  assert.ok(errors.some((e) => String(e.error).includes("plan store unreadable")))
 })
 
 /** A telemetry sink that throws on a block never breaks the guards. */
@@ -317,15 +323,6 @@ test("validateResolved clamps readWarn and warns on a relative home", () => {
   assert.equal(warnings.length, 2)
   assert.ok(warnings.some((w) => w.includes("readWarn")))
   assert.ok(warnings.some((w) => w.includes("relative")))
-})
-
-/** validateResolved warns when plansDir is absolute: the value is still honored
- *  (resolved as-is rather than silently dropping it). */
-test("validateResolved warns on an absolute plansDir", () => {
-  const config = defaultConfig()
-  config.plansDir = "/fixed/plans"
-  const warnings = validateResolved(config)
-  assert.ok(warnings.some((w) => w.includes("plansDir") && w.includes("absolute")))
 })
 
 /** readPluginVersion returns null when package.json is unreadable. */

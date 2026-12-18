@@ -17,8 +17,6 @@
 
 import { test } from "node:test"
 import assert from "node:assert/strict"
-import * as fs from "node:fs"
-import * as path from "node:path"
 
 import { turnstile } from "../../opencode/turnstile.ts"
 import {
@@ -28,6 +26,7 @@ import {
   testJournaler,
   journalEntries,
   makeFakeHost,
+  seedDraftPlans,
   tmpDir,
   waitUntil,
   type FakeHost,
@@ -60,9 +59,8 @@ async function bootWithPlan(
   opts?: { throwingGet?: boolean; agentMarkerRetry?: number },
 ): Promise<{ h: FakeHost; metricsDir: string; project: string; restore: () => void }> {
   const project = tmpDir()
-  fs.mkdirSync(path.join(project, ".opencode", "plans"), { recursive: true })
-  fs.writeFileSync(path.join(project, ".opencode", "plans", "plan.md"), planBody)
   const metricsDir = tmpDir()
+  seedDraftPlans(metricsDir, project, { "plan.md": planBody })
   const prev = process.cwd()
   process.chdir(project)
   const { agentMarkerRetry, ...hostOpts } = opts ?? {}
@@ -222,9 +220,8 @@ test("every plan entry is keyed raw = a child id across both edge routes", async
   }
   // Route 2: the only edge route is the host session record.
   const project = tmpDir()
-  fs.mkdirSync(path.join(project, ".opencode", "plans"), { recursive: true })
-  fs.writeFileSync(path.join(project, ".opencode", "plans", "plan.md"), "# P\n")
   const metricsDir2 = tmpDir()
+  seedDraftPlans(metricsDir2, project, { "plan.md": "# P\n" })
   const host = makeFakeHost({
     sessionRecords: new Map([["c1", { parentID: "p1", agent: "reviewer" }]]),
   })
@@ -342,9 +339,8 @@ test("streamed verdicts dedup on identical re-delivery and flip", async () => {
  */
 test("continued subagent session attributes through session records, emits verdict", async () => {
   const project = tmpDir()
-  fs.mkdirSync(path.join(project, ".opencode", "plans"), { recursive: true })
-  fs.writeFileSync(path.join(project, ".opencode", "plans", "plan.md"), "# P\n")
   const metricsDir = tmpDir()
+  seedDraftPlans(metricsDir, project, { "plan.md": "# P\n" })
   const h = makeFakeHost({
     sessionRecords: new Map([["c1", { parentID: "p1", agent: "reviewer" }]]),
   })
@@ -776,9 +772,8 @@ test("a verdict with two candidate parents is excluded from each", async () => {
  */
 test("an agreeing unresolved child never regresses attribution into fail-open", async () => {
   const project = tmpDir()
-  fs.mkdirSync(path.join(project, ".opencode", "plans"), { recursive: true })
-  fs.writeFileSync(path.join(project, ".opencode", "plans", "plan.md"), "# P\n")
   const metricsDir = tmpDir()
+  seedDraftPlans(metricsDir, project, { "plan.md": "# P\n" })
   const h = makeFakeHost() // no session.get; c2 stays unresolved
   const prev = process.cwd()
   process.chdir(project)
@@ -890,9 +885,8 @@ test("a marker-carrying self-keyed delivery with no candidates still fails open"
  */
 test("a replayed approval stays independent from a self-keyed fix for a new parent", async () => {
   const project = tmpDir()
-  fs.mkdirSync(path.join(project, ".opencode", "plans"), { recursive: true })
-  fs.writeFileSync(path.join(project, ".opencode", "plans", "plan.md"), "# P\n")
   const metricsDir = tmpDir()
+  seedDraftPlans(metricsDir, project, { "plan.md": "# P\n" })
   // Seed a journal-replayed plan approval for an OLD parent (p1): the row
   // goes through the journaler so the boot replay folds it.
   testJournaler(metricsDir).journal({
@@ -1017,9 +1011,8 @@ test("an attributed self-keyed delivery never clobbers and the parent-less case 
 
   // Part B: record present but parent-less ⇒ reason "no-parent-id".
   const project = tmpDir()
-  fs.mkdirSync(path.join(project, ".opencode", "plans"), { recursive: true })
-  fs.writeFileSync(path.join(project, ".opencode", "plans", "plan.md"), "# P\n")
   const metricsDir2 = tmpDir()
+  seedDraftPlans(metricsDir2, project, { "plan.md": "# P\n" })
   const h2 = makeFakeHost({ sessionRecords: new Map([["c1", {}]]) }) // c1 has no parentID
   const prev = process.cwd()
   process.chdir(project)
@@ -1223,7 +1216,7 @@ test("plan-reviewer echo of the plan's APPROVE cannot green the gate", async () 
     await callTool(h, "execute.before", {
       tool: "task",
       sessionID: "p1",
-      input: { agent: "plan-reviewer", prompt: "Review .opencode/plans/plan.md" },
+      input: { agent: "plan-reviewer", prompt: "Review plan.md" },
     })
     await h.pushEvent({
       type: "session.created",
@@ -1269,7 +1262,7 @@ test("a genuine plan-reviewer APPROVE absent from the plan still credits", async
     await callTool(h, "execute.before", {
       tool: "task",
       sessionID: "p1",
-      input: { agent: "plan-reviewer", prompt: "Review .opencode/plans/plan.md" },
+      input: { agent: "plan-reviewer", prompt: "Review plan.md" },
     })
     await h.pushEvent({
       type: "session.created",

@@ -1312,7 +1312,7 @@ test("startup guard: a config-only install trips, and a migrated one never re-fi
       e.message.includes('run "opencode-turnstile migrate" before starting.'),
   )
   // A real migration converts the config file and stamps its meta row.
-  fs.writeFileSync(configPath, JSON.stringify({ trace: false, plansDir: "kept" }))
+  fs.writeFileSync(configPath, JSON.stringify({ trace: false, waiverMarker: "kept" }))
   const report = await migrateHome({ env })
   assert.equal(report.config!.rows, 2)
   // No re-fire on any later start: the migrated config-only install (a
@@ -1325,8 +1325,8 @@ test("startup guard: a config-only install trips, and a migrated one never re-fi
     assert.deepEqual(
       db.store.configRows("user").map((r) => [r.key, r.layer]),
       [
-        ["plansDir", "migrated"],
         ["trace", "migrated"],
+        ["waiverMarker", "migrated"],
       ],
     )
   } finally {

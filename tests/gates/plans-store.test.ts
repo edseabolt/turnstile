@@ -1,0 +1,308 @@
+/**
+ * @fileoverview Plan-store tests: the row-to-scan derivation (textless-row
+ * and hostile-name skips, sorted names, decomposition detection, the empty
+ * sentinel key), the scan cache's signature fast path and invalidation
+ * branches (row change, project switch), the draft recorder's supersede and
+ * fail-open paths, the pre-bind ingestion's no-rewrite rule, and the
+ * active-plan, plan-text, and signature readers (including their fail-open
+ * arms).
+ */
+import { test } from "node:test"
+import assert from "node:assert/strict"
+import * as fs from "node:fs"
+import * as os from "node:os"
+import * as path from "node:path"
+import { closeDatabase, openDatabase } from "../../src/journal/db.ts"
+import type { OpenedDatabase } from "../../src/journal/db.ts"
+import type { ApprovalRow, JournalStore } from "../../src/journal/store.ts"
+import {
+  DRAFT_SCHEME,
+  activePlan,
+  createPlansScanCache,
+  ingestMissingDraftPlan,
+  journalPlansUnreadable,
+  planText,
+  plansSignature,
+  recordDraftPlan,
+  scanFromRows,
+  type PlansStorePort,
+} from "../../src/gates/plans-store.ts"
+import { PROGRESS_HEADER } from "../../src/gates/plan-region.ts"
+import { projectScope } from "../../src/state/ledger.ts"
+
+const PLAN = [
+  PROGRESS_HEADER,
+  "",
+  "- chunk-1 — DONE",
+  "",
+  "# Objective",
+  "",
+  "Close the gates.",
+  "",
+  "## Decomposition",
+  "",
+  "- chunk-1: do it",
+  "",
+].join("\n")
+
+/** Creates a scratch directory for one test's database file. */
+function scratchDir(): string {
+  return fs.mkdtempSync(path.join(os.tmpdir(), "plans-store-"))
+}
+
+/** Opens a real database store over a fresh temp file, closed at process exit. */
+function openedStore(): { port: PlansStorePort; opened: OpenedDatabase; dir: string } {
+  const dir = scratchDir()
+  const opened = openDatabase(path.join(dir, "t.db"))
+  return {
+    opened,
+    dir,
+    port: { harness: "test", store: opened.store, journal: () => {} },
+  }
+}
+
+/** A row factory with the identity fields filled in. */
+function row(overrides: Partial<ApprovalRow>): ApprovalRow {
+  return {
+    harness: "test",
+    project: "proj",
+    key: "k1",
+    name: "plan.md",
+    scheme: DRAFT_SCHEME,
+    updatedAt: "2026-01-01T00:00:00.000Z",
+    createdAt: "2026-01-01T00:00:00.000Z",
+    plan: PLAN,
+    ...overrides,
+  }
+}
+
+test("plans-store: scanFromRows skips textless and hostile-name rows", () => {
+  const scan = scanFromRows([
+    row({ key: "k1", name: "plan.md", plan: PLAN }),
+    row({ key: "k2", name: "legacy.md", plan: null }),
+    row({ key: "k3", name: "../escape", plan: "text" }),
+  ])
+  assert.deepEqual(scan.names, ["plan.md"])
+  assert.equal(scan.key, `plan.md:${scan.fileKeys.get("plan.md")}`)
+})
+
+test("plans-store: scanFromRows detects decomposition and sorts names", () => {
+  const plain = row({ key: "k2", name: "a-plain.md", plan: "# no decomp" })
+  const scan = scanFromRows([row({ key: "k1", name: "z-plan.md", plan: PLAN }), plain])
+  assert.deepEqual(scan.names, ["a-plain.md", "z-plan.md"])
+  assert.deepEqual([...scan.decomp], ["z-plan.md"])
+  assert.equal(scan.decompFile, "z-plan.md")
+  assert.notEqual(scan.fileKeys.get("z-plan.md"), scan.wholeFileKeys.get("z-plan.md"))
+})
+
+test("plans-store: scanFromRows on no rows keys the empty sentinel", () => {
+  const scan = scanFromRows([])
+  assert.equal(scan.key, "empty")
+  assert.equal(scan.names.length, 0)
+  assert.equal(scan.decompFile, null)
+})
+
+test("plans-store: a rows-signature hit returns the cached scan without rehashing", () => {
+  const { port, opened } = openedStore()
+  try {
+    recordDraftPlan(port, "/p", "plan.md", PLAN)
+    const cache = createPlansScanCache(port)
+    const s1 = cache.get("/p")
+    const s2 = cache.get("/p")
+    assert.equal(s2, s1)
+  } finally {
+    closeDatabase(opened)
+  }
+})
+
+test("plans-store: a new draft invalidates the cache and changes the key", () => {
+  const { port, opened } = openedStore()
+  try {
+    recordDraftPlan(port, "/p", "plan.md", PLAN)
+    const cache = createPlansScanCache(port)
+    const s1 = cache.get("/p")
+    recordDraftPlan(port, "/p", "plan.md", PLAN.replace("Close the gates.", "Shut the gates."))
+    const s2 = cache.get("/p")
+    assert.notEqual(s2, s1)
+    assert.notEqual(s2.key, s1.key)
+    assert.deepEqual(s2.names, ["plan.md"])
+  } finally {
+    closeDatabase(opened)
+  }
+})
+
+test("plans-store: a project switch rebuilds and never serves the other project's scan", () => {
+  const { port, opened } = openedStore()
+  try {
+    recordDraftPlan(port, "/a", "plan.md", "## Decomposition")
+    recordDraftPlan(port, "/b", "plan.md", "# Not Decomp")
+    const cache = createPlansScanCache(port)
+    const a = cache.get("/a")
+    const b = cache.get("/b")
+    assert.deepEqual([...a.decomp], ["plan.md"])
+    assert.deepEqual([...b.decomp], [])
+    assert.notEqual(b, a)
+    const aAgain = cache.get("/a")
+    assert.deepEqual([...aAgain.decomp], ["plan.md"])
+    assert.equal(aAgain.key, a.key)
+  } finally {
+    closeDatabase(opened)
+  }
+})
+
+test("plans-store: a store error throws out of the cache to the caller's fail-open", () => {
+  const journal: unknown[] = []
+  const port: PlansStorePort = {
+    harness: "test",
+    store: {
+      approvalsForProject: () => {
+        throw new Error("boom")
+      },
+    } as unknown as JournalStore,
+    journal: (e) => journal.push(e),
+  }
+  const cache = createPlansScanCache(port)
+  assert.throws(() => cache.get("/p"))
+  journalPlansUnreadable(port, new Error("boom"))
+  assert.equal(journal.length, 1)
+})
+
+test("plans-store: recordDraftPlan rejects a hostile name and empty text", () => {
+  const { port, opened } = openedStore()
+  try {
+    assert.equal(recordDraftPlan(port, "/p", "../escape", PLAN), false)
+    assert.equal(recordDraftPlan(port, "/p", "plan.md", ""), false)
+    assert.equal(port.store.approvalsForProject("test", projectScope("/p")).length, 0)
+  } finally {
+    closeDatabase(opened)
+  }
+})
+
+test("plans-store: recordDraftPlan supersedes an earlier row under the same name", () => {
+  const { port, opened } = openedStore()
+  try {
+    assert.equal(recordDraftPlan(port, "/p", "plan.md", PLAN), true)
+    assert.equal(recordDraftPlan(port, "/p", "plan.md", "## Decomposition\n- chunk-1"), true)
+    const rows = port.store.approvalsForProject("test", projectScope("/p"))
+    assert.equal(rows.length, 1)
+    assert.equal(rows[0]!.plan, "## Decomposition\n- chunk-1")
+    assert.equal(rows[0]!.scheme, DRAFT_SCHEME)
+  } finally {
+    closeDatabase(opened)
+  }
+})
+
+test("plans-store: recordDraftPlan journals and reports false on a store error", () => {
+  const journal: unknown[] = []
+  const port: PlansStorePort = {
+    harness: "test",
+    store: {
+      approvalsForProject: () => {
+        throw new Error("boom")
+      },
+    } as unknown as JournalStore,
+    journal: (e) => journal.push(e),
+  }
+  assert.equal(recordDraftPlan(port, "/p", "plan.md", PLAN), false)
+  assert.equal(journal.length, 1)
+})
+
+test("plans-store: ingestMissingDraftPlan leaves an existing row untouched", () => {
+  const { port, opened } = openedStore()
+  try {
+    recordDraftPlan(port, "/p", "plan.md", PLAN)
+    assert.equal(ingestMissingDraftPlan(port, "/p", "plan.md", "## other"), true)
+    const rows = port.store.approvalsForProject("test", projectScope("/p"))
+    assert.equal(rows.length, 1)
+    assert.equal(rows[0]!.plan, PLAN)
+  } finally {
+    closeDatabase(opened)
+  }
+})
+
+test("plans-store: ingestMissingDraftPlan records a missing plan and rejects a hostile name", () => {
+  const { port, opened } = openedStore()
+  try {
+    assert.equal(ingestMissingDraftPlan(port, "/p", "plan.md", PLAN), true)
+    assert.equal(planText(port, "/p", "plan.md"), PLAN)
+    assert.equal(ingestMissingDraftPlan(port, "/p", "../escape", PLAN), false)
+  } finally {
+    closeDatabase(opened)
+  }
+})
+
+test("plans-store: activePlan returns the most recently updated plan", () => {
+  const { port, opened } = openedStore()
+  try {
+    recordDraftPlan(port, "/p", "first.md", "# one")
+    recordDraftPlan(port, "/p", "second.md", "# two")
+    assert.equal(activePlan(port, "/p"), "second.md")
+    assert.equal(activePlan(port, "/empty"), undefined)
+  } finally {
+    closeDatabase(opened)
+  }
+})
+
+test("plans-store: activePlan journals and reads absent on a store error", () => {
+  const journal: unknown[] = []
+  const port: PlansStorePort = {
+    harness: "test",
+    store: {
+      approvalsForProject: () => {
+        throw new Error("boom")
+      },
+    } as unknown as JournalStore,
+    journal: (e) => journal.push(e),
+  }
+  assert.equal(activePlan(port, "/p"), undefined)
+  assert.equal(journal.length, 1)
+})
+
+test("plans-store: planText reads the stored text and fails open absent", () => {
+  const { port, opened } = openedStore()
+  try {
+    recordDraftPlan(port, "/p", "plan.md", PLAN)
+    assert.equal(planText(port, "/p", "plan.md"), PLAN)
+    assert.equal(planText(port, "/p", "absent.md"), null)
+    assert.equal(planText(port, "/p", "../escape"), null)
+  } finally {
+    closeDatabase(opened)
+  }
+})
+
+test("plans-store: planText journals and reads null on a store error", () => {
+  const journal: unknown[] = []
+  const port: PlansStorePort = {
+    harness: "test",
+    store: {
+      approvalsForProject: () => {
+        throw new Error("boom")
+      },
+    } as unknown as JournalStore,
+    journal: (e) => journal.push(e),
+  }
+  assert.equal(planText(port, "/p", "plan.md"), null)
+  assert.equal(journal.length, 1)
+})
+
+test("plans-store: plansSignature mirrors the scan key and fails open null", () => {
+  const { port, opened } = openedStore()
+  try {
+    recordDraftPlan(port, "/p", "plan.md", PLAN)
+    assert.equal(plansSignature(port, "/p"), createPlansScanCache(port).get("/p").key)
+    const journal: unknown[] = []
+    const broken: PlansStorePort = {
+      harness: "test",
+      store: {
+        approvalsForProject: () => {
+          throw new Error("boom")
+        },
+      } as unknown as JournalStore,
+      journal: (e) => journal.push(e),
+    }
+    assert.equal(plansSignature(broken, "/p"), null)
+    assert.equal(journal.length, 1)
+  } finally {
+    closeDatabase(opened)
+  }
+})

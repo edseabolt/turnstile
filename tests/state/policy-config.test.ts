@@ -143,18 +143,16 @@ test("policy config: the text stays echo-safe with custom numeric values", () =>
   assert.equal(echoed.length, 0, "the raw text never parses into a marker")
 })
 
-/** 6. The plan gate names the configured plans dir: the default build
- *  interpolates `.opencode/plans` and a custom value replaces it verbatim
- *  (no stale default left behind). */
-test("policy config: the plan gate names the configured plans dir", () => {
+/** 6. The plan gate directs the planner to the database plan store: the
+ *  default build names the turnstile plan store and no plan-store name
+ *  remains. */
+test("policy config: the plan gate names the database plan store", () => {
   const policy = expectedPolicy()
   assert.ok(
-    policy.includes("Plans live in `.opencode/plans` (your `plansDir` config)"),
-    "the default plans dir renders in the plan gate",
+    policy.includes("Write the plan to the turnstile plan store (the database), not to a file"),
+    "the plan store directive renders in the plan gate",
   )
-  const custom = expectedPolicy({ plansDir: "docs/plans" })
-  assert.ok(custom.includes("Plans live in `docs/plans`"), "the custom plans dir renders verbatim")
-  assert.ok(!custom.includes("`.opencode/plans` (your"), "no stale default remains")
+  assert.ok(!policy.includes("plansDir"), "no plan-store phrasing remains")
 })
 
 /** 7. The Worktree/commit line carries the evidence-refresh rule: the

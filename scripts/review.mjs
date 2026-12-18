@@ -6,8 +6,9 @@
 // This is the `turnstile review` surface. It reads the task's session tree
 // from the journal database (the session's rows in every family and harness
 // that holds them, plus the rows of the child sessions the tail's
-// `child-edge` rows name), plus the bound plan file (default
-// `.opencode/plans/` under the cwd, overridable with `--plans-dir`), and
+// `child-edge` rows name), plus the bound plan's text from the turnstile
+// plan store (the journal database's `approvals` rows for the cwd's project
+// scope), and
 // renders: the plan verdict history, the plan's `## Decomposition` items with
 // their journal-derived evidence, the files touched grouped per item, the
 // gate history (with waivers and refusal stamps), the reviewer verdicts
@@ -18,9 +19,10 @@
 // (including a degraded one) and 2 on a usage error (unknown flag, malformed
 // or unknown explicit session ID).
 //
-//   opencode-turnstile review [<sessionID|latest>] [--plans-dir <path>]
-//                             [--json] [--tail <n>] [--help]
+//   opencode-turnstile review [<sessionID|latest>] [--json] [--tail <n>]
+//                             [--help]
 
+import { createHash } from "node:crypto"
 import * as fs from "node:fs"
 import * as path from "node:path"
 
@@ -43,18 +45,17 @@ import {
 } from "./journal-fold.mjs"
 import { emitJson, emitJsonError, runWithRuntimeGuard } from "./envelope.mjs"
 
-const USAGE = `Usage: opencode-turnstile review [<sessionID|latest>] [--plans-dir <path>]
-                           [--json] [--tail <n>] [--help]
+const USAGE = `Usage: opencode-turnstile review [<sessionID|latest>] [--json] [--tail <n>]
+                           [--help]
 
 Render a per-task review bundle: the plan-delta evidence chain for one task
 (plan verdicts, decomposition items with per-item evidence, files touched,
-gate history, reviewer verdicts, recovery rows), read from the journal sinks
-alone. Read-only: nothing is written, and the trace file is never touched.
+gate history, reviewer verdicts, recovery rows), read from the journal
+database alone. Read-only: nothing is written, and the trace file is never
+touched.
 
 Options:
   <sessionID|latest>  Task to render (default: latest)
-  --plans-dir <path>  Directory the bound plan file is read from
-                      (default: .opencode/plans under the cwd)
   --json              Print the machine-readable bundle instead of Markdown
   --tail <n>          Bound the shared-file side to the last <n> lines
                       (default: the configured replayTailLines)
@@ -97,23 +98,17 @@ function extractPaths(text) {
 
 /**
  * Parses the review arguments. Recognizes one optional positional
- * sessionID, --plans-dir, --json, --tail <n>, and --help; anything else is
+ * sessionID, --json, --tail <n>, and --help; anything else is
  * unknown and fails (exit 2).
  * @param {string[]} argv Arguments after the `review` subcommand.
- * @returns {{ sessionID: string, plansDir: string | null, json: boolean, tail: number | null, help: boolean }}
+ * @returns {{ sessionID: string, json: boolean, tail: number | null, help: boolean }}
  *     Parsed arguments; `tail` is null when the flag is absent.
  */
 function parseArgs(argv) {
-  const out = { sessionID: "", plansDir: null, json: false, tail: null, help: false }
+  const out = { sessionID: "", json: false, tail: null, help: false }
   for (let i = 0; i < argv.length; i++) {
     const a = argv[i]
-    const val = () => {
-      const v = argv[++i]
-      if (v === undefined) throw new Error(`missing value for ${a}`)
-      return v
-    }
-    if (a === "--plans-dir") out.plansDir = val()
-    else if (a === "--json") out.json = true
+    if (a === "--json") out.json = true
     else if (a === "--help") out.help = true
     else if (a === "--tail") out.tail = parseTailValue(argv[++i])
     else if (a.startsWith("--")) throw new Error(`unknown argument "${a}"`)
@@ -433,24 +428,67 @@ function decompositionItemOf(block, files, entries) {
 }
 
 /**
- * Reads the bound plan file (read-only) and extracts its Decomposition
- * items. When the file is absent, or the plan row is unbound, the bundle
- * degrades to the identity fields plus one honest unavailability line.
- * @param {string} plansDir The plans directory.
- * @param {string | null} planName The bound plan file name, or null.
+ * The project scope of the current working directory: the same canonicalized
+ * sha256 prefix the plan store keys rows under (resolve, then realpath
+ * through symlinks; a nonexistent path keeps the lexical resolve).
+ * @returns {string} The 16-hex-char project scope.
+ */
+function cwdProjectScope() {
+  let dir = path.resolve(process.cwd())
+  try {
+    dir = fs.realpathSync(dir)
+  } catch {
+    // keep the resolved path
+  }
+  return createHash("sha256").update(dir).digest("hex").slice(0, 16)
+}
+
+/**
+ * Reads the named plan's text from the turnstile plan store (read-only):
+ * the newest text-bearing row under the cwd's project scope, across both
+ * harness families. Null when the database holds no such row.
+ * @param {object} store The storage port of an open journal database.
+ * @param {string} planName The bound plan name.
+ * @returns {string | null} The plan text, or null.
+ */
+function planTextFromStore(store, planName) {
+  const project = cwdProjectScope()
+  let best = null
+  for (const harness of ["opencode", "claude-code"]) {
+    let rows
+    try {
+      rows = store.approvalsForProject(harness, project)
+    } catch {
+      return null
+    }
+    for (const r of rows) {
+      if (r.name === planName && typeof r.plan === "string") {
+        if (best === null || r.updatedAt > best.updatedAt) best = r
+      }
+    }
+  }
+  return best?.plan ?? null
+}
+
+/**
+ * Reads the bound plan's text from the plan store and extracts its
+ * Decomposition items. When no row carries the plan, or the plan row is
+ * unbound, the bundle degrades to the identity fields plus one honest
+ * unavailability line.
+ * @param {object | null} store The open journal database's storage port
+ *     (null when the database is absent or unopenable).
+ * @param {string | null} planName The bound plan name, or null.
  * @param {{ path: string, ts: string, impact: string | null }[]} files The folded file writes.
  * @param {Record<string, unknown>[]} entries Parsed journal entries, oldest-first.
- * @returns {{ found: boolean, file: string | null, plansDir: string, items: Record<string, unknown>[] }}
+ * @returns {{ found: boolean, file: string | null, items: Record<string, unknown>[] }}
  *     The decomposition section.
  */
-function loadPlanFile(plansDir, planName, files, entries) {
-  if (planName === null) return { found: false, file: null, plansDir, items: [] }
-  let text
-  try {
-    text = fs.readFileSync(path.join(plansDir, planName), "utf8")
-  } catch {
-    return { found: false, file: planName, plansDir, items: [] }
+function loadPlanRow(store, planName, files, entries) {
+  if (planName === null || store === null) {
+    return { found: false, file: planName === null ? null : planName, items: [] }
   }
+  const text = planTextFromStore(store, planName)
+  if (text === null) return { found: false, file: planName, items: [] }
   const idx = text.indexOf("## Decomposition")
   const decomp = idx === -1 ? "" : text.slice(idx)
   return {
@@ -467,10 +505,10 @@ function loadPlanFile(plansDir, planName, files, entries) {
  *     session-tree read.
  * @param {Record<string, unknown>[]} entries Parsed journal entries, oldest-first.
  * @param {string} reviewerAgent The configured reviewer agent name.
- * @param {string} plansDir The resolved plans directory.
+ * @param {object | null} store The open journal database's storage port.
  * @returns {Record<string, unknown>} The bundle.
  */
-function buildBundle(sessionID, scoped, entries, reviewerAgent, plansDir) {
+function buildBundle(sessionID, scoped, entries, reviewerAgent, store) {
   const plan = foldPlanHistory(entries)
   const files = foldFiles(entries)
   const boundPlan = plan.rows.find((r) => typeof r.plan === "string")?.plan ?? null
@@ -483,7 +521,7 @@ function buildBundle(sessionID, scoped, entries, reviewerAgent, plansDir) {
       last: entries[entries.length - 1]?.ts ?? null,
     },
     plan,
-    decomposition: loadPlanFile(plansDir, boundPlan, files, entries),
+    decomposition: loadPlanRow(store, boundPlan, files, entries),
     files,
     gates: foldGateHistory(entries),
     verdicts: foldVerdicts(entries, reviewerAgent),
@@ -524,7 +562,7 @@ function renderDecomposition(b) {
   if (!d.found) {
     return [
       "## Decomposition",
-      `- plan file not found under ${d.plansDir}; decomposition items unavailable`,
+      `- plan not found in the turnstile plan store; decomposition items unavailable`,
     ]
   }
   const lines = [`## Decomposition (from ${d.file})`]
@@ -646,7 +684,7 @@ function parseArgsOrUsage(argv) {
     if (argv.includes("--json")) emitJsonError("review", "usage", msg)
     process.stderr.write(`${msg}\n`)
     process.stderr.write(
-      "usage: opencode-turnstile review [<sessionID|latest>] [--plans-dir <path>] [--json] [--tail <n>]\n",
+      "usage: opencode-turnstile review [<sessionID|latest>] [--json] [--tail <n>]\n",
     )
     return { args: null, exit: 2 }
   }
@@ -702,8 +740,19 @@ function readAndBuild(args, sessionID, home, tailLines, reviewerAgent) {
     if (!scoped.openError) process.stderr.write(`unknown task "${sessionID}"\n`)
     return null
   }
-  const plansDir = args.plansDir ?? path.join(process.cwd(), ".opencode", "plans")
-  return buildBundle(sessionID, scoped, scoped.entries, reviewerAgent, plansDir)
+  let handle
+  try {
+    handle = openScriptsDatabase(process.env, home)
+  } catch {
+    // Fail-open: the decomposition section degrades to its unavailability
+    // line; the tree read above already reported an unopenable database.
+    return buildBundle(sessionID, scoped, scoped.entries, reviewerAgent, null)
+  }
+  try {
+    return buildBundle(sessionID, scoped, scoped.entries, reviewerAgent, handle.store)
+  } finally {
+    handle.close()
+  }
 }
 
 /**

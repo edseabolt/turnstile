@@ -403,12 +403,12 @@ function captureWaiverBody(
  * gate: the same release signal the plan-reviewer verdict sets. Read +
  * capture in one guarded block: bind the approval against the plan
  * candidates the prompt itself names (the `promptPlanNames` `*.md` parse,
- * resolved against the current plans dir: a unique existing mention binds
+ * resolved against the current plan store: a unique existing mention binds
  * it, so the human channel can establish `activePlan` exactly like a
  * reviewer verdict) and apply the reset-at-capture scope rule when the
  * binding differs from the bucket's `activePlan`; a prompt naming nothing
  * (or no unique existing plan) binds nothing and is a no-op for scope. Also
- * stamps the plans-dir signature (so a restart replays the approval stamped
+ * stamps the plan-store signature (so a restart replays the approval stamped
  * and an offline plan edit invalidates it) and journals an APPROVE entry
  * that replays identically to a verdict. Runs BEFORE the waiver capture in
  * the same admission, so a waiver sharing the prompt lands in the (possibly

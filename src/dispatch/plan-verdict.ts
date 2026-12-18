@@ -1,6 +1,6 @@
 /**
  * @fileoverview Plan-verdict concern: stamping a plan-reviewer verdict's
- * approval against the current plans dir (binding the plan identity),
+ * approval against the current plan store (binding the plan identity),
  * journaling the attributed `plan` entry, recording the durable approval,
  * and applying the reset-at-capture scope rule when the bound plan changes.
  * Extracted from `src/hooks/hooks-core.ts`; the shared per-setup state is threaded
@@ -23,7 +23,7 @@ export interface PlanVerdictState {
   journaler: Journaler
   /** The gate-state ledger (buckets + the durable approval store). */
   ledger: GateLedger
-  /** Gate decision service (plans-dir signature + binding resolution). */
+  /** Gate decision service (plan-store signature + binding resolution). */
   gates: Gates
   /** Parent → plan file names from its latest plan-reviewer dispatch. */
   planReviewTarget: Map<string, string[]>
@@ -36,7 +36,7 @@ export interface PlanVerdictState {
 }
 
 /**
- * Stamps a plan-reviewer verdict's approval against the current plans-dir
+ * Stamps a plan-reviewer verdict's approval against the current plan-store
  * signature so a later re-plan is detectable at dispatch time. An APPROVE
  * against an unreadable dir stamps "" (unknown): the approval is accepted
  * once and stamped on the next enforcing dispatch (fail-open). An APPROVE
@@ -48,7 +48,7 @@ export interface PlanVerdictState {
  * @param st The plan-verdict state.
  * @param s The session's gate state (mutated).
  * @param result The verdict result ("APPROVE" or "BLOCK").
- * @param projectDir The current project directory (for the plans-dir scan).
+ * @param projectDir The current project directory (for the plan-store scan).
  * @param candidates The plan names extracted from the dispatch prompt
  *     (the round's binding candidates).
  */
@@ -74,7 +74,7 @@ function stampPlanApprovalBody(
 /**
  * The optional identity/stamp fields a plan APPROVE journals so replay can
  * re-validate it: a bound approval carries its plan name + content key; a
- * stamped approval carries the path-free plans-dir signature. An unbound or
+ * stamped approval carries the path-free plan-store signature. An unbound or
  * unstampable approval journals neither field, so legacy-shaped lines are
  * unchanged. Pure read of `s`.
  * @param s The session's gate state (already stamped by stampPlanApproval).
@@ -115,7 +115,7 @@ function recordDurablePlanApprovalBody(
 
 /**
  * Applies a plan-approval's binding and the pinned scope-transition rule:
- * stamps the approval against the current plans dir FIRST (the binding name
+ * stamps the approval against the current plan store FIRST (the binding name
  * falls out of the stamp), then, when the bound name differs from the
  * bucket's `activePlan` (including the first binding over the planless ""):
  * resets the task scope with a clean (non-merge) rebuild, counters,
@@ -132,7 +132,7 @@ function recordDurablePlanApprovalBody(
  * `activePlan` to the bound name.
  * @param st The plan-verdict state.
  * @param sessionID The parent session the approval binds for.
- * @param projectDir The current project directory (for the plans-dir scan).
+ * @param projectDir The current project directory (for the plan-store scan).
  * @param candidates The plan names the approval's dispatch prompt named.
  * @param human True when the approval provenance is a human prompt marker.
  * @returns The approved bucket (post-reset when the scope changed).
@@ -204,7 +204,7 @@ function stampPlanVerdict(
 /**
  * The shared journal+trace pair for the two attributed arms of
  * `attributePlanVerdict`: stamps the plan approval against the current
- * plans dir (so replay re-validates it), sets the parent's plan-verdict
+ * plan store (so replay re-validates it), sets the parent's plan-verdict
  * flag, journals the `plan` entry keyed on the parent with `raw` = the
  * attributed child, and traces the verdict. The stamp runs before the
  * journal so the journaled line already carries the dir signature. (The
@@ -242,7 +242,7 @@ async function journalPlanApprovalBody(
     marker: journalMarker,
     source,
     // Bound identity (so replay restores it) and the stamped dir signature
-    // (so replay re-validates against the current plans dir); an unbound or
+    // (so replay re-validates against the current plan store); an unbound or
     // unstampable approval spreads nothing (legacy lines unchanged).
     ...planApprovalStampFieldsBody(approved),
   })

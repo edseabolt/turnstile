@@ -177,7 +177,7 @@ test("planUserReview: a pending plan-reviewer dispatch blocks naming dir and lit
     (e: unknown) => {
       assert.ok(e instanceof BlockError)
       assert.match(e.message, /BLOCKED by turnstile: user plan review is enabled/)
-      assert.match(e.message, new RegExp(ctx.config.plansDir.replace(/\./g, "\\.")))
+      assert.match(e.message, /turnstile plan store/)
       assert.match(e.message, /PLAN REVIEWED:/)
       assert.match(e.message, /PLAN REJECTED:/)
       return true

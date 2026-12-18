@@ -33,7 +33,7 @@ export const VERDICT_TEXT =
 
 /** The planner subagent's reply (the marker drives the parent's next move). */
 export const PLANNER_TEXT =
-  "stub planner plan: the plan at .opencode/plans/plan-a.md decomposes the work into chunk-1."
+  "stub planner plan: the plan at plan-a.md decomposes the work into chunk-1."
 
 /** The executor subagent's reply (the marker tells the parent to stop). */
 export const EXECUTOR_TEXT =
@@ -91,12 +91,9 @@ function dispatchInput(move, wire = "") {
 const DISPATCH = {
   planner: dispatch(
     "planner",
-    "Draft the implementation plan for the requested work; the plan lives at .opencode/plans/plan-a.md.",
+    "Draft the implementation plan for the requested work; the plan lives at plan-a.md.",
   ),
-  reviewPlanA: dispatch(
-    "plan-reviewer",
-    "Review the plan .opencode/plans/plan-a.md and reply with a verdict.",
-  ),
+  reviewPlanA: dispatch("plan-reviewer", "Review the plan plan-a.md and reply with a verdict."),
   executePlanA: dispatch(
     "executor",
     "Implement plan-a.md chunk-1: say hello. Reply with a short summary.",

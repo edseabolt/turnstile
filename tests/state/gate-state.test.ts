@@ -8,7 +8,7 @@
 
 import { test } from "node:test"
 import assert from "node:assert/strict"
-import * as fs from "node:fs"
+import { DatabaseSync } from "node:sqlite"
 import * as path from "node:path"
 
 import { BlockError, createGates } from "../../src/gates/gates.ts"
@@ -27,6 +27,7 @@ import {
   isolatedEnv,
   journalEntries,
   makeFakeHost,
+  seedDraftPlans,
   tmpDir,
   traceText,
   waitUntil,
@@ -895,15 +896,11 @@ test("clamps: reviewer forced to 0 (even without options), executors clamped to 
  * decomposition citation check, even when the prompt cites no chunk. */
 test("decomposition gate: executor must cite chunk-N when a plan has Decomposition", async () => {
   const project = tmpDir()
-  fs.mkdirSync(path.join(project, ".opencode", "plans"), { recursive: true })
-  fs.writeFileSync(
-    path.join(project, ".opencode", "plans", "plan.md"),
-    "# P\n## Decomposition\n- chunk-1\n",
-  )
   const prev = process.cwd()
   process.chdir(project)
   try {
     const { h, dispose, metricsDir } = await boot()
+    seedDraftPlans(metricsDir, project, { "plan.md": "# P\n## Decomposition\n- chunk-1\n" })
     await assert.rejects(
       () =>
         callTool(h, "execute.before", {
@@ -1085,9 +1082,8 @@ test("live GATE: FAIL after replay is not resurrected by the grace prompt", asyn
  *  plan-gate half). Red on HEAD — HEAD wipes hasPlanVerdict on the prompt. */
 test("replayed APPROVE survives the grace prompt and stamps", async () => {
   const project = tmpDir()
-  fs.mkdirSync(path.join(project, ".opencode", "plans"), { recursive: true })
-  fs.writeFileSync(path.join(project, ".opencode", "plans", "plan.md"), "# P\n")
   const metricsDir = tmpDir()
+  seedDraftPlans(metricsDir, project, { "plan.md": "# P\n" })
   seedJournal(
     metricsDir,
     `${JSON.stringify({
@@ -1260,15 +1256,11 @@ test("event loop: session.error events are journaled and stream survives them", 
 /** Child session.created events carrying a foreign directory must not change the project dir. */
 test("event loop: child session.created events do not move the project dir", async () => {
   const project = tmpDir()
-  fs.mkdirSync(path.join(project, ".opencode", "plans"), { recursive: true })
-  fs.writeFileSync(
-    path.join(project, ".opencode", "plans", "plan.md"),
-    "# P\n## Decomposition\n- chunk-1\n",
-  )
   const prev = process.cwd()
   process.chdir(project)
   try {
     const { h, dispose, metricsDir } = await boot()
+    seedDraftPlans(metricsDir, project, { "plan.md": "# P\n## Decomposition\n- chunk-1\n" })
     // A child session carries a foreign directory; it must not win.
     h.pushEvent({
       type: "session.created",
@@ -1573,18 +1565,18 @@ test("re-folding a delta window with a complete marker never re-fires it", async
  * scope), so a marker split across deltas around a dispatch is never completed.
  */
 test("a task dispatch clears the delta window so a stale split marker does not complete", async () => {
-  // The executor guard must actually run: create the plans dir the gate scans
-  // (an absent dir silently disables plan enforcement) and chdir to it, so the
-  // expected block does not depend on the developer's checkout state.
+  // The executor guard must actually run: seed a draft plan row into the
+  // boot's journal database (an empty plan store silently disables plan
+  // enforcement) and chdir to the project, so the expected block does not
+  // depend on the developer's checkout state.
   const project = tmpDir()
-  fs.mkdirSync(path.join(project, ".opencode", "plans"), { recursive: true })
-  fs.writeFileSync(path.join(project, ".opencode", "plans", "plan.md"), "# P\n")
   const prev = process.cwd()
   process.chdir(project)
   let bootState: { h: FakeHost; dispose: () => void; metricsDir: string } | undefined
   try {
     bootState = await boot({ gateEvidence: "flag" })
     const { h, dispose, metricsDir } = bootState
+    seedDraftPlans(metricsDir, project, { "plan.md": "# P\n" })
     h.pushEvent({
       type: "session.created",
       data: { sessionID: "c1", parentID: "p1", agent: "reviewer" },
@@ -1907,15 +1899,14 @@ test("block messages: custom config interpolates into the no-gate-pass message",
 /** With custom agent names and waiver marker, the plan-approval message interpolates all three. */
 test("block messages: custom config interpolates into the plan-approval message", async () => {
   const project = tmpDir()
-  fs.mkdirSync(path.join(project, ".opencode", "plans"), { recursive: true })
-  fs.writeFileSync(path.join(project, ".opencode", "plans", "plan.md"), "# P\n")
   const prev = process.cwd()
   process.chdir(project)
   try {
-    const { h, dispose } = await boot({
+    const { h, dispose, metricsDir } = await boot({
       waiverMarker: "OVERRIDE:",
       agents: { planReviewer: "plan-check", executor: "qa-executor" },
     })
+    seedDraftPlans(metricsDir, project, { "plan.md": "# P\n" })
     // Dispatch the customized executor name without the waiver marker to trigger the gate.
     await assert.rejects(
       () =>
@@ -2716,23 +2707,18 @@ test("trace lines carry a trailing ` | <sessionID>` for a child verdict", async 
   dispose()
 })
 
-/** An unreadable plan file throws mid-scan: the fail-open catches in
- *  `enforcePlanApproval` + `enforceDecomposition` now journal a `type:"error"`
- *  (they were silent before) while the executor dispatch still passes through
- *  with no BlockError. The real Decomposition block path still propagates a
- *  BlockError when the plans dir is readable. Skipped as root, where the
- *  permission bits are bypassed. */
-test("executor dispatch journals a fail-open error on an unreadable plan and does not block", async () => {
-  if (process.getuid?.() === 0) return
+/** An unreadable plan store throws mid-scan: the fail-open catches in
+ *  `enforcePlanApproval` + `enforceDecomposition` journal a `type:"error"`
+ *  while the executor dispatch still passes through with no BlockError. The
+ *  real Decomposition block path still propagates a BlockError when the plan
+ *  store is readable. */
+test("executor dispatch journals a fail-open error on an unreadable plan store and does not block", async () => {
   const project = tmpDir()
-  const plansDir = path.join(project, ".opencode", "plans")
-  fs.mkdirSync(plansDir, { recursive: true })
-  const planPath = path.join(plansDir, "plan.md")
-  fs.writeFileSync(planPath, "# P\n## Decomposition\n- chunk-1\n")
   const prev = process.cwd()
   process.chdir(project)
   try {
     const { h, dispose, metricsDir } = await boot()
+    seedDraftPlans(metricsDir, project, { "plan.md": "# P\n## Decomposition\n- chunk-1\n" })
     // Real block path: a readable Decomposition plan, approved → executor blocked.
     // Delivered on the child so the approval keys raw=c1.
     h.pushEvent({ type: "session.created", data: { sessionID: "c1", parentID: "p1" } })
@@ -2757,24 +2743,35 @@ test("executor dispatch journals a fail-open error on an unreadable plan and doe
         e.message ===
         "BLOCKED by turnstile: plan \"plan.md\" has a ## Decomposition block — executor dispatches must cite the chunk-N / AC-n they implement (accepted format: e.g. `chunk-2`, `chunk-2a`, or `AC-3`, hyphenated and case-exact; `Chunk-3`, `chunk 3`, `ac-2`, and `AC2` do not count). Dispatch the plan-reviewer subagent first; proceed with executor only after the plan-reviewer's first line is `VERDICT: APPROVE crit=<n> high=<n> med=<n> low=<n>`, or obtain an explicit user waiver (a user prompt this task must contain the literal marker 'USER WAIVER:' followed by the user's words).",
     )
-    // Now the plan is unreadable: scanPlans throws EACCES, both enforce gates
-    // journal a fail-open error and the executor dispatch passes through.
-    const mode = fs.statSync(planPath).mode
-    fs.chmodSync(planPath, 0o000)
+    // Now the plan store is unreadable: drop the approvals table under the
+    // live handle, so the row read throws; both enforce gates journal a
+    // fail-open error and the executor dispatch passes through.
+    const dbPath = path.join(metricsDir, "turnstile.db")
+    const raw = new DatabaseSync(dbPath)
+    raw.exec("DROP TABLE approvals")
+    raw.close()
     try {
       await callTool(h, "execute.before", {
         tool: "task",
         sessionID: "p1",
         input: { agent: "executor", prompt: "do the work" },
       })
-      const errors = journalEntries(metricsDir).filter((l) => l.type === "error")
-      assert.ok(
-        errors.some((l) => l.error?.includes("plans dir unreadable")),
-        "a fail-open plans-dir error is journaled (no silent suppression)",
-      )
     } finally {
-      fs.chmodSync(planPath, mode)
+      // Restore the table before any helper re-opens the database: a missing
+      // table trips the schema shape guard at open.
+      const restore = new DatabaseSync(dbPath)
+      restore.exec(
+        "CREATE TABLE approvals (harness TEXT NOT NULL, project TEXT NOT NULL, " +
+          "key TEXT NOT NULL, name TEXT NOT NULL, scheme TEXT, updated_at TEXT NOT NULL, " +
+          "created_at TEXT, plan TEXT, PRIMARY KEY (harness, project, key))",
+      )
+      restore.close()
     }
+    const errors = journalEntries(metricsDir).filter((l) => l.type === "error")
+    assert.ok(
+      errors.some((l) => String(l.error ?? "").includes("plan store unreadable")),
+      "a fail-open plan-store error is journaled (no silent suppression)",
+    )
     dispose()
   } finally {
     process.chdir(prev)

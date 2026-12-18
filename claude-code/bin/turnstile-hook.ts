@@ -8,7 +8,6 @@
  * guard that keeps the module importable by tests.
  */
 
-import { join } from "node:path"
 import { realpathSync } from "node:fs"
 import { pathToFileURL } from "node:url"
 import type { Readable, Writable } from "node:stream"
@@ -205,7 +204,6 @@ export function defaultDeps(): EnforceDeps {
   return {
     journalTelemetry: (row) => journaler.journal(row as unknown as Record<string, unknown>),
     store: journaler.store,
-    plansDir: resolvePlansDir(),
     projectDir,
     approvals: createApprovalStore({ journaler, approvedPlans: new Map() }),
     readFinalAssistantMessage: readFinalAssistant,
@@ -259,16 +257,6 @@ async function drainCcAnchors(deps: ShimDeps): Promise<void> {
   } catch (e) {
     deps.journalTelemetry({ type: "error", error: `anchor-drain: ${String(e)}` })
   }
-}
-
-/**
- * Resolves the plans directory the plan gate scans: `.opencode/plans` under
- * the project directory the CC host names (`CLAUDE_PROJECT_DIR`), falling
- * back to the process working directory when the host does not set it.
- * @returns The absolute plans directory.
- */
-export function resolvePlansDir(): string {
-  return join(process.env.CLAUDE_PROJECT_DIR ?? process.cwd(), ".opencode", "plans")
 }
 
 /**

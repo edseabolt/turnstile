@@ -57,7 +57,7 @@ planning -> planok: "plan-reviewer APPROVE | PLAN APPROVED: | permission 'always
 planning -> planning: "BLOCK → revise → re-review\n(round-scoped attribution)\n[observe period: suppressed —\nwould-block journaled, the call\nproceeds metered]" {
   style.stroke-dash: 4
 }
-planok -> executor: "executor dispatch\n(## Decomposition in plans dir,\nonce-shot 'once' grant releases one)"
+planok -> executor: "executor dispatch\n(## Decomposition in plan store,\nonce-shot 'once' grant releases one)"
 executor -> green: "test-runner GATE: PASS\n(verified by exit-0 evidence when gateEvidence=enforce)"
 green -> planok: "GATE: FAIL (latest-wins)" {
   style.stroke-dash: 4
@@ -86,7 +86,7 @@ refused-note -> suspend: "" {
   style.opacity: 0
 }
 
-planok-note: "bound approval (dispatch-named plan):\nname + per-file key;\nbound-plan edit/removal ⇒ plan-edited / plan-missing STALE;\nunbound approval: path-free plansSignature;\nplans-dir change ⇒ signature-mismatch STALE ⇒ re-review." {
+planok-note: "bound approval (dispatch-named plan):\nname + per-file key;\nbound-plan edit/removal ⇒ plan-edited / plan-missing STALE;\nunbound approval: path-free plansSignature;\nplan-store change ⇒ signature-mismatch STALE ⇒ re-review." {
   style.stroke-dash: 4
   shape: parallelogram
 }

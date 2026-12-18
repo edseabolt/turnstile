@@ -12,9 +12,7 @@
 
 import { test } from "node:test"
 import assert from "node:assert/strict"
-import * as fs from "node:fs"
 import * as os from "node:os"
-import * as path from "node:path"
 
 import { turnstile } from "../../opencode/turnstile.ts"
 import {
@@ -24,6 +22,7 @@ import {
   isolatedEnv,
   journalEntries,
   makeFakeHost,
+  seedDraftPlans,
   tmpDir,
   waitUntil,
   type FakeHost,
@@ -61,14 +60,14 @@ async function boot(
   return { h, dispose, metricsDir }
 }
 
-/** Boots in a temp project dir containing a plan file so an executor dispatch is gated. */
+/** Boots in a temp project dir with a draft plan row in the boot's journal
+ *  database, so an executor dispatch is gated. */
 async function bootWithPlan(
   planBody = "# P\n",
 ): Promise<{ h: FakeHost; metricsDir: string; project: string; restore: () => void }> {
   const project = tmpDir()
-  fs.mkdirSync(path.join(project, ".opencode", "plans"), { recursive: true })
-  fs.writeFileSync(path.join(project, ".opencode", "plans", "plan.md"), planBody)
   const metricsDir = tmpDir()
+  seedDraftPlans(metricsDir, project, { "plan.md": planBody })
   const h = makeFakeHost()
   const prev = process.cwd()
   process.chdir(project)
@@ -202,7 +201,7 @@ test("a registered parents plan approval survives >64 noisy children and protect
       journalEntries(metricsDir).some((l) => l.type === "verdict" && l.raw === "c1"),
     )
     // The plan-reviewer delivery on c1 attributes the APPROVE to p1 (edge-
-    // resolved) and stamps its plans-dir signature.
+    // resolved) and stamps its plan-store signature.
     await callTool(h, "execute.after", {
       tool: "task",
       sessionID: "c1",
@@ -224,7 +223,7 @@ test("a registered parents plan approval survives >64 noisy children and protect
     await waitUntil(() => verdictCount(metricsDir) >= 100, 2000)
 
     // The executor dispatch on p1 must resolve: the survived approval (and its
-    // stamped signature, re-validated against the unchanged plan.md) clears it.
+    // stamped signature, re-validated against the unchanged plan row) clears it.
     await callTool(h, "execute.before", {
       tool: "task",
       sessionID: "p1",

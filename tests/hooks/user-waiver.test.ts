@@ -10,8 +10,6 @@
 
 import { test } from "node:test"
 import assert from "node:assert/strict"
-import * as fs from "node:fs"
-import * as path from "node:path"
 
 import { turnstile } from "../../opencode/turnstile.ts"
 import {
@@ -20,6 +18,7 @@ import {
   isolatedEnv,
   journalEntries,
   makeFakeHost,
+  seedDraftPlans,
   tmpDir,
   type FakeHost,
 } from "../support/helpers.ts"
@@ -69,7 +68,7 @@ async function boot(
   return { h, dispose, metricsDir }
 }
 
-/** Boots in a temp project dir containing a plan file. */
+/** Boots in a temp project dir with a draft plan row in the temp home. */
 async function bootWithPlan(): Promise<{
   h: FakeHost
   dispose: () => void
@@ -78,9 +77,8 @@ async function bootWithPlan(): Promise<{
   restore: () => void
 }> {
   const project = tmpDir()
-  fs.mkdirSync(path.join(project, ".opencode", "plans"), { recursive: true })
-  fs.writeFileSync(path.join(project, ".opencode", "plans", "plan.md"), "# P\n")
   const metricsDir = tmpDir()
+  seedDraftPlans(metricsDir, project, { "plan.md": "# P\n" })
   const h = makeFakeHost()
   const prev = process.cwd()
   process.chdir(project)

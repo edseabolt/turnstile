@@ -13,8 +13,6 @@
 
 import { test } from "node:test"
 import assert from "node:assert/strict"
-import * as fs from "node:fs"
-import * as path from "node:path"
 
 import {
   approvalResetsScope,
@@ -26,6 +24,7 @@ import { newState } from "../../src/state/state.ts"
 import { turnstile } from "../../opencode/turnstile.ts"
 import {
   ledgerOverJournalerRows,
+  seedDraftPlans,
   seedJournal,
   callSession,
   callTool,
@@ -40,10 +39,10 @@ import { BlockError } from "../../src/gates/gates.ts"
 const APPROVE = "VERDICT: APPROVE crit=0 high=0 med=0 low=0"
 
 /**
- * Boots the plugin over a fake host with a temp metrics dir and a plans dir
- * holding the given plan files; the process cwd moves into the project so
- * the plans-dir scan resolves against it.
- * @param plans The plan files to seed (`name` → body).
+ * Boots the plugin over a fake host with a temp metrics dir and draft plan
+ * rows in that home's journal database; the process cwd moves into the
+ * project so the plan store resolves against its scope.
+ * @param plans The plan drafts to seed (`name` → body).
  * @param config Extra config overrides.
  * @returns The host handle, journal reader, and a cwd-restore function.
  */
@@ -52,11 +51,8 @@ async function bootWithPlans(
   config: Record<string, any> = {},
 ): Promise<{ h: FakeHost; metricsDir: string; project: string; restore: () => void }> {
   const project = tmpDir()
-  fs.mkdirSync(path.join(project, ".opencode", "plans"), { recursive: true })
-  for (const [name, body] of Object.entries(plans)) {
-    fs.writeFileSync(path.join(project, ".opencode", "plans", name), body)
-  }
   const metricsDir = tmpDir()
+  seedDraftPlans(metricsDir, project, plans)
   const h = makeFakeHost()
   const prev = process.cwd()
   process.chdir(project)
@@ -375,9 +371,8 @@ test("a restart-replayed interrupted review recovers on the first prompt", async
 
 test("a restart-replayed interrupted review recovers through a real prompt", async () => {
   const project = tmpDir()
-  fs.mkdirSync(path.join(project, ".opencode", "plans"), { recursive: true })
-  fs.writeFileSync(path.join(project, ".opencode", "plans", "plan.md"), "# P\n")
   const metricsDir = tmpDir()
+  seedDraftPlans(metricsDir, project, { "plan.md": "# P\n" })
   const prev = process.cwd()
   process.chdir(project)
   try {
@@ -435,9 +430,8 @@ test("a restart-replayed interrupted review recovers through a real prompt", asy
 
 test("a fully-live interrupted review recovers across a restart", async () => {
   const project = tmpDir()
-  fs.mkdirSync(path.join(project, ".opencode", "plans"), { recursive: true })
-  fs.writeFileSync(path.join(project, ".opencode", "plans", "plan.md"), "# P\n")
   const metricsDir = tmpDir()
+  seedDraftPlans(metricsDir, project, { "plan.md": "# P\n" })
   const prev = process.cwd()
   process.chdir(project)
   try {
@@ -853,10 +847,8 @@ test("an enforce claim cannot be verified by evidence predating the prompt", asy
 
 test("a verdict binding a different plan over an armed grace rebuilds clean", async () => {
   const project = tmpDir()
-  fs.mkdirSync(path.join(project, ".opencode", "plans"), { recursive: true })
-  fs.writeFileSync(path.join(project, ".opencode", "plans", "plan-a.md"), "# A\n")
-  fs.writeFileSync(path.join(project, ".opencode", "plans", "plan-b.md"), "# B\n")
   const metricsDir = tmpDir()
+  seedDraftPlans(metricsDir, project, { "plan-a.md": "# A\n", "plan-b.md": "# B\n" })
   const prev = process.cwd()
   process.chdir(project)
   try {
@@ -959,9 +951,8 @@ test("a task retire clears the intent-nudge latch; the successor re-nudges", asy
 
 test("a restart mid-task keeps the plan-bound scope's state across a same-scope prompt", async () => {
   const project = tmpDir()
-  fs.mkdirSync(path.join(project, ".opencode", "plans"), { recursive: true })
-  fs.writeFileSync(path.join(project, ".opencode", "plans", "plan.md"), "# P\n")
   const metricsDir = tmpDir()
+  seedDraftPlans(metricsDir, project, { "plan.md": "# P\n" })
   const prev = process.cwd()
   process.chdir(project)
   try {

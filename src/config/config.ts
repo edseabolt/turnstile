@@ -221,17 +221,11 @@ function defaultReadScalars(): Pick<TurnstileConfig, "readWarn" | "readBlock" | 
  */
 function defaultMarkerScalars(): Pick<
   TurnstileConfig,
-  | "waiverMarker"
-  | "approvalMarker"
-  | "plansDir"
-  | "planReviewAcceptMarker"
-  | "planReviewRejectMarker"
-  | "trace"
+  "waiverMarker" | "approvalMarker" | "planReviewAcceptMarker" | "planReviewRejectMarker" | "trace"
 > {
   return {
     waiverMarker: "USER WAIVER:",
     approvalMarker: "PLAN APPROVED:",
-    plansDir: path.join(".opencode", "plans"),
     // User plan review (opt-in via planUserReview): the prompt literals that
     // accept or reject the written plan. Config-controlled like taskDoneMarker.
     planReviewAcceptMarker: "PLAN REVIEWED:",

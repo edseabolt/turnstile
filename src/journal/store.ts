@@ -157,9 +157,12 @@ export interface EvidenceFilter {
 /** One durable approved-plan record. `project` is the record's project
  * scope (part of the identity: the legacy sidecar keys a record per
  * `(project, plan)`, so the same content key under two projects is two
- * records). `name` is the plan file name; `scheme` is `"spec"` for a
- * spec-region-keyed record, or null for the legacy whole-file scheme or an
- * unknown scheme. */
+ * records). `name` is the plan name; `scheme` is `"spec"` for a
+ * spec-region-keyed record, `"draft"` for a recorded-but-unapproved plan,
+ * or null for the legacy whole-file scheme or an unknown scheme. `plan` is
+ * the plan's text (null on rows written before the plan store existed,
+ * until the plan is re-recorded); `createdAt` is the row's first-insert
+ * time, absent from updates. */
 export interface ApprovalRow {
   harness: string
   project: string
@@ -167,7 +170,12 @@ export interface ApprovalRow {
   name: string
   scheme: string | null
   updatedAt: string
+  createdAt: string
+  plan: string | null
 }
+/** One FTS search hit over the approvals table: the row plus the matched
+ * snippet (`[`/`]` around terms, `…` at the window edges). */
+export type ApprovalSearchHit = ApprovalRow & { snippet: string }
 
 /** One user-level config row. `value` is the JSON scalar/object for the key
  * and `layer` records provenance ('migrated' or 'db'). */
@@ -274,6 +282,22 @@ export interface JournalStore {
   ): void
   upsertApproval(row: ApprovalRow): void
   deleteApproval(harness: string, project: string, key: string): void
+  /**
+   * Full-text search over the approvals table's plan text (the
+   * `approvals_fts` index). Rows whose `plan` is null are never hits.
+   * @param query The FTS5 MATCH query.
+   * @returns The matching rows with snippets, ordered by rank.
+   */
+  searchApprovals(query: string): ApprovalSearchHit[]
+  /**
+   * Reads every approval row in one project scope, `updated_at` order.
+   * Serves the plan store's per-project surfaces (active plan, plan text by
+   * name, signature).
+   * @param harness The harness value.
+   * @param project The project scope.
+   * @returns The project's rows (empty when none).
+   */
+  approvalsForProject(harness: string, project: string): ApprovalRow[]
   putConfigRow(row: ConfigRow): void
   setMeta(key: string, value: string): void
   saveFollowCursor(name: string, harness: string, cursor: string, updatedAt: string): void

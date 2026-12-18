@@ -14,8 +14,6 @@
 
 import { test } from "node:test"
 import assert from "node:assert/strict"
-import * as fs from "node:fs"
-import * as path from "node:path"
 
 import { turnstile } from "../../opencode/turnstile.ts"
 import {
@@ -31,6 +29,7 @@ import {
   isolatedEnv,
   journalEntries,
   makeFakeHost,
+  seedDraftPlans,
   tmpDir,
   waitUntil,
   type FakeHost,
@@ -83,9 +82,8 @@ async function bootWithPlan(): Promise<{
   restore: () => void
 }> {
   const project = tmpDir()
-  fs.mkdirSync(path.join(project, ".opencode", "plans"), { recursive: true })
-  fs.writeFileSync(path.join(project, ".opencode", "plans", "plan.md"), "# P\n")
   const metricsDir = tmpDir()
+  seedDraftPlans(metricsDir, project, { "plan.md": "# P\n" })
   const h = makeFakeHost()
   const prev = process.cwd()
   process.chdir(project)

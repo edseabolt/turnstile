@@ -12,7 +12,7 @@
  *    session ID (exit 2);
  *  - the render window: rows seeded out of ts order render ts-ordered,
  *    with the header's first-to-last row span;
- *  - the plan file absent: the honest unavailability line with the identity
+ *  - the plan row absent: the honest unavailability line with the identity
  *    fields still rendered;
  *  - the CLI surface (--json, --tail valid/invalid, --help, unknown flag,
  *    malformed session ID, corrupt rows skipped).
@@ -24,14 +24,15 @@
 import { test } from "node:test"
 import assert from "node:assert/strict"
 import { spawnSync } from "node:child_process"
-import { mkdirSync, rmSync, writeFileSync } from "node:fs"
+import { rmSync } from "node:fs"
 import { dirname, join } from "node:path"
 import { fileURLToPath } from "node:url"
 import { DatabaseSync } from "node:sqlite"
 
 import { canonicalJson, recordHash } from "../../src/journal/chain.ts"
 import { closeDatabase, openDatabase } from "../../src/journal/db.ts"
-import { seedRawPayloads, SEED_TS, tmpDir } from "../support/helpers.ts"
+import { mkdirSync as mkProject } from "node:fs"
+import { seedDraftPlans, seedRawPayloads, SEED_TS, tmpDir } from "../support/helpers.ts"
 
 const repoRoot = join(dirname(fileURLToPath(import.meta.url)), "..", "..")
 const reviewScript = join(repoRoot, "scripts", "review.mjs")
@@ -55,7 +56,7 @@ function metricsDir(): string {
  * Runs review.mjs against a temp turnstile home.
  * @param dir The temp home directory.
  * @param args Arguments after the subcommand (e.g. `["--json"]`).
- * @param cwd The working directory (for the default plans dir).
+ * @param cwd The working directory (for the default plan store).
  * @returns The spawn result with stdout coerced to string.
  */
 function runReview(dir: string, args: string[] = [], cwd?: string) {
@@ -131,22 +132,27 @@ function entriesSnapshot(home: string): string {
   }
 }
 
+/** The plan body the decomposition tests bind against. */
+const PLAN_BODY =
+  "# Objective\n\nDo the thing, touching src/a.ts along the way.\n\n" +
+  "## Decomposition\n\n" +
+  "- chunk-1: shared tree read in `scripts/journal-read.mjs` + `src/a.ts`\n" +
+  "- chunk-2: new surface `src/b.ts`\n"
+
 /**
- * Writes a plan file with a Decomposition block into a temp plans dir.
- * @param plansDir The plans directory to create and populate.
- * @param name The plan file name.
- * @returns The plans directory.
+ * Creates a temp project dir and records the plan row into the home's plan
+ * store under that project's scope (the review surface reads the plan from
+ * the journal database, keyed by the cwd's project scope).
+ * @param home The temp turnstile home.
+ * @param name The plan name.
+ * @param body The plan body (defaults to the decomposition fixture).
+ * @returns The project directory (pass as the review run's cwd).
  */
-function writePlan(plansDir: string, name: string): string {
-  mkdirSync(plansDir, { recursive: true })
-  writeFileSync(
-    join(plansDir, name),
-    "# Objective\n\nDo the thing, touching src/a.ts along the way.\n\n" +
-      "## Decomposition\n\n" +
-      "- chunk-1: shared tree read in `scripts/journal-read.mjs` + `src/a.ts`\n" +
-      "- chunk-2: new surface `src/b.ts`\n",
-  )
-  return plansDir
+function seedPlan(home: string, name: string, body = PLAN_BODY): string {
+  const project = tmpDir("turnstile-review-project-")
+  mkProject(join(project, "docs"), { recursive: true })
+  seedDraftPlans(home, project, { [name]: body })
+  return project
 }
 
 /** A full-fixture journal: plan, gate, verdict, ensemble, tool writes,
@@ -246,12 +252,11 @@ function fullFixture(): Entry[] {
 
 test("renders the full bundle with per-item evidence and writes nothing", () => {
   const dir = metricsDir()
-  const plansDir = join(dir, "plans")
   try {
-    writePlan(plansDir, "feat.md")
+    const project = seedPlan(dir, "feat.md")
     seedRows(dir, fullFixture())
     const before = entriesSnapshot(dir)
-    const r = runReview(dir, ["ses1", "--plans-dir", plansDir])
+    const r = runReview(dir, ["ses1"], project)
     assert.equal(code(r), 0)
     assert.match(r.stdout, /# turnstile review: ses1/)
     assert.match(r.stdout, /## Plan/)
@@ -366,10 +371,11 @@ test("rows seeded out of ts order render ts-ordered with the window span", () =>
   }
 })
 
-test("an absent plan file renders the honest unavailability line with identity fields", () => {
+test("an absent plan row renders the honest unavailability line with identity fields", () => {
   const dir = metricsDir()
-  const plansDir = join(dir, "plans")
   try {
+    const project = tmpDir("turnstile-review-project-")
+    mkProject(join(project, "docs"), { recursive: true })
     seedRows(dir, [
       {
         ts: "2026-01-01T10:00:00Z",
@@ -380,10 +386,13 @@ test("an absent plan file renders the honest unavailability line with identity f
         planKey: "k9",
       },
     ])
-    const r = runReview(dir, ["ses1", "--plans-dir", plansDir])
+    const r = runReview(dir, ["ses1"], project)
     assert.equal(code(r), 0)
     assert.match(r.stdout, /plan APPROVE · plan gone\.md · key k9/)
-    assert.match(r.stdout, /plan file not found under .*plans; decomposition items unavailable/)
+    assert.match(
+      r.stdout,
+      /plan not found in the turnstile plan store; decomposition items unavailable/,
+    )
   } finally {
     rmSync(dir, { recursive: true, force: true })
   }
@@ -395,9 +404,14 @@ test("an unbound plan row renders the same unavailability line", () => {
     seedRows(dir, [
       { ts: "2026-01-01T10:00:00Z", type: "plan", sessionID: "ses1", result: "STALE" },
     ])
-    const r = runReview(dir, ["ses1"])
+    const project = tmpDir("turnstile-review-project-")
+    mkProject(join(project, "docs"), { recursive: true })
+    const r = runReview(dir, ["ses1"], project)
     assert.equal(code(r), 0)
-    assert.match(r.stdout, /plan file not found under .*; decomposition items unavailable/)
+    assert.match(
+      r.stdout,
+      /plan not found in the turnstile plan store; decomposition items unavailable/,
+    )
   } finally {
     rmSync(dir, { recursive: true, force: true })
   }
@@ -405,11 +419,10 @@ test("an unbound plan row renders the same unavailability line", () => {
 
 test("--json emits the machine-readable bundle with all sections", () => {
   const dir = metricsDir()
-  const plansDir = join(dir, "plans")
   try {
-    writePlan(plansDir, "feat.md")
+    const project = seedPlan(dir, "feat.md")
     seedRows(dir, fullFixture())
-    const r = runReview(dir, ["ses1", "--plans-dir", plansDir, "--json"])
+    const r = runReview(dir, ["ses1", "--json"], project)
     assert.equal(code(r), 0)
     const doc = JSON.parse(r.stdout).data
     assert.equal(doc.schema, "turnstile-review/v1")

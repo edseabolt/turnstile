@@ -24,7 +24,7 @@ the journal database.
 **What you see:**
 
 ```text
-BLOCKED by turnstile: no plan approval for ".opencode/plans/issue-42.md". …
+BLOCKED by turnstile: no plan approval for "issue-42.md". …
 VERDICT: APPROVE crit=0 high=0 med=2 low=1
 GATE: PASS tests=12 passed=12 failed=0
 ```
@@ -78,8 +78,8 @@ Work on issue #42 (flaky retry in the upload path). Start from the planner:
 produce a plan with a decomposition, then run the pipeline through review.
 ```
 
-The planner writes a plan with numbered `AC-n` / `chunk-N` entries to
-`.opencode/plans/`. From here the pipeline drives itself: the `PIPELINE:`
+The planner writes a plan with numbered `AC-n` / `chunk-N` entries into the
+journal database's plan store. From here the pipeline drives itself: the `PIPELINE:`
 status line on each result names the next stage:
 
 ```text
@@ -145,7 +145,7 @@ hatch. Full detail (guards, state fields, escape ladders, diagrams) lives in
 
 | Gate                   | In one line                                                                                                                                                                                                                              |
 | ---------------------- | ---------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
-| Plan approval          | `executor` dispatches blocked while the plans dir holds a pending plan (no reviewer `VERDICT: APPROVE` or human approval); editing the plan's spec region invalidates an earlier approval                                                |
+| Plan approval          | `executor` dispatches blocked while the plan store holds a pending plan (no reviewer `VERDICT: APPROVE` or human approval); editing the plan's spec region invalidates an earlier approval                                               |
 | Reviewer dispatch gate | `reviewer` dispatches blocked until a `GATE: PASS` verified by a real exit-0 test execution in this task                                                                                                                                 |
 | Reviewer round cap     | Max 2 `reviewer` dispatches per task; waived dispatches bypass and don't count                                                                                                                                                           |
 | Reviewer ensemble      | A reviewer APPROVE credits the landing gate only at ≥2 unwaived reviewer dispatches, and only when grounded in a journaled `GATE: PASS` or test-run evidence hit (ungrounded verdicts are uncounted and re-prompted once for a citation) |
@@ -331,8 +331,6 @@ never touched).
     opencode-turnstile review                 # most recent session
     opencode-turnstile review <sessionID>     # a specific session
     opencode-turnstile review --json          # machine-readable output
-    opencode-turnstile review --plans-dir <path>   # plan-file directory
-                                                   # (default .opencode/plans)
 
 ### `opencode-turnstile migrate`
 
@@ -599,7 +597,6 @@ The knobs most people touch:
 | `maxTokensPerTask`           | `0`                     | per-task token ceiling (all five token components, task root + children); `0` = unlimited; requires `tokenUsage` ≠ `off`                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                    |
 | `maxCostPerTaskUsd`          | `0`                     | per-task cost ceiling in USD (host-precomputed turn cost); `0` = unlimited; requires `tokenUsage` ≠ `off`                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                   |
 | `agents.*`                   | stage names             | rename recognition when you bring your own agents; `agents.reviewerSet` (default: the single `agents.reviewer` name) lists the reviewers eligible for ensemble dispatches, so `reviewEnsembleDiversity: "agent"` is satisfiable by configuring a second reviewer                                                                                                                                                                                                                                                                                                                                                                                                                                                            |
-| `plansDir`                   | `.opencode/plans`       | where the decomposition scan looks                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                          |
 | `decisionLedger.enabled`     | `true`                  | observe-only decision ledger (`opencode-turnstile prov`)                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                    |
 | `loopGuard.enabled`          | `true`                  | loop guard: suspends agents stuck repeating identical tool calls or gate/verdict cycles                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                     |
 | `loopGuard.tool.threshold`   | `8`                     | identical tool calls (same tool + arguments) per session before the result is rewritten into a synthetic failure                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                            |

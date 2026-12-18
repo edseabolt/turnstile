@@ -26,15 +26,13 @@ import type { PlanImpact } from "../gates/plan-scope.ts"
 import { classifyBashWrite } from "../tool-policy/bash-write.ts"
 import { isScratchTarget } from "../tool-policy/scratch.ts"
 import { isEmptyDiffPush } from "../tool-policy/empty-diff.ts"
-import { BlockError, reviewerWaiverCovers, waiverCovers } from "../gates/gates-common.ts"
 import { isPushLanding } from "../tool-policy/tool-policy.ts"
+import { reviewerWaiverCovers, waiverCovers } from "../gates/gates-common.ts"
 import { planImpactAdvisory } from "../policy/policy.ts"
-import { resolvePlansDir } from "../gates/plans-scan.ts"
 import { asSessionID } from "./delivery.ts"
 import { evidenceStaleFor } from "./evidence-freshness.ts"
 import { writeEditSecretPayload, writeEditTargets } from "./tool-normalize.ts"
 import type { OverrideAdjacency } from "./override-adjacency.ts"
-import * as path from "node:path"
 
 /**
  * The state the bash/write-guard concern reads and mutates: the shared deps
@@ -252,79 +250,6 @@ function observeChildWrite(
 }
 
 /**
- * Resolves whether the write/edit session is a planner child: the event's
- * agent name first (parents never carry a subagent name), the emitter-
- * authority fallback second. An unresolved name is not a planner (fail-open).
- * @param st The bash-write-guard state.
- * @param event The execute.before tool event (write/edit shape).
- * @param sid The event's session ID.
- * @returns True when the session resolves to the configured planner agent.
- */
-function isPlannerChild(st: BashWriteGuardState, event: ToolHookEvent, sid: string): boolean {
-  const named = typeof event?.agent === "string" ? event.agent : ""
-  const agent = named !== "" ? named : st.emitterAgent(sid)
-  return agent === st.config.agents.planner
-}
-
-/**
- * Blocks a planner child's write/edit whose target lies outside the
- * configured plans directory. Scratch targets and empty paths are allowed
- * (zero-governance work / nothing to inspect). The block is deliberate:
- * journals `{type:"blocked", reason:"planner-write-outside-plans-dir"}` and
- * throws `BlockError` naming the configured directory and the corrective
- * action. Fail-open on an internal error (the caller's catch journals).
- * @param st The bash-write-guard state.
- * @param event The execute.before tool event (write/edit shape).
- * @param sid The child session ID.
- * @param filePath The raw target-path value.
- */
-function guardPlannerWriteTarget(
-  st: BashWriteGuardState,
-  event: ToolHookEvent,
-  sid: string,
-  filePath: unknown,
-): void {
-  try {
-    if (!isPlannerChild(st, event, sid)) return
-    const target = typeof filePath === "string" ? filePath : ""
-    if (target === "" || isScratchTarget(target)) return
-    assertPlannerTargetInPlansDir(st, sid, target)
-  } catch (e) {
-    if (e instanceof BlockError) throw e
-    st.journaler.journal({ type: "error", sessionID: sid, error: `planner-write guard: ${e}` })
-  }
-}
-
-/**
- * The containment half of the planner write-target guard: resolves the
- * target against the session's project dir and, when it falls outside the
- * configured plans directory, journals the block row and throws the
- * deliberate `BlockError` naming the configured directory.
- * @param st The bash-write-guard state.
- * @param sid The child session ID.
- * @param target The non-empty, non-scratch target path.
- */
-function assertPlannerTargetInPlansDir(st: BashWriteGuardState, sid: string, target: string): void {
-  const projectDir = st.currentProjectDir(sid)
-  const plansDir = resolvePlansDir(st.config, projectDir)
-  const abs = path.resolve(projectDir, target)
-  if (abs === plansDir || abs.startsWith(plansDir + path.sep)) return
-  st.journaler.journal({
-    type: "blocked",
-    sessionID: sid,
-    agent: st.config.agents.planner,
-    reason: "planner-write-outside-plans-dir",
-  })
-  throw new BlockError(
-    `BLOCKED by turnstile: the planner may write only the plan file under the ` +
-      `configured plans directory (${plansDir}); "${target}" is outside it. ` +
-      `Write the plan as a file under ${plansDir} instead (e.g. ` +
-      `${plansDir}/<task-slug>.md), even when the dispatch prompt names another path.`,
-    "plan-gate",
-  )
-}
-
-/**
  * The exemption half of a write/edit dispatch: a registered pipeline child's
  * own write/edit is the executor's work and never gates (a non-empty event
  * agent name in the configured pipeline set is authoritative evidence, edge
@@ -351,7 +276,6 @@ function writeEditExempt(
   // pipeline child's own write/edit (the executor's work) is exempt
   // (agent-name precedence first, then the edge + emitter fallback).
   if (st.childStatus(sid, typeof event?.agent === "string" ? event.agent : "") === "child") {
-    guardPlannerWriteTarget(st, event, sid, filePath)
     observeChildWrite(st, sid, tool, filePath)
     return true
   }

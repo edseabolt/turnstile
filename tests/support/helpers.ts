@@ -7,6 +7,7 @@
 import * as fs from "node:fs"
 import assert from "node:assert/strict"
 import * as os from "node:os"
+import { createHash } from "node:crypto"
 import * as path from "node:path"
 import { DatabaseSync } from "node:sqlite"
 import type { TestContext } from "node:test"
@@ -15,6 +16,7 @@ import { orchestratorPolicyFor } from "../../src/policy/policy.ts"
 import { createLedgerForConfig, type GateLedger } from "../../src/state/ledger.ts"
 import { createJournalerForConfig, type Journaler } from "../../src/journal/journal.ts"
 import { closeDatabase, openDatabase } from "../../src/journal/db.ts"
+import { recordDraftPlan, type PlansStorePort } from "../../src/gates/plans-store.ts"
 import type { JournalStore } from "../../src/journal/store.ts"
 import { canonicalJson, merkleRoot, recordHash } from "../../src/journal/chain.ts"
 import type { AnchorRef } from "../../src/util/types.ts"
@@ -338,6 +340,8 @@ export function stubStore(): JournalStore {
     anchorsForVerify: unreachable,
     evidenceBundles: unreachable,
     getApproval: unreachable,
+    searchApprovals: unreachable,
+    approvalsForProject: unreachable,
     configRows: unreachable,
     getMeta: unreachable,
     getFollowCursor: unreachable,
@@ -462,6 +466,48 @@ export function chainSeeder(
  * @param prefix Name prefix for the directory.
  * @returns The absolute temp directory path.
  */
+/**
+ * Seeds draft plan rows into a temp home's journal database, so a later boot
+ * over the same home reads them through the plan store (the DB-backed plan
+ * fixtures; the plan-store file tree is gone). The caller owns the home's
+ * lifetime.
+ * @param home The turnstile home directory holding the journal database.
+ * @param projectDir The project directory the plan scope is keyed under.
+ * @param files The plan name → body pairs to record as drafts. Bodies must
+ *     be pairwise distinct: the row key is the content hash.
+ */
+export function seedDraftPlans(
+  home: string,
+  projectDir: string,
+  files: Record<string, string>,
+): void {
+  // Canonicalize the project dir first: a test chdirs into it and the gate
+  // scopes by `process.cwd()`, which macOS resolves (/var → /private/var);
+  // seeding under the unresolved spelling would key a different scope.
+  const realDir = fs.realpathSync(projectDir)
+  const db = openDatabase(path.join(home, "turnstile.db"))
+  const port: PlansStorePort = { harness: "opencode", store: db.store, journal: () => {} }
+  for (const [name, body] of Object.entries(files)) recordDraftPlan(port, realDir, name, body)
+  closeDatabase(db)
+}
+
+/**
+ * Deletes one plan's draft row from a temp home's journal database (the DB
+ * analogue of removing a plan file). The caller owns the home's lifetime.
+ * @param home The turnstile home directory holding the journal database.
+ * @param projectDir The project directory the plan scope is keyed under.
+ * @param name The plan name whose rows are removed.
+ */
+export function removeDraftPlan(home: string, projectDir: string, name: string): void {
+  const realDir = fs.realpathSync(projectDir)
+  const db = openDatabase(path.join(home, "turnstile.db"))
+  const scope = createHash("sha256").update(path.resolve(realDir)).digest("hex").slice(0, 16)
+  for (const row of db.store.approvalsForProject("opencode", scope)) {
+    if (row.name === name) db.store.deleteApproval("opencode", scope, row.key)
+  }
+  closeDatabase(db)
+}
+
 export function tmpDir(prefix = "turnstile-test-"): string {
   const dir = fs.mkdtempSync(path.join(os.tmpdir(), prefix))
   fs.mkdirSync(path.join(dir, "opencode"), { recursive: true })

@@ -7,7 +7,9 @@
  * file fallback to degrade into, so either is a hard stop with an
  * actionable message), refuses a stamped file whose table shapes disagree
  * with the DDL this build ships (the shared shape guard in
- * `shape-guard.mjs`), keeps the FTS tables, triggers, and backfill in step
+ * `shape-guard.mjs`), upgrades a database stamped with a version at or
+ * above the oldest upgrade step in place (`schema-upgrade.mjs`) before the
+ * shape guard, keeps the FTS tables, triggers, and backfill in step
  * with the capability probe on every open, and hands the opened handle to
  * the storage-port adapter in `db-store.mjs`. Nothing above this module
  * sees the raw handle.
@@ -19,6 +21,7 @@ import { DatabaseSync } from "node:sqlite"
 
 import { createDbStore, probeFts } from "./db-store.mjs"
 import { assertTableShapes } from "./shape-guard.mjs"
+import { UPGRADE_STEPS } from "./schema-upgrade.mjs"
 import {
   BASE_STATEMENTS,
   FTS_BACKFILL_STATEMENTS,
@@ -118,20 +121,39 @@ function stampSchemaVersion(db: DatabaseSync): void {
 }
 
 /**
+ * The oldest stamped version an in-place upgrade can start from: the first
+ * upgrade step's `from` version. A database stamped below this (or with an
+ * unparseable stamp) keeps the version guard's refusal.
+ */
+const OLDEST_UPGRADEABLE_VERSION = UPGRADE_STEPS[0]!.from
+/**
  * Refuses a database stamped with a version this build does not support.
- * A newer version means this build is older than the database; an older or
- * unparseable version means the file was not written by a compatible
- * build. Either way there is no fallback: the caller must upgrade, or move
- * or delete the file and re-run migration.
+ * A newer version means this build is older than the database; a version
+ * below the oldest upgrade step, or an unparseable one, means the file was
+ * not written by a compatible build. A version at or above the oldest step
+ * but below this build's version is an error too when `allowUpgrade` is
+ * false (a read-only open cannot run the upgrade writes); with the flag it
+ * is returned so the caller upgrades it in place (see {@link upgradeSchema}).
+ * Either refusal is a hard stop with
+ * an actionable message; there is no fallback.
  * @param version The stamped version string.
  * @param filePath The database path, for the error message.
- * @throws {Error} When the version is not exactly this build's version.
+ * @param allowUpgrade When true, a version at or above the oldest upgrade
+ *     step is returned for the caller's in-place upgrade.
+ * @returns The parsed stored version (exact match, or upgradeable when
+ *     `allowUpgrade`).
+ * @throws {Error} When the version is newer than this build supports,
+ *     below the oldest upgrade step (or unparseable, or below this build's
+ *     version with `allowUpgrade` false).
  */
-function assertSupportedVersion(version: string, filePath: string): void {
+function assertSupportedVersion(version: string, filePath: string, allowUpgrade: boolean): number {
   // Strict digits: a corrupted stamp like "1abc" must not prefix-parse
   // into a passing version.
   const stored = /^\d+$/.test(version) ? Number.parseInt(version, 10) : Number.NaN
-  if (stored === SCHEMA_VERSION) return
+  const upgradeable = allowUpgrade && stored >= OLDEST_UPGRADEABLE_VERSION
+  if (stored === SCHEMA_VERSION || (upgradeable && stored < SCHEMA_VERSION)) {
+    return stored
+  }
   if (Number.isNaN(stored) || stored < SCHEMA_VERSION) {
     throw new Error(
       `turnstile: database at ${filePath} has schema version '${version}', which this build ` +
@@ -143,6 +165,20 @@ function assertSupportedVersion(version: string, filePath: string): void {
     `turnstile: database at ${filePath} has schema version ${stored}, newer than this build ` +
       `(version ${SCHEMA_VERSION}) supports. Upgrade the opencode-turnstile package to open it.`,
   )
+}
+/**
+ * Applies every shipped upgrade step in order, then re-stamps the schema
+ * version. Runs before the shape guard, so the guard sees the upgraded
+ * shapes. A step that throws aborts the open with the database still
+ * stamped at its old version, so the next open retries the upgrade from
+ * the same point.
+ * @param db The open database handle.
+ */
+function upgradeSchema(db: DatabaseSync): void {
+  // assertSupportedVersion admits only stored versions at or above the
+  // first step's `from`, so every shipped step applies: no skip arm exists.
+  for (const step of UPGRADE_STEPS) step.run(db)
+  stampSchemaVersion(db)
 }
 
 /**
@@ -191,7 +227,7 @@ function openReadOnly(filePath: string): OpenedDatabase {
           `(version ${SCHEMA_VERSION}) cannot read. Move or delete the file and re-run setup.`,
       )
     }
-    assertSupportedVersion(version, filePath)
+    assertSupportedVersion(version, filePath, false)
     assertTableShapes(db, filePath)
     const store: JournalStore = createDbStore(db, { fullTextSearch: false })
     return { path: filePath, store, close: () => db.close() }
@@ -205,7 +241,9 @@ function openReadOnly(filePath: string): OpenedDatabase {
  * Opens (creating if needed) the turnstile database at `filePath` and
  * returns the storage port over it. Fresh databases get the shared DDL
  * from `schema.mjs` and a stamped schema version; existing databases must
- * carry exactly this build's schema version. On every open where the FTS
+ * carry this build's schema version, or one an in-place upgrade step can
+ * bring there (a read-only open refuses the older versions: it cannot
+ * write). On every open where the FTS
  * probe passes, the FTS schema is (re)applied idempotently so a database
  * created under a probe-failing runtime gains the index on reopen.
  * @param filePath Absolute path of the database file.
@@ -264,7 +302,8 @@ export function openDatabase(filePath: string, options: OpenDatabaseOptions = {}
       applySchema(db, fts)
       stampSchemaVersion(db)
     } else {
-      assertSupportedVersion(version, filePath)
+      const stored = assertSupportedVersion(version, filePath, true)
+      if (stored !== SCHEMA_VERSION) upgradeSchema(db)
       assertTableShapes(db, filePath)
       if (fts) applyFtsSchema(db)
     }

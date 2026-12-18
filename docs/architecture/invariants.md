@@ -57,7 +57,7 @@
 - **Fail-toward-strict on stale evidence.** Stale approvals are invalidated
   rather than trusted: a bound approval goes stale when its own plan is
   edited (`plan-edited`) or removed (`plan-missing`); an unbound approval
-  goes stale on any plans-dir content-signature change
+  goes stale on any plan-store content-signature change
   (`signature-mismatch`). Restart grace survives exactly one prompt
   (`replayGrace`).
 - **Marker drift is mechanically checked.** The marker regexes in

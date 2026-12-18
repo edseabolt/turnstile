@@ -24,6 +24,7 @@ import {
   isolatedEnv,
   journalEntries,
   makeFakeHost,
+  seedDraftPlans,
   tmpDir,
   waitUntil,
   type FakeHost,
@@ -232,12 +233,12 @@ test("worktreeFingerprint falls back on a throwing exec seam", () => {
 })
 
 /**
- * Boots the plugin in an isolated temp project dir that carries a
- * `.opencode/plans` file (so dispatches are gated) and switches the working
- * directory there, returning the host, metrics dir, project path, and a
- * `restore` that disposes and returns to the previous directory. The project
- * dir is a fresh temp dir (not a git worktree), so the continuation fingerprint
- * is its resolved path.
+ * Boots the plugin in an isolated temp project dir that carries a draft
+ * plan row in the boot's journal database (so dispatches are gated) and
+ * switches the working directory there, returning the host, metrics dir,
+ * project path, and a `restore` that disposes and returns to the previous
+ * directory. The project dir is a fresh temp dir (not a git worktree), so
+ * the continuation fingerprint is its resolved path.
  */
 async function bootWithPlan(config: Record<string, any> = {}): Promise<{
   h: FakeHost
@@ -247,9 +248,8 @@ async function bootWithPlan(config: Record<string, any> = {}): Promise<{
   restore: () => void
 }> {
   const project = tmpDir()
-  fs.mkdirSync(path.join(project, ".opencode", "plans"), { recursive: true })
-  fs.writeFileSync(path.join(project, ".opencode", "plans", "plan.md"), "# P\n")
   const metricsDir = tmpDir()
+  seedDraftPlans(metricsDir, project, { "plan.md": "# P\n" })
   const h = makeFakeHost()
   const prev = process.cwd()
   process.chdir(project)

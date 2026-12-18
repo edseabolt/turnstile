@@ -79,11 +79,10 @@ Rules for shipped artifacts and docs:
    the publish artifact aligned with `package.json` `files` (verify with
    `npm run pack:dry`).
 8. **Shipped agent definitions treat config values as defaults, not
-   constants:** where `agents/*.md` names a path backed by a config key
-   (`.opencode/plans/` → `plansDir`), the instruction defers to a path given
-   in the dispatch prompt and names the key. See the "Enforcement behavior"
-   section of AGENTS.md; when a config default changes, check
-   `agents/*.md` in the same change set.
+   constants:** where `agents/*.md` names a path or count backed by a config
+   key, the instruction defers to a value given in the dispatch prompt and
+   names the key. See the "Enforcement behavior" section of AGENTS.md; when
+   a config default changes, check `agents/*.md` in the same change set.
 9. **Architecture docs stay in sync:** `docs/architecture.md` (the entry
    point, with section files under `docs/architecture/` and
    `docs/images/*.svg` rendered from `docs/diagrams/*.d2`) is the living

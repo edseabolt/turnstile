@@ -2,7 +2,7 @@
  * @fileoverview Plan-approval gate tests: executor dispatch blocked until
  * a plan-reviewer result records `VERDICT: APPROVE`, waiver bypass, bare
  * output and BLOCK verdicts keep the gate red, re-plan invalidation, the
- * no-plans-dir pass-through, and journal replay of plan approvals, via a
+ * no-plan-store pass-through, and journal replay of plan approvals, via a
  * fake host with injected config. Also covers the durable approved-plan
  * sidecar: survival across replay-aging, a new-prompt reset, and a restart
  * (and its content wall), the all-landed pending-set exemption, and the
@@ -14,12 +14,15 @@ import assert from "node:assert/strict"
 import * as fs from "node:fs"
 import * as path from "node:path"
 import { createHash } from "node:crypto"
+import { DatabaseSync } from "node:sqlite"
 
 import { turnstile } from "../../opencode/turnstile.ts"
 import { createGates, type Gates } from "../../src/gates/gates.ts"
 import { defaultConfig } from "../../src/config/config.ts"
 import type { GateLedger } from "../../src/state/ledger.ts"
 import { planSpecRegion } from "../../src/gates/plan-region.ts"
+import { plansSignature } from "../../src/gates/plans-store.ts"
+import { openDatabase } from "../../src/journal/db.ts"
 import {
   testJournaler,
   ledgerOverJournalerRows,
@@ -30,6 +33,8 @@ import {
   journalEntries,
   makeFakeHost,
   parseSeedLines,
+  removeDraftPlan,
+  seedDraftPlans,
   seedJournal as seedJournalEntries,
   tmpDir,
   waitUntil,
@@ -101,17 +106,6 @@ function scopeOf(projectDir: string): string {
 }
 
 /**
- * The project scope token for a project directory passed to the ledger
- * directly (a unit-level call): no cwd resolution, the same path.resolve the
- * ledger's project identity applies.
- * @param projectDir The project directory.
- * @returns The 16-hex-char scope token.
- */
-function scopeOfRaw(projectDir: string): string {
-  return createHash("sha256").update(path.resolve(projectDir)).digest("hex").slice(0, 16)
-}
-
-/**
  * Ages the journaled plan approval out of the replay tail: seeds inert
  * filler rows for the session so the APPROVE row sits beyond the default
  * per-family tail bound (the durable approval does not depend on this; the
@@ -143,12 +137,11 @@ async function bootWithPlan(
   restore: () => void
 }> {
   const project = tmpDir()
-  fs.mkdirSync(path.join(project, ".opencode", "plans"), { recursive: true })
-  fs.writeFileSync(path.join(project, ".opencode", "plans", planName), planBody)
   // A caller-supplied metricsDir names the boot's metrics home (the durable
   // approval store lives in its database); the key is not a config key, so it
   // never reaches the config merge.
   const metricsDir: string = typeof extra.metricsDir === "string" ? extra.metricsDir : tmpDir()
+  seedDraftPlans(metricsDir, project, { [planName]: planBody })
   const h = makeFakeHost()
   const prev = process.cwd()
   process.chdir(project)
@@ -193,11 +186,9 @@ async function bootWithMove(
 }> {
   const projectA = tmpDir()
   const projectB = tmpDir()
-  fs.mkdirSync(path.join(projectA, ".opencode", "plans"), { recursive: true })
-  fs.writeFileSync(path.join(projectA, ".opencode", "plans", "plan.md"), bodyA)
-  fs.mkdirSync(path.join(projectB, ".opencode", "plans"), { recursive: true })
-  fs.writeFileSync(path.join(projectB, ".opencode", "plans", "plan.md"), bodyB)
   const metricsDir = tmpDir()
+  seedDraftPlans(metricsDir, projectA, { "plan.md": bodyA })
+  seedDraftPlans(metricsDir, projectB, { "plan.md": bodyB })
   const sessionRecords = new Map<string, unknown>()
   const h = makeFakeHost({ sessionRecords })
   const prev = process.cwd()
@@ -342,7 +333,7 @@ test("plan gate: prompt-channel USER WAIVER: waives the plan gate for the task, 
 
 /** Rewriting the plan invalidates a recorded approval (re-plan → re-review). */
 test("plan gate: plan-file change invalidates a prior approval", async () => {
-  const { h, restore, project } = await bootWithPlan()
+  const { h, restore, project, metricsDir } = await bootWithPlan()
   try {
     // A plan-reviewer delivery attributed to the parent must arrive on the
     // child session id: register the child→parent edge first, so
@@ -364,10 +355,9 @@ test("plan gate: plan-file change invalidates a prior approval", async () => {
     })
     // Re-plan: rewrite the file and bump mtime beyond timer granularity so
     // the change-detection key is guaranteed to differ.
-    const planPath = path.join(project, ".opencode", "plans", "plan.md")
-    fs.writeFileSync(planPath, "# P revised\n")
-    const future = new Date(Date.now() + 5000)
-    fs.utimesSync(planPath, future, future)
+    // Re-plan: re-record the draft under a new body (the row key is the
+    // content hash, so the new body supersedes the approved row).
+    seedDraftPlans(metricsDir, project, { "plan.md": "# P revised\n" })
     await assert.rejects(() =>
       callTool(h, "execute.before", {
         tool: "task",
@@ -380,10 +370,9 @@ test("plan gate: plan-file change invalidates a prior approval", async () => {
   }
 })
 
-/** No plans dir (or an empty one) → executor needs no plan approval. */
-test("plan gate: no plans dir or empty dir leaves executor free", async () => {
+/** No plan store (or an empty one) → executor needs no plan approval. */
+test("plan gate: no plan store or empty dir leaves executor free", async () => {
   const project = tmpDir()
-  fs.mkdirSync(path.join(project, ".opencode", "plans"), { recursive: true })
   const metricsDir = tmpDir()
   const h = makeFakeHost()
   const prev = process.cwd()
@@ -405,32 +394,11 @@ test("plan gate: no plans dir or empty dir leaves executor free", async () => {
   }
 })
 
-/** An absolute plansDir is honored (not silently dropped): a decomposed plan in
- *  that directory still blocks an executor that cites no chunk. An absolute
- *  path must be applied as-is rather than joined under projectDir (which nested
- *  it under project, left the dir absent, and made the gate return early —
- *  silently free). */
-test("plan gate: an absolute plansDir blocks the executor decomposition check", () => {
-  const absPlans = path.join(tmpDir(), "abs-plans")
-  fs.mkdirSync(absPlans, { recursive: true })
-  fs.writeFileSync(path.join(absPlans, "plan.md"), "# P\n## Decomposition\n- chunk-1\n")
-  const metricsDir = tmpDir()
-  const journaler = testJournaler(metricsDir)
-  const config = defaultConfig()
-  config.plansDir = absPlans
-  const gates = createGates(config, journaler)
-  assert.throws(
-    () => gates.enforceDecomposition("p1", "do the work", "/any/project"),
-    (e: Error) => String(e.message).includes("## Decomposition"),
-  )
-})
-
 /** A journaled plan approval replays after restart so executor stays free. */
 test("plan gate: journal replay restores plan approval", async () => {
   const project = tmpDir()
-  fs.mkdirSync(path.join(project, ".opencode", "plans"), { recursive: true })
-  fs.writeFileSync(path.join(project, ".opencode", "plans", "plan.md"), "# P\n")
   const metricsDir = tmpDir()
+  seedDraftPlans(metricsDir, project, { "plan.md": "# P\n" })
   seedJournal(
     metricsDir,
     JSON.stringify({ ts: "t", type: "plan", sessionID: "p1", result: "APPROVE", marker: APPROVE }) +
@@ -840,12 +808,12 @@ test("plan gate: stale verdict for one child does not attribute to another child
 })
 
 /**
- * a plans-dir change invalidates every session holding a
+ * a plan-store change invalidates every session holding a
  * live approval, not just the first to dispatch — the consumed-once global
  * `changed` flag left the second session's stale approval ungated.
  */
 test("plan gate: plan-file change invalidates every approved session", async () => {
-  const { h, restore, project } = await bootWithPlan()
+  const { h, restore, project, metricsDir } = await bootWithPlan()
   try {
     // Two independent sessions each approve and run a green dispatch. Each
     // approval is delivered on a child of its parent:
@@ -878,10 +846,9 @@ test("plan gate: plan-file change invalidates every approved session", async () 
       input: { agent: "executor", prompt: "do the work" },
     })
     // Re-plan invalidates BOTH sessions (future mtime bumps past timer tick).
-    const planPath = path.join(project, ".opencode", "plans", "plan.md")
-    fs.writeFileSync(planPath, "# P revised\n")
-    const future = new Date(Date.now() + 5000)
-    fs.utimesSync(planPath, future, future)
+    // Re-plan: re-record the draft under a new body (the row key is the
+    // content hash, so the new body supersedes the approved row).
+    seedDraftPlans(metricsDir, project, { "plan.md": "# P revised\n" })
     await assert.rejects(
       () =>
         callTool(h, "execute.before", {
@@ -934,7 +901,7 @@ test("plan gate: plan-file change invalidates every approved session", async () 
  * scan exists to (on the old code) suppress invalidation on the first scan.
  */
 test("plan gate: approve then edit blocks the first dispatch", async () => {
-  const { h, restore, project } = await bootWithPlan()
+  const { h, restore, project, metricsDir } = await bootWithPlan()
   try {
     // A plan-reviewer delivery attributed to the parent must arrive on the
     // child session id: register the child→parent edge first, so
@@ -950,10 +917,9 @@ test("plan gate: approve then edit blocks the first dispatch", async () => {
       result: { output: `${APPROVE}\n` },
     })
     // Edit the plan before ANY executor dispatch runs.
-    const planPath = path.join(project, ".opencode", "plans", "plan.md")
-    fs.writeFileSync(planPath, "# P revised\n")
-    const future = new Date(Date.now() + 5000)
-    fs.utimesSync(planPath, future, future)
+    // Re-plan: re-record the draft under a new body (the row key is the
+    // content hash, so the new body supersedes the approved row).
+    seedDraftPlans(metricsDir, project, { "plan.md": "# P revised\n" })
     // First dispatch must be blocked — there is no prior scan to trust.
     await assert.rejects(
       () =>
@@ -976,9 +942,8 @@ test("plan gate: approve then edit blocks the first dispatch", async () => {
  */
 test("plan gate: replayed approval stamps then invalidates on edit", async () => {
   const project = tmpDir()
-  fs.mkdirSync(path.join(project, ".opencode", "plans"), { recursive: true })
-  fs.writeFileSync(path.join(project, ".opencode", "plans", "plan.md"), "# P\n")
   const metricsDir = tmpDir()
+  seedDraftPlans(metricsDir, project, { "plan.md": "# P\n" })
   seedJournal(
     metricsDir,
     JSON.stringify({ ts: "t", type: "plan", sessionID: "p1", result: "APPROVE", marker: APPROVE }) +
@@ -1000,10 +965,9 @@ test("plan gate: replayed approval stamps then invalidates on edit", async () =>
       input: { agent: "executor", prompt: "do the work" },
     })
     // An edit after restart invalidates the previously-approved plan.
-    const planPath = path.join(project, ".opencode", "plans", "plan.md")
-    fs.writeFileSync(planPath, "# P revised\n")
-    const future = new Date(Date.now() + 5000)
-    fs.utimesSync(planPath, future, future)
+    // Re-plan: re-record the draft under a new body (the row key is the
+    // content hash, so the new body supersedes the approved row).
+    seedDraftPlans(metricsDir, project, { "plan.md": "# P revised\n" })
     await assert.rejects(
       () =>
         callTool(h, "execute.before", {
@@ -1037,11 +1001,11 @@ test("plan gate: replayed approval stamps then invalidates on edit", async () =>
 })
 
 /**
- * an approval recorded while the plans dir is
- * absent stamps "" (unknown); it is accepted once when the dir later appears
- * and stamped, so a subsequent edit still invalidates it.
+ * an approval recorded while the plan store is
+ * empty stamps the "empty" sentinel; it is accepted once when a plan row
+ * later appears and stamped, so a subsequent edit still invalidates it.
  */
-test("plan gate: absent plans dir at APPROVE stamps empty; accept-once then stamp", async () => {
+test("plan gate: empty plan store at APPROVE stamps the sentinel; accept-once then stamp", async () => {
   const project = tmpDir()
   const metricsDir = tmpDir()
   const h = makeFakeHost()
@@ -1053,7 +1017,7 @@ test("plan gate: absent plans dir at APPROVE stamps empty; accept-once then stam
       config: { home: metricsDir, alwaysEnforce: true },
     })
     const dispose = (await setup(h.host)) as () => void
-    // Approve while the plans dir is absent → stamp "" (unknown, fail-open).
+    // Approve while the plan store is empty → the "empty" sentinel stamp.
     // Delivered on the child so the plan entry is keyed raw=c1.
     await h.pushEvent({
       type: "session.created",
@@ -1065,25 +1029,15 @@ test("plan gate: absent plans dir at APPROVE stamps empty; accept-once then stam
       input: { agent: "plan-reviewer" },
       result: { output: `${APPROVE}\n` },
     })
-    // No plans dir at enforcement → executor needs no approval.
+    // No plan rows at enforcement → executor needs no approval.
     await callTool(h, "execute.before", {
       tool: "task",
       sessionID: "p1",
       input: { agent: "executor", prompt: "do the work" },
     })
-    // The plans dir + plan file appear; the empty stamp is validated here.
-    fs.mkdirSync(path.join(project, ".opencode", "plans"), { recursive: true })
-    fs.writeFileSync(path.join(project, ".opencode", "plans", "plan.md"), "# P\n")
-    await callTool(h, "execute.before", {
-      tool: "task",
-      sessionID: "p1",
-      input: { agent: "executor", prompt: "do the work" },
-    })
-    // A subsequent edit invalidates the freshly-stamped approval.
-    const planPath = path.join(project, ".opencode", "plans", "plan.md")
-    fs.writeFileSync(planPath, "# P revised\n")
-    const future = new Date(Date.now() + 5000)
-    fs.utimesSync(planPath, future, future)
+    // A plan row appears; the empty-sentinel stamp mismatches the new
+    // non-empty key: the dispatch blocks and the drop journals STALE.
+    seedDraftPlans(metricsDir, project, { "plan.md": "# P\n" })
     await assert.rejects(
       () =>
         callTool(h, "execute.before", {
@@ -1093,6 +1047,9 @@ test("plan gate: absent plans dir at APPROVE stamps empty; accept-once then stam
         }),
       /no plan approval for "plan\.md"/,
     )
+    const stale = journalEntries(metricsDir).filter((l) => l.result === "STALE")
+    assert.equal(stale.length, 1)
+    assert.equal(stale[0]!.reason, "signature-mismatch")
     dispose()
   } finally {
     process.chdir(prev)
@@ -1100,25 +1057,35 @@ test("plan gate: absent plans dir at APPROVE stamps empty; accept-once then stam
 })
 
 /**
- * Computes the plans-dir content signature the same way a live approval
+ * Computes the plan-store content signature the same way a live approval
  * stamps it, so fixtures can derive an expected stamp without hand-building
  * the key.
- * @param project The project directory whose plans dir is signed.
- * @returns The dir content signature, or "" when the dir is absent/unreadable.
+ * @param metricsDir The turnstile home whose journal database holds the rows.
+ * @param project The project directory whose plan rows are signed.
+ * @returns The content signature, or "" when the store is unreadable.
  */
-function dirSignature(project: string): string {
-  const journaler = testJournaler(tmpDir())
-  const gates = createGates(defaultConfig(), journaler)
-  return gates.plansSignature(project) ?? ""
+function dirSignature(metricsDir: string, project: string): string {
+  // Canonicalize like seedDraftPlans: the gate scopes by the resolved cwd.
+  const db = openDatabase(path.join(metricsDir, "turnstile.db"))
+  try {
+    return (
+      plansSignature(
+        { harness: "opencode", store: db.store, journal: () => {} },
+        fs.realpathSync(project),
+      ) ?? ""
+    )
+  } finally {
+    db.close()
+  }
 }
 
 /**
  * An unbound APPROVE delivered on the edge child journals the stamped
- * plans-dir signature with the plan entry (and no bound identity), so a
+ * plan-store signature with the plan entry (and no bound identity), so a
  * later restart can replay the stamp and re-validate the approval against
  * the dir.
  */
-test("plan gate: an unbound APPROVE journals the stamped plans-dir signature", async () => {
+test("plan gate: an unbound APPROVE journals the stamped plan-store signature", async () => {
   const { h, metricsDir, restore, project } = await bootWithPlan()
   try {
     await reviewRound(h, "p1", "c1", "review the plan", APPROVE)
@@ -1126,7 +1093,11 @@ test("plan gate: an unbound APPROVE journals the stamped plans-dir signature", a
       (l) => l.type === "plan" && l.result === "APPROVE" && l.raw === "c1",
     )
     assert.ok(entry, "the edge delivery journaled an unbound APPROVE")
-    assert.equal(entry?.plansSig, dirSignature(project), "the journaled stamp is the dir signature")
+    assert.equal(
+      entry?.plansSig,
+      dirSignature(metricsDir, project),
+      "the journaled stamp is the dir signature",
+    )
     assert.equal(entry?.plan, undefined, "an unbound approval journals no plan identity")
   } finally {
     restore()
@@ -1135,19 +1106,16 @@ test("plan gate: an unbound APPROVE journals the stamped plans-dir signature", a
 
 /**
  * A replayed unbound approval whose journaled signature no longer matches
- * the current plans dir — the plan was edited while the process was down —
+ * the current plan store — the plan was edited while the process was down —
  * is dropped on the first enforcing dispatch: the executor is blocked
  * naming the plan and a signature-mismatch STALE entry is journaled.
  */
 test("plan gate: an offline plan edit invalidates the replayed approval", async () => {
   const project = tmpDir()
-  const plansDir = path.join(project, ".opencode", "plans")
-  fs.mkdirSync(plansDir, { recursive: true })
-  const planPath = path.join(plansDir, "plan.md")
-  fs.writeFileSync(planPath, "# P\n")
-  const preSig = dirSignature(project)
-  assert.notEqual(preSig, "", "the pre-edit signature is a real dir key")
   const metricsDir = tmpDir()
+  seedDraftPlans(metricsDir, project, { "plan.md": "# P\n" })
+  const preSig = dirSignature(metricsDir, project)
+  assert.notEqual(preSig, "", "the pre-edit signature is a real dir key")
   seedJournal(
     metricsDir,
     JSON.stringify({
@@ -1160,7 +1128,7 @@ test("plan gate: an offline plan edit invalidates the replayed approval", async 
     }) + "\n",
   )
   // The offline edit: the plan changes while the process is down.
-  fs.writeFileSync(planPath, "# P revised\n")
+  seedDraftPlans(metricsDir, project, { "plan.md": "# P revised\n" })
   const h = makeFakeHost()
   const prev = process.cwd()
   process.chdir(project)
@@ -1185,18 +1153,16 @@ test("plan gate: an offline plan edit invalidates the replayed approval", async 
 
 /**
  * A replayed unbound approval whose journaled signature matches the current
- * plans dir passes the first enforcing dispatch, re-stamps idempotently
+ * plan store passes the first enforcing dispatch, re-stamps idempotently
  * (a second dispatch still passes, no STALE entry), and the gate snapshot
  * renders the restored stamp as known.
  */
 test("plan gate: a matching replayed signature passes and re-stamps idempotently", async () => {
   const project = tmpDir()
-  const plansDir = path.join(project, ".opencode", "plans")
-  fs.mkdirSync(plansDir, { recursive: true })
-  fs.writeFileSync(path.join(plansDir, "plan.md"), "# P\n")
-  const sig = dirSignature(project)
-  assert.notEqual(sig, "", "the signature is a real dir key")
   const metricsDir = tmpDir()
+  seedDraftPlans(metricsDir, project, { "plan.md": "# P\n" })
+  const sig = dirSignature(metricsDir, project)
+  assert.notEqual(sig, "", "the signature is a real dir key")
   seedJournal(
     metricsDir,
     JSON.stringify({
@@ -1241,10 +1207,8 @@ test("plan gate: a matching replayed signature passes and re-stamps idempotently
  * dir-scoped, so the approved file's own bytes are irrelevant.
  */
 test("plan gate: a replayed stamp mismatches when the dir changes shape", async () => {
-  // Stamped on an empty dir; one plan exists by restart.
+  // Stamped on an empty store; one plan exists by restart.
   const project = tmpDir()
-  const plansDir = path.join(project, ".opencode", "plans")
-  fs.mkdirSync(plansDir, { recursive: true })
   const metricsDir = tmpDir()
   seedJournal(
     metricsDir,
@@ -1257,7 +1221,7 @@ test("plan gate: a replayed stamp mismatches when the dir changes shape", async 
       plansSig: "empty",
     }) + "\n",
   )
-  fs.writeFileSync(path.join(plansDir, "plan.md"), "# P\n")
+  seedDraftPlans(metricsDir, project, { "plan.md": "# P\n" })
   const h = makeFakeHost()
   const prev = process.cwd()
   process.chdir(project)
@@ -1275,13 +1239,11 @@ test("plan gate: a replayed stamp mismatches when the dir changes shape", async 
   } finally {
     process.chdir(prev)
   }
-  // Stamped on a plan.md-only dir; an added plan moves the dir key.
+  // Stamped on a plan.md-only store; an added plan moves the key.
   const project2 = tmpDir()
-  const plansDir2 = path.join(project2, ".opencode", "plans")
-  fs.mkdirSync(plansDir2, { recursive: true })
-  fs.writeFileSync(path.join(plansDir2, "plan.md"), "# P\n")
-  const sig = dirSignature(project2)
   const metricsDir2 = tmpDir()
+  seedDraftPlans(metricsDir2, project2, { "plan.md": "# P\n" })
+  const sig = dirSignature(metricsDir2, project2)
   seedJournal(
     metricsDir2,
     JSON.stringify({
@@ -1293,7 +1255,7 @@ test("plan gate: a replayed stamp mismatches when the dir changes shape", async 
       plansSig: sig,
     }) + "\n",
   )
-  fs.writeFileSync(path.join(plansDir2, "m-extra.md"), "# M\n")
+  seedDraftPlans(metricsDir2, project2, { "m-extra.md": "# M\n" })
   const h2 = makeFakeHost()
   process.chdir(project2)
   try {
@@ -1311,7 +1273,7 @@ test("plan gate: a replayed stamp mismatches when the dir changes shape", async 
 
 /**
  * A `PLAN APPROVED:` prompt under a controlled plan project journals a
- * prompt-channel APPROVE stamped with the current plans-dir signature (and no
+ * prompt-channel APPROVE stamped with the current plan-store signature (and no
  * bound identity — the prompt carries no plan-name candidates), and the
  * subsequent executor dispatch passes (the stamp re-validates idempotently).
  */
@@ -1326,7 +1288,11 @@ test("plan gate: a human PLAN APPROVED prompt journals the stamped dir signature
       (l) => l.type === "plan" && l.result === "APPROVE" && l.source === "session-prompt",
     )
     assert.ok(entry, "the prompt channel journaled an APPROVE")
-    assert.equal(entry?.plansSig, dirSignature(project), "the journaled stamp is the dir signature")
+    assert.equal(
+      entry?.plansSig,
+      dirSignature(metricsDir, project),
+      "the journaled stamp is the dir signature",
+    )
     assert.equal(entry?.plan, undefined, "a prompt approval journals no plan identity")
     await execDispatch(h, "p1", "do the work")
     assert.equal(
@@ -1357,7 +1323,7 @@ test("plan gate: an offline plan edit invalidates the replayed prompt approval",
   assert.ok(stamped?.plansSig, "the live approval journaled a stamp")
   restore() // dispose + restore cwd
   // The offline edit: the plan changes while the process is down.
-  fs.writeFileSync(path.join(project, ".opencode", "plans", "plan.md"), "# P revised\n")
+  seedDraftPlans(metricsDir, project, { "plan.md": "# P revised\n" })
   const h2 = makeFakeHost()
   const prev = process.cwd()
   process.chdir(project)
@@ -1388,10 +1354,8 @@ test("plan gate: an offline plan edit invalidates the replayed prompt approval",
  */
 test("plan gate: a field-less replayed prompt approval stays accept-once after an offline edit", async () => {
   const project = tmpDir()
-  fs.mkdirSync(path.join(project, ".opencode", "plans"), { recursive: true })
-  const planPath = path.join(project, ".opencode", "plans", "plan.md")
-  fs.writeFileSync(planPath, "# P\n")
   const metricsDir = tmpDir()
+  seedDraftPlans(metricsDir, project, { "plan.md": "# P\n" })
   seedJournal(
     metricsDir,
     JSON.stringify({
@@ -1405,7 +1369,7 @@ test("plan gate: a field-less replayed prompt approval stays accept-once after a
   )
   // The offline edit: the plan changes while the process is down, before the
   // legacy approval is restored.
-  fs.writeFileSync(planPath, "# P revised\n")
+  seedDraftPlans(metricsDir, project, { "plan.md": "# P revised\n" })
   const h = makeFakeHost()
   const prev = process.cwd()
   process.chdir(project)
@@ -1429,12 +1393,12 @@ test("plan gate: a field-less replayed prompt approval stays accept-once after a
 })
 
 /**
- * A `PLAN APPROVED:` prompt with no plans dir fails open: the stamp stays
- * unknown (""), the journaled APPROVE keeps the legacy field-less shape (no
- * signature field), and the approval rides the accept-once path.
+ * A `PLAN APPROVED:` prompt over an empty plan store stamps the "empty"
+ * sentinel (never "": an empty-store stamp must mismatch once a plan row
+ * appears), and the approval rides the accept-once path.
  */
-test("plan gate: a prompt approval with no plans dir journals the field-less shape", async () => {
-  const project = tmpDir() // no .opencode/plans
+test("plan gate: a prompt approval over an empty plan store stamps the empty sentinel", async () => {
+  const project = tmpDir() // no plan rows
   const metricsDir = tmpDir()
   const h = makeFakeHost()
   const prev = process.cwd()
@@ -1459,8 +1423,9 @@ test("plan gate: a prompt approval with no plans dir journals the field-less sha
         result: "APPROVE",
         source: "session-prompt",
         marker: "PLAN APPROVED:",
+        plansSig: "empty",
       },
-      "the entry keeps the legacy field-less shape",
+      "the entry stamps the empty sentinel",
     )
     dispose()
   } finally {
@@ -1469,11 +1434,11 @@ test("plan gate: a prompt approval with no plans dir journals the field-less sha
 })
 
 /**
- * a content-preserving utimes-only touch (identical
- * bytes, only atime/mtime moved) must NOT invalidate a prior approval, so the
- * next executor dispatch stays green and no extra no-plan-verdict is journaled.
+ * re-recording a plan with byte-identical content (the DB analogue of a
+ * touch: same row key) must NOT invalidate a prior approval, so the next
+ * executor dispatch stays green and no extra no-plan-verdict is journaled.
  */
-test("plan gate: content-preserving utimes touch keeps approval green", async () => {
+test("plan gate: re-recording identical plan content keeps approval green", async () => {
   const { h, metricsDir, restore, project } = await bootWithPlan("# P\n")
   try {
     // A plan-reviewer delivery attributed to the parent must arrive on the
@@ -1494,10 +1459,8 @@ test("plan gate: content-preserving utimes touch keeps approval green", async ()
       sessionID: "p1",
       input: { agent: "executor", prompt: "do the work" },
     })
-    // Content-preserving touch: move timestamps only, bytes identical.
-    const planPath = path.join(project, ".opencode", "plans", "plan.md")
-    const future = Date.now() + 5000
-    fs.utimesSync(planPath, future, future)
+    // Content-preserving re-record: the same bytes, the same row key.
+    seedDraftPlans(metricsDir, project, { "plan.md": "# P\n" })
     const blockedBefore = journalEntries(metricsDir).filter((l) => l.reason === "no-plan-verdict")
     // Still green — a touch with no content change does not demand re-review.
     await callTool(h, "execute.before", {
@@ -1514,13 +1477,11 @@ test("plan gate: content-preserving utimes touch keeps approval green", async ()
 })
 
 /**
- * a same-byte-length rewrite whose atime/mtime are
- * restored to the exact prior floats must still invalidate, because the
- * content signature (sha256) differs. The number-seconds utimes form (not
- * Date) avoids moving the restored mtime onto a new APFS tick.
+ * a same-byte-length rewrite must still invalidate,
+ * because the content key (sha256) differs — row size plays no role.
  */
-test("plan gate: same-mtime same-size edit invalidates the approval", async () => {
-  const { h, restore, project } = await bootWithPlan("# P\n")
+test("plan gate: a same-length content rewrite invalidates the approval", async () => {
+  const { h, restore, metricsDir, project } = await bootWithPlan("# P\n")
   try {
     // A plan-reviewer delivery attributed to the parent must arrive on the
     // child session id: register the child→parent edge first, so
@@ -1540,11 +1501,8 @@ test("plan gate: same-mtime same-size edit invalidates the approval", async () =
       sessionID: "p1",
       input: { agent: "executor", prompt: "do the work" },
     })
-    // Same-size rewrite (both 4 bytes), then restore the exact prior times.
-    const planPath = path.join(project, ".opencode", "plans", "plan.md")
-    const st = fs.statSync(planPath)
-    fs.writeFileSync(planPath, "# Q\n")
-    fs.utimesSync(planPath, st.atimeMs / 1000, st.mtimeMs / 1000)
+    // Same-length rewrite (both 4 bytes), a different content key.
+    seedDraftPlans(metricsDir, project, { "plan.md": "# Q\n" })
     await assert.rejects(
       () =>
         callTool(h, "execute.before", {
@@ -1569,22 +1527,20 @@ test("plan gate: same-mtime same-size edit invalidates the approval", async () =
  */
 test("plan gate: plansSignature is a content signature (name:sha256hex)", async () => {
   const project = tmpDir()
-  fs.mkdirSync(path.join(project, ".opencode", "plans"), { recursive: true })
-  const plansDir = path.join(project, ".opencode", "plans")
   const metricsDir = tmpDir()
   const config = { ...defaultConfig(process.env), metricsDir }
   const journaler = testJournaler(metricsDir)
   const gates = createGates(config, journaler)
   const ledger = ledgerOverJournalerRows(metricsDir)
-  // Empty dir ⇒ the path-free empty sentinel, never "": an approval stamped on
-  // an empty dir must mismatch once a plan file appears. No stat/mtime term.
+  // No rows ⇒ the path-free empty sentinel, never "": an approval stamped on
+  // the sentinel must mismatch once a plan row appears. No stat/mtime term.
   assert.equal(gates.plansSignature(project), "empty")
   // An approval stamped on the empty sentinel is dropped loudly (STALE) once a
   // plan file appears: "empty" differs from the new non-empty key.
   const s = ledger.state("p1")
   s.hasPlanVerdict = true
   s.plansSignature = "empty"
-  fs.writeFileSync(path.join(plansDir, "plan.md"), "# P\n")
+  seedDraftPlans(metricsDir, project, { "plan.md": "# P\n" })
   const red = gates.planGateStatus(project, ledger, "p1")
   assert.equal(red.red, true)
   const stale = journalEntries(metricsDir).filter((l) => l.result === "STALE")
@@ -1594,8 +1550,8 @@ test("plan gate: plansSignature is a content signature (name:sha256hex)", async 
   assert.ok(sig, "plansSignature returned null for an existing plan")
   assert.match(sig, /^plan\.md:[0-9a-f]{64}$/)
   assert.doesNotMatch(sig, /mtime/)
-  // Name-only rename (bytes identical) changes only the name ⇒ the key changes.
-  fs.renameSync(path.join(plansDir, "plan.md"), path.join(plansDir, "renamed.md"))
+  // Name-only re-record (bytes identical) changes only the name ⇒ the key changes.
+  seedDraftPlans(metricsDir, project, { "renamed.md": "# P\n" })
   const renamed = gates.plansSignature(project)
   assert.ok(renamed, "plansSignature returned null for a renamed plan")
   assert.match(renamed, /^renamed\.md:[0-9a-f]{64}$/)
@@ -1610,10 +1566,10 @@ test("plan gate: plansSignature is a content signature (name:sha256hex)", async 
  * never moved — the approval must invalidate (and still name the survivor).
  */
 test("plan gate: deleting a plan invalidates via the name set", async () => {
-  const { h, restore, project } = await bootWithPlan("# P\n")
+  const { h, restore, metricsDir, project } = await bootWithPlan("# P\n")
   try {
-    // A second plan joins the dir before approval so the key carries both.
-    fs.writeFileSync(path.join(project, ".opencode", "plans", "extra.md"), "# E\n")
+    // A second plan joins the store before approval so the key carries both.
+    seedDraftPlans(metricsDir, project, { "extra.md": "# E\n" })
     // Deliver the approval on the child so the plan entry is keyed raw=c1.
     await h.pushEvent({
       type: "session.created",
@@ -1632,7 +1588,7 @@ test("plan gate: deleting a plan invalidates via the name set", async () => {
     })
     // Remove the sibling: the name set shrinks, the key changes, survivor is
     // the same bytes → approval invalidates and names "plan.md".
-    fs.rmSync(path.join(project, ".opencode", "plans", "extra.md"))
+    removeDraftPlan(metricsDir, project, "extra.md")
     await assert.rejects(
       () =>
         callTool(h, "execute.before", {
@@ -1648,15 +1604,14 @@ test("plan gate: deleting a plan invalidates via the name set", async () => {
 })
 
 /**
- * an unreadable plan file throws mid-scan, and
+ * an unreadable plan store (dropped approvals table) throws mid-scan, and
  * enforcePlanApproval's fail-open catch lets the dispatch through (no
  * BlockError) while now journaling a `type:"error"` so the suppression is
- * observable rather than silent. Skipped as root, where permission bits are
- * bypassed.
+ * observable rather than silent.
  */
 test("plan gate: unreadable plan file mid-scan fails open (executor allowed)", async () => {
   if (process.getuid?.() === 0) return
-  const { h, restore, metricsDir, project } = await bootWithPlan("# P\n")
+  const { h, restore, metricsDir } = await bootWithPlan("# P\n")
   try {
     // A plan-reviewer delivery attributed to the parent must arrive on the
     // child session id: register the child→parent edge first, so
@@ -1676,30 +1631,31 @@ test("plan gate: unreadable plan file mid-scan fails open (executor allowed)", a
       sessionID: "p1",
       input: { agent: "executor", prompt: "do the work" },
     })
-    // Make the plan unreadable; the read throws, the gate fails open.
-    const planPath = path.join(project, ".opencode", "plans", "plan.md")
-    const mode = fs.statSync(planPath).mode
-    fs.chmodSync(planPath, 0o000)
-    try {
-      await callTool(h, "execute.before", {
-        tool: "task",
-        sessionID: "p1",
-        input: { agent: "executor", prompt: "do the work" },
-      })
-      // The failed scan fails open (executor not blocked) and journals a
-      // `type:"error"` so the silent suppression is observable.
-      assert.equal(
-        journalEntries(metricsDir).filter((l) => l.type === "blocked").length,
-        0,
-        "the executor is not blocked on an unreadable plan",
-      )
-      assert.ok(
-        journalEntries(metricsDir).some((l) => l.type === "error"),
-        "the fail-open catch journals the error",
-      )
-    } finally {
-      fs.chmodSync(planPath, mode)
-    }
+    // Make the plan store unreadable: dropping the approvals table makes the
+    // scan throw on the live handle; the gate fails open.
+    const raw = new DatabaseSync(path.join(metricsDir, "turnstile.db"))
+    raw.exec("DROP TABLE approvals")
+    await callTool(h, "execute.before", {
+      tool: "task",
+      sessionID: "p1",
+      input: { agent: "executor", prompt: "do the work" },
+    })
+    raw.exec(`CREATE TABLE IF NOT EXISTS approvals (
+      harness TEXT NOT NULL, project TEXT NOT NULL, key TEXT NOT NULL,
+      name TEXT NOT NULL, scheme TEXT, updated_at TEXT NOT NULL,
+      created_at TEXT, plan TEXT, PRIMARY KEY (harness, project, key))`)
+    raw.close()
+    // The failed scan fails open (executor not blocked) and journals a
+    // `type:"error"` so the silent suppression is observable.
+    assert.equal(
+      journalEntries(metricsDir).filter((l) => l.type === "blocked").length,
+      0,
+      "the executor is not blocked on an unreadable plan",
+    )
+    assert.ok(
+      journalEntries(metricsDir).some((l) => l.type === "error"),
+      "the fail-open catch journals the error",
+    )
   } finally {
     restore()
   }
@@ -1870,31 +1826,26 @@ test("plan gate: a content change after a move invalidates loudly with STALE", a
 })
 
 /**
- * Boots a unit-level gates + ledger pair over a temp project whose plans dir
+ * Boots a unit-level gates + ledger pair over a temp project whose plan store
  * holds the given `name → body` plan files, so the active-plan resolution,
  * binding, and staleness helpers are exercisable without a host.
  * @param planFiles The plan file names and bodies to seed.
- * @returns The project root, the absolute plans dir, the gates, the ledger,
+ * @returns The project root, the absolute plan store, the gates, the ledger,
  *     and the metrics dir (for journal assertions).
  */
 function bootUnitPlans(planFiles: Record<string, string>): {
   project: string
-  plansDir: string
   gates: Gates
   ledger: GateLedger
   metricsDir: string
 } {
   const project = tmpDir()
-  const plansDir = path.join(project, ".opencode", "plans")
-  fs.mkdirSync(plansDir, { recursive: true })
-  for (const [name, body] of Object.entries(planFiles)) {
-    fs.writeFileSync(path.join(plansDir, name), body)
-  }
   const metricsDir = tmpDir()
+  seedDraftPlans(metricsDir, project, planFiles)
   const journaler = testJournaler(metricsDir)
   const gates = createGates({ ...defaultConfig(process.env), home: metricsDir }, journaler)
   const ledger = ledgerOverJournalerRows(metricsDir)
-  return { project, plansDir, gates, ledger, metricsDir }
+  return { project, gates, ledger, metricsDir }
 }
 
 /** The two-plan seed used by the multi-plan unit tests (both decomposed). */
@@ -1909,18 +1860,16 @@ const WORK_BODY = "# Z\nzeta body\n## Decomposition\n\n- chunk-1\n"
  * or unreadable dirs (the last journaling the error).
  */
 test("promptPlanNames and planApprovalBinding resolve the dispatch's plan candidates", () => {
-  const { project, plansDir, gates, metricsDir } = bootUnitPlans({
+  const { project, gates, metricsDir } = bootUnitPlans({
     "a-decoy.md": DECOY_BODY,
     "z-work.md": WORK_BODY,
   })
-  // No .md token → none; a path yields its basename; non-.md tokens are inert.
+  // No .md token → none; non-.md tokens are inert.
   assert.deepEqual(gates.promptPlanNames("nothing to see here"), [])
-  assert.deepEqual(
-    gates.promptPlanNames(
-      `review ${path.join(plansDir, "z-work.md")} then notes.md, skip plan.txt`,
-    ),
-    ["z-work.md", "notes.md"],
-  )
+  assert.deepEqual(gates.promptPlanNames("review z-work.md then notes.md, skip plan.txt"), [
+    "z-work.md",
+    "notes.md",
+  ])
   // A pathological prompt is capped at the last five mentions.
   const many = Array.from({ length: 7 }, (_, i) => `plan-${i}.md`).join(" ")
   assert.deepEqual(gates.promptPlanNames(many), [
@@ -1943,17 +1892,19 @@ test("promptPlanNames and planApprovalBinding resolve the dispatch's plan candid
   // Absent dir → unbound, no journal entry.
   assert.equal(gates.planApprovalBinding(path.join(project, "elsewhere"), ["z-work.md"]), undefined)
   assert.equal(journalEntries(metricsDir).length, 0)
-  // Unreadable dir → unbound + a journaled error (skipped as root).
-  if (process.getuid?.() === 0) return
-  fs.chmodSync(plansDir, 0o000)
-  try {
-    assert.equal(gates.planApprovalBinding(project, ["z-work.md"]), undefined)
-  } finally {
-    fs.chmodSync(plansDir, 0o755)
-  }
+  // Unreadable plan store → unbound + a journaled error: dropping the
+  // approvals table makes every store read throw on the live handle.
+  const raw = new DatabaseSync(path.join(metricsDir, "turnstile.db"))
+  raw.exec("DROP TABLE approvals")
+  assert.equal(gates.planApprovalBinding(project, ["z-work.md"]), undefined)
+  raw.exec(`CREATE TABLE IF NOT EXISTS approvals (
+    harness TEXT NOT NULL, project TEXT NOT NULL, key TEXT NOT NULL,
+    name TEXT NOT NULL, scheme TEXT, updated_at TEXT NOT NULL,
+    created_at TEXT, plan TEXT, PRIMARY KEY (harness, project, key))`)
+  raw.close()
   assert.ok(
     journalEntries(metricsDir).some(
-      (e) => e.type === "error" && String(e.error).includes("plans dir unreadable"),
+      (e) => e.type === "error" && String(e.error).includes("plan store unreadable"),
     ),
   )
 })
@@ -1965,7 +1916,7 @@ test("promptPlanNames and planApprovalBinding resolve the dispatch's plan candid
  * naming two pending plans blocks on both, previewing the first mentioned.
  */
 test("plan preview names the bound or named plan, falling back to first sorted", () => {
-  const { project, plansDir, gates, ledger } = bootUnitPlans({
+  const { project, gates, ledger } = bootUnitPlans({
     "a-decoy.md": "# A\nalpha body\n",
     "z-work.md": "# Z\nzeta body\n",
   })
@@ -1986,12 +1937,7 @@ test("plan preview names the bound or named plan, falling back to first sorted",
   assert.equal(bound.summary?.file, "z-work.md")
   // A prompt naming one existing plan beats the session binding.
   ledger.state("p-named").approvedPlan = "a-decoy.md"
-  const named = gates.planGateStatus(
-    project,
-    ledger,
-    "p-named",
-    `implement ${path.join(plansDir, "z-work.md")}`,
-  )
+  const named = gates.planGateStatus(project, ledger, "p-named", "implement z-work.md")
   assert.equal(named.red, true)
   assert.equal(named.summary?.file, "z-work.md")
   // A prompt naming two existing pending plans: both block, the preview
@@ -2019,13 +1965,11 @@ test("plan preview names the bound or named plan, falling back to first sorted",
  * empty key keeps the dir-signature rule verbatim.
  */
 test("bound approval staleness is per-plan (plan-edited / plan-missing)", () => {
-  const { project, plansDir, gates, ledger, metricsDir } = bootUnitPlans({
+  const { project, gates, ledger, metricsDir } = bootUnitPlans({
     "a-decoy.md": "# A\n",
     "z-work.md": "# Z\n",
   })
   const keyOf = (name: string): string => gates.planApprovalBinding(project, [name])!.key
-  const workPath = path.join(plansDir, "z-work.md")
-  const decoyPath = path.join(plansDir, "a-decoy.md")
   const staleCount = (): number =>
     journalEntries(metricsDir).filter((l) => l.result === "STALE").length
   // Changes to the other plan (and a new plan) keep the bound approval green.
@@ -2034,13 +1978,13 @@ test("bound approval staleness is per-plan (plan-edited / plan-missing)", () => 
   s1.approvedPlan = "z-work.md"
   s1.approvedPlanKey = keyOf("z-work.md")
   s1.plansSignature = gates.plansSignature(project) ?? ""
-  fs.appendFileSync(decoyPath, "decoy edit\n")
-  fs.writeFileSync(path.join(plansDir, "m-extra.md"), "# M\n")
+  seedDraftPlans(metricsDir, project, { "a-decoy.md": "# A\ndecoy edit\n" })
+  seedDraftPlans(metricsDir, project, { "m-extra.md": "# M\n" })
   const g1 = gates.planGateStatus(project, ledger, "b1")
   assert.equal(g1.red, false)
   assert.equal(staleCount(), 0)
   // Editing the bound plan goes stale (plan-edited); the red preview names it.
-  fs.appendFileSync(workPath, "edit\n")
+  seedDraftPlans(metricsDir, project, { "z-work.md": "# Z\nedit\n" })
   const g2 = gates.planGateStatus(project, ledger, "b1")
   assert.equal(g2.red, true)
   assert.equal(g2.summary?.file, "z-work.md")
@@ -2054,7 +1998,7 @@ test("bound approval staleness is per-plan (plan-edited / plan-missing)", () => 
   s3.hasPlanVerdict = true
   s3.approvedPlan = "z-work.md"
   s3.approvedPlanKey = keyOf("z-work.md")
-  fs.rmSync(workPath)
+  removeDraftPlan(metricsDir, project, "z-work.md")
   const g3 = gates.planGateStatus(project, ledger, "b3")
   assert.equal(g3.red, true)
   assert.equal(staleCount(), 2)
@@ -2063,7 +2007,7 @@ test("bound approval staleness is per-plan (plan-edited / plan-missing)", () => 
     "plan-missing",
   )
   // A still-matching bound plan re-stamps idempotently (green, no STALE).
-  fs.writeFileSync(workPath, "# Z restored\n")
+  seedDraftPlans(metricsDir, project, { "z-work.md": "# Z restored\n" })
   const s4 = ledger.state("b4")
   s4.hasPlanVerdict = true
   s4.approvedPlan = "z-work.md"
@@ -2078,7 +2022,7 @@ test("bound approval staleness is per-plan (plan-edited / plan-missing)", () => 
   s5.approvedPlan = "z-work.md"
   s5.approvedPlanKey = ""
   s5.plansSignature = gates.plansSignature(project) ?? ""
-  fs.writeFileSync(workPath, "# Z v2\n")
+  seedDraftPlans(metricsDir, project, { "z-work.md": "# Z v2\n" })
   const g5 = gates.planGateStatus(project, ledger, "b5")
   assert.equal(g5.red, true)
   assert.equal(staleCount(), 3)
@@ -2256,7 +2200,7 @@ test("decomposition: ambiguous and bound-missing prompts fall back to the pendin
  * first-sorted decomposed rule applies, and a chunk citation always passes.
  */
 test("enforceDecomposition enforces the resolved plan when a ledger is given", () => {
-  const { project, plansDir, gates, ledger } = bootUnitPlans({
+  const { project, gates, ledger, metricsDir } = bootUnitPlans({
     "a-decoy.md": DECOY_BODY,
     "z-work.md": WORK_BODY,
   })
@@ -2273,7 +2217,7 @@ test("enforceDecomposition enforces the resolved plan when a ledger is given", (
   )
   // A bound plan without a decomposition allows the dispatch (the decoy's
   // decomposition no longer binds this session).
-  fs.writeFileSync(path.join(plansDir, "z-work.md"), "# Z\nno decomposition here\n")
+  seedDraftPlans(metricsDir, project, { "z-work.md": "# Z\nno decomposition here\n" })
   gates.enforceDecomposition("d1", "do the work", project, ledger)
   // A chunk citation passes regardless of the resolved plan.
   gates.enforceDecomposition("d1", "do the work in chunk-1", project, ledger)
@@ -2342,11 +2286,8 @@ async function bootWithPlans(
   restore: () => void
 }> {
   const project = tmpDir()
-  fs.mkdirSync(path.join(project, ".opencode", "plans"), { recursive: true })
-  for (const [name, body] of Object.entries(plans)) {
-    fs.writeFileSync(path.join(project, ".opencode", "plans", name), body)
-  }
-  const metricsDir = tmpDir()
+  const metricsDir = (config.metricsDir as string | undefined) ?? tmpDir()
+  seedDraftPlans(metricsDir, project, plans)
   const h = makeFakeHost()
   const prev = process.cwd()
   process.chdir(project)
@@ -2419,22 +2360,21 @@ async function execDispatch(h: FakeHost, parent: string, prompt: string): Promis
  * plan), and a dispatch naming the decoy is blocked naming the decoy.
  */
 test("multi-plan: executor dispatch enforces the named or bound plan, never the first sorted", async () => {
-  const { h, restore, project } = await bootWithPlans({
+  const { h, restore } = await bootWithPlans({
     "a-decoy.md": DECOY_BODY,
     "z-work.md": WORK_BODY,
   })
   try {
-    const plansDir = path.join(project, ".opencode", "plans")
-    await reviewRound(h, "p1", "c1", `review ${path.join(plansDir, "z-work.md")}`, APPROVE)
+    await reviewRound(h, "p1", "c1", "review z-work.md", APPROVE)
     // Named dispatch without a chunk cite → blocked naming z-work.md.
     await assert.rejects(
-      () => execDispatch(h, "p1", `implement ${path.join(plansDir, "z-work.md")}`),
+      () => execDispatch(h, "p1", "implement z-work.md"),
       /plan "z-work\.md" has a ## Decomposition block/,
     )
     // The same dispatch with a chunk cite passes.
-    await execDispatch(h, "p1", `implement ${path.join(plansDir, "z-work.md")} chunk-1`)
+    await execDispatch(h, "p1", "implement z-work.md chunk-1")
     // The same dispatch with a sub-chunk cite passes too.
-    await execDispatch(h, "p1", `implement ${path.join(plansDir, "z-work.md")} chunk-1b`)
+    await execDispatch(h, "p1", "implement z-work.md chunk-1b")
     // Unnamed dispatch → the session binding, never the first sorted plan.
     await assert.rejects(
       () => execDispatch(h, "p1", "do the work"),
@@ -2495,22 +2435,19 @@ test("multi-plan: other-plan changes never invalidate a bound approval; the boun
     "z-work.md": "# Z\nplain plan body\n",
   })
   try {
-    const plansDir = path.join(project, ".opencode", "plans")
-    const workPath = path.join(plansDir, "z-work.md")
-    const decoyPath = path.join(plansDir, "a-decoy.md")
-    await reviewRound(h, "p1", "c1", `review ${workPath}`, APPROVE)
+    await reviewRound(h, "p1", "c1", "review z-work.md", APPROVE)
     // Baseline: the dispatch is allowed (the bound plan is non-decomposed).
     await execDispatch(h, "p1", "do the work")
     // Add a plan, edit the decoy, delete the decoy → stays allowed, no STALE.
-    fs.writeFileSync(path.join(plansDir, "m-extra.md"), "# M\n")
-    fs.appendFileSync(decoyPath, "decoy edit\n")
-    fs.rmSync(decoyPath)
+    seedDraftPlans(metricsDir, project, { "m-extra.md": "# M\n" })
+    seedDraftPlans(metricsDir, project, { "a-decoy.md": "# A\ndecoy edit\n" })
+    removeDraftPlan(metricsDir, project, "a-decoy.md")
     await execDispatch(h, "p1", "do the work")
     assert.equal(journalEntries(metricsDir).filter((l) => l.result === "STALE").length, 0)
     // Edit the bound plan → the next dispatch blocks + journals plan-edited.
     // The durable record now matches neither key scheme, so the block names
     // the durable-key-stale recovery instead of the never-approved ask.
-    fs.appendFileSync(workPath, "edit\n")
+    seedDraftPlans(metricsDir, project, { "z-work.md": "# Z\nplain plan body\nedit\n" })
     await assert.rejects(
       () => execDispatch(h, "p1", "do the work"),
       /durable plan approval for "z-work\.md" no longer covers the plan's current content/,
@@ -2520,8 +2457,9 @@ test("multi-plan: other-plan changes never invalidate a bound approval; the boun
     assert.equal(stale[0]!.reason, "plan-edited")
     // Re-approve (a new round naming z-work.md), then rename the plan → the
     // next dispatch journals plan-missing.
-    await reviewRound(h, "p1", "c2", `review ${workPath}`, APPROVE)
-    fs.renameSync(workPath, path.join(plansDir, "z-renamed.md"))
+    await reviewRound(h, "p1", "c2", "review z-work.md", APPROVE)
+    removeDraftPlan(metricsDir, project, "z-work.md")
+    seedDraftPlans(metricsDir, project, { "z-renamed.md": "# Z\nplain plan body\nedit\n" })
     await assert.rejects(() => execDispatch(h, "p1", "do the work"), /no plan approval for/)
     stale = journalEntries(metricsDir).filter((l) => l.result === "STALE")
     assert.equal(stale.length, 2)
@@ -2539,21 +2477,20 @@ test("multi-plan: other-plan changes never invalidate a bound approval; the boun
  * distinct plan identities.
  */
 test("multi-plan: a later review round naming another plan rebinds the session", async () => {
-  const { h, restore, project, metricsDir } = await bootWithPlans({
+  const { h, restore, metricsDir } = await bootWithPlans({
     "a-decoy.md": "# A\nplain decoy body\n",
     "z-work.md": "# Z\n## Decomposition\n\n- chunk-1\n",
   })
   try {
-    const plansDir = path.join(project, ".opencode", "plans")
     // Round 1: bound to z-work.md → the unnamed dispatch blocks on it.
-    await reviewRound(h, "p1", "c1", `review ${path.join(plansDir, "z-work.md")}`, APPROVE)
+    await reviewRound(h, "p1", "c1", "review z-work.md", APPROVE)
     await assert.rejects(
       () => execDispatch(h, "p1", "do the work"),
       /plan "z-work\.md" has a ## Decomposition block/,
     )
     // Round 2: a re-review naming a-decoy.md re-binds the session → the same
     // dispatch is now allowed.
-    await reviewRound(h, "p1", "c2", `review ${path.join(plansDir, "a-decoy.md")}`, APPROVE)
+    await reviewRound(h, "p1", "c2", "review a-decoy.md", APPROVE)
     await execDispatch(h, "p1", "do the work")
     // The journal shows the rebind: the APPROVE entries carry distinct plans.
     const plans = journalEntries(metricsDir)
@@ -2581,10 +2518,9 @@ test("multi-plan: the plan-gate ask names the session's bound plan, not the firs
     { escalation: "ask" },
   )
   try {
-    const workPath = path.join(project, ".opencode", "plans", "z-work.md")
-    await reviewRound(h, "p1", "c1", `review ${workPath}`, APPROVE)
+    await reviewRound(h, "p1", "c1", "review z-work.md", APPROVE)
     // Edit the bound plan: the approval goes stale and the gate is red.
-    fs.appendFileSync(workPath, "edit\n")
+    seedDraftPlans(metricsDir, project, { "z-work.md": "# Z\nwork body line.\nedit\n" })
     const event: Record<string, any> = { sessionID: "p1", action: "task" }
     await callPermission(h, "evaluate", event)
     // The ask names z-work.md and its body, never a-decoy.md.
@@ -2610,13 +2546,13 @@ test("multi-plan: the plan-gate ask names the session's bound plan, not the firs
 test("multi-plan: journal replay restores the bound identity; a legacy line restores unbound", async () => {
   // Fielded APPROVE: the bound identity is honored across the restart.
   const project = tmpDir()
-  const plansDir = path.join(project, ".opencode", "plans")
-  fs.mkdirSync(plansDir, { recursive: true })
-  fs.writeFileSync(path.join(plansDir, "a-decoy.md"), "# A\nplain\n")
-  const workPath = path.join(plansDir, "z-work.md")
-  fs.writeFileSync(workPath, "# Z\n## Decomposition\n\n- chunk-1\n")
-  const planKey = createHash("sha256").update(fs.readFileSync(workPath)).digest("hex")
   const metricsDir = tmpDir()
+  const workBody = "# Z\n## Decomposition\n\n- chunk-1\n"
+  seedDraftPlans(metricsDir, project, {
+    "a-decoy.md": "# A\nplain\n",
+    "z-work.md": workBody,
+  })
+  const planKey = createHash("sha256").update(workBody).digest("hex")
   seedJournal(
     metricsDir,
     JSON.stringify({
@@ -2638,7 +2574,7 @@ test("multi-plan: journal replay restores the bound identity; a legacy line rest
     })
     const dispose = (await setup(h.host)) as () => void
     await assert.rejects(
-      () => execDispatch(h, "p1", `implement ${workPath}`),
+      () => execDispatch(h, "p1", "implement z-work.md"),
       /plan "z-work\.md" has a ## Decomposition block/,
     )
     dispose()
@@ -2647,10 +2583,8 @@ test("multi-plan: journal replay restores the bound identity; a legacy line rest
   }
   // Legacy field-less APPROVE: unbound, so the dir-signature rule applies.
   const project2 = tmpDir()
-  const plansDir2 = path.join(project2, ".opencode", "plans")
-  fs.mkdirSync(plansDir2, { recursive: true })
-  fs.writeFileSync(path.join(plansDir2, "z-work.md"), "# Z\nplain\n")
   const metricsDir2 = tmpDir()
+  seedDraftPlans(metricsDir2, project2, { "z-work.md": "# Z\nplain\n" })
   seedJournal(
     metricsDir2,
     JSON.stringify({ ts: "t", type: "plan", sessionID: "p1", result: "APPROVE" }) + "\n",
@@ -2665,8 +2599,8 @@ test("multi-plan: journal replay restores the bound identity; a legacy line rest
     const dispose2 = (await setup2(h2.host)) as () => void
     // The replayed unbound approval is accepted once and stamped…
     await execDispatch(h2, "p1", "do the work")
-    // …and adding a plan (the dir signature changes) invalidates it.
-    fs.writeFileSync(path.join(plansDir2, "m-extra.md"), "# M\n")
+    // …and adding a plan (the store signature changes) invalidates it.
+    seedDraftPlans(metricsDir2, project2, { "m-extra.md": "# M\n" })
     await assert.rejects(() => execDispatch(h2, "p1", "do the work"), /no plan approval for/)
     dispose2()
   } finally {
@@ -2682,17 +2616,16 @@ test("multi-plan: journal replay restores the bound identity; a legacy line rest
  * bound plan.
  */
 test("multi-plan: a self-keyed round APPROVE binds the plan identity from the dispatch prompt", async () => {
-  const { h, restore, project, metricsDir } = await bootWithPlans({
+  const { h, restore, metricsDir } = await bootWithPlans({
     "a-decoy.md": "# A\nplain decoy body\n",
     "z-work.md": "# Z\n## Decomposition\n\n- chunk-1\n",
   })
   try {
-    const plansDir = path.join(project, ".opencode", "plans")
     // The round's dispatch names z-work.md (the binding candidates).
     await callTool(h, "execute.before", {
       tool: "task",
       sessionID: "p1",
-      input: { agent: "plan-reviewer", prompt: `review ${path.join(plansDir, "z-work.md")}` },
+      input: { agent: "plan-reviewer", prompt: "review z-work.md" },
     })
     // The edge child streams the APPROVE; the self-keyed delivery (the
     // parent's own session id, marker-less output) attributes through it.
@@ -2871,7 +2804,7 @@ test("plan gate: a restart classifies an edited approved plan as never-approved"
   // is the only approval fact the restart sees.
   ageOutReplay(metricsDir, "p1")
   // The plan is edited after the approval, before the restart.
-  fs.appendFileSync(path.join(project, ".opencode", "plans", "plan.md"), "edit\n")
+  seedDraftPlans(metricsDir, project, { "plan.md": "# P\nedit\n" })
   await restartOver(metricsDir, project, "", async (h2) => {
     await assert.rejects(
       () => execDispatch(h2, "p1", "implement plan.md"),
@@ -2985,7 +2918,7 @@ test("plan gate: an edited plan is pending despite its durable record", async ()
     restore()
   }
   // The offline edit + the aged-out journal: only the stale record remains.
-  fs.writeFileSync(path.join(project, ".opencode", "plans", "plan.md"), "# P revised\n")
+  seedDraftPlans(metricsDir, project, { "plan.md": "# P revised\n" })
   ageOutReplay(metricsDir, "p1")
   await restartOver(metricsDir, project, "", async (h2) => {
     await assert.rejects(
@@ -3009,18 +2942,16 @@ test("plan gate: an edited plan is pending despite its durable record", async ()
  * is journaled.
  */
 test("plan gate: a legacy whole-file-keyed record covers an unchanged plan and is re-keyed", () => {
-  const { project, plansDir, gates, metricsDir } = bootUnitPlans({
+  const { project, gates, metricsDir } = bootUnitPlans({
     "plan.md": "# Progress\n\n- done\n\n# Objective\n\nSpec.\n",
   })
-  const planPath = path.join(plansDir, "plan.md")
-  const wholeKey = createHash("sha256").update(fs.readFileSync(planPath)).digest("hex")
+  const wholeBody = "# Progress\n\n- done\n\n# Objective\n\nSpec.\n"
+  const wholeKey = createHash("sha256").update(wholeBody).digest("hex")
   const specKey = gates.planApprovalBinding(project, ["plan.md"])!.key
   assert.notEqual(specKey, wholeKey, "the plan's Progress section separates the two schemes")
   // Seed the durable record at the pre-3.5 shape: the whole-file key,
-  // untagged, keyed in the table under the whole-file content key. The unit
-  // probe passes the project path directly, so the scope mirror skips the
-  // cwd resolution.
-  const scope = scopeOfRaw(project)
+  // untagged, keyed in the table under the whole-file content key.
+  const scope = scopeOf(project)
   testJournaler(metricsDir).store.upsertApproval({
     harness: "opencode",
     project: scope,
@@ -3028,6 +2959,8 @@ test("plan gate: a legacy whole-file-keyed record covers an unchanged plan and i
     name: "plan.md",
     scheme: null,
     updatedAt: "2026-01-01T00:00:00.000Z",
+    createdAt: "2026-01-01T00:00:00.000Z",
+    plan: null,
   })
   // A fresh ledger over the same metrics dir (the production wiring: the
   // ledger reads the journaler's database).
@@ -3082,12 +3015,32 @@ test("plan gate: a legacy durable record admits an unchanged plan after a restar
     name: "plan.md",
     scheme: null,
     updatedAt: "2026-01-01T00:00:00.000Z",
+    createdAt: "2026-01-01T00:00:00.000Z",
+    // The row carries the plan text (the DB analogue of the file bytes the
+    // legacy sidecar verified against): a textless row is invisible to the
+    // plan store until re-approved.
+    plan: body,
   })
   ageOutReplay(metricsDir, "p1")
   await restartOver(metricsDir, project, "", async (h2) => {
     // No review round: the legacy record's whole-file match admits the dispatch.
     await execDispatch(h2, "p1", "implement plan.md")
   })
+  console.log(
+    "DBG rows:",
+    JSON.stringify(testJournaler(metricsDir).store.approvalsForProject("opencode", scope)),
+  )
+  console.log(
+    "DBG journal:",
+    JSON.stringify(
+      journalEntries(metricsDir).map((e) => ({
+        t: e.type,
+        r: e.result,
+        plan: e.plan,
+        reason: e.reason,
+      })),
+    ),
+  )
   assert.deepEqual(
     {
       name: storedRecord(metricsDir, scope, specKey)!.name,
@@ -3106,7 +3059,7 @@ test("plan gate: a legacy durable record admits an unchanged plan after a restar
  * throws the one-re-approval recovery message.
  */
 test("plan gate: the block path distinguishes never-approved from durable-key-stale", () => {
-  const { project, plansDir, gates, ledger, metricsDir } = bootUnitPlans({
+  const { project, gates, ledger, metricsDir } = bootUnitPlans({
     "a-fresh.md": "# A\n",
     "z-edited.md": "# Z\n",
   })
@@ -3114,7 +3067,7 @@ test("plan gate: the block path distinguishes never-approved from durable-key-st
   // record matches neither key scheme. a-fresh.md was never approved.
   const specKey = gates.planApprovalBinding(project, ["z-edited.md"])!.key
   ledger.recordPlanApprovalDurable("z-edited.md", specKey, project)
-  fs.appendFileSync(path.join(plansDir, "z-edited.md"), "edit\n")
+  seedDraftPlans(metricsDir, project, { "z-edited.md": "# Z\nedit\n" })
   const fresh = gates.planGateStatus(project, ledger, "p1", "implement a-fresh.md")
   assert.equal(fresh.red, true)
   assert.equal(fresh.cause, "never-approved")
@@ -3143,7 +3096,7 @@ test("plan gate: the block path distinguishes never-approved from durable-key-st
 })
 
 /**
- * A plans dir holding only durably-approved, unchanged plans is not red:
+ * A plan store holding only durably-approved, unchanged plans is not red:
  * after a fresh prompt wipes the bucket, an unnamed executor dispatch is
  * admitted (the pending set is empty via the sidecar). Once a genuinely
  * unapproved plan joins the dir, the unnamed dispatch blocks naming the new
@@ -3151,7 +3104,7 @@ test("plan gate: the block path distinguishes never-approved from durable-key-st
  * naming the landed plan is admitted — its approval is live, so the
  * unrelated stale plan no longer blocks it.
  */
-test("plan gate: an all-landed plans dir is green; a new plan blocks naming itself, not the landed one", async () => {
+test("plan gate: an all-landed plan store is green; a new plan blocks naming itself, not the landed one", async () => {
   const metricsDir = tmpDir()
   const sidecar = path.join(tmpDir(), "approved-plans.jsonl")
   const { h, restore, project } = await bootWithPlans(
@@ -3171,7 +3124,7 @@ test("plan gate: an all-landed plans dir is green; a new plan blocks naming itse
     // All plans landed: the unnamed dispatch is admitted.
     await execDispatch(h, "p1", "do the work")
     // A genuinely unapproved plan joins: the unnamed dispatch blocks naming it…
-    fs.writeFileSync(path.join(project, ".opencode", "plans", "z-fresh.md"), "# F\n")
+    seedDraftPlans(metricsDir, project, { "z-fresh.md": "# F\n" })
     await assert.rejects(
       () => execDispatch(h, "p1", "do the work"),
       /no plan approval for "z-fresh\.md"/,
@@ -3207,10 +3160,9 @@ test("plan gate: a deleted-and-replaced plan is pending under its replacement", 
   } finally {
     restore()
   }
-  // The offline replace: the approved file is gone, a new plan takes its place.
-  const plansDir = path.join(project, ".opencode", "plans")
-  fs.rmSync(path.join(plansDir, "plan.md"))
-  fs.writeFileSync(path.join(plansDir, "new-plan.md"), "# N\nreplacement body\n")
+  // The offline replace: the approved plan is gone, a new plan takes its place.
+  removeDraftPlan(metricsDir, project, "plan.md")
+  seedDraftPlans(metricsDir, project, { "new-plan.md": "# N\nreplacement body\n" })
   ageOutReplay(metricsDir, "p1")
   await restartOver(metricsDir, project, sidecar, async (h2) => {
     await assert.rejects(

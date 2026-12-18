@@ -153,7 +153,7 @@ export interface Gates {
    * plan when it names exactly one existing plan file, else the session's
    * bound plan when it still exists, else the first sorted decomposed plan
    * (the legacy rule: what a no-ledger call enforces, byte-identically).
-   * Unreadable plans dirs fail open.
+   * Unreadable plan stores fail open.
    * @param sessionID The parent session ID (used in journal entries).
    * @param prompt The dispatch prompt text to check for chunk citations.
    * @param projectDir The current project directory.
@@ -174,11 +174,11 @@ export interface Gates {
    * plan-reviewer `VERDICT: APPROVE` for the session (or a waiver) for the
    * plans the dispatch resolves: the prompt-referenced existing plans, else
    * the session's bound plan, else (nothing resolvable) every pending plan;
-   * a plans dir holding only unrelated stale plans no longer blocks a
+   * a plan store holding only unrelated stale plans no longer blocks a
    * dispatch whose own plan approval is live. A bound approval (the
    * session's plan identity) is invalidated only when THAT plan's content
    * changes or the file disappears; unbound approvals invalidate on any
-   * plans-dir change (the dir-signature rule, path-free so an approval
+   * plan-store change (the dir-signature rule, path-free so an approval
    * survives a same-content move). A stale verdict is dropped loudly,
    * journaling a replay-inert `STALE` plan entry rather than a silent
    * mismatch. The blocker set is an exclusive fallback, not a union: the
@@ -209,12 +209,12 @@ export interface Gates {
     prompt?: string,
   ): void
   /**
-   * Returns the current plans-dir signature for approval-time stamping, or
+   * Returns the current plan-store signature for approval-time stamping, or
    * null when the dir is absent or unreadable (fail-open: an unstampable
    * approval behaves as unknown and is validated on the next enforcing
    * dispatch).
    * @param projectDir The current project directory.
-   * @returns The plans-dir content signature, or null when absent/unreadable.
+   * @returns The plan-store content signature, or null when absent/unreadable.
    */
   plansSignature(projectDir: string): string | null
   /**
@@ -222,7 +222,7 @@ export interface Gates {
    * plan files: the content marker-echo suppression compares plan-reviewer
    * output against before the live parse. Names are deduped; each readable
    * file's text is joined with newline separators. A missing plan, one over
-   * the 1 MiB bound, or an unreadable plans dir contributes nothing (fail
+   * the 1 MiB bound, or an unreadable plan store contributes nothing (fail
    * open; non-ENOENT read errors are journaled).
    * @param projectDir The current project directory.
    * @param names The plan file names the round's dispatch targeted.
@@ -231,7 +231,7 @@ export interface Gates {
   planEchoText(projectDir: string, names: string[]): string
   /**
    * Returns a plan file's name and a short body preview, or undefined when
-   * the plans dir is absent, unreadable, or empty (fail-open). The preview
+   * the plan store is absent, unreadable, or empty (fail-open). The preview
    * is the first ~40 non-heading lines of the named plan when `activeName`
    * is given, else the first sorted plan; shared by the escalatable plan
    * gate so the ask the evaluate handler surfaces names the same file and
@@ -295,7 +295,7 @@ export interface Gates {
   promptPlanNames(prompt: string): string[]
   /**
    * Resolves the plan identity to bind an approval to: the dispatch prompt's
-   * plan candidates intersected with the current plans dir. Exactly one
+   * plan candidates intersected with the current plan store. Exactly one
    * distinct candidate that exists in the dir binds (`{ name, key }`, the key
    * being the sha256 hex of the plan's spec region); zero candidates, an
    * ambiguous set, an

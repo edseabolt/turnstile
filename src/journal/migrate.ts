@@ -1490,6 +1490,11 @@ function prepareApprovalLine(
         name: String(row.name),
         scheme,
         updatedAt: now(),
+        // Sidecars carry no creation time and no plan text: the first
+        // write the database can prove stands in for the former, and the
+        // plan stays null until the plan is re-recorded.
+        createdAt: now(),
+        plan: null,
       },
     },
   }

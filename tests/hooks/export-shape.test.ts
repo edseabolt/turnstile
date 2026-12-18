@@ -114,15 +114,22 @@ test("gates-dispatch.ts exposes only createDispatchGates at runtime", async () =
 })
 
 /**
- * The plans-scan module must expose exactly the scan-cache factory and the
- * unreadable-dir journal helper at runtime (the PlansScan type is erased).
+ * The plans-store module must expose exactly the draft scheme constant, the
+ * store helpers, and the scan-cache factory at runtime (the PlansStorePort
+ * and PlansScan types are erased).
  */
-test("plans-scan.ts exposes the scan-cache factory", async () => {
-  const mod = await import("../../src/gates/plans-scan.ts")
+test("plans-store.ts exposes the store helpers and scan-cache factory", async () => {
+  const mod = await import("../../src/gates/plans-store.ts")
   assert.deepEqual(Object.keys(mod).sort(), [
+    "DRAFT_SCHEME",
+    "activePlan",
     "createPlansScanCache",
+    "ingestMissingDraftPlan",
     "journalPlansUnreadable",
-    "resolvePlansDir",
+    "planText",
+    "plansSignature",
+    "recordDraftPlan",
+    "scanFromRows",
   ])
 })
 

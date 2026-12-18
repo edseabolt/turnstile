@@ -9,7 +9,7 @@
  */
 
 import assert from "node:assert/strict"
-import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from "node:fs"
+import { mkdtempSync, rmSync } from "node:fs"
 import { tmpdir } from "node:os"
 import { join } from "node:path"
 import { after, describe, test } from "node:test"
@@ -20,13 +20,22 @@ import {
   type AdmissionDeps,
   type CcAdmissionState,
 } from "../../../src/adapter/claude-code/prompt-admission.ts"
-import { plansScan, type CcApprovalStore } from "../../../src/adapter/claude-code/profile.ts"
+import type { CcApprovalStore } from "../../../src/adapter/claude-code/profile.ts"
+import {
+  createPlansScanCache,
+  recordDraftPlan,
+  type PlansStorePort,
+} from "../../../src/gates/plans-store.ts"
+import { closeDatabase, openDatabase, type OpenedDatabase } from "../../../src/journal/db.ts"
+import type { JournalStore } from "../../../src/journal/store.ts"
 import type { ClaudeCodePayload, ShimTelemetryRow } from "../../../src/adapter/claude-code/shim.ts"
 import { defaultConfig } from "../../../src/config/config.ts"
 import type { TurnstileConfig } from "../../../src/util/types.ts"
 
 const tempDirs: string[] = []
+const openDbs: OpenedDatabase[] = []
 after(() => {
+  for (const db of openDbs) closeDatabase(db)
   for (const dir of tempDirs) rmSync(dir, { recursive: true, force: true })
 })
 
@@ -59,9 +68,16 @@ function freshState(overrides: Partial<CcAdmissionState> = {}): CcAdmissionState
   }
 }
 
-/** The spec-region content key the shared scan computed for a plan file. */
-function keyOf(plansDir: string, name: string): string {
-  return plansScan.get(plansDir).fileKeys.get(name)!
+/** One DB-backed plan-store fixture: a temp database and a project dir. */
+interface PlansFixture {
+  port: PlansStorePort
+  store: JournalStore
+  projectDir: string
+  db: OpenedDatabase
+}
+/** The spec-region content key the plan store computed for a plan. */
+function keyOf(fx: PlansFixture, name: string): string {
+  return createPlansScanCache(fx.port).get(fx.projectDir).fileKeys.get(name)!
 }
 
 /** A recording fake approval port: the durable writes land in an array. */
@@ -81,17 +97,23 @@ function recordingApprovals(): {
   }
 }
 
-/** Creates a plans dir holding the named plan files with the given bodies. */
-function makePlansDir(files: Record<string, string>): string {
-  const dir = join(makeTempDir(), "plans")
-  mkdirSync(dir, { recursive: true })
-  for (const [name, body] of Object.entries(files)) writeFileSync(join(dir, name), body)
-  return dir
+/**
+ * Creates a plan-store fixture holding the named plan files with the given
+ * bodies. Bodies must be pairwise distinct: the row key is the content
+ * hash, so identical plans collapse onto one row.
+ */
+function makePlansStore(files: Record<string, string>): PlansFixture {
+  const dir = makeTempDir()
+  const db = openDatabase(join(dir, "turnstile.db"), { busyTimeoutMs: 50 })
+  openDbs.push(db)
+  const port: PlansStorePort = { harness: "claude-code", store: db.store, journal: () => {} }
+  for (const [name, body] of Object.entries(files)) recordDraftPlan(port, dir, name, body)
+  return { port, store: db.store, projectDir: dir, db }
 }
 
-/** Admission deps over a temp plans dir, with the telemetry rows recorded. */
+/** Admission deps over a temp plan store, with the telemetry rows recorded. */
 function makeDeps(opts?: {
-  plansDir?: string
+  plans?: PlansFixture
   config?: Partial<TurnstileConfig>
   projectDir?: string
   approvals?: CcApprovalStore
@@ -101,11 +123,12 @@ function makeDeps(opts?: {
 } {
   const telemetry: ShimTelemetryRow[] = []
   const config: TurnstileConfig = { ...defaultConfig({}), ...opts?.config }
+  const fixture = opts?.plans ?? makePlansStore({})
   return {
     deps: {
       config,
-      plansDir: opts?.plansDir ?? makePlansDir({}),
-      projectDir: opts?.projectDir ?? makeTempDir(),
+      store: fixture.store,
+      projectDir: opts?.projectDir ?? fixture.projectDir,
       approvals: opts?.approvals ?? {
         planApprovalState: () => "absent",
         recordPlanApprovalDurable: () => {},
@@ -132,11 +155,14 @@ describe("prompt admission: policy injection", () => {
 
   test("a policy-head composition failure journals and degrades to no context", () => {
     const { deps, telemetry } = makeDeps()
-    // A hostile config whose plansDir getter throws inside the composer.
+    // A hostile config whose approvalMarker getter throws inside the composer.
     const hostile = deps.config as unknown as Record<string, unknown>
-    Object.defineProperty(hostile, "plansDir", {
+    let hostileReads = 0
+    Object.defineProperty(hostile, "approvalMarker", {
       get() {
-        throw new Error("hostile config")
+        hostileReads += 1
+        if (hostileReads === 1) throw new Error("hostile config")
+        return "PLAN APPROVED:"
       },
     })
     const out = admitPrompt(promptPayload("go"), freshState(), deps)
@@ -151,8 +177,8 @@ describe("prompt admission: policy injection", () => {
 
 describe("prompt admission: approval capture", () => {
   test("a prompt naming the sole decomposed plan approves it", () => {
-    const plansDir = makePlansDir({ "plan-sole.md": "## Decomposition\n" })
-    const { deps } = makeDeps({ plansDir })
+    const fx = makePlansStore({ "plan-sole.md": "## Decomposition\n" })
+    const { deps } = makeDeps({ plans: fx })
     const state = freshState()
     const out = admitPrompt(promptPayload("PLAN APPROVED: go"), state, deps)
     assert.equal(state.approvedPlan, "plan-sole.md")
@@ -161,34 +187,37 @@ describe("prompt admission: approval capture", () => {
         type: "plan",
         result: "APPROVE",
         plan: "plan-sole.md",
-        planKey: keyOf(plansDir, "plan-sole.md"),
+        planKey: keyOf(fx, "plan-sole.md"),
         source: "session-prompt",
       },
     ])
   })
 
   test("a unique existing mention binds that plan over the sole default", () => {
-    const plansDir = makePlansDir({
+    const fx = makePlansStore({
       "a.md": "## Decomposition\n",
       "b.md": "no decomposition\n",
     })
-    const { deps } = makeDeps({ plansDir })
+    const { deps } = makeDeps({ plans: fx })
     const state = freshState()
     admitPrompt(promptPayload("PLAN APPROVED: see b.md now"), state, deps)
     assert.equal(state.approvedPlan, "b.md")
   })
 
   test("an ambiguous mention falls back to the sole decomposed plan", () => {
-    const plansDir = makePlansDir({ "a.md": "## Decomposition\n", "b.md": "## Decomposition\n" })
-    const { deps } = makeDeps({ plansDir })
+    const fx = makePlansStore({
+      "a.md": "## Decomposition\n\n- a\n",
+      "b.md": "## Decomposition\n\n- b\n",
+    })
+    const { deps } = makeDeps({ plans: fx })
     const state = freshState()
     admitPrompt(promptPayload("PLAN APPROVED: both a.md and b.md"), state, deps)
     assert.equal(state.approvedPlan, "")
   })
 
   test("zero decomposed plans keep the approval unnamed and the row journals", () => {
-    const plansDir = makePlansDir({ "a.md": "no decomposition\n" })
-    const { deps } = makeDeps({ plansDir })
+    const fx = makePlansStore({ "a.md": "no decomposition\n" })
+    const { deps } = makeDeps({ plans: fx })
     const state = freshState()
     const out = admitPrompt(promptPayload("PLAN APPROVED: go"), state, deps)
     assert.equal(state.approvedPlan, "")
@@ -198,8 +227,11 @@ describe("prompt admission: approval capture", () => {
   })
 
   test("an ambiguous approval keeps a prior binding live", () => {
-    const plansDir = makePlansDir({ "a.md": "## Decomposition\n", "b.md": "## Decomposition\n" })
-    const { deps } = makeDeps({ plansDir })
+    const fx = makePlansStore({
+      "a.md": "## Decomposition\n\n- a\n",
+      "b.md": "## Decomposition\n\n- b\n",
+    })
+    const { deps } = makeDeps({ plans: fx })
     const state = freshState()
     admitPrompt(promptPayload("PLAN APPROVED: see a.md"), state, deps)
     assert.equal(state.approvedPlan, "a.md")
@@ -215,11 +247,11 @@ describe("prompt admission: approval capture", () => {
   })
 
   test("an approval naming an issue number binds the one decomposed plan carrying it", () => {
-    const plansDir = makePlansDir({
-      "issue-545-cc-capture.md": "## Decomposition\n",
-      "issue-550-handback.md": "## Decomposition\n",
+    const fx = makePlansStore({
+      "issue-545-cc-capture.md": "## Decomposition\n\n- issue 545\n",
+      "issue-550-handback.md": "## Decomposition\n\n- issue 550\n",
     })
-    const { deps } = makeDeps({ plansDir })
+    const { deps } = makeDeps({ plans: fx })
     const state = freshState()
     const out = admitPrompt(promptPayload("PLAN APPROVED: proceed with issue 545"), state, deps)
     assert.equal(state.approvedPlan, "issue-545-cc-capture.md")
@@ -229,32 +261,30 @@ describe("prompt admission: approval capture", () => {
         type: "plan",
         result: "APPROVE",
         plan: "issue-545-cc-capture.md",
-        planKey: keyOf(plansDir, "issue-545-cc-capture.md"),
+        planKey: keyOf(fx, "issue-545-cc-capture.md"),
         source: "session-prompt",
       },
     ])
   })
 
   test("a bound PLAN APPROVED journals its key and queues the durable record", () => {
-    const plansDir = makePlansDir({ "plan-a.md": "## Decomposition\n" })
+    const fx = makePlansStore({ "plan-a.md": "## Decomposition\n" })
     const approvals = recordingApprovals()
-    const { deps } = makeDeps({ plansDir, approvals: approvals.port })
+    const { deps } = makeDeps({ plans: fx, approvals: approvals.port })
     const state = freshState()
     admitPrompt(promptPayload("PLAN APPROVED: plan-a.md"), state, deps)
-    assert.deepEqual(state.pendingApprovals, [
-      { name: "plan-a.md", key: keyOf(plansDir, "plan-a.md") },
-    ])
+    assert.deepEqual(state.pendingApprovals, [{ name: "plan-a.md", key: keyOf(fx, "plan-a.md") }])
     // Queued, not yet flushed: the port records nothing at capture time.
     assert.deepEqual(approvals.records, [])
   })
 
   test("an unbound PLAN APPROVED queues nothing durable", () => {
-    const plansDir = makePlansDir({
-      "a.md": "## Decomposition\n",
-      "b.md": "## Decomposition\n",
+    const fx = makePlansStore({
+      "a.md": "## Decomposition\n\n- a\n",
+      "b.md": "## Decomposition\n\n- b\n",
     })
     const approvals = recordingApprovals()
-    const { deps } = makeDeps({ plansDir, approvals: approvals.port })
+    const { deps } = makeDeps({ plans: fx, approvals: approvals.port })
     const state = freshState()
     admitPrompt(promptPayload("PLAN APPROVED:"), state, deps)
     assert.deepEqual(state.pendingApprovals, [])
@@ -262,11 +292,11 @@ describe("prompt admission: approval capture", () => {
   })
 
   test("an ambiguous issue number binds nothing and the prompt carries the notice", () => {
-    const plansDir = makePlansDir({
-      "issue-545-a.md": "## Decomposition\n",
-      "issue-545-b.md": "## Decomposition\n",
+    const fx = makePlansStore({
+      "issue-545-a.md": "## Decomposition\n\n- issue 545 a\n",
+      "issue-545-b.md": "## Decomposition\n\n- issue 545 b\n",
     })
-    const { deps } = makeDeps({ plansDir })
+    const { deps } = makeDeps({ plans: fx })
     const state = freshState()
     const out = admitPrompt(promptPayload("PLAN APPROVED: go #545"), state, deps)
     assert.equal(state.approvedPlan, "")
@@ -278,11 +308,11 @@ describe("prompt admission: approval capture", () => {
   test("an issue number inside a longer digit run does not bind", () => {
     // A second decomposed plan keeps the sole-plan fallback out of the way,
     // so the digit-run boundary of the issue-number rule is what decides.
-    const plansDir = makePlansDir({
-      "issue-5450-x.md": "## Decomposition\n",
-      "other.md": "## Decomposition\n",
+    const fx = makePlansStore({
+      "issue-5450-x.md": "## Decomposition\n\n- issue 5450\n",
+      "other.md": "## Decomposition\n\n- other\n",
     })
-    const { deps } = makeDeps({ plansDir })
+    const { deps } = makeDeps({ plans: fx })
     const state = freshState({ policyInjected: true })
     const out = admitPrompt(promptPayload("PLAN APPROVED: issue 545"), state, deps)
     assert.equal(state.approvedPlan, "")
@@ -292,11 +322,11 @@ describe("prompt admission: approval capture", () => {
   })
 
   test("a unique mention outranks the issue-number rule", () => {
-    const plansDir = makePlansDir({
+    const fx = makePlansStore({
       "issue-545-a.md": "## Decomposition\n",
       "issue-546-b.md": "## Decomposition\n",
     })
-    const { deps } = makeDeps({ plansDir })
+    const { deps } = makeDeps({ plans: fx })
     const state = freshState()
     const out = admitPrompt(
       promptPayload("PLAN APPROVED: take issue-546-b.md for issue 545"),
@@ -310,15 +340,18 @@ describe("prompt admission: approval capture", () => {
         type: "plan",
         result: "APPROVE",
         plan: "issue-546-b.md",
-        planKey: keyOf(plansDir, "issue-546-b.md"),
+        planKey: keyOf(fx, "issue-546-b.md"),
         source: "session-prompt",
       },
     ])
   })
 
   test("a binding approval clears a prior unbound flag and injects no notice", () => {
-    const plansDir = makePlansDir({ "a.md": "## Decomposition\n", "b.md": "## Decomposition\n" })
-    const { deps } = makeDeps({ plansDir })
+    const fx = makePlansStore({
+      "a.md": "## Decomposition\n\n- a\n",
+      "b.md": "## Decomposition\n\n- b\n",
+    })
+    const { deps } = makeDeps({ plans: fx })
     const state = freshState()
     const first = admitPrompt(promptPayload("PLAN APPROVED: go"), state, deps)
     assert.equal(state.unboundApproval, true)
@@ -329,20 +362,23 @@ describe("prompt admission: approval capture", () => {
     assert.equal(second.context, undefined)
   })
 
-  test("a zero-decomposed unbound approval notices the empty plans dir", () => {
-    const plansDir = makePlansDir({ "a.md": "no decomposition\n" })
-    const { deps } = makeDeps({ plansDir })
+  test("a zero-decomposed unbound approval notices the empty plan store", () => {
+    const fx = makePlansStore({ "a.md": "no decomposition\n" })
+    const { deps } = makeDeps({ plans: fx })
     const state = freshState({ policyInjected: true })
     const out = admitPrompt(promptPayload("PLAN APPROVED: go"), state, deps)
     assert.equal(state.approvedPlan, "")
     assert.equal(state.unboundApproval, true)
-    assert.match(out.context ?? "", /no decomposed plan exists under/)
+    assert.match(out.context ?? "", /no decomposed plan exists in the turnstile plan store/)
   })
 
   test("a live plan-review reject clears a prior unbound flag", () => {
-    const plansDir = makePlansDir({ "a.md": "## Decomposition\n", "b.md": "## Decomposition\n" })
+    const fx = makePlansStore({
+      "a.md": "## Decomposition\n\n- a\n",
+      "b.md": "## Decomposition\n\n- b\n",
+    })
     const reject = defaultConfig({}).planReviewRejectMarker
-    const { deps } = makeDeps({ plansDir, config: { planUserReview: true } })
+    const { deps } = makeDeps({ plans: fx, config: { planUserReview: true } })
     const state = freshState({ planReviewPending: true })
     admitPrompt(promptPayload("PLAN APPROVED: go"), state, deps)
     assert.equal(state.unboundApproval, true)

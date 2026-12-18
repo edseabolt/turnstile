@@ -13,8 +13,6 @@
  * interrupted-review recovery. All via a fake host with injected config.
  */
 
-import * as fs from "node:fs"
-import * as path from "node:path"
 import { test } from "node:test"
 import assert from "node:assert/strict"
 
@@ -27,6 +25,7 @@ import {
   isolatedEnv,
   journalEntries,
   makeFakeHost,
+  seedDraftPlans,
   seedJournal,
   tmpDir,
   type FakeHost,
@@ -35,8 +34,8 @@ import {
 const APPROVE = "VERDICT: APPROVE crit=0 high=0 med=0 low=0"
 
 /**
- * Boots the plugin over a fake host in a temp project dir whose plans dir
- * holds one plan file, so a `PLAN APPROVED: … plan.md` prompt binds an
+ * Boots the plugin over a fake host in a temp project dir whose plan store
+ * holds one plan row, so a `PLAN APPROVED: … plan.md` prompt binds an
  * active plan (the plan-bound guard a `TASK DONE:` retire requires).
  * @param config Config overrides merged over the injected `metricsDir`.
  */
@@ -44,9 +43,8 @@ async function boot(
   config: Record<string, any> = {},
 ): Promise<{ h: FakeHost; dispose: () => void; metricsDir: string; restore: () => void }> {
   const project = tmpDir()
-  fs.mkdirSync(path.join(project, ".opencode", "plans"), { recursive: true })
-  fs.writeFileSync(path.join(project, ".opencode", "plans", "plan.md"), "# P\n")
   const metricsDir = tmpDir()
+  seedDraftPlans(metricsDir, project, { "plan.md": "# P\n" })
   const h = makeFakeHost()
   const prev = process.cwd()
   process.chdir(project)
@@ -224,9 +222,8 @@ test("a dormant-arm post-retire dispatch also re-arms", async () => {
  *  must not erase). */
 test("interrupted-review recovery is untouched when no post-retire dispatch fires", async () => {
   const project = tmpDir()
-  fs.mkdirSync(path.join(project, ".opencode", "plans"), { recursive: true })
-  fs.writeFileSync(path.join(project, ".opencode", "plans", "plan.md"), "# P\n")
   const metricsDir = tmpDir()
+  seedDraftPlans(metricsDir, project, { "plan.md": "# P\n" })
   const prev = process.cwd()
   process.chdir(project)
   try {

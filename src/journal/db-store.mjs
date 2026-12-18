@@ -593,10 +593,20 @@ function evidenceBundles(prepare, filter) {
  */
 function upsertApproval(prepare, row) {
   prepare(
-    "INSERT INTO approvals (harness, project, key, name, scheme, updated_at) VALUES (?, ?, ?, ?, ?, ?)" +
+    "INSERT INTO approvals (harness, project, key, name, scheme, updated_at, created_at, plan)" +
+      " VALUES (?, ?, ?, ?, ?, ?, ?, ?)" +
       " ON CONFLICT(harness, project, key) DO UPDATE SET name = excluded.name," +
-      " scheme = excluded.scheme, updated_at = excluded.updated_at",
-  ).run(row.harness, row.project, row.key, row.name, row.scheme, row.updatedAt)
+      " scheme = excluded.scheme, updated_at = excluded.updated_at, plan = excluded.plan",
+  ).run(
+    row.harness,
+    row.project,
+    row.key,
+    row.name,
+    row.scheme,
+    row.updatedAt,
+    row.createdAt,
+    row.plan,
+  )
 }
 
 /**
@@ -626,7 +636,7 @@ function deleteApproval(prepare, harness, project, key) {
 function getApproval(prepare, harness, project, key) {
   const row = preparedGet(
     prepare,
-    "SELECT harness, project, key, name, scheme, updated_at FROM approvals" +
+    "SELECT harness, project, key, name, scheme, updated_at, created_at, plan FROM approvals" +
       " WHERE harness = ? AND project = ? AND key = ?",
     [harness, project, key],
   )
@@ -639,7 +649,68 @@ function getApproval(prepare, harness, project, key) {
         name: row.name,
         scheme: row.scheme,
         updatedAt: row.updated_at,
+        createdAt: row.created_at,
+        plan: row.plan,
       }
+}
+/**
+ * Full-text searches the approvals table's plan text through the
+ * `approvals_fts` index, joining back to the source rows on rowid. A
+ * missing or stale FTS table (a probe-failing runtime) yields no hits
+ * rather than an error: search is a derived surface. Ordered by rank.
+ * @param {Prepare} prepare The prepare-once cache.
+ * @param {string} query The FTS5 MATCH query.
+ * @returns {Array<Record<string, unknown>>} The matching rows with
+ *     snippets.
+ */
+function searchApprovals(prepare, query) {
+  let rows
+  try {
+    rows = prepare(
+      "SELECT a.harness, a.project, a.key, a.name, a.scheme, a.updated_at, a.created_at, a.plan," +
+        " snippet(approvals_fts, 0, '[', ']', '…', 12) AS snippet" +
+        " FROM approvals_fts f JOIN approvals a ON a.rowid = f.rowid" +
+        " WHERE approvals_fts MATCH ? ORDER BY rank",
+    ).all(query)
+  } catch {
+    return []
+  }
+  return rows.map((row) => ({
+    harness: row.harness,
+    project: row.project,
+    key: row.key,
+    name: row.name,
+    scheme: row.scheme,
+    updatedAt: row.updated_at,
+    createdAt: row.created_at,
+    plan: row.plan,
+    snippet: row.snippet,
+  }))
+}
+/**
+ * Reads every approval row in one project scope, `updated_at` order.
+ * Serves the plan store's per-project surfaces.
+ * @param {Prepare} prepare The prepare-once cache.
+ * @param {string} harness The harness value.
+ * @param {string} project The project scope.
+ * @returns {Array<Record<string, unknown>>} The project's rows.
+ */
+function approvalsForProject(prepare, harness, project) {
+  return prepare(
+    "SELECT harness, project, key, name, scheme, updated_at, created_at, plan FROM approvals" +
+      " WHERE harness = ? AND project = ? ORDER BY updated_at, key",
+  )
+    .all(harness, project)
+    .map((row) => ({
+      harness: row.harness,
+      project: row.project,
+      key: row.key,
+      name: row.name,
+      scheme: row.scheme,
+      updatedAt: row.updated_at,
+      createdAt: row.created_at,
+      plan: row.plan,
+    }))
 }
 
 /**
@@ -894,6 +965,8 @@ function readMembers(prepare, fullTextSearch) {
     anchorsForVerify: () => anchorsForVerify(prepare),
     evidenceBundles: (filter) => evidenceBundles(prepare, filter),
     getApproval: (harness, project, key) => getApproval(prepare, harness, project, key),
+    searchApprovals: (query) => searchApprovals(prepare, query),
+    approvalsForProject: (harness, project) => approvalsForProject(prepare, harness, project),
     configRows: (scope) => configRows(prepare, scope),
     getMeta: (key) => getMeta(prepare, key),
     getFollowCursor: (name, harness) => getFollowCursor(prepare, name, harness),

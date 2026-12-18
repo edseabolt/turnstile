@@ -11,6 +11,7 @@
 import { test } from "node:test"
 import assert from "node:assert/strict"
 import { createHash } from "node:crypto"
+import * as fs from "node:fs"
 import * as path from "node:path"
 
 import { createLedgerForConfig, type GateLedger } from "../../src/state/ledger.ts"
@@ -49,8 +50,12 @@ function boot(metricsDir: string): GateLedger {
  */
 function scopeOf(projectDir: string): string {
   // The tests call the ledger's record and probe APIs directly, so the scope
-  // mirror applies the same path.resolve the ledger's project identity does.
-  return createHash("sha256").update(path.resolve(projectDir)).digest("hex").slice(0, 16)
+  // mirror applies the same canonicalization the ledger's project identity
+  // does (resolve, then realpath through symlinks).
+  return createHash("sha256")
+    .update(fs.realpathSync(path.resolve(projectDir)))
+    .digest("hex")
+    .slice(0, 16)
 }
 
 /**
@@ -92,6 +97,8 @@ function seedRow(metricsDir: string, record: Record<string, unknown>, key: strin
     name: String(record.name),
     scheme: typeof record.scheme === "string" ? record.scheme : null,
     updatedAt: "2026-01-01T00:00:00.000Z",
+    createdAt: "2026-01-01T00:00:00.000Z",
+    plan: null,
   })
 }
 
@@ -270,6 +277,8 @@ test("hostile key and project columns sanitize away", () => {
     name: "plan.md",
     scheme: null,
     updatedAt: "2026-01-01T00:00:00.000Z",
+    createdAt: "2026-01-01T00:00:00.000Z",
+    plan: null,
     ...row,
   })
   const ledger = bootWith(journaler)

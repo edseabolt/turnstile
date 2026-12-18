@@ -17,6 +17,7 @@
  */
 
 import { createHash } from "node:crypto"
+import * as fs from "node:fs"
 import * as path from "node:path"
 
 import { evictTo } from "../util/bounded.ts"
@@ -422,7 +423,7 @@ export interface GateLedger {
 const MAX_REPLAY_MARKER_LEN = 512
 /** Upper bound on a replayed plan file name (a path-free file name). */
 const MAX_REPLAY_NAME_LEN = 128
-/** Upper bound on a replayed plans-dir signature string. */
+/** Upper bound on a replayed plan-store signature string. */
 const MAX_REPLAY_SIG_LEN = 4096
 /** sha256 hex: the shape of a journaled per-plan content key. */
 const SHA256_HEX_RE = /^[0-9a-f]{64}$/
@@ -1689,7 +1690,7 @@ function restoreGatePasses(
  * Restores the last plan `APPROVE` per session with its sanitized bound
  * identity (a field-less, over-length, or malformed-shape field degrades to
  * the unbound/unstamped value; legacy lines replay unchanged). A restored
- * bound verdict is validated against the current plans dir immediately on
+ * bound verdict is validated against the current plan store immediately on
  * the next enforcing dispatch, stricter than the unbound accept-once rule.
  * @param states The session→state map to populate.
  * @param lastPlanResult The replayed last-wins plan results.
@@ -1961,10 +1962,12 @@ export function sanitizeFingerprint(fp: unknown): string {
  * Sanitizes a replayed bound plan file name: a path-free name within the
  * length bound. Anything else (a path separator, hostile bytes, an
  * over-length value, or a non-string) degrades to the unbound empty name.
+ * Exported for the plan store, which applies the same name alphabet to
+ * recorded plan rows.
  * @param plan The raw `plan` field of a replayed plan entry.
  * @returns The bound name, or `""` when unbound.
  */
-function sanitizePlanName(plan: unknown): string {
+export function sanitizePlanName(plan: unknown): string {
   if (typeof plan !== "string" || plan.length < 1 || plan.length > MAX_REPLAY_NAME_LEN) return ""
   return PLAN_NAME_RE.test(plan) ? plan : ""
 }
@@ -1972,17 +1975,17 @@ function sanitizePlanName(plan: unknown): string {
 /**
  * Sanitizes a replayed bound plan content key: a sha256 hex digest (the
  * journaled key is always a content hash). Anything else degrades to the
- * unbound empty key.
+ * unbound empty key. Exported for the plan store (same key shape).
  * @param planKey The raw `planKey` field of a replayed plan entry.
  * @returns The bound key, or `""` when unbound.
  */
-function sanitizePlanKey(planKey: unknown): string {
+export function sanitizePlanKey(planKey: unknown): string {
   if (typeof planKey !== "string" || !SHA256_HEX_RE.test(planKey)) return ""
   return planKey
 }
 
 /**
- * Sanitizes a replayed plans-dir signature: a string within the length bound
+ * Sanitizes a replayed plan-store signature: a string within the length bound
  * (its `name:sha256hex,…` shape is revalidated against the live dir scan at
  * dispatch). Anything else degrades to the empty stamp, which keeps the
  * approval on the documented accept-once path.
@@ -2011,12 +2014,24 @@ function journalApprovalLedgerError(journaler: LedgerJournaler, detail: string):
  * The durable store's project identity: a stable short hash of the resolved
  * project directory. A byte-identical plan approved in one project must not
  * exempt a same-named, same-content plan in another (the record lives in the
- * shared journal database, outside any single checkout).
+ * shared journal database, outside any single checkout). Exported for the
+ * plan store, which scopes its rows under the same identity.
  * @param projectDir The project directory to scope under.
  * @returns The 16-hex-char scope token.
  */
-function projectScope(projectDir: string): string {
-  return createHash("sha256").update(path.resolve(projectDir)).digest("hex").slice(0, 16)
+export function projectScope(projectDir: string): string {
+  // Canonicalize through symlinks (macOS /var → /private/var, host-provided
+  // session dirs): the file-based plan scan resolved paths implicitly, so the
+  // scope key must too, or the same project keys two scopes. A path that does
+  // not exist on disk (a probe against an absent dir) keeps the lexical
+  // resolve.
+  let dir = path.resolve(projectDir)
+  try {
+    dir = fs.realpathSync(dir)
+  } catch {
+    // keep the resolved path
+  }
+  return createHash("sha256").update(dir).digest("hex").slice(0, 16)
 }
 
 /**
@@ -2036,6 +2051,9 @@ function approvalRecordFromRow(row: ApprovalRow): ApprovalRecord | null {
   const key = sanitizePlanKey(row.key)
   const project = PROJECT_SCOPE_RE.test(row.project) ? row.project : ""
   if (name === "" || key === "" || project === "") return null
+  // A `draft` row is the plan store's unapproved body, never an approval:
+  // only the tagged spec shape and the legacy untagged shapes read back.
+  if (row.scheme === "draft") return null
   return row.scheme === "spec" ? { name, key, project, scheme: "spec" } : { name, key, project }
 }
 
@@ -2097,7 +2115,7 @@ function approvalRecordFromRow(row: ApprovalRow): ApprovalRecord | null {
  * `planKey` (that file's content hash); when present and well-shaped they
  * restore `approvedPlan`/`approvedPlanKey` (absent, non-string, or
  * malformed-shape → unbound ""). It
- * may also carry `plansSig` (the plans-dir content signature stamped at
+ * may also carry `plansSig` (the plan-store content signature stamped at
  * approval); when present and within the length bound it restores
  * `plansSignature`, so a restored
  * unbound verdict is validated against the current dir like a live one: a
@@ -2736,6 +2754,14 @@ function upsertApprovalRecord(
       name: record.name,
       scheme: record.scheme,
       updatedAt: now(),
+      // The row's primary key is the plan's spec-region hash, so the
+      // approved row and the draft row it approves are the same row: the
+      // existing text (the draft body) is carried through verbatim, and a
+      // first approval of a pre-upgrade textless row stays textless.
+      createdAt: now(),
+      plan:
+        st.journaler.store.getApproval(st.journaler.harness, record.project, record.key)?.plan ??
+        null,
     })
     return true
   } catch (e) {

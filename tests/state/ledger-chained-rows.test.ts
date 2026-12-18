@@ -12,6 +12,7 @@
 
 import { test } from "node:test"
 import assert from "node:assert/strict"
+import * as fs from "node:fs"
 import * as path from "node:path"
 import { createHash } from "node:crypto"
 
@@ -36,7 +37,12 @@ function keyOf(c: string): string {
  * @returns The 16-hex scope token.
  */
 function scopeOf(projectDir: string): string {
-  return createHash("sha256").update(path.resolve(projectDir)).digest("hex").slice(0, 16)
+  // Canonicalize symlinks first (macOS resolves /var → /private/var): the
+  // ledger's project scope keys off the resolved directory.
+  return createHash("sha256")
+    .update(fs.realpathSync(path.resolve(projectDir)))
+    .digest("hex")
+    .slice(0, 16)
 }
 
 /**
@@ -175,6 +181,8 @@ test("the plan-rekey row is chained", () => {
     name: "plan.md",
     scheme: null,
     updatedAt: "2026-01-01T00:00:00.000Z",
+    createdAt: "2026-01-01T00:00:00.000Z",
+    plan: null,
   })
   const ledger = bootChained(metricsDir)
   assert.equal(

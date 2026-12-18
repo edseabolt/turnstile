@@ -85,11 +85,11 @@ function configRow(key: string, value: string, layer: string): ConfigRow {
 test("populated table replaces the user-file layer; stale file is ignored with a notice", () => {
   const root = makeRoot()
   const env = isolatedEnv(root)
-  fs.writeFileSync(env[ENV_KEYS.config]!, JSON.stringify({ trace: false, plansDir: "from-file" }))
+  fs.writeFileSync(env[ENV_KEYS.config]!, JSON.stringify({ trace: false, sessionSummary: "loud" }))
   const store = fakeStore([configRow("trace", "true", "migrated")])
   const { config, warnings, breakdown } = loadConfigLayers(env, store)
   assert.equal(config.trace, true, "the db layer wins over the file layer")
-  assert.equal(config.plansDir, ".opencode/plans", "the file layer is not read at all")
+  assert.equal(config.sessionSummary, "quiet", "the file layer is not read at all")
   assert.equal(breakdown.db.populated, true)
   assert.deepEqual(breakdown.db.keys, { trace: true })
   assert.match(
@@ -235,9 +235,11 @@ test("config set upserts a db-layer row; unknown key rejected against the schema
     closeDatabase(opened!)
   }
   // A parse failure stores the raw string as a JSON string scalar.
-  assert.equal(runConfigCli(["set", "plansDir", "plain-string"], env), 0)
+  assert.equal(runConfigCli(["set", "waiverMarker", "plain-string"], env), 0)
   // Unknown key: rejected against the schema (exit 2).
   assert.equal(runConfigCli(["set", "notAKey", "1"], env), 2)
+  // The removed plansDir key: rejected like any unknown key (exit 2).
+  assert.equal(runConfigCli(["set", "plansDir", ".opencode/plans"], env), 2)
   // The pinned home key: rejected with the pin's wording (exit 2).
   assert.equal(runConfigCli(["set", "home", "/tmp/elsewhere"], env), 2)
 })

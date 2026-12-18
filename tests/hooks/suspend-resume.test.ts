@@ -11,8 +11,6 @@
 
 import { test } from "node:test"
 import assert from "node:assert/strict"
-import * as fs from "node:fs"
-import * as path from "node:path"
 
 import { BlockError, createGates } from "../../src/gates/gates.ts"
 import { createHooksCore, type TurnstileContext } from "../../src/hooks/hooks-core.ts"
@@ -30,6 +28,7 @@ import {
   ledgerOverJournalerRows,
   makeFakeHost,
   parseSeedLines,
+  seedDraftPlans,
   seedJournal as seedJournalEntries,
   tmpDir,
   type FakeHost,
@@ -72,7 +71,8 @@ function coreWith(config: Partial<TurnstileConfig>): { ctx: TurnstileContext; me
 }
 
 /**
- * Boots the plugin in a temp project dir containing a plan file (so the plan
+ * Boots the plugin in a temp project dir with a draft plan row in the temp
+ * home (so the plan
  * gate is live) with injected config overrides, for plugin-driven hook-body
  * tests. The project cwd is restored by the returned `restore`.
  * @param config Injected config overrides (applied last by loadConfig).
@@ -83,9 +83,8 @@ async function bootWithPlan(
   config: Partial<TurnstileConfig> = {},
 ): Promise<{ h: FakeHost; metricsDir: string; restore: () => void }> {
   const project = tmpDir()
-  fs.mkdirSync(path.join(project, ".opencode", "plans"), { recursive: true })
-  fs.writeFileSync(path.join(project, ".opencode", "plans", "plan.md"), "# P\n")
   const metricsDir = tmpDir()
+  seedDraftPlans(metricsDir, project, { "plan.md": "# P\n" })
   const h = makeFakeHost()
   const prev = process.cwd()
   process.chdir(project)
@@ -315,9 +314,8 @@ test("suspend: a prompt without the markers captures nothing", () => {
  *  during the suspension blocks again. */
 test("suspend: TURNSTILE ON resumes with fresh state (no stale credit)", async () => {
   const project = tmpDir()
-  fs.mkdirSync(path.join(project, ".opencode", "plans"), { recursive: true })
-  fs.writeFileSync(path.join(project, ".opencode", "plans", "plan.md"), "# P\n")
   const metricsDir = tmpDir()
+  seedDraftPlans(metricsDir, project, { "plan.md": "# P\n" })
   const prev = process.cwd()
   process.chdir(project)
   try {
@@ -407,9 +405,8 @@ test("suspend: replay of refused OFF/ON entries never restores a suspension", ()
  *  armed latch (no mislabeled landing ask after a resume). */
 test("suspend: permission evaluate arms are inert while suspended", async () => {
   const project = tmpDir()
-  fs.mkdirSync(path.join(project, ".opencode", "plans"), { recursive: true })
-  fs.writeFileSync(path.join(project, ".opencode", "plans", "plan.md"), "# P\n")
   const metricsDir = tmpDir()
+  seedDraftPlans(metricsDir, project, { "plan.md": "# P\n" })
   const prev = process.cwd()
   process.chdir(project)
   try {
@@ -612,9 +609,8 @@ test("suspend: config keys validate and assign through the scalar helpers", () =
  *  proceeds normally (fail-toward-enforce). */
 test("suspend: a failing suspension read journals and fails toward enforce", async () => {
   const project = tmpDir()
-  fs.mkdirSync(path.join(project, ".opencode", "plans"), { recursive: true })
-  fs.writeFileSync(path.join(project, ".opencode", "plans", "plan.md"), "# P\n")
   const metricsDir = tmpDir()
+  seedDraftPlans(metricsDir, project, { "plan.md": "# P\n" })
   const prev = process.cwd()
   process.chdir(project)
   try {

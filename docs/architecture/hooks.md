@@ -192,17 +192,6 @@ per-surface modules named below; `setup.ts` wires them and owns the lifecycle.
     (`resolveChildStatus`), so an unresolved or non-pipeline agent fails
     closed. The denylist decision wins first and the journal reasons stay
     disjoint.
-  - _Planner write-target guard._ Inside the child exemption, a planner
-    child's write/edit is additionally confined to the configured
-    `plansDir`. The agent name resolves by the same precedence (event name
-    first, emitter fallback second; an unresolved name is not a planner,
-    fail-open). Scratch targets and empty paths are allowed. A target
-    outside the configured plans directory (resolved against the session's
-    project dir, relative and absolute `plansDir` both honored) journals
-    `{type:"blocked", reason:"planner-write-outside-plans-dir"}` and
-    throws `BLOCKED by turnstile:` naming the configured directory and the
-    corrective action; an internal error journals `type:"error"` and never
-    blocks.
   - _Plan-impact advisory._ While a plan is bound and the session is
     engaged, the advisory runs after the once-grant consume: a target
     overlapping the plan's scope (equality matching on the path; the plan
@@ -453,7 +442,7 @@ shapes (the CC rows land in the session's journal family):
   per-task boundary signal the minimal profile could reset the latch on.
 - _Human plan approval._ A `PLAN APPROVED:` prompt binds the plan name by
   the first rule that resolves: the prompt's `*.md` mentions resolved
-  against the plans dir (a unique existing mention binds), else the issue
+  against the plan store (a unique existing mention binds), else the issue
   number the literal names (`#545`, `issue 545`, `issue-545`) when exactly
   one decomposed plan's filename carries that number, else the sole
   decomposed plan. Zero or multiple decomposed plans keep the approval

@@ -30,15 +30,13 @@ import {
   isolatedEnv,
   journalEntries,
   makeFakeHost,
+  seedDraftPlans,
   tmpDir,
   waitUntil,
   type FakeHost,
 } from "../support/helpers.ts"
 
 const APPROVE = "VERDICT: APPROVE crit=0 high=0 med=0 low=0"
-
-/** The default repo-relative plans dir (mirrors the shipped config default). */
-const PLANS = ".opencode/plans"
 
 test("maintenance rules: the declaration needs the plan in scope and the word", () => {
   assert.equal(maintenanceDeclared("do maintenance on plan.md", "plan.md", ["plan.md"]), true)
@@ -58,15 +56,14 @@ test("maintenance rules: marker-sensitive surfaces", () => {
 
 test("maintenance rules: per-file eligibility matrix", () => {
   // Allowed non-src surfaces.
-  assert.equal(maintenanceFileEligible("CONTRIBUTING.md", false, PLANS), true)
-  assert.equal(maintenanceFileEligible("docs/architecture.md", false, PLANS), true)
-  assert.equal(maintenanceFileEligible(".opencode/plans/plan.md", false, PLANS), true)
+  assert.equal(maintenanceFileEligible("CONTRIBUTING.md", false), true)
+  assert.equal(maintenanceFileEligible("docs/architecture.md", false), true)
   // Marker-validated surfaces need a passing guard.
-  assert.equal(maintenanceFileEligible("README.md", false, PLANS), false)
-  assert.equal(maintenanceFileEligible("README.md", true, PLANS), true)
-  assert.equal(maintenanceFileEligible("docs/usage.md", true, PLANS), true)
-  assert.equal(maintenanceFileEligible("agents/executor.md", true, PLANS), true)
-  assert.equal(maintenanceFileEligible("agents/executor.md", false, PLANS), false)
+  assert.equal(maintenanceFileEligible("README.md", false), false)
+  assert.equal(maintenanceFileEligible("README.md", true), true)
+  assert.equal(maintenanceFileEligible("docs/usage.md", true), true)
+  assert.equal(maintenanceFileEligible("agents/executor.md", true), true)
+  assert.equal(maintenanceFileEligible("agents/executor.md", false), false)
   // Forbidden trees and exact files.
   for (const f of [
     "src/gates-plan.ts",
@@ -80,47 +77,30 @@ test("maintenance rules: per-file eligibility matrix", () => {
     "opencode.json",
     "package.json",
   ]) {
-    assert.equal(maintenanceFileEligible(f, true, PLANS), false, f)
+    assert.equal(maintenanceFileEligible(f, true), false, f)
   }
-  // Non-markdown plan-adjacent and doc paths fail closed.
-  assert.equal(maintenanceFileEligible(".opencode/plans/plan.txt", true, PLANS), false)
-  assert.equal(maintenanceFileEligible("docs/notes.txt", true, PLANS), false)
-})
-
-test("maintenance rules: the plans surface is anchored to the configured dir, not a substring", () => {
-  // A nested lookalike path never qualifies via the plan surface: it falls
-  // through to the marker-guard-required agents/ rule (false without a
-  // passing guard, true with one — as ordinary agents prose).
-  assert.equal(maintenanceFileEligible("agents/.opencode/plans/x.md", false, PLANS), false)
-  assert.equal(maintenanceFileEligible("agents/.opencode/plans/x.md", true, PLANS), true)
-  // A custom plansDir is recognized; the default dir then matches nothing.
-  assert.equal(maintenanceFileEligible("plans/x.md", true, "plans"), true)
-  assert.equal(maintenanceFileEligible("plans/x.md", true, PLANS), false)
-  // A dir outside the project (..-relative) or an empty dir match nothing.
-  assert.equal(
-    maintenanceFileEligible("../elsewhere/plans/x.md", true, "../elsewhere/plans"),
-    false,
-  )
-  assert.equal(maintenanceFileEligible("x.md", true, ""), false)
+  // A plan path has no special standing (plans live in the database) and a
+  // non-markdown doc path fails closed.
+  assert.equal(maintenanceFileEligible(".opencode/plans/plan.md", true), false)
+  assert.equal(maintenanceFileEligible("docs/notes.txt", true), false)
 })
 
 test("maintenance rules: whole-diff eligibility (null probe fails closed)", () => {
-  assert.equal(maintenanceDiffEligible(null, true, PLANS), false)
-  assert.equal(maintenanceDiffEligible([], false, PLANS), true)
-  assert.equal(maintenanceDiffEligible(["docs/a.md"], false, PLANS), true)
-  assert.equal(maintenanceDiffEligible(["docs/a.md", "src/x.ts"], true, PLANS), false)
+  assert.equal(maintenanceDiffEligible(null, true), false)
+  assert.equal(maintenanceDiffEligible([], false), true)
+  assert.equal(maintenanceDiffEligible(["docs/a.md"], false), true)
+  assert.equal(maintenanceDiffEligible(["docs/a.md", "src/x.ts"], true), false)
 })
 
 test("maintenance rules: the cap constant is 4", () => {
   assert.equal(MAINTENANCE_MAX_PER_PLAN, 4)
 })
 
-/** Boot shape for the dispatch-flow tests: a project with a plan + a git repo. */
+/** Boot shape for the dispatch-flow tests: a project with a plan row + a git repo. */
 async function bootMaint(opts: {
   planBody?: string
   markerScript?: string
   git?: boolean
-  plansDir?: string
 }): Promise<{
   h: FakeHost
   project: string
@@ -129,13 +109,11 @@ async function bootMaint(opts: {
   metricsDir: string
 }> {
   const project = tmpDir()
-  const plansDir = opts.plansDir ?? path.join(project, ".opencode", "plans")
-  fs.mkdirSync(plansDir, { recursive: true })
   const planName = "plan.md"
-  fs.writeFileSync(
-    path.join(plansDir, planName),
-    opts.planBody ?? "# Progress\n\n# Objective\n\nSpec.\n",
-  )
+  const metricsDir = tmpDir()
+  seedDraftPlans(metricsDir, project, {
+    [planName]: opts.planBody ?? "# Progress\n\n# Objective\n\nSpec.\n",
+  })
   fs.mkdirSync(path.join(project, "docs"), { recursive: true })
   if (opts.git !== false) {
     execFileSync("git", ["init", "-q"], { cwd: project })
@@ -149,7 +127,6 @@ async function bootMaint(opts: {
     execFileSync("git", ["add", "-A"], { cwd: project })
     execFileSync("git", ["commit", "-qm", "chore: init"], { cwd: project })
   }
-  const metricsDir = tmpDir()
   const h = makeFakeHost()
   const prev = process.cwd()
   process.chdir(project)
@@ -162,7 +139,6 @@ async function bootMaint(opts: {
       home: metricsDir,
       alwaysEnforce: true,
       escalation: "ask",
-      ...(opts.plansDir ? { plansDir: opts.plansDir } : {}),
     },
   })
   const dispose = (await setup(h.host)) as () => void
@@ -202,9 +178,10 @@ test("maintenance flow: an eligible maintenance dispatch skips the plan gate and
   const { h, restore, metricsDir } = await bootMaint({})
   try {
     await approvePlan(h, "plan.md")
-    // Progress-only plan edit + docs edit on an otherwise clean tree.
-    const planPath = path.join(process.cwd(), ".opencode", "plans", "plan.md")
-    fs.writeFileSync(planPath, "# Progress\n\n- DONE\n\n# Objective\n\nSpec.\n")
+    // Progress-only plan re-seed + docs edit on an otherwise clean tree.
+    seedDraftPlans(metricsDir, process.cwd(), {
+      "plan.md": "# Progress\n\n- DONE\n\n# Objective\n\nSpec.\n",
+    })
     fs.writeFileSync(path.join(process.cwd(), "docs", "note.md"), "new\n")
     await callTool(h, "execute.before", {
       sessionID: "p1",
@@ -239,8 +216,9 @@ test("maintenance flow: a maintenance dispatch does not consume the plan-gate on
     )
     // The plan-reviewer approval lands while the grant is still pending.
     await approvePlan(h, "plan.md")
-    const planPath = path.join(process.cwd(), ".opencode", "plans", "plan.md")
-    fs.writeFileSync(planPath, "# Progress\n\n- DONE\n\n# Objective\n\nSpec.\n")
+    seedDraftPlans(metricsDir, process.cwd(), {
+      "plan.md": "# Progress\n\n- DONE\n\n# Objective\n\nSpec.\n",
+    })
     // Both maintenance dispatches must ride the maintenance path: the grant
     // stays pending (pre-fix, the first dispatch was admitted by the grant
     // before classification — zero maintenance rows, one burned approval).
@@ -287,10 +265,11 @@ test("maintenance flow: a diff touching src/ escalates to the ordinary gate", as
   const { h, restore, metricsDir } = await bootMaint({})
   try {
     await approvePlan(h, "plan.md")
-    // Drop the approval via a spec-region edit: reconcile then treats the
+    // Re-seed with a spec-region edit: reconcile then treats the
     // dispatch as ordinary regardless of the maintenance declaration.
-    const planPath = path.join(process.cwd(), ".opencode", "plans", "plan.md")
-    fs.writeFileSync(planPath, "# Progress\n\n# Objective\n\nSpec 2.\n")
+    seedDraftPlans(metricsDir, process.cwd(), {
+      "plan.md": "# Progress\n\n# Objective\n\nSpec 2.\n",
+    })
     fs.mkdirSync(path.join(process.cwd(), "src"), { recursive: true })
     fs.writeFileSync(path.join(process.cwd(), "src", "new.ts"), "export {}\n")
     await assert.rejects(
@@ -349,9 +328,11 @@ test("maintenance flow: a spec edit invalidates even before reconcile (clean tre
   const { h, restore, metricsDir } = await bootMaint({})
   try {
     await approvePlan(h, "plan.md")
-    const planPath = path.join(process.cwd(), ".opencode", "plans", "plan.md")
-    // Spec-region edit only; gitignored, so the working-tree diff stays clean.
-    fs.writeFileSync(planPath, "# Progress\n\n# Objective\n\nSpec 2.\n")
+    // Spec-region re-seed only; gitignored plans, so the working-tree diff
+    // stays clean.
+    seedDraftPlans(metricsDir, process.cwd(), {
+      "plan.md": "# Progress\n\n# Objective\n\nSpec 2.\n",
+    })
     await assert.rejects(
       callTool(h, "execute.before", {
         sessionID: "p1",
@@ -467,12 +448,10 @@ test("maintenance flow: a failed git probe fails closed to the ordinary path", a
 
 test("maintenance flow: a classification failure fails open to the ordinary path", async () => {
   const project = tmpDir()
-  fs.mkdirSync(path.join(project, ".opencode", "plans"), { recursive: true })
-  fs.writeFileSync(
-    path.join(project, ".opencode", "plans", "plan.md"),
-    "# Progress\n\n# Objective\n\nSpec.\n",
-  )
   const metricsDir = tmpDir()
+  seedDraftPlans(metricsDir, project, {
+    "plan.md": "# Progress\n\n# Objective\n\nSpec.\n",
+  })
   const sessionRecords = new Map<string, unknown>()
   const h = makeFakeHost({ sessionRecords })
   const prev = process.cwd()
@@ -508,47 +487,20 @@ test("maintenance flow: a classification failure fails open to the ordinary path
   }
 })
 
-test("maintenance flow: an absolute custom plansDir is recognized (relativized against the project)", async () => {
-  const plansDir = tmpDir()
-  const { h, project, restore, metricsDir } = await bootMaint({ plansDir })
-  try {
-    await approvePlan(h, "plan.md")
-    fs.writeFileSync(
-      path.join(plansDir, "plan.md"),
-      "# Progress\n\n- DONE\n\n# Objective\n\nSpec.\n",
-    )
-    fs.writeFileSync(path.join(project, "docs", "note.md"), "new\n")
-    await callTool(h, "execute.before", {
-      sessionID: "p1",
-      tool: "task",
-      input: { agent: "executor", prompt: "plan.md maintenance: refresh bullets" },
-    })
-    const rows = journalEntries(metricsDir).filter((r) => r.type === "maintenance")
-    assert.equal(rows.length, 1)
-    assert.equal(rows[0]!.plan, "plan.md")
-  } finally {
-    restore()
-  }
-})
-
 test("plan keying: a spec-region edit invalidates the bound approval (plan-edited)", async () => {
   const { defaultConfig } = await import("../../src/config/config.ts")
   const project = tmpDir()
-  fs.mkdirSync(path.join(project, ".opencode", "plans"), { recursive: true })
   const body = "# Progress\n\n- x\n\n# Objective\n\nSpec.\n"
-  fs.writeFileSync(path.join(project, ".opencode", "plans", "plan.md"), body)
   const metricsDir = tmpDir()
+  seedDraftPlans(metricsDir, project, { "plan.md": body })
   const gates = createGates(defaultConfig(), testJournaler(metricsDir))
   const edited = body.replace("Spec.", "Spec 2.")
-  fs.writeFileSync(path.join(project, ".opencode", "plans", "plan.md"), edited)
+  seedDraftPlans(metricsDir, project, { "plan.md": edited })
   const before = gates.planApprovalBinding(project, ["plan.md"])!.key
-  fs.writeFileSync(path.join(project, ".opencode", "plans", "plan.md"), body)
+  seedDraftPlans(metricsDir, project, { "plan.md": body })
   const after = gates.planApprovalBinding(project, ["plan.md"])!.key
   assert.notEqual(before, after)
   // A progress-only edit keeps the key.
-  fs.writeFileSync(
-    path.join(project, ".opencode", "plans", "plan.md"),
-    body.replace("- x", "- x\n- y"),
-  )
+  seedDraftPlans(metricsDir, project, { "plan.md": body.replace("- x", "- x\n- y") })
   assert.equal(gates.planApprovalBinding(project, ["plan.md"])!.key, after)
 })

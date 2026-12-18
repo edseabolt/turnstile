@@ -131,7 +131,7 @@ the OpenCode plugin runs.
   and the row shape is unchanged for telemetry consumers.
 - **Serialization cost and growth**: the cycle's gate evaluation runs
   inside its `BEGIN IMMEDIATE` write unit, which serializes writers across
-  every family in the database, so a long gate scan (a large plans dir) can
+  every family in the database, so a long gate scan (a large plan store) can
   delay other sessions' writers, and a busy-timeout loser fails open with
   its gate skipped. Family growth is unbounded in this design: a changing
   transcript fingerprint appends a `cc-snapshot` row per hook call, and the

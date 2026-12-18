@@ -162,7 +162,7 @@ Staleness then applies per approval kind. A restored _bound_ verdict is
 validated against the current files immediately (bound plan edited or
 removed → `plan-edited` / `plan-missing` STALE, no accept-once window). A
 restored unbound verdict carries its journaled `plansSig` stamp and is
-validated against the current dir (any plans-dir change →
+validated against the current store (any plan-store change →
 `signature-mismatch` STALE). A field-less legacy line keeps the accept-once
 window (accepted once and re-stamped). Any read error is fail-open. The
 window bounds only the live approval: bound approvals older than it stay

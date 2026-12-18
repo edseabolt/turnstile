@@ -10,6 +10,7 @@
 
 import { test } from "node:test"
 import assert from "node:assert/strict"
+import { DatabaseSync } from "node:sqlite"
 import * as fs from "node:fs"
 import * as os from "node:os"
 import * as path from "node:path"
@@ -24,6 +25,7 @@ import {
   journalEntries,
   ledgerOverJournalerRows,
   makeFakeHost,
+  seedDraftPlans,
   seedJournal,
   tmpDir,
   type FakeHost,
@@ -72,11 +74,12 @@ function removeProject(dir: string): void {
 }
 
 /**
- * Boots a temp project with one plan file and the plugin over a fake host.
- * When `bindPlan` is set, the metrics journal is pre-seeded with a bound
- * plan approval for parent `p1` before setup, so replay restores
- * `activePlan: "plan.md"` (the same binding route the ledger tests use).
- * @param opts Boot options: `planBody` ("" seeds no plan file), `strict`
+ * Boots a temp project with one draft plan row in the boot's journal
+ * database and the plugin over a fake host. When `bindPlan` is set, the
+ * metrics journal is pre-seeded with a bound plan approval for parent `p1`
+ * before setup, so replay restores `activePlan: "plan.md"` (the same
+ * binding route the ledger tests use).
+ * @param opts Boot options: `planBody` ("" seeds no plan row), `strict`
  *     sets `planImpactStrict: true`, `alwaysEnforce` arms from the first
  *     prompt (default true), `bindPlan` pre-seeds the bound approval.
  * @returns The host tables, metrics dir, project dir, and a restoring
@@ -96,14 +99,10 @@ async function bootImpact(
   restore: () => void
 }> {
   const project = projectDir()
-  if (opts.planBody !== "") {
-    fs.mkdirSync(path.join(project, ".opencode", "plans"), { recursive: true })
-    fs.writeFileSync(
-      path.join(project, ".opencode", "plans", "plan.md"),
-      opts.planBody ?? PLAN_BODY,
-    )
-  }
   const metricsDir = tmpDir()
+  if (opts.planBody !== "") {
+    seedDraftPlans(metricsDir, project, { "plan.md": opts.planBody ?? PLAN_BODY })
+  }
   if (opts.bindPlan) {
     seedJournal(metricsDir, [
       {
@@ -526,7 +525,7 @@ test("plan-impact: a throwing advisory prepend journals and never throws", async
 
 /**
  * The `planImpactFor` boundary's own fail-open arms, exercised directly: an
- * empty active plan, a plans dir without the bound plan, and an unreadable
+ * empty active plan, a plan store without the bound plan, and an unreadable
  * plan file each classify "none" (the unreadable case journaling the fs
  * error).
  */
@@ -534,9 +533,7 @@ test("plan-impact: planImpactFor fails open on an empty plan, a missing plan, an
   const metricsDir = tmpDir()
   const project = projectDir()
   t.after(() => removeProject(project))
-  const plansDir = path.join(project, ".opencode", "plans")
-  fs.mkdirSync(plansDir, { recursive: true })
-  fs.writeFileSync(path.join(plansDir, "plan.md"), PLAN_BODY)
+  seedDraftPlans(metricsDir, project, { "plan.md": PLAN_BODY })
   const ctx = createHooksCore({
     env: isolatedEnv(metricsDir),
     config: { home: metricsDir, alwaysEnforce: true },
@@ -546,22 +543,34 @@ test("plan-impact: planImpactFor fails open on an empty plan, a missing plan, an
   assert.equal(
     ctx.gates.planImpact(project, "other.md", target, false),
     "none",
-    "the bound plan is absent from the dir",
+    "the bound plan is absent from the store",
   )
-  // An unreadable "plan file": a directory where readFileSync expects bytes.
-  fs.rmSync(path.join(plansDir, "plan.md"))
-  fs.mkdirSync(path.join(plansDir, "plan.md"))
+  // An unreadable plan store: drop the approvals table under the live
+  // handle, so the row read throws to the fail-open catch.
+  const dbPath = path.join(metricsDir, "turnstile.db")
+  const raw = new DatabaseSync(dbPath)
+  raw.exec("DROP TABLE approvals")
+  raw.close()
   assert.equal(
     ctx.gates.planImpact(project, "plan.md", target, false),
     "none",
-    "an unreadable plan file fails open",
+    "an unreadable plan store fails open",
   )
+  // Restore the table before any helper re-opens the database: a missing
+  // table trips the schema shape guard at open.
+  const restore = new DatabaseSync(dbPath)
+  restore.exec(
+    "CREATE TABLE approvals (harness TEXT NOT NULL, project TEXT NOT NULL, " +
+      "key TEXT NOT NULL, name TEXT NOT NULL, scheme TEXT, updated_at TEXT NOT NULL, " +
+      "created_at TEXT, plan TEXT, PRIMARY KEY (harness, project, key))",
+  )
+  restore.close()
   const errors = journalEntries(metricsDir).filter(
-    (e) => e.type === "error" && String(e.error).startsWith("plans dir unreadable: "),
+    (e) => e.type === "error" && String(e.error).startsWith("plan store unreadable: "),
   )
   // Only the unreadable read fails loudly (the absent-name case returns
-  // before any fs error).
-  assert.equal(errors.length, 1, "the unreadable-plan fs error is journaled")
+  // before any store error).
+  assert.equal(errors.length, 1, "the unreadable-plan-store error is journaled")
 })
 
 /**
@@ -575,9 +584,7 @@ test("plan-impact: absolute targets relativize against the project dir", (t) => 
   const metricsDir = tmpDir()
   const project = projectDir()
   t.after(() => removeProject(project))
-  const plansDir = path.join(project, ".opencode", "plans")
-  fs.mkdirSync(plansDir, { recursive: true })
-  fs.writeFileSync(path.join(plansDir, "plan.md"), PLAN_BODY)
+  seedDraftPlans(metricsDir, project, { "plan.md": PLAN_BODY })
   const ctx = createHooksCore({
     env: isolatedEnv(metricsDir),
     config: { home: metricsDir, alwaysEnforce: true },
@@ -605,18 +612,15 @@ test("plan-impact: absolute targets relativize against the project dir", (t) => 
 })
 
 /**
- * The plan-file-self rule compares the plans-dir-relative path exactly: an
- * edit to the plan file itself classifies structural, while a same-named
- * file elsewhere in the repo does not (no bare-name trailing-segment
- * false positive).
+ * Plans live in the database, not at a path, so no file target is "the plan
+ * itself": a target at the legacy plan-store name classifies none unless the
+ * plan's scope names it, and a same-named file elsewhere does too.
  */
-test("plan-impact: the plan-file-self rule matches the plans-dir-relative path only", (t) => {
+test("plan-impact: no file target matches the plan itself (plans live in the database)", (t) => {
   const metricsDir = tmpDir()
   const project = projectDir()
   t.after(() => removeProject(project))
-  const plansDir = path.join(project, ".opencode", "plans")
-  fs.mkdirSync(plansDir, { recursive: true })
-  fs.writeFileSync(path.join(plansDir, "plan.md"), PLAN_BODY)
+  seedDraftPlans(metricsDir, project, { "plan.md": PLAN_BODY })
   const ctx = createHooksCore({
     env: isolatedEnv(metricsDir),
     config: { home: metricsDir, alwaysEnforce: true },
@@ -628,13 +632,13 @@ test("plan-impact: the plan-file-self rule matches the plans-dir-relative path o
       path.join(project, ".opencode", "plans", "plan.md"),
       false,
     ),
-    "structural",
-    "an edit to the plan file itself classifies structural",
+    "none",
+    "a target at the legacy plan-store name is not the plan itself",
   )
   assert.equal(
     ctx.gates.planImpact(project, "plan.md", path.join(project, "docs", "plan.md"), false),
     "none",
-    "a same-named file elsewhere in the repo does not",
+    "a same-named file elsewhere in the repo does not classify either",
   )
 })
 
@@ -647,10 +651,7 @@ test("plan-impact: the scope cache reuses an unchanged plan and rebuilds on edit
   const metricsDir = tmpDir()
   const project = projectDir()
   t.after(() => removeProject(project))
-  const plansDir = path.join(project, ".opencode", "plans")
-  fs.mkdirSync(plansDir, { recursive: true })
-  const planPath = path.join(plansDir, "plan.md")
-  fs.writeFileSync(planPath, PLAN_BODY)
+  seedDraftPlans(metricsDir, project, { "plan.md": PLAN_BODY })
   const ctx = createHooksCore({
     env: isolatedEnv(metricsDir),
     config: { home: metricsDir, alwaysEnforce: true },
@@ -659,11 +660,14 @@ test("plan-impact: the scope cache reuses an unchanged plan and rebuilds on edit
   assert.equal(ctx.gates.planImpact(project, "plan.md", target, false), "advisory")
   // Second call: cache hit, same verdict.
   assert.equal(ctx.gates.planImpact(project, "plan.md", target, false), "advisory")
-  // Edit the plan: the key changes, the scope rebuilds, README is gone.
-  fs.writeFileSync(
-    planPath,
-    PLAN_BODY.replace("Update `README.md` to describe the feature.", "Nothing named here."),
-  )
+  // Edit the plan (a re-record supersedes the row): the key changes, the
+  // scope rebuilds, README is gone.
+  seedDraftPlans(metricsDir, project, {
+    "plan.md": PLAN_BODY.replace(
+      "Update `README.md` to describe the feature.",
+      "Nothing named here.",
+    ),
+  })
   assert.equal(
     ctx.gates.planImpact(project, "plan.md", target, false),
     "none",

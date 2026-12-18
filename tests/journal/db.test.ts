@@ -16,7 +16,10 @@ import { test } from "node:test"
 
 import { closeDatabase, openDatabase } from "../../src/journal/db.ts"
 import { CORE_TABLE_COLUMNS, SCHEMA_VERSION } from "../../src/journal/schema.mjs"
+import { UPGRADE_STEPS } from "../../src/journal/schema-upgrade.mjs"
 import type { NewEntry } from "../../src/journal/store.ts"
+/** The oldest stamped version an in-place upgrade can start from. */
+const OLDEST_UPGRADEABLE = UPGRADE_STEPS[0]!.from
 
 /** Creates an isolated temp directory for one test's database file. */
 function scratch(): string {
@@ -131,11 +134,11 @@ test("a newer schema version is a hard stop with an actionable error", () => {
   fs.rmSync(dir, { recursive: true, force: true })
 })
 
-test("an older schema version is a hard stop naming the migrate command", () => {
+test("a version below the oldest upgrade step is a hard stop naming the migrate command", () => {
   const dir = scratch()
   const file = path.join(dir, "turnstile.db")
   const opened = openDatabase(file)
-  opened.store.setMeta("schema_version", String(SCHEMA_VERSION - 1))
+  opened.store.setMeta("schema_version", String(OLDEST_UPGRADEABLE - 1))
   closeDatabase(opened)
   assert.throws(
     () => openDatabase(file),

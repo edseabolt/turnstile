@@ -89,7 +89,7 @@ core: "src/ — one concern per boundary" {
   dispatchbudget: "dispatch-budget.ts\nper-leg loop caps, total-dispatch budget,\nread horizon"
   dispatchreviewgate: "dispatch-review-gate.ts\nreviewer round-cap + gate-evidence gate,\nwaiver consumption, ensemble credit"
   gatemessages: "gate-messages.ts\nshared cap-block + gate-unverified\nrefusal message composers"
-  plansscan: "plans-scan.ts\ncached plans-dir scan: names, spec-region\nkeys, Decomposition set"
+  plansscan: "plans-store.ts\ncached plan-store scan: names, spec-region\nkeys, Decomposition set"
   plangateenforce: "plan-gate-enforce.ts\nplan-approval + decomposition enforcement"
   plangatestatus: "plan-gate-status.ts\nplan-gate status mirror, plan preview/\nsummary, scope resolution"
   shellparse: "shell-parse.ts\nquote-aware command splitter + word\ntokenizer + redirect scanner (pure)"
@@ -136,7 +136,7 @@ ccentry -> adapter.ccshim
 adapter.ccshim -> adapter.ccprofile
 adapter.ccprofile -> adapter.ccstate
 adapter.ccprofile -> core.markers: "canonical regexes"
-adapter.ccprofile -> core.plansscan: "shared plans-dir scan"
+adapter.ccprofile -> core.plansscan: "shared plan-store scan"
 adapter.ccshim -> adapter.ccidentity
 adapter.ccshim -> adapter.ccusage: "enforce.ts runs the harvest\nin runHookWithState's finally"
 adapter.ccusage -> adapter.ccidentity: "sessionKey + transcript fingerprint"

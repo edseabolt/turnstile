@@ -115,7 +115,6 @@ function makeUsageDeps(opts?: {
   const deps: EnforceDeps = {
     journalTelemetry: seam,
     store,
-    plansDir: join(makeTempDir(), "plans"),
     projectDir: makeTempDir(),
     approvals: {
       planApprovalState: () => "absent",

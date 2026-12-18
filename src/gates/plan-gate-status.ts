@@ -5,10 +5,9 @@
  * from the exact same scan), the plan preview/summary surfaces, the approval
  * binding capture, and the plan-impact classifier with its owned scope cache.
  * Extracted from `src/gates-plan.ts`. Every consumer fails open: an
- * unreadable plans dir is journaled, never fatal.
+ * unreadable plan store is journaled, never fatal.
  */
 
-import * as fs from "node:fs"
 import * as path from "node:path"
 
 import type { Journaler } from "../journal/journal.ts"
@@ -18,21 +17,10 @@ import { waiverCovers } from "./gates-common.ts"
 import { classifyPlanImpact, planScopeFiles } from "./plan-scope.ts"
 import type { PlanImpact, PlanScope } from "./plan-scope.ts"
 import { planSpecRegion } from "./plan-region.ts"
-import { createPlansScanCache, journalPlansUnreadable, type PlansScan } from "./plans-scan.ts"
-import { evictTo } from "../util/bounded.ts"
+import { createPlansScanCache, journalPlansUnreadable, type PlansScan } from "./plans-store.ts"
 
-/** Cap of the plan-echo text cache (oldest-evicted, the repo map-cap pattern). */
-const PLAN_ECHO_CACHE_CAP = 32
-
-/** Upper bound on one plan file's echo contribution; larger files contribute nothing. */
+/** Upper bound on one plan's echo contribution; larger plans contribute nothing. */
 const PLAN_ECHO_MAX_BYTES = 1024 * 1024
-
-/** One cached plan file's echo text, validated per call by mtime and size. */
-interface PlanEchoEntry {
-  text: string
-  mtimeMs: number
-  size: number
-}
 
 /**
  * The red plan-gate status: the first blocker's preview, the blocker list,
@@ -82,7 +70,7 @@ export function promptPlanNames(prompt: string): string[] {
  * unique mentions). Prompt order, capped at five (the cap is inherited from
  * `promptPlanNames`).
  * @param prompt The dispatch prompt text.
- * @param scan The current plans-dir scan to resolve against.
+ * @param scan The current plan-store scan to resolve against.
  * @returns The referenced existing plan names, prompt order, deduped, ≤ five.
  */
 export function referencedPlans(prompt: string, scan: PlansScan): string[] {
@@ -112,7 +100,7 @@ export function promptIssueNumbers(text: string): string[] {
  * not match `issue-5450-x.md`). Pure text over the scan; callers bind only
  * a unique match.
  * @param text The text scanned for issue numbers.
- * @param scan The current plans-dir scan.
+ * @param scan The current plan-store scan.
  * @returns The matching decomposed plan names, scan order, deduped.
  */
 export function issuePlanMatches(text: string, scan: PlansScan): string[] {
@@ -133,7 +121,7 @@ export function issuePlanMatches(text: string, scan: PlansScan): string[] {
  * name carries a key in both maps (all are built from the same entries).
  * A live legacy record is transparently re-keyed to the current scheme as
  * a side effect (see `planApprovalState`).
- * @param scan The current plans-dir scan.
+ * @param scan The current plan-store scan.
  * @param ledger The gate ledger carrying the durable approval store.
  * @param projectDir The current project directory (the scope key).
  * @param sessionID The parent session ID (the re-key journal row's
@@ -164,7 +152,7 @@ function pendingPlans(
  * the record cannot prove the spec region unchanged), `never-approved`
  * otherwise (no usable record). Idempotent: a stale record re-probes
  * without writes: the re-key only fires on a live verdict.
- * @param scan The current plans-dir scan.
+ * @param scan The current plan-store scan.
  * @param ledger The gate ledger carrying the durable approval store.
  * @param projectDir The current project directory (the scope key).
  * @param name The plan name to classify.
@@ -192,7 +180,7 @@ function pendingCauseOf(
  * forces chunk citations for unrelated work), or, when no ledger is
  * present, the first sorted decomposed plan (the legacy rule, applied
  * byte-identically).
- * @param scan The current plans-dir scan.
+ * @param scan The current plan-store scan.
  * @param projectDir The current project directory (the scope key).
  * @param sessionID The parent session ID (the re-key journal row's
  *     provenance).
@@ -227,7 +215,7 @@ export function decompFallback(
  * still empty until the first green dispatch stamps it.
  * @param journaler The telemetry writer for the stale-drop entries.
  * @param s The session's gate state (mutated).
- * @param scan The current plans-dir scan.
+ * @param scan The current plan-store scan.
  * @param sessionID The session whose stale drop is journaled.
  */
 function reconcilePlanStamp(
@@ -251,14 +239,14 @@ function reconcilePlanStamp(
 /**
  * The bound half of `reconcilePlanStamp`: a bound approval is stale when the
  * bound plan has disappeared from the dir (`plan-missing`) or its content
- * key has changed (`plan-edited`): changes to OTHER plans-dir files never
+ * key has changed (`plan-edited`): changes to OTHER plan-store rows never
  * invalidate it. A still-matching bound plan re-stamps its key and the dir
  * signature idempotently (how a replay-restored bound verdict validates on
  * the next enforcing dispatch). A stale drop keeps the identity fields
  * (they inform the red preview and clear on the next stamp or reset).
  * @param journaler The telemetry writer for the stale-drop entries.
  * @param s The session's gate state (mutated).
- * @param scan The current plans-dir scan.
+ * @param scan The current plan-store scan.
  * @param sessionID The session whose stale drop is journaled.
  */
 function reconcileBoundStamp(
@@ -288,15 +276,15 @@ function reconcileBoundStamp(
 }
 
 /**
- * The leading preview of one plan file's body: the first ~40 non-heading
+ * The leading preview of one plan's body: the first ~40 non-heading
  * lines (lines not beginning with '#' after optional leading whitespace),
  * joined and trimmed. Feeds the permission-ask message so the human sees the
  * plan's body without the heading scaffold.
- * @param bytes The plan file bytes.
- * @returns The head text, or "" when the file has no non-heading lines.
+ * @param text The plan text.
+ * @returns The head text, or "" when the plan has no non-heading lines.
  */
-function planHead(bytes: Buffer): string {
-  const lines = bytes.toString("utf8").split("\n")
+function planHead(text: string): string {
+  const lines = text.split("\n")
   const body = lines
     .filter((line) => !/^\s*#/.test(line))
     .slice(0, 40)
@@ -307,25 +295,19 @@ function planHead(bytes: Buffer): string {
 /**
  * Builds the `{ file, head }` preview for one plan of a scan: the resolved
  * active name when given, else the first sorted plan (the legacy preview):
- * reading that plan's bytes once (they were already read to compute the
- * scan key). Shared by both `planSummary` and the escalatable plan gate so
- * the ask names exactly the plan the resolved enforcement would act on.
- * @param scan The current plans-dir scan.
- * @param plansDir The absolute plans directory of `scan`.
+ * the text comes from the scan (no file reads). Shared by both `planSummary`
+ * and the escalatable plan gate so the ask names exactly the plan the
+ * resolved enforcement would act on.
+ * @param scan The current plan-store scan.
  * @param activeName The resolved active plan name, or null/undefined for
  *     the first-sorted fallback.
  * @returns The plan's `{ file, head }`.
  */
-function planPreview(
-  scan: PlansScan,
-  plansDir: string,
-  activeName?: string | null,
-): { file: string; head: string } {
+function planPreview(scan: PlansScan, activeName?: string | null): { file: string; head: string } {
   // The callers guard names.length === 0 before calling, so names[0] exists;
   // the non-null assertion is enforced by that guard, not silently assumed.
   const name = activeName ?? scan.names[0]!
-  const bytes = fs.readFileSync(path.join(plansDir, name))
-  return { file: name, head: planHead(bytes) }
+  return { file: name, head: planHead(scan.texts.get(name) ?? "") }
 }
 
 /**
@@ -336,7 +318,7 @@ function planPreview(
  * approval, so the dispatch is exempt (green) even while other plans stay
  * pending; the exempt resolution is traced here, where it is decided.
  * @param journaler The telemetry writer for the exempt trace.
- * @param scan The current plans-dir scan.
+ * @param scan The current plan-store scan.
  * @param s The session's gate state (the bound-plan fallback).
  * @param sessionID The parent session ID (the exempt trace's provenance).
  * @param prompt The dispatch prompt text ("" when absent).
@@ -372,13 +354,11 @@ function resolveBlockers(
  * plus its pending cause. Returns null when nothing blocks the dispatch
  * (no pending plan, or the resolved set is exempt).
  * @param journaler The telemetry writer for the exempt trace.
- * @param scan The current plans-dir scan.
+ * @param scan The current plan-store scan.
  * @param ledger The gate ledger to read state from.
  * @param s The session's gate state (the bound-plan fallback).
  * @param sessionID The parent session ID.
  * @param prompt The dispatch prompt text ("" when absent).
- * @param projectDir The current project directory (the scope key).
- * @param plansDir The resolved plans directory (the preview's source).
  * @returns The red shape, or null when the dispatch is exempt.
  */
 function redStatus(
@@ -389,7 +369,6 @@ function redStatus(
   sessionID: string,
   prompt: string,
   projectDir: string,
-  plansDir: string,
 ): PlanGateRed | null {
   const pending = pendingPlans(scan, ledger, projectDir, sessionID)
   if (pending.length === 0) return null
@@ -400,7 +379,7 @@ function redStatus(
   const first = blockers[0]!
   return {
     red: true,
-    summary: planPreview(scan, plansDir, first),
+    summary: planPreview(scan, first),
     blockers,
     cause: pendingCauseOf(scan, ledger, projectDir, first),
   }
@@ -425,7 +404,7 @@ function relativizeTarget(projectDir: string, targetPath: string): string {
 
 /**
  * The state shared by the plan-gate status surfaces: the resolved config,
- * the journaler, the instance-local plans-scan cache, the gate's stage
+ * the journaler, the instance-local plan-store scan cache, the gate's stage
  * group, and the owned impact-scope cache cell.
  */
 interface PlanGateStatusState {
@@ -433,51 +412,43 @@ interface PlanGateStatusState {
   config: TurnstileConfig
   /** The telemetry writer for gate and blocked entries. */
   journaler: Journaler
-  /** The instance-local plans-dir scan cache. */
+  /** The instance-local plan-store scan cache. */
   cache: ReturnType<typeof createPlansScanCache>
   /** The plan gate's guarding stage group (see {@link planGateStages}). */
   stages: string[]
   /** The owned impact-scope cache cell (one entry, replaced in place). */
   impactScope: { entry: { planName: string; key: string; scope: PlanScope } | null }
-  /** The plan-echo text cache, keyed `${plansDir}\u0000${name}`. */
-  echoCache: Map<string, PlanEchoEntry>
 }
 
 /**
  * Builds (or cache-hits) the scope of the bound plan: the cache key is the
- * scan's per-file sha256 key, so a spec-region edit rebuilds and an
- * unchanged plan reuses the extracted scope without re-reading the file.
+ * scan's per-plan sha256 key, so a spec-region edit rebuilds and an
+ * unchanged plan reuses the extracted scope without re-tokenizing.
  * @param st The shared plan-gate status state.
- * @param plansDir The resolved plans directory.
- * @param scan The current plans-dir scan.
+ * @param scan The current plan-store scan.
  * @param activePlan The bound plan name (a scan member).
  * @returns The plan's extracted scope.
  */
-function planScopeFor(
-  st: PlanGateStatusState,
-  plansDir: string,
-  scan: PlansScan,
-  activePlan: string,
-): PlanScope {
+function planScopeFor(st: PlanGateStatusState, scan: PlansScan, activePlan: string): PlanScope {
   const key = scan.fileKeys.get(activePlan)!
   const cached = st.impactScope.entry
   if (cached !== null && cached.planName === activePlan && cached.key === key) {
     return cached.scope
   }
-  const bytes = fs.readFileSync(path.join(plansDir, activePlan))
-  const scope = planScopeFiles(planSpecRegion(bytes))
+  const scope = planScopeFiles(
+    planSpecRegion(Buffer.from(scan.texts.get(activePlan) ?? "", "utf8")),
+  )
   st.impactScope.entry = { planName: activePlan, key, scope }
   return scope
 }
 
 /**
- * Returns a plan file's name and a short body preview, or undefined when
- * the plans dir is absent, unreadable, or empty (fail-open; a named plan
- * that has since vanished fails open the same way). The preview is the
- * first ~40 non-heading lines of the named plan when `activeName` is
- * given, else the first sorted plan; shared with the escalatable plan gate
- * so the ask the evaluate handler surfaces names the same file and shows
- * its body.
+ * Returns a plan's name and a short body preview, or undefined when the
+ * plan store is unreadable or the project holds no plans (fail-open). The
+ * preview is the first ~40 non-heading lines of the named plan when
+ * `activeName` is given, else the first sorted plan; shared with the
+ * escalatable plan gate so the ask the evaluate handler surfaces names the
+ * same plan and shows its body.
  * @param st The shared plan-gate status state.
  * @param projectDir The current project directory.
  * @param activeName Optional resolved active plan name; undefined falls
@@ -489,14 +460,12 @@ function planSummary(
   projectDir: string,
   activeName?: string,
 ): { file: string; head: string } | undefined {
-  const plansDir = st.cache.resolvePlansDir(projectDir)
   try {
-    if (!fs.existsSync(plansDir)) return undefined
-    const scan = st.cache.get(plansDir)
+    const scan = st.cache.get(projectDir)
     if (scan.names.length === 0) return undefined
-    return planPreview(scan, plansDir, activeName)
+    return planPreview(scan, activeName)
   } catch (e) {
-    // Journal the fail-open so the unreadable plans dir stays observable.
+    // Journal the fail-open so the unreadable plan store stays observable.
     journalPlansUnreadable(st.journaler, e)
     return undefined
   }
@@ -546,10 +515,8 @@ function planGateStatus(
 ): { red: false } | PlanGateRed {
   const s = ledger.state(sessionID)
   if (waiverCovers(s, st.stages)) return { red: false }
-  const plansDir = st.cache.resolvePlansDir(projectDir)
   try {
-    if (!fs.existsSync(plansDir)) return { red: false }
-    const scan = st.cache.get(plansDir)
+    const scan = st.cache.get(projectDir)
     if (scan.names.length === 0) return { red: false }
     // Reconcile this session's approval with the current scan (bound
     // per-plan rule or the unbound dir-signature rule: same as
@@ -561,86 +528,70 @@ function planGateStatus(
     reconcilePlanStamp(st.journaler, s, scan, sessionID)
     if (s.hasPlanVerdict) return { red: false }
     return (
-      redStatus(st.journaler, scan, ledger, s, sessionID, prompt ?? "", projectDir, plansDir) ?? {
+      redStatus(st.journaler, scan, ledger, s, sessionID, prompt ?? "", projectDir) ?? {
         red: false,
       }
     )
   } catch (e) {
-    // Journal the fail-open so an unreadable plans dir stays observable.
+    // Journal the fail-open so an unreadable plan store stays observable.
     journalPlansUnreadable(st.journaler, e)
     return { red: false }
   }
 }
 
 /**
- * Returns the current plans-dir signature for approval-time stamping, or
- * null when the dir is absent or unreadable (fail-open: an unstampable
- * approval behaves as unknown and is validated on the next enforcing
- * dispatch).
+ * Returns the current plan-store signature for approval-time stamping, or
+ * null when the store is unreadable (fail-open: an unstampable approval
+ * behaves as unknown and is validated on the next enforcing dispatch).
  * @param st The shared plan-gate status state.
  * @param projectDir The current project directory.
- * @returns The plans-dir content signature, or null when absent/unreadable.
+ * @returns The plan-store content signature, or null when unreadable.
  */
 function plansSignature(st: PlanGateStatusState, projectDir: string): string | null {
-  const plansDir = st.cache.resolvePlansDir(projectDir)
-  if (!fs.existsSync(plansDir)) return null
   try {
-    return st.cache.get(plansDir).key
+    return st.cache.get(projectDir).key
   } catch (e) {
-    // Journal the fail-open so the unreadable plans dir stays observable.
+    // Journal the fail-open so the unreadable plan store stays observable.
     journalPlansUnreadable(st.journaler, e)
     return null
   }
 }
 
 /**
- * Reads one named plan file's echo text, validated against the echo cache by
- * mtime and size: a cache hit returns the cached text without re-reading, a
- * stat mismatch re-reads, and a file over the 1 MiB bound contributes
- * nothing. Fail open: a missing plan (a prompt may name absent files)
- * silently contributes nothing; any other read error journals the unreadable
- * plans dir and contributes nothing, so suppression never throws.
- * @param st The shared plan-gate status state.
- * @param plansDir The resolved plans directory.
- * @param name The plan file name.
- * @returns The file's text, or "" when unreadable, missing, or oversized.
+ * Reads one named plan's echo text from the scan: a plan over the 1 MiB
+ * bound contributes nothing. Fail open: a missing plan (a prompt may name
+ * absent plans) silently contributes nothing, so suppression never throws.
+ * @param scan The current plan-store scan.
+ * @param name The plan name.
+ * @returns The plan's text, or "" when missing or oversized.
  */
-function planEchoFileText(st: PlanGateStatusState, plansDir: string, name: string): string {
-  const file = path.join(plansDir, name)
-  const key = `${plansDir}\u0000${name}`
-  try {
-    const stat = fs.statSync(file)
-    const cached = st.echoCache.get(key)
-    if (cached !== undefined && cached.mtimeMs === stat.mtimeMs && cached.size === stat.size) {
-      return cached.text
-    }
-    if (stat.size > PLAN_ECHO_MAX_BYTES) return ""
-    const text = fs.readFileSync(file, "utf8")
-    st.echoCache.set(key, { text, mtimeMs: stat.mtimeMs, size: stat.size })
-    evictTo(st.echoCache, PLAN_ECHO_CACHE_CAP)
-    return text
-  } catch (e) {
-    if ((e as NodeJS.ErrnoException)?.code !== "ENOENT") journalPlansUnreadable(st.journaler, e)
-    return ""
-  }
+function planEchoText(scan: PlansScan, name: string): string {
+  const text = scan.texts.get(name) ?? ""
+  return text.length > PLAN_ECHO_MAX_BYTES ? "" : text
 }
 
 /**
- * Returns the concatenated untrusted plan-echo text for a round's named plan
- * files: the content marker-echo suppression compares plan-reviewer output
- * against before the live parse. Names are deduped; each readable file's
- * text is joined with newline separators. Fail open per file (see
- * {@link planEchoFileText}): nothing here throws.
+ * Returns the concatenated untrusted plan-echo text for a round's named
+ * plans: the content marker-echo suppression compares plan-reviewer output
+ * against before the live parse. Names are deduped; each readable plan's
+ * text is joined with newline separators. Fail open per plan (see
+ * {@link planEchoText}): nothing here throws.
  * @param st The shared plan-gate status state.
  * @param projectDir The current project directory.
- * @param names The plan file names the round's dispatch targeted.
+ * @param names The plan names the round's dispatch targeted.
  * @returns The concatenated plan contents, "" when nothing is readable.
  */
-function planEchoText(st: PlanGateStatusState, projectDir: string, names: string[]): string {
-  const plansDir = st.cache.resolvePlansDir(projectDir)
+function planEchoTextOf(st: PlanGateStatusState, projectDir: string, names: string[]): string {
+  let scan: PlansScan
+  try {
+    scan = st.cache.get(projectDir)
+  } catch (e) {
+    journalPlansUnreadable(st.journaler, e)
+    return ""
+  }
   const parts: string[] = []
   for (const name of [...new Set(names)]) {
-    const text = planEchoFileText(st, plansDir, name)
+    const text = planEchoText(scan, name)
     if (text !== "") parts.push(text)
   }
   return parts.join("\n")
@@ -653,7 +604,7 @@ function planEchoText(st: PlanGateStatusState, projectDir: string, names: string
  * ambiguous set, or no survivor yield undefined (the approval stays
  * unbound). Pure: no fs, no caching; the dir-resolution and fail-open
  * handling live with the callers.
- * @param scan The current plans-dir scan.
+ * @param scan The current plan-store scan.
  * @param candidates The plan names extracted from the dispatch prompt
  *     (`promptPlanNames` output).
  * @returns The unique bound identity, or undefined when unresolvable.
@@ -672,12 +623,11 @@ export function bindingForScan(
 
 /**
  * Returns the plan identity to bind an approval to: the dispatch prompt's
- * plan candidates intersected with the current plans dir. Exactly one
- * distinct candidate that exists in the dir binds (`{ name, key }`, the
- * key being that file's spec-region sha256 hex); zero candidates, an
- * ambiguous set, an
- * absent dir, or an unreadable dir fail open to undefined (the approval
- * stays unbound and keeps the dir-signature rule). The candidate
+ * plan candidates intersected with the project's plan rows. Exactly one
+ * distinct candidate that exists in the store binds (`{ name, key }`, the
+ * key being that plan's spec-region sha256 hex); zero candidates, an
+ * ambiguous set, or an unreadable store fail open to undefined (the
+ * approval stays unbound and keeps the store-signature rule). The candidate
  * intersection itself is the exported {@link bindingForScan} core, shared
  * with the Claude Code verdict capture.
  * @param st The shared plan-gate status state.
@@ -691,12 +641,10 @@ function planApprovalBinding(
   projectDir: string,
   candidates: string[],
 ): { name: string; key: string } | undefined {
-  const plansDir = st.cache.resolvePlansDir(projectDir)
   try {
-    if (!fs.existsSync(plansDir)) return undefined
-    return bindingForScan(st.cache.get(plansDir), candidates)
+    return bindingForScan(st.cache.get(projectDir), candidates)
   } catch (e) {
-    // Journal the fail-open so the unreadable plans dir stays observable.
+    // Journal the fail-open so the unreadable plan store stays observable.
     journalPlansUnreadable(st.journaler, e)
     return undefined
   }
@@ -705,16 +653,17 @@ function planApprovalBinding(
 /**
  * Classifies a parent tool call's target against the bound active plan's
  * scope. Returns `"none"` when no plan is bound, the plan is absent from
- * the dir, or the plans dir is unreadable (fail-open, journaling the fs
+ * the store, or the plan store is unreadable (fail-open, journaling the
  * error like the other plan-gate consumers). In equality mode (write/edit
  * targets) the target is first relativized against `projectDir`: hosts
  * report absolute paths while scope entries are repo-relative; a target
  * outside the project dir relativizes to "" and classifies
  * `uninspectable`: a verdict the hook layer maps to the hands-on ladder
- * rather than an allow. The scope is cached per plan keyed by the scan's per-file
- * sha256 key, so an unchanged plan is never re-read or re-tokenized.
- * Classifies with `classifyPlanImpact`: the plan-file-self rule names the
- * bound plan, so an edit to the plan file itself classifies `structural`.
+ * rather than an allow. The scope is cached per plan keyed by the scan's
+ * per-plan sha256 key, so an unchanged plan is never re-tokenized.
+ * Classifies with `classifyPlanImpact`; the plan-file-self rule is
+ * disabled (plans live in the database, not at a path, so no file target
+ * is "the plan itself").
  * @param st The shared plan-gate status state.
  * @param projectDir The current project directory.
  * @param activePlan The bound active plan name ("" means none bound).
@@ -732,21 +681,15 @@ function planImpactFor(
   matchInText: boolean,
 ): PlanImpact {
   if (activePlan === "") return "none"
-  const plansDir = st.cache.resolvePlansDir(projectDir)
   try {
-    if (!fs.existsSync(plansDir)) return "none"
-    const scan = st.cache.get(plansDir)
+    const scan = st.cache.get(projectDir)
     if (!scan.names.includes(activePlan)) return "none"
-    const scope = planScopeFor(st, plansDir, scan, activePlan)
+    const scope = planScopeFor(st, scan, activePlan)
     const target = matchInText ? targetPath : relativizeTarget(projectDir, targetPath)
     if (target === "") return "uninspectable"
-    // The self rule compares against the plans-dir-relative path (e.g.
-    // `.opencode/plans/foo.md`), not the bare name: a bare-name match
-    // would false-positive on any same-named file in the repo.
-    const planRel = path.relative(path.resolve(projectDir), path.join(plansDir, activePlan))
-    return classifyPlanImpact(target, scope, planRel, matchInText)
+    return classifyPlanImpact(target, scope, "", matchInText)
   } catch (e) {
-    // Journal the fail-open so an unreadable plans dir stays observable.
+    // Journal the fail-open so an unreadable plan store stays observable.
     journalPlansUnreadable(st.journaler, e)
     return "none"
   }
@@ -754,12 +697,12 @@ function planImpactFor(
 
 /**
  * Creates the plan-gate status mirror and plan-scope surfaces, bound to one
- * resolved config + journaler + plans-scan cache. The surfaces hold no
+ * resolved config + journaler + plan-store scan cache. The surfaces hold no
  * closure state beyond the shared state object (the impact-scope cache is
  * an owned cell on it), so the bodies live at module level.
  * @param config The resolved plugin configuration.
  * @param journaler The telemetry writer for gate and blocked entries.
- * @param cache The instance-local plans-dir scan cache.
+ * @param cache The instance-local plan-store scan cache.
  * @returns `planGateStatus`, `planSummary`, `plansSignature`,
  *     `planApprovalBinding`, and `planImpactFor`.
  */
@@ -797,14 +740,13 @@ export function createPlanGateStatus(
     cache,
     stages: planGateStages(config),
     impactScope: { entry: null },
-    echoCache: new Map(),
   }
   return {
     planGateStatus: (projectDir, ledger, sessionID, prompt) =>
       planGateStatus(st, projectDir, ledger, sessionID, prompt),
     planSummary: (projectDir, activeName) => planSummary(st, projectDir, activeName),
     plansSignature: (projectDir) => plansSignature(st, projectDir),
-    planEchoText: (projectDir, names) => planEchoText(st, projectDir, names),
+    planEchoText: (projectDir, names) => planEchoTextOf(st, projectDir, names),
     planApprovalBinding: (projectDir, candidates) =>
       planApprovalBinding(st, projectDir, candidates),
     planImpactFor: (projectDir, activePlan, targetPath, matchInText) =>

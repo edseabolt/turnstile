@@ -10,7 +10,6 @@
 
 import { test } from "node:test"
 import assert from "node:assert/strict"
-import * as fs from "node:fs"
 import * as path from "node:path"
 
 import { BlockError } from "../../src/gates/gates.ts"
@@ -26,6 +25,7 @@ import {
   isolatedEnv,
   journalEntries,
   makeFakeHost,
+  seedDraftPlans,
   parseSeedLines,
   seedJournal as seedJournalEntries,
   testJournaler,
@@ -366,9 +366,9 @@ function coreWith(
   return { ctx, metricsDir }
 }
 
-/** Boots the plugin in a temp project dir containing a plan file (so the
- *  plan gate is live) with injected config overrides, for plugin-driven
- *  hook-body tests.
+/** Boots the plugin in a temp project dir with a draft plan row in the
+ *  boot's journal database (so the plan gate is live) with injected config
+ *  overrides, for plugin-driven hook-body tests.
  *  @param config Injected config overrides (applied last by loadConfig).
  *  @returns The host tables, the journal's metrics dir, the dispose, and
  *  the restore (dispose + chdir back). */
@@ -379,9 +379,8 @@ async function bootObserve(config: Partial<TurnstileConfig>): Promise<{
   restore: () => void
 }> {
   const project = tmpDir()
-  fs.mkdirSync(path.join(project, ".opencode", "plans"), { recursive: true })
-  fs.writeFileSync(path.join(project, ".opencode", "plans", "plan.md"), "# P\n")
   const metricsDir = tmpDir()
+  seedDraftPlans(metricsDir, project, { "plan.md": "# P\n" })
   const h = makeFakeHost()
   const prev = process.cwd()
   process.chdir(project)
