@@ -172,6 +172,12 @@ test("a planner delivery with no candidate and no heading records nothing", asyn
       result: { output: "No heading here, just prose." },
     })
     assert.deepEqual(planRows(metricsDir, project), [])
+    // The drop is observable: one journal row names the delivery.
+    const drops = journalEntries(metricsDir).filter(
+      (l) => l.type === "error" && String(l.error).includes("planner plan delivery dropped"),
+    )
+    assert.equal(drops.length, 1)
+    assert.match(String(drops[0]!.error), /c1/)
   } finally {
     restore()
   }

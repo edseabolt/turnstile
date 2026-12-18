@@ -286,7 +286,32 @@ test("plans-store: ingestMissingDraftPlan records a plan carried in a fenced blo
   try {
     const carried = `Here is the plan for notes.md:\n\n\`\`\`md\n${PLAN}\`\`\`\n`
     assert.equal(ingestMissingDraftPlan(port, "/p", "notes.md", carried), true)
-    assert.equal(planText(port, "/p", "notes.md"), carried)
+    assert.equal(planText(port, "/p", "notes.md"), PLAN)
+  } finally {
+    closeDatabase(opened)
+  }
+})
+
+test("plans-store: ingestMissingDraftPlan ignores a long prompt that only mentions the plan", () => {
+  const { port, opened } = openedStore()
+  try {
+    const mention =
+      "GATE: PASS — approve notes.md, the plan looks solid, please go ahead with the executor dispatch"
+    assert.ok(mention.length >= 64)
+    assert.equal(ingestMissingDraftPlan(port, "/p", "notes.md", mention), false)
+    assert.equal(planText(port, "/p", "notes.md"), null)
+    assert.equal(port.store.approvalsForProject("test", projectScope("/p")).length, 0)
+  } finally {
+    closeDatabase(opened)
+  }
+})
+
+test("plans-store: ingestMissingDraftPlan ignores a short fenced block with no heading", () => {
+  const { port, opened } = openedStore()
+  try {
+    const carried = "```\njust a snippet\n```"
+    assert.equal(ingestMissingDraftPlan(port, "/p", "notes.md", carried), false)
+    assert.equal(planText(port, "/p", "notes.md"), null)
   } finally {
     closeDatabase(opened)
   }

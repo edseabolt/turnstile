@@ -169,7 +169,8 @@ async function attributePlanDelivery(
  * production write path for planner-produced plans): the row name is the
  * planner dispatch prompt's unique `*.md` candidate when there is exactly
  * one, otherwise the plan's first `# ` heading derives it; a delivery with
- * neither names nothing and is dropped. Fail-open: any error journals and
+ * neither names nothing and is dropped with a one-line journal row
+ * (observability only). Fail-open: any error journals and
  * never touches the delivery. Exported for the fail-open test, which drives
  * the guard with a hostile context.
  * @param ctx The shared per-setup context.
@@ -187,7 +188,13 @@ export function recordPlannerPlanDelivery(
     const parent = ctx.ledger.parentOf(child)
     const candidates = [...new Set(ctx.plannerPlanTarget.get(parent) ?? [])]
     const name = candidates.length === 1 ? candidates[0]! : planNameFromHeading(output)
-    if (name === "") return
+    if (name === "") {
+      ctx.journaler.journal({
+        type: "error",
+        error: `planner plan delivery dropped: no plan name for child ${child}`,
+      })
+      return
+    }
     recordDraftPlan(ctx.journaler, ctx.currentProjectDir(parent), name, output)
   } catch (e) {
     ctx.journaler.journal({ type: "error", error: `planner plan delivery: ${e}` })
