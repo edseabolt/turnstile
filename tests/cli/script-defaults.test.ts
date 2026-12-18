@@ -553,6 +553,33 @@ describe("evidence git-hook family", () => {
     assert.match(body, /git status --porcelain -- src\/journal\/schema\.mjs scripts\/db\.mjs/)
     assert.match(body, /skipping the evidence auto-refresh/)
   })
+
+  test("each head-moving hook passes its name to the shared body", () => {
+    for (const [name, arg] of [
+      ["post-commit", "post-commit"],
+      ["post-merge", "post-merge"],
+      ["post-rewrite", "post-rewrite"],
+    ])
+      assert.match(hook(name), new RegExp(`refresh-evidence\\.sh" ${arg}`))
+  })
+
+  test("the shared body suppresses a volatile-only refresh on post-merge only", () => {
+    const body = hook("refresh-evidence.sh")
+    assert.match(body, /-eq 3/, "the volatile-only exit code is handled")
+    assert.match(body, /"\$1" = "post-merge"/, "suppression is scoped to post-merge")
+    assert.match(
+      body,
+      /git checkout -- \.turnstile\/evidence\.json \.turnstile\/evidence\.md/,
+      "the restore",
+    )
+    assert.match(body, /pre=\$\(git status --porcelain/, "the pre-emit snapshot guards the restore")
+  })
+
+  test("the emitter documents the volatile-only exit", () => {
+    const emitter = readSource("evidence.mjs")
+    assert.match(emitter, /volatile-only/, "the signal is named")
+    assert.match(emitter, /exit 3|return 3/, "the exit code is documented")
+  })
 })
 
 describe("evidence hook family in a temp repo", () => {
@@ -569,6 +596,37 @@ describe("evidence hook family in a temp repo", () => {
     `writeFileSync(".turnstile/evidence.md", "# evidence")`,
     "",
   ].join("\n")
+
+  // A second stub for the suppression scenarios: it writes the badge pair on
+  // the first run (exit 0, so the initial badge commit still stacks). When a
+  // `.turnstile/volatile` trigger file exists it rewrites only the volatile
+  // `generatedAt` field, deletes the trigger, and exits 3, the emitter's
+  // volatile-only signal. The trigger keeps the stub's exit-3 arm
+  // single-shot: the badge commit the re-stamp stacks fires post-commit
+  // again, and without the trigger that nested run exits 0 without
+  // modifying anything, so the hook family terminates (the real emitter's
+  // loop guard is its journal timestamps, which a stub has none of).
+  const VOLATILE_STUB_EMITTER = [
+    `import { existsSync, mkdirSync, readFileSync, rmSync, writeFileSync } from "node:fs"`,
+    `mkdirSync(".turnstile", { recursive: true })`,
+    `if (!existsSync(".turnstile/evidence.json")) {`,
+    `  writeFileSync(".turnstile/evidence.json", '{"stub":true}')`,
+    `  writeFileSync(".turnstile/evidence.md", "# evidence")`,
+    `  process.exit(0)`,
+    `}`,
+    `if (!existsSync(".turnstile/volatile")) process.exit(0)`,
+    `rmSync(".turnstile/volatile")`,
+    `const doc = JSON.parse(readFileSync(".turnstile/evidence.json", "utf8"))`,
+    `doc.generatedAt = new Date().toISOString()`,
+    `writeFileSync(".turnstile/evidence.json", JSON.stringify(doc))`,
+    `process.exit(3)`,
+    "",
+  ].join("\n")
+
+  /** Arms the volatile stub's single exit-3 shot for the next emit run. */
+  function armVolatile(repo: string): void {
+    fs.writeFileSync(join(repo, ".turnstile", "volatile"), "arm\n")
+  }
 
   /** Creates a temp git repo with the shipped hook family active. */
   function initHookRepo(): string {
@@ -681,6 +739,87 @@ describe("evidence hook family in a temp repo", () => {
       assertStillQuiet(repo, before, "dirty schema sources skip the refresh")
     } finally {
       fs.rmSync(repo, { recursive: true, force: true })
+    }
+  })
+
+  test("post-merge restores a volatile-only refresh; post-commit still re-stamps", () => {
+    // The stub is committed first, so its own first-write run stacks the
+    // initial badge commit (the exit-0 arm). Arming the trigger and
+    // committing b.txt fires post-commit with rc 3, which must still
+    // re-stamp (that re-stamp keeps multi-commit pull requests non-amber in
+    // CI). A fetched commit merged with --ff-only then fires post-merge with
+    // rc 3, which must restore instead: no content-free badge commit, no
+    // tracked modification, HEAD left at the fetched commit. (A --no-ff
+    // merge cannot serve here: git removes MERGE_HEAD only after the
+    // post-merge hook, so the shared body's in-progress-state guard skips
+    // the emit entirely on that path.)
+    const repo = initHookRepo()
+    const fork = fs.mkdtempSync(join(os.tmpdir(), "turnstile-hooks-volatile-"))
+    try {
+      fs.writeFileSync(join(repo, "scripts", "evidence.mjs"), VOLATILE_STUB_EMITTER)
+      execFileSync("git", ["add", "scripts"], { cwd: repo })
+      execFileSync("git", ["commit", "-q", "-m", "add stub emitter"], { cwd: repo })
+      assert.equal(badgeCount(repo), 1, "the first badge commit stacks (exit-0 arm)")
+      commitFile(repo, "a.txt")
+      assert.equal(badgeCount(repo), 1, "the fresh path stacks nothing")
+      armVolatile(repo)
+      commitFile(repo, "b.txt")
+      assert.equal(badgeCount(repo), 2, "post-commit keeps the volatile re-stamp")
+      execFileSync("git", ["clone", "-q", repo, fork], { cwd: repo })
+      execFileSync("git", ["config", "user.name", "turnstile test"], { cwd: fork })
+      execFileSync("git", ["config", "user.email", "test@turnstile.invalid"], { cwd: fork })
+      fs.writeFileSync(join(fork, "c.txt"), "c.txt\n")
+      execFileSync("git", ["add", "c.txt"], { cwd: fork })
+      execFileSync("git", ["commit", "-q", "-m", "add c.txt"], { cwd: fork })
+      execFileSync("git", ["fetch", "-q", fork], { cwd: repo })
+      armVolatile(repo)
+      execFileSync("git", ["merge", "-q", "--ff-only", "FETCH_HEAD"], { cwd: repo })
+      assert.equal(badgeCount(repo), 2, "post-merge suppresses the volatile refresh")
+      assert.equal(logSubjects(repo)[0], "add c.txt", "HEAD is the fetched commit")
+      const status = execFileSync("git", ["status", "--porcelain"], {
+        cwd: repo,
+        encoding: "utf8",
+      })
+      assert.equal(status, "", "the restore leaves the tree clean")
+    } finally {
+      fs.rmSync(repo, { recursive: true, force: true })
+      fs.rmSync(fork, { recursive: true, force: true })
+    }
+  })
+
+  test("post-merge commits when the badge pair was dirty before the merge", () => {
+    // The suppression may only undo the emit's own write, never a
+    // pre-existing dirty state: a hand edit to the badge pair before the
+    // merge makes the pre-emit snapshot non-empty, so the rc-3 arm refuses
+    // suppression and the commit path runs, stacking a badge commit that
+    // preserves the hand edit.
+    const repo = initHookRepo()
+    const fork = fs.mkdtempSync(join(os.tmpdir(), "turnstile-hooks-dirty-"))
+    try {
+      fs.writeFileSync(join(repo, "scripts", "evidence.mjs"), VOLATILE_STUB_EMITTER)
+      execFileSync("git", ["add", "scripts"], { cwd: repo })
+      execFileSync("git", ["commit", "-q", "-m", "add stub emitter"], { cwd: repo })
+      assert.equal(badgeCount(repo), 1, "the first badge commit stacks (exit-0 arm)")
+      execFileSync("git", ["clone", "-q", repo, fork], { cwd: repo })
+      execFileSync("git", ["config", "user.name", "turnstile test"], { cwd: fork })
+      execFileSync("git", ["config", "user.email", "test@turnstile.invalid"], { cwd: fork })
+      fs.writeFileSync(join(fork, "c.txt"), "c.txt\n")
+      execFileSync("git", ["add", "c.txt"], { cwd: fork })
+      execFileSync("git", ["commit", "-q", "-m", "add c.txt"], { cwd: fork })
+      execFileSync("git", ["fetch", "-q", fork], { cwd: repo })
+      armVolatile(repo)
+      const handEdit = "# evidence\nhand edit\n"
+      fs.writeFileSync(join(repo, ".turnstile", "evidence.md"), handEdit)
+      execFileSync("git", ["merge", "-q", "--ff-only", "FETCH_HEAD"], { cwd: repo })
+      assert.equal(badgeCount(repo), 2, "the pre-dirty pair takes the commit path")
+      const committed = execFileSync("git", ["show", "HEAD:.turnstile/evidence.md"], {
+        cwd: repo,
+        encoding: "utf8",
+      })
+      assert.equal(committed, handEdit, "the hand edit is preserved in the badge commit")
+    } finally {
+      fs.rmSync(repo, { recursive: true, force: true })
+      fs.rmSync(fork, { recursive: true, force: true })
     }
   })
 })

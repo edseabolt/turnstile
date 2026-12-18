@@ -2721,8 +2721,7 @@ function backdateLastEmitRow(dir: string, deltaMs: number): void {
   try {
     const row = db
       .prepare(
-        "SELECT id, payload FROM entries WHERE type = 'evidence' " +
-          "ORDER BY id DESC LIMIT 1",
+        "SELECT id, payload FROM entries WHERE type = 'evidence' " + "ORDER BY id DESC LIMIT 1",
       )
       .get() as { id: number; payload: string }
     assert.ok(row, "an emit row exists to backdate")
