@@ -226,7 +226,9 @@ export function recordDraftPlan(
  * plan has no row yet, its text (the prompt or dispatch text that carries
  * it) is recorded as a draft, so a plan supplied outside the planner is in
  * the database by the time the gate binds it. A plan that already has a row
- * is left untouched. Fail-open (see {@link recordDraftPlan}).
+ * is left untouched. A text that only names the plan (no plan-shaped body,
+ * fenced or bare) ingests nothing, so an approval prompt is never recorded
+ * as the plan's content. Fail-open (see {@link recordDraftPlan}).
  * @param journaler The telemetry writer.
  * @param projectDir The current project directory (the scope key).
  * @param name The plan name the prompt names.
@@ -241,8 +243,43 @@ export function ingestMissingDraftPlan(
 ): boolean {
   if (sanitizePlanName(name) === "") return false
   if (planText(journaler, projectDir, name) !== null) return true
+  if (!textCarriesPlan(text)) return false
   return recordDraftPlan(journaler, projectDir, name, text)
 }
+/**
+ * The shortest text that can plausibly carry a plan body when it carries no
+ * plan-structure marker: a bare marker line such as
+ * `GATE: PASS — approve notes.md` stays under it.
+ */
+const INGEST_MIN_BODY_CHARS = 64
+
+/**
+ * Whether a body reads as a plan rather than a bare marker line: it carries
+ * a plan-structure marker (an ATX `#` heading, which includes
+ * `## Decomposition`), or it is long enough to be a plan body.
+ * @param body The candidate plan text.
+ * @returns True when the body is plausibly a plan.
+ */
+function looksLikePlanBody(body: string): boolean {
+  return /(?:^|\n)#{1,6} \S/.test(body) || body.length >= INGEST_MIN_BODY_CHARS
+}
+
+/**
+ * Whether a text plausibly carries a plan body, not merely names one: the
+ * body itself is plan-shaped, or a fenced code block inside it carries a
+ * plan-shaped body (the fenced form a prompt uses to hand over a plan).
+ * Guards {@link ingestMissingDraftPlan} so an approval prompt that only
+ * mentions a `*.md` name never becomes that plan's stored content.
+ * @param text The ingestion text (prompt or dispatch text).
+ * @returns True when the text plausibly carries the plan.
+ */
+function textCarriesPlan(text: string): boolean {
+  for (const fence of text.matchAll(/```[^\n]*\n([\s\S]*?)```/g)) {
+    if (looksLikePlanBody(fence[1]!)) return true
+  }
+  return looksLikePlanBody(text)
+}
+
 /**
  * Derives a plan row name from a delivered plan's first `# ` heading: the
  * heading text slugged (lowercased, non-name characters collapsed to `-`,
