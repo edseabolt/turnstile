@@ -75,3 +75,20 @@ export function resolveReviewers(agents: TurnstileAgents): void {
 export function isReviewerAgent(agents: TurnstileAgents, agent: string): boolean {
   return effectiveReviewerSet(agents).includes(agent)
 }
+
+/**
+ * The single marker-authority predicate: whether the given agent is marker-
+ * contracted, meaning a marker-less delivery can trigger a violation. True
+ * for bare-output list membership or reviewer-set membership (reviewer-set
+ * members are VERDICT-contracted by definition, so a second reviewer needs
+ * no `bareOutput` entry). The one predicate every marker-authority surface
+ * (bare-output handling, marker-kind authority) reads, so the two never
+ * drift.
+ * @param agents The agents block carrying the bare-output list and reviewer
+ *     set.
+ * @param agent The agent name to test.
+ * @returns True when the agent is marker-contracted.
+ */
+export function isMarkerContracted(agents: TurnstileAgents, agent: string): boolean {
+  return agents.bareOutput.includes(agent) || isReviewerAgent(agents, agent)
+}

@@ -15,7 +15,7 @@ import type { Host, SessionRecord, TurnstileConfig } from "../util/types.ts"
 import { AGENT_KEYS, DIRECTORY_KEYS, PARENT_KEYS, readRecordString } from "./delivery.ts"
 import { evictTo } from "../util/bounded.ts"
 import { resolveChildStatus } from "../dispatch/child-registration.ts"
-import { isReviewerAgent } from "../config/reviewers.ts"
+import { isMarkerContracted, isReviewerAgent } from "../config/reviewers.ts"
 import type { ToolPolicy } from "../tool-policy/tool-policy.ts"
 
 /**
@@ -165,10 +165,9 @@ function childStatusBody(
  * Emits a predicate answering whether a gate/verdict kind is authoritative
  * for a session's emitter agent. A gate flips only for `test-runner`; a
  * verdict only for a reviewer-set member or `plan-reviewer`: each also
- * required to be marker-contracted: in `bareOutput` (the aggregated
- * marker-contracted set) or a configured reviewer (reviewer-set members are
- * VERDICT-contracted by definition, so a second reviewer works without being
- * listed in `bareOutput`). Unseeded or unknown
+ * required to be marker-contracted per `isMarkerContracted` (reviewer-set
+ * members are VERDICT-contracted by definition, so a second reviewer works
+ * without being listed in `bareOutput`). Unseeded or unknown
  * agents are denied: text observation mutates only for contracted emitters,
  * and a legitimate child's markers always land authoritatively at
  * `execute.after` delivery, which seeds the agent from dispatch input.
@@ -183,8 +182,7 @@ function markerKindAllowedBody(
   const agent = emitterAgentBody(st, sessionID)
   return (kind) => {
     if (agent === "") return false
-    if (!st.config.agents.bareOutput.includes(agent) && !isReviewerAgent(st.config.agents, agent))
-      return false
+    if (!isMarkerContracted(st.config.agents, agent)) return false
     if (kind === "gate") return agent === st.config.agents.testRunner
     return isReviewerAgent(st.config.agents, agent) || agent === st.config.agents.planReviewer
   }
