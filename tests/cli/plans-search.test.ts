@@ -3,8 +3,8 @@
  * (scripts/plans-search.mjs), driven by spawning the script the same way
  * bin/cli.mjs does. It covers:
  *
- *  - a hit renders one `name  updated_at  snippet` line, with the snippet's
- *    bracketed match highlight;
+ *  - a hit renders one `name  harness  updated_at  snippet` line, with the
+ *    snippet's bracketed match highlight and the row's harness data key;
  *  - `--project <dir>` narrows the hits to that project's scope (the same
  *    realpath-canonicalized key the plan store seeds under) and drops the
  *    other projects' rows;
@@ -18,6 +18,7 @@
 
 import assert from "node:assert/strict"
 import { spawnSync } from "node:child_process"
+import * as fs from "node:fs"
 import { rmSync } from "node:fs"
 import { join } from "node:path"
 import { fileURLToPath } from "node:url"
@@ -25,6 +26,8 @@ import { test } from "node:test"
 import { DatabaseSync } from "node:sqlite"
 
 import { seedDraftPlans, tmpDir } from "../support/helpers.ts"
+import { closeDatabase, openDatabase } from "../../src/journal/db.ts"
+import { recordDraftPlan, type PlansStorePort } from "../../src/gates/plans-store.ts"
 
 const reviewScript = join(
   fileURLToPath(new URL(".", import.meta.url)),
@@ -77,14 +80,51 @@ function seedProject(home: string, name: string, body = BODY): string {
   return project
 }
 
-test("a hit renders one name, updated_at, snippet line", () => {
+/**
+ * Records a plan into the home's plan store under an explicit harness data
+ * key (the inline-seeding analogue of {@link seedDraftPlans}, which hardcodes
+ * the OpenCode harness).
+ * @param home The turnstile home directory holding the journal database.
+ * @param projectDir The project directory the plan scope is keyed under.
+ * @param harness The harness data key the row carries.
+ * @param name The plan name.
+ * @param body The plan body.
+ */
+function seedPlanForHarness(
+  home: string,
+  projectDir: string,
+  harness: string,
+  name: string,
+  body: string,
+): void {
+  const realDir = fs.realpathSync(projectDir)
+  const db = openDatabase(join(home, "turnstile.db"))
+  const port: PlansStorePort = { harness, store: db.store, journal: () => {} }
+  recordDraftPlan(port, realDir, name, body)
+  closeDatabase(db)
+}
+
+test("a hit renders one name, harness, updated_at, snippet line", () => {
   const dir = tmpDir()
   try {
     const project = seedProject(dir, "feat.md")
     const r = runPlans(dir, ["decomposition"], project)
     assert.equal(code(r), 0)
-    assert.match(r.stdout, /^feat\.md {2}\S+ {2}.*decomposition.*\n$/)
+    assert.match(r.stdout, /^feat\.md {2}opencode {2}\S+ {2}.*decomposition.*\n$/)
     assert.match(r.stdout, /\[decomposition\]/)
+  } finally {
+    rmSync(dir, { recursive: true, force: true })
+  }
+})
+
+test("a claude-code-keyed hit renders with its harness data key", () => {
+  const dir = tmpDir()
+  try {
+    const project = tmpDir("turnstile-plans-project-")
+    seedPlanForHarness(dir, project, "claude-code", "cc-plan.md", BODY)
+    const r = runPlans(dir, ["decomposition"], project)
+    assert.equal(code(r), 0)
+    assert.match(r.stdout, /^cc-plan\.md {2}claude-code {2}\S+ {2}.*decomposition.*\n$/)
   } finally {
     rmSync(dir, { recursive: true, force: true })
   }

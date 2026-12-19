@@ -189,6 +189,18 @@ Environment variables (override the file):
 - `TURNSTILE_PROJECT_CONFIG=<path>`: name the project config file directly
   (absolute paths only; a relative or empty value is warned about and
   ignored, falling back to the `.opencode/turnstile.json` walk-up)
+- `TURNSTILE_HARNESS=opencode|claude-code`: the harness data key a journaler
+  created without an explicit harness argument writes and reads under. This
+  is the out-of-plugin escape hatch: a script or subagent one-liner that
+  records a plan or approval from inside a Claude Code session sets
+  `claude-code` so the row lands in the Claude Code partition instead of the
+  OpenCode default. An unknown value throws instead of silently falling
+  back; the two adapters always pass their harness explicitly and never
+  consult this variable. This is not a config key: it has no file-layer
+  equivalent, because it is an input to journaler construction, not a
+  layered-config override. The value match is exact and untrimmed, so a
+  sloppy shell export (` claude-code`, `Claude-Code`) fails loudly rather
+  than keying rows to the wrong partition.
 
 ## Reading and writing the config: the `config` subcommand
 

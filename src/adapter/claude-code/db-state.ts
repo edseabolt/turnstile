@@ -11,10 +11,11 @@
 
 import { appendChainedRowsInTx } from "../../journal/db-journaler.ts"
 import type { ChainedAppend } from "../../journal/db-journaler.ts"
+import { CLAUDE_CODE_HARNESS } from "../../journal/journal.ts"
 import type { EntryRow, JournalStore, WriteTx } from "../../journal/store.ts"
 
 /** The harness data key every Claude Code journal row carries. */
-export const CC_HARNESS = "claude-code"
+export const CC_HARNESS = CLAUDE_CODE_HARNESS
 
 /** Rotation threshold per Claude Code sink file, in bytes (5 MB). */
 const CC_MAX_BYTES = 5 * 1024 * 1024

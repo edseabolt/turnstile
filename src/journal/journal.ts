@@ -117,6 +117,49 @@ export function resolveDbHome(
 /** One parsed journal entry (a JSON object line). */
 export type JournalEntry = Record<string, unknown>
 
+/** The harness data key the OpenCode adapter's rows carry. */
+export const OPENCODE_HARNESS = "opencode"
+/** The harness data key the Claude Code adapter's rows carry. */
+export const CLAUDE_CODE_HARNESS = "claude-code"
+/** The known adapter set: the only valid harness data keys. */
+export const KNOWN_HARNESSES: readonly string[] = [OPENCODE_HARNESS, CLAUDE_CODE_HARNESS]
+/** The environment variable an out-of-plugin writer declares its harness with. */
+export const HARNESS_ENV_KEY = "TURNSTILE_HARNESS"
+
+/**
+ * Builds the one unknown-harness error both resolution paths throw: the
+ * `TURNSTILE_HARNESS` environment variable and the explicit factory
+ * argument. One message source keeps the two paths' failures identical, and
+ * the wording names both paths so it stays accurate whichever carried the
+ * bad value.
+ * @param value The rejected harness value.
+ * @returns The error to throw.
+ */
+function unknownHarnessError(value: string): Error {
+  return new Error(
+    `unknown harness "${value}": must be one of: ${KNOWN_HARNESSES.join(", ")} ` +
+      `(set ${HARNESS_ENV_KEY} or pass the harness argument)`,
+  )
+}
+
+/**
+ * Resolves the harness override an out-of-plugin writer declares through the
+ * environment (see {@link HARNESS_ENV_KEY}): unset or empty means no
+ * override, a known harness data key is returned, and an unknown value
+ * throws so a typo cannot silently key rows to the wrong adapter partition.
+ * @param env Environment to consult.
+ * @returns The declared harness data key, or undefined when unset or empty.
+ * @throws When the value is neither empty nor a known harness data key.
+ */
+export function resolveHarnessOverride(
+  env: Record<string, string | undefined>,
+): string | undefined {
+  const declared = env[HARNESS_ENV_KEY]
+  if (declared === undefined || declared === "") return undefined
+  if (!KNOWN_HARNESSES.includes(declared)) throw unknownHarnessError(declared)
+  return declared
+}
+
 /** Telemetry writer injected into the state, gate, and wiring layers. */
 export interface Journaler {
   /** Absolute path of the journal database file (display surfaces). */
@@ -248,22 +291,31 @@ export interface JournalerOptions {
  * @param config The resolved plugin configuration.
  * @param env Environment consulted when `config.home` is not absolute.
  * @param harness The harness data key naming the calling adapter's family
- *     root ('opencode' or 'claude-code'); defaults to the OpenCode side.
+ *     root ('opencode' or 'claude-code'). Optional: when omitted, the
+ *     `TURNSTILE_HARNESS` environment variable is consulted, and the
+ *     OpenCode side stays the final default. The fully-resolved value is
+ *     validated against the known adapter set and an unknown value throws,
+ *     whichever path carried it. Out-of-plugin writers (scripts,
+ *     subagent one-liners) set `TURNSTILE_HARNESS` so their rows key to the
+ *     session's harness instead of silently landing under 'opencode'.
  * @param options Open options (the busy-timeout override).
  * @returns The DB-backed journaler, carrying the publish-only anchor drain.
+ * @throws When the resolved harness is not a known harness data key.
  */
 export function createJournalerForConfig(
   config: TurnstileConfig,
   env: Record<string, string | undefined> = process.env,
-  harness = "opencode",
+  harness?: string,
   options: JournalerOptions = {},
 ): AnchorDrainJournaler {
+  const resolvedHarness = harness ?? resolveHarnessOverride(env) ?? OPENCODE_HARNESS
+  if (!KNOWN_HARNESSES.includes(resolvedHarness)) throw unknownHarnessError(resolvedHarness)
   const dbPath = path.join(resolveDbHome(config, env), DATABASE_FILE_NAME)
   const opened = openDatabase(dbPath, { busyTimeoutMs: options.busyTimeoutMs })
   return createDbJournaler({
     store: opened.store,
     dbPath,
-    harness,
+    harness: resolvedHarness,
     trace: config.trace,
     tamper: {
       enabled: config.tamperEvidence.enabled,
