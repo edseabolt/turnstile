@@ -103,6 +103,84 @@ test("retry prompt tells the reviewer its analysis is complete and quotes the ta
   }
 })
 
+/** The second ensemble reviewer is VERDICT-contracted by reviewer-set
+ *  membership alone (no bareOutput entry needed): a bare reviewer2 delivery
+ *  under the default set gets the same retry as the primary reviewer: one
+ *  prompted marker-retry row, the VERDICT example without any GATE example,
+ *  and no violation. */
+test("bare reviewer2 delivery gets the reviewer retry prompt under the default set", async () => {
+  const { h, dispose, metricsDir } = await boot()
+  try {
+    await deliverBare(h, "reviewer2", "c1")
+    const retries = journalEntries(metricsDir).filter((l) => l.type === "marker-retry")
+    assert.equal(retries.length, 1)
+    assert.equal(retries[0]!.outcome, "prompted")
+    assert.equal(retries[0]!.attempt, 0)
+    const p = h.sessionPrompts[0]!
+    assert.match(p.text, /VERDICT: APPROVE crit=<n> high=<n> med=<n> low=<n>/)
+    assert.doesNotMatch(p.text, /GATE:/)
+    assert.ok(journalEntries(metricsDir).every((l) => l.type !== "violation"))
+  } finally {
+    dispose()
+  }
+})
+
+/** The reviewer2 retry is bounded like the primary reviewer's: a second bare
+ *  reviewer2 delivery exhausts the retry and journals the violation row with
+ *  the unchanged reason. */
+test("second bare reviewer2 delivery exhausts the retry and journals the violation", async () => {
+  const { h, dispose, metricsDir } = await boot()
+  try {
+    await deliverBare(h, "reviewer2", "c1")
+    await deliverBare(h, "reviewer2", "c1")
+    const retries = journalEntries(metricsDir).filter((l) => l.type === "marker-retry")
+    assert.deepEqual(
+      retries.map((l) => l.outcome),
+      ["prompted", "exhausted"],
+    )
+    const violations = journalEntries(metricsDir).filter((l) => l.type === "violation")
+    assert.equal(violations.length, 1)
+    assert.equal(violations[0]!.reason, "task output contained no GATE/VERDICT marker")
+  } finally {
+    dispose()
+  }
+})
+
+/** Reviewer-set membership holds even when an explicit bareOutput list omits
+ *  the reviewer (the config-copied-from-example shape): a bare reviewer2
+ *  delivery still gets the retry. */
+test("reviewer2 still retries when an explicit bareOutput list omits it", async () => {
+  const { h, dispose, metricsDir } = await boot({ agents: { bareOutput: ["test-runner"] } })
+  try {
+    await deliverBare(h, "reviewer2", "c1")
+    const retries = journalEntries(metricsDir).filter((l) => l.type === "marker-retry")
+    assert.equal(retries.length, 1)
+    assert.equal(retries[0]!.outcome, "prompted")
+  } finally {
+    dispose()
+  }
+})
+
+/** A custom reviewer-set name is marker-contracted by membership too: a bare
+ *  delivery from a configured non-default reviewer name gets the VERDICT
+ *  retry prompt. */
+test("a custom reviewer-set name gets the reviewer retry prompt", async () => {
+  const { h, dispose, metricsDir } = await boot({
+    agents: { reviewerSet: ["reviewer", "qc-rev"] },
+  })
+  try {
+    await deliverBare(h, "qc-rev", "c1")
+    const retries = journalEntries(metricsDir).filter((l) => l.type === "marker-retry")
+    assert.equal(retries.length, 1)
+    assert.equal(retries[0]!.outcome, "prompted")
+    const p = h.sessionPrompts[0]!
+    assert.match(p.text, /VERDICT: APPROVE crit=<n> high=<n> med=<n> low=<n>/)
+    assert.doesNotMatch(p.text, /GATE:/)
+  } finally {
+    dispose()
+  }
+})
+
 /** A bareOutput agent outside the known roles gets both marker examples
  *  in the retry prompt. */
 test("retry prompt for an unknown bareOutput agent shows both examples", async () => {
@@ -407,6 +485,48 @@ test("plan-reviewer suppression survives the retry path", async () => {
     // Seed the edge and the emitter agent, then stream the child's verdict
     // before the delivery arrives (same seeding pattern as the injection
     // suppression regression).
+    h.pushEvent({
+      type: "session.created",
+      data: { sessionID: "c1", parentID: "p1", agent: "plan-reviewer" },
+    })
+    h.pushEvent({
+      type: "session.text.ended",
+      data: { sessionID: "c1", text: "VERDICT: APPROVE crit=0 high=0 med=0 low=0" },
+    })
+    h.pushEvent({ type: "session.error", data: { sessionID: "c1", error: "warmup" } })
+    await waitUntil(() =>
+      journalEntries(metricsDir).some((l) => l.type === "error" && l.error === "warmup"),
+    )
+    await callTool(h, "execute.after", {
+      tool: "task",
+      sessionID: "p1",
+      input: { agent: "plan-reviewer" },
+      result: {
+        output: { status: "completed", summary: "summarized, marker-less" },
+        metadata: { sessionID: "c1", agent: "plan-reviewer" },
+      },
+    })
+    const entries = journalEntries(metricsDir)
+    assert.ok(!entries.some((l) => l.type === "marker-retry"))
+    assert.ok(!entries.some((l) => l.type === "violation"))
+    assert.equal(h.sessionPrompts.length, 0)
+  } finally {
+    dispose()
+  }
+})
+
+/** The streamed-verdict suppression covers a plan-reviewer that is
+ *  marker-contracted only by reviewer-set membership (bareOutput omits it):
+ *  a streamed child verdict followed by a bare summarized delivery journals
+ *  no marker-retry row and no violation row. */
+test("plan-reviewer suppression holds for a set member outside bareOutput", async () => {
+  const { h, dispose, metricsDir } = await boot({
+    agents: { reviewerSet: ["reviewer", "plan-reviewer"], bareOutput: ["test-runner", "reviewer"] },
+  })
+  try {
+    // Seed the edge and the emitter agent, then stream the child's verdict
+    // before the delivery arrives (same seeding pattern as the default-set
+    // suppression test).
     h.pushEvent({
       type: "session.created",
       data: { sessionID: "c1", parentID: "p1", agent: "plan-reviewer" },
