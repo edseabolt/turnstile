@@ -167,6 +167,9 @@ export interface TurnstileContext {
   /** Parent → plan file names from its latest planner dispatch (the
    *  delivered plan's row-name candidates). */
   plannerPlanTarget: Map<string, string[]>
+  /** Parent → Date.now() of its latest planner dispatch attempt (the
+   *  planner-plan presence gate's freshness anchor). */
+  plannerDispatchAt: Map<string, number>
   /** Parent → Date.now() of its latest admitted prompt (task window). */
   taskWindows: Map<string, number>
   /** Plan-gate permission asks, keyed by host request id. */
@@ -511,6 +514,9 @@ interface CoreState {
   /** Parent → plan file names from its latest planner dispatch (the
    *  delivered plan's row-name candidates). */
   plannerPlanTarget: Map<string, string[]>
+  /** Parent → Date.now() of its latest planner dispatch attempt (the
+   *  planner-plan presence gate's freshness anchor). */
+  plannerDispatchAt: Map<string, number>
   taskWindows: Map<string, number>
   planGateAsks: Map<string, { sessionID: string; recordedAt: number }>
   maxTrackedPlanAsks: number
@@ -907,6 +913,7 @@ function boundDeltaWindows(st: CoreState): void {
 
 function boundDispatches(st: CoreState): void {
   evictTo(st.planReviewerDispatch, st.maxTrackedLookups)
+  evictTo(st.plannerDispatchAt, st.maxTrackedLookups)
 }
 
 function boundTargets(st: CoreState): void {
@@ -2213,6 +2220,11 @@ function buildCoreDispatchMaps(st: CoreState): void {
   // Parent → plan file names from its latest planner dispatch: the delivery
   // layer's row-name candidates (capped via boundTargets, same idiom).
   st.plannerPlanTarget = new Map<string, string[]>()
+  // Parent → Date.now() of its latest planner dispatch attempt: the
+  // planner-plan presence gate's freshness anchor (last-wins; cleared on
+  // task-scope reset for that parent). Capped via boundDispatches, the same
+  // eviction idiom as planReviewerDispatch.
+  st.plannerDispatchAt = new Map<string, number>()
 }
 
 function buildCoreTaskWindowMaps(st: CoreState): void {
@@ -2651,6 +2663,7 @@ type CoreMapViews = Pick<
   | "planReviewTarget"
   | "planReviewPrompt"
   | "plannerPlanTarget"
+  | "plannerDispatchAt"
   | "taskWindows"
   | "planGateAsks"
   | "awaitingPlanAsk"
@@ -2683,6 +2696,7 @@ function coreMapViews(st: CoreState): CoreMapViews {
     planReviewTarget: st.planReviewTarget,
     planReviewPrompt: st.planReviewPrompt,
     plannerPlanTarget: st.plannerPlanTarget,
+    plannerDispatchAt: st.plannerDispatchAt,
     taskWindows: st.taskWindows,
     planGateAsks: st.planGateAsks,
     awaitingPlanAsk: st.awaitingPlanAsk,

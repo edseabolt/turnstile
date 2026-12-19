@@ -16,7 +16,11 @@ import { createLedgerForConfig, type GateLedger } from "../../src/state/ledger.t
 import { createJournalerForConfig, type Journaler } from "../../src/journal/journal.ts"
 import { closeDatabase, openDatabase } from "../../src/journal/db.ts"
 import { projectScope } from "../../src/journal/project-scope.mjs"
-import { recordDraftPlan, type PlansStorePort } from "../../src/gates/plans-store.ts"
+import {
+  planNameFromHeading,
+  recordDraftPlan,
+  type PlansStorePort,
+} from "../../src/gates/plans-store.ts"
 import type { JournalStore } from "../../src/journal/store.ts"
 import { canonicalJson, merkleRoot, recordHash } from "../../src/journal/chain.ts"
 import type { AnchorRef } from "../../src/util/types.ts"
@@ -489,6 +493,28 @@ export function seedDraftPlans(
   const port: PlansStorePort = { harness: "opencode", store: db.store, journal: () => {} }
   for (const [name, body] of Object.entries(files)) recordDraftPlan(port, realDir, name, body)
   closeDatabase(db)
+}
+
+/**
+ * Records one draft plan row through a hooks-core context's journaler, so a
+ * test that dispatches a planner can seed the round's plan in one line (the
+ * store state production has after a healthy planner delivery). The row is
+ * keyed under the context's resolved project dir for the session.
+ * @param ctx The hooks-core context (its journaler is the plan-store port).
+ * @param sessionID The parent session whose project dir scopes the row.
+ * @param text The plan text to record (the row name derives from its first
+ *     `# ` heading when `name` is omitted).
+ * @param name Optional explicit plan row name.
+ * @returns True when the row landed.
+ */
+export function seedPlanRow(
+  ctx: { journaler: PlansStorePort; currentProjectDir(sessionID: string): string },
+  sessionID: string,
+  text: string,
+  name?: string,
+): boolean {
+  const rowName = name ?? planNameFromHeading(text)
+  return recordDraftPlan(ctx.journaler, ctx.currentProjectDir(sessionID), rowName, text)
 }
 
 /**
