@@ -193,8 +193,12 @@ test("stale parent-store approval is not re-approved on a marker-less parent re-
  * session id across both edge routes, and no entry is keyed by session id.
  */
 test("every plan entry is keyed raw = a child id across both edge routes", async () => {
-  // Route 1: session.created child→parent edge.
-  const { h, metricsDir, restore } = await bootWithPlan()
+  // Route 1: session.created child→parent edge. Two plan rows keep the
+  // store ambiguous, so the approval stays unbound (a sole-row bind would
+  // reset the task scope at capture and release the child evidence the
+  // re-fire below attributes through).
+  const { h, metricsDir, project: project1, restore } = await bootWithPlan()
+  seedDraftPlans(metricsDir, project1, { "other.md": "# Q\n" })
   try {
     await h.pushEvent({
       type: "session.created",

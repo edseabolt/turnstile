@@ -96,6 +96,7 @@ function seedRow(metricsDir: string, record: Record<string, unknown>, key: strin
     key,
     name: String(record.name),
     scheme: typeof record.scheme === "string" ? record.scheme : null,
+    provenance: typeof record.provenance === "string" ? record.provenance : null,
     updatedAt: "2026-01-01T00:00:00.000Z",
     createdAt: "2026-01-01T00:00:00.000Z",
     plan: null,
@@ -279,6 +280,7 @@ test("hostile key and project columns sanitize away", () => {
     updatedAt: "2026-01-01T00:00:00.000Z",
     createdAt: "2026-01-01T00:00:00.000Z",
     plan: null,
+    provenance: null,
     ...row,
   })
   const ledger = bootWith(journaler)
@@ -733,4 +735,66 @@ test("the default probe still re-keys both record shapes", () => {
   const raw = storedRecord(untaggedDir, untaggedScope, specKey)
   assert.ok(raw)
   assert.equal(raw!.scheme, "spec", "the untagged row normalized to the tagged shape")
+})
+
+/** Provenance is persisted with the record: a reviewer approval writes
+ *  "reviewer", a later human approval overwrites it last-wins, and the
+ *  probe stays live across both (provenance never affects the verdict). */
+test("a re-approval overwrites the provenance label last-wins", () => {
+  const metricsDir = tmpDir()
+  const project = tmpDir()
+  const scope = scopeOf(project)
+  const ledger = boot(metricsDir)
+  const key = keyOf("a")
+  ledger.recordPlanApprovalDurable("plan.md", key, project, "reviewer")
+  assert.equal(storedRecord(metricsDir, scope, key)?.provenance, "reviewer")
+  assert.equal(ledger.planApprovalState("plan.md", key, keyOf("b"), project), "live")
+  ledger.recordPlanApprovalDurable("plan.md", key, project, "human")
+  assert.equal(
+    storedRecord(metricsDir, scope, key)?.provenance,
+    "human",
+    "the newest approval's provenance wins",
+  )
+  assert.equal(ledger.planApprovalState("plan.md", key, keyOf("b"), project), "live")
+})
+
+/** A re-key is not a new approval: the re-keyed row carries the original
+ *  record's provenance through to the spec-keyed shape. */
+test("a re-key preserves the record's provenance", () => {
+  const metricsDir = tmpDir()
+  const project = tmpDir()
+  const scope = scopeOf(project)
+  const specKey = keyOf("a")
+  const wholeKey = keyOf("b")
+  seedRow(
+    metricsDir,
+    { name: "plan.md", project: scope, scheme: "spec", provenance: "reviewer" },
+    wholeKey,
+  )
+  const ledger = boot(metricsDir)
+  assert.equal(ledger.planApprovalState("plan.md", specKey, wholeKey, project), "live")
+  const raw = storedRecord(metricsDir, scope, specKey)
+  assert.ok(raw, "the re-keyed row is stored under the spec key")
+  assert.equal(raw!.provenance, "reviewer", "the re-key carries the provenance through")
+})
+
+/** Provenance is untrusted stored input: a hostile label degrades to null
+ *  on read (the surfaces render null as "-"), and the verdict is unchanged. */
+test("a hostile provenance label reads back as absent", () => {
+  const metricsDir = tmpDir()
+  const project = tmpDir()
+  const scope = scopeOf(project)
+  const key = keyOf("a")
+  seedRow(
+    metricsDir,
+    { name: "plan.md", project: scope, scheme: "spec", provenance: "forged" },
+    key,
+  )
+  const ledger = boot(metricsDir)
+  assert.equal(ledger.planApprovalState("plan.md", key, keyOf("b"), project), "live")
+  // The stored row keeps the hostile bytes (the store is not the validator);
+  // the validated record drops them, observable through a re-approval that
+  // overwrites the label with a known one.
+  ledger.recordPlanApprovalDurable("plan.md", key, project)
+  assert.equal(storedRecord(metricsDir, scope, key)?.provenance, null)
 })

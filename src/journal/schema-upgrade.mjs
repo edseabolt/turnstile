@@ -111,4 +111,31 @@ export const UPGRADE_STEPS = [
       }
     },
   },
+  {
+    /** The stamped version this step upgrades. */
+    from: 6,
+    /**
+     * 6 → 7: adds the `approvals.provenance` column (who approved the plan:
+     * `"human"` or `"reviewer"`). Nullable, no backfill: every pre-upgrade
+     * row reads null ("pre-provenance"), which the surfaces render as `-`.
+     * The column is informational only; the gate keeps reading `scheme`.
+     * The column is appended last, matching the v7 DDL's declaration order,
+     * which the shape guard compares against.
+     * @param {import("node:sqlite").DatabaseSync} db The open database handle.
+     */
+    run: (db) => {
+      db.exec("BEGIN IMMEDIATE")
+      try {
+        addColumnUnlessPresent(db, "approvals", "provenance", "provenance TEXT")
+        db.exec("COMMIT")
+      } catch (e) {
+        try {
+          db.exec("ROLLBACK")
+        } catch {
+          // The transaction was already rolled back or never opened.
+        }
+        throw e
+      }
+    },
+  },
 ]

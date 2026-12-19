@@ -359,6 +359,7 @@ describe("plan gate", () => {
     assert.deepEqual(boundVerdictApproval(["b.md"], twoScan), {
       name: "b.md",
       key: twoScan.fileKeys.get("b.md"),
+      provenance: "reviewer",
     })
     assert.equal(boundVerdictApproval(["a.md", "b.md"], twoScan), null)
     assert.deepEqual(boundVerdictApproval([], oneScan)?.name, "plan-a.md")

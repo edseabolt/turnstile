@@ -1492,9 +1492,11 @@ function prepareApprovalLine(
         updatedAt: now(),
         // Sidecars carry no creation time and no plan text: the first
         // write the database can prove stands in for the former, and the
-        // plan stays null until the plan is re-recorded.
+        // plan stays null until the plan is re-recorded. No provenance:
+        // a sidecar record predates the column.
         createdAt: now(),
         plan: null,
+        provenance: null,
       },
     },
   }

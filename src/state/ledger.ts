@@ -319,8 +319,16 @@ export interface GateLedger {
    * @param name The plan file name (path-free).
    * @param key The plan file's sha256 content key.
    * @param projectDir The project directory the approval was recorded under.
+   * @param provenance Who approved the plan ("human" or "reviewer");
+   *     omitted leaves the row's provenance column null. Informational
+   *     only: no gate reads it, durability keys on the scheme column.
    */
-  recordPlanApprovalDurable(name: string, key: string, projectDir: string): void
+  recordPlanApprovalDurable(
+    name: string,
+    key: string,
+    projectDir: string,
+    provenance?: "human" | "reviewer",
+  ): void
   /**
    * Marks a parent session's reviewer APPROVE as credit-bearing: the fact
    * that a non-refused credit was earned for this session (a live mechanical
@@ -595,6 +603,9 @@ interface ApprovalRecord {
   /** Key scheme: "spec" = spec-region sha256 (current); absent = legacy
    *  whole-file sha256 (legacy untagged form) or an unknown-scheme record. */
   scheme?: "spec"
+  /** Who approved the plan: "human" or "reviewer"; absent on pre-provenance
+   *  rows (informational only, never read by a gate). */
+  provenance?: "human" | "reviewer"
 }
 
 /**
@@ -2039,7 +2050,13 @@ function approvalRecordFromRow(row: ApprovalRow): ApprovalRecord | null {
   // A `draft` row is the plan store's unapproved body, never an approval:
   // only the tagged spec shape and the legacy untagged shapes read back.
   if (row.scheme === "draft") return null
-  return row.scheme === "spec" ? { name, key, project, scheme: "spec" } : { name, key, project }
+  // Provenance is untrusted stored input: anything but the two known labels
+  // degrades to absent (the surfaces render null as "-").
+  const provenance =
+    row.provenance === "human" || row.provenance === "reviewer" ? row.provenance : undefined
+  return row.scheme === "spec"
+    ? { name, key, project, scheme: "spec", provenance }
+    : { name, key, project, provenance }
 }
 
 /**
@@ -2747,6 +2764,7 @@ function upsertApprovalRecord(
       plan:
         st.journaler.store.getApproval(st.journaler.harness, record.project, record.key)?.plan ??
         null,
+      provenance: record.provenance ?? null,
     })
     return true
   } catch (e) {
@@ -2815,6 +2833,9 @@ function rekeyApprovalRecord(
     key,
     project: record.project,
     scheme: "spec",
+    // A re-key is not a new approval: the record's existing provenance
+    // (or absence, on a pre-provenance row) carries through.
+    provenance: record.provenance,
   }
   if (!upsertApprovalRecord(st, updated)) return
   // A same-key re-key (an untagged record normalized to the tagged shape)
@@ -2923,12 +2944,15 @@ function planApprovalStateOf(
  * @param name The plan file name.
  * @param key The plan's spec-region sha256 key.
  * @param projectDir The current project directory (the scope key).
+ * @param provenance Who approved the plan ("human" or "reviewer"); omitted
+ *     leaves the column null (a pre-provenance-shaped row).
  */
 function recordPlanApprovalDurableIn(
   st: ApprovalStoreState,
   name: string,
   key: string,
   projectDir: string,
+  provenance?: "human" | "reviewer",
 ): void {
   const n = sanitizePlanName(name)
   const k = sanitizePlanKey(key)
@@ -2938,6 +2962,7 @@ function recordPlanApprovalDurableIn(
     key: k,
     project: projectScope(projectDir),
     scheme: "spec",
+    provenance,
   }
   if (!upsertApprovalRecord(st, record)) return
   rememberApprovalRecord(st, record)
@@ -2961,8 +2986,8 @@ export function createApprovalStore(
   return {
     planApprovalState: (name, key, wholeKey, projectDir, sessionID, opts) =>
       planApprovalStateOf(st, name, key, wholeKey, projectDir, sessionID, opts),
-    recordPlanApprovalDurable: (name, key, projectDir) =>
-      recordPlanApprovalDurableIn(st, name, key, projectDir),
+    recordPlanApprovalDurable: (name, key, projectDir, provenance) =>
+      recordPlanApprovalDurableIn(st, name, key, projectDir, provenance),
   }
 }
 

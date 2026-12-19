@@ -24,7 +24,11 @@
  * primary key that already carried the key and project), and version 6
  * adds the `approvals.created_at` and `approvals.plan` columns (the plan
  * store: plans live in the database, so the table carries the plan text
- * and its creation time beside the approval state).
+ * and its creation time beside the approval state), and version 7 adds the
+ * `approvals.provenance` column (who approved the plan: `"human"` or
+ * `"reviewer"`, null on rows written before the column or never approved;
+ * informational only, the gate reads the `scheme` column exactly as
+ * before).
  * `CREATE TABLE IF NOT EXISTS` never
  * adds a column or a primary-key part to an existing table, so a database
  * stamped with a version below the oldest upgrade step is discarded on the
@@ -34,7 +38,7 @@
  * preserving beyond what the upgrade steps convert).
  * @type {number}
  */
-export const SCHEMA_VERSION = 6
+export const SCHEMA_VERSION = 7
 
 /**
  * Upper bound on a stored trace detail, matching the file trace contract.
@@ -165,6 +169,7 @@ export const BASE_STATEMENTS = [
     updated_at TEXT NOT NULL,
     created_at TEXT,
     plan TEXT,
+    provenance TEXT,
     PRIMARY KEY (harness, project, key)
   )`,
   `CREATE TABLE IF NOT EXISTS follow_cursors (

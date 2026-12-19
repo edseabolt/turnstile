@@ -130,7 +130,11 @@ export interface PromptAdmissionState {
     plansSig?: string
   }
   /** Records the bound plan identity durably under the project. */
-  recordDurablePlanApproval(s: GateState, projectDir: string): void
+  recordDurablePlanApproval(
+    s: GateState,
+    projectDir: string,
+    provenance: "human" | "reviewer",
+  ): void
   /** Classifies an admitted prompt for intent and arms the advisory nudge. */
   handlePromptIntent(sessionID: string, properties: PromptHookProperties): void
 }
@@ -462,7 +466,7 @@ function captureApprovalBody(
       marker: st.config.approvalMarker,
       ...st.planApprovalStampFields(s),
     })
-    st.recordDurablePlanApproval(s, projectDir)
+    st.recordDurablePlanApproval(s, projectDir, "human")
   } catch (e) {
     // Fail-open: approval capture never blocks a prompt.
     st.journaler.journal({ type: "error", error: `approval capture: ${e}` })

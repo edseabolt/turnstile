@@ -634,6 +634,7 @@ test("approvals upsert, get, and delete per (harness, project, key)", () => {
       updatedAt: "t1",
       createdAt: "t1",
       plan: null,
+      provenance: null,
     })
     assert.deepEqual(opened.store.getApproval("oc", "p1", "plan-1"), {
       harness: "oc",
@@ -644,6 +645,7 @@ test("approvals upsert, get, and delete per (harness, project, key)", () => {
       updatedAt: "t1",
       createdAt: "t1",
       plan: null,
+      provenance: null,
     })
     // Re-upsert under one identity is last-wins on name, scheme, and
     // updated_at; a null scheme (the legacy whole-file scheme) round-trips.
@@ -656,6 +658,7 @@ test("approvals upsert, get, and delete per (harness, project, key)", () => {
       updatedAt: "t2",
       createdAt: "t1",
       plan: null,
+      provenance: null,
     })
     assert.equal(opened.store.getApproval("oc", "p1", "plan-1")?.name, "renamed.md")
     assert.equal(opened.store.getApproval("oc", "p1", "plan-1")?.scheme, null)
@@ -669,6 +672,7 @@ test("approvals upsert, get, and delete per (harness, project, key)", () => {
       updatedAt: "t3",
       createdAt: "t3",
       plan: null,
+      provenance: null,
     })
     assert.equal(opened.store.getApproval("oc", "p2", "plan-1")?.name, "plan.md")
     assert.equal(opened.store.getApproval("oc", "p1", "plan-1")?.name, "renamed.md")

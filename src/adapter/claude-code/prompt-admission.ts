@@ -68,7 +68,7 @@ export interface CcAdmissionState {
    * flush (the port's failure paths journal through the raw journaler, which
    * cannot run inside the cycle's write unit).
    */
-  pendingApprovals: { name: string; key: string }[]
+  pendingApprovals: { name: string; key: string; provenance: "human" | "reviewer" }[]
 }
 
 /** The outcome of one admission: rows to persist and optional injected context. */
@@ -215,7 +215,7 @@ function recordBoundApproval(
     planKey: key,
     source: "session-prompt",
   })
-  state.pendingApprovals.push({ name: plan, key })
+  state.pendingApprovals.push({ name: plan, key, provenance: "human" })
 }
 
 /**

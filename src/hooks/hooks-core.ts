@@ -2578,8 +2578,11 @@ function wireAdmissionConcerns(st: CoreState): void {
     applyApprovalBinding: (sessionID, projectDir, candidates, human) =>
       st.planVerdictRef.current!.applyApprovalBinding(sessionID, projectDir, candidates, human),
     planApprovalStampFields: (s) => st.planVerdictRef.current!.planApprovalStampFields(s),
-    recordDurablePlanApproval: (s, projectDir) =>
-      st.planVerdictRef.current!.recordDurablePlanApproval(s, projectDir),
+    recordDurablePlanApproval: (
+      s: GateState,
+      projectDir: string,
+      provenance: "human" | "reviewer",
+    ) => st.planVerdictRef.current!.recordDurablePlanApproval(s, projectDir, provenance),
   })
   st.admitPrompt = st.promptAdmission.admitPrompt
   st.resetTaskScope = st.promptAdmission.resetTaskScope

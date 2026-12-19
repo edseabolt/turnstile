@@ -13,6 +13,7 @@ import type { GateLedger } from "../state/ledger.ts"
 import type { GateState } from "../util/types.ts"
 import type { Gates } from "../gates/gates.ts"
 import { approvalResetsScope } from "../state/task-scope.ts"
+import { projectScope, sanitizePlanName } from "../state/ledger.ts"
 import { ingestMissingDraftPlan } from "../gates/plans-store.ts"
 
 /**
@@ -40,15 +41,45 @@ export interface PlanVerdictState {
 }
 
 /**
+ * The unbound-approval fallback binding: when the dispatch prompt's
+ * candidates resolve no plan (the issue-597 case: a reviewer APPROVE whose
+ * dispatch names no resolvable plan), the approval binds to the project's
+ * sole plan row so it still lands durably. Zero plan rows no-ops (the
+ * approval stays unbound, fail-open as before); multiple rows stay unbound
+ * (the store is ambiguous); exactly one row binds to that row's name and
+ * content key. Fail-open: an unreadable store reads as no fallback.
+ * @param st The plan-verdict state.
+ * @param projectDir The current project directory (the scope key).
+ * @returns The fallback identity, or null when no sole row resolves.
+ */
+function solePlanRowFallback(
+  st: PlanVerdictState,
+  projectDir: string,
+): { name: string; key: string } | null {
+  try {
+    const rows = st.journaler.store
+      .approvalsForProject(st.journaler.harness, projectScope(projectDir))
+      .filter((r) => r.plan !== null && sanitizePlanName(r.name) !== "")
+    if (rows.length !== 1) return null
+    return { name: rows[0]!.name, key: rows[0]!.key }
+  } catch {
+    return null
+  }
+}
+
+/**
  * Stamps a plan-reviewer verdict's approval against the current plan-store
  * signature so a later re-plan is detectable at dispatch time. An APPROVE
  * against an unreadable dir stamps "" (unknown): the approval is accepted
  * once and stamped on the next enforcing dispatch (fail-open). An APPROVE
  * also binds the plan identity from the dispatch prompt's candidates: a
  * unique existing mention sets `approvedPlan`/`approvedPlanKey` (per-plan
- * staleness); an absent, ambiguous, or unreadable binding leaves the
- * approval unbound (the dir-signature rule applies). A BLOCK clears the
- * stamp and the identity (hygiene). Mutates `s` in place.
+ * staleness); an absent, ambiguous, or unreadable binding falls back to the
+ * project's sole plan row (see {@link solePlanRowFallback}, reviewer
+ * verdicts only: a human approval never falls back), and when that
+ * resolves nothing too, the approval stays unbound (the dir-signature rule
+ * applies). A BLOCK clears the stamp and the identity (hygiene). Mutates
+ * `s` in place.
  * @param st The plan-verdict state.
  * @param s The session's gate state (mutated).
  * @param result The verdict result ("APPROVE" or "BLOCK").
@@ -59,6 +90,8 @@ export interface PlanVerdictState {
  *     dispatch or approval prompt): the body each not-yet-recorded
  *     candidate is ingested from before the binding resolves, so a plan
  *     supplied outside the planner is in the store by the time it binds.
+ * @param human True when the approval came from the human release channel
+ *     (the human arm never takes the sole-row fallback).
  */
 function stampPlanApprovalBody(
   st: PlanVerdictState,
@@ -67,6 +100,7 @@ function stampPlanApprovalBody(
   projectDir: string,
   candidates: string[],
   ingestText: string,
+  human: boolean,
 ): void {
   if (result === "APPROVE") {
     // Pre-bind ingestion from the RAW candidate names (unfiltered by the
@@ -80,7 +114,9 @@ function stampPlanApprovalBody(
       }
     }
     s.plansSignature = st.gates.plansSignature(projectDir) ?? ""
-    const b = st.gates.planApprovalBinding(projectDir, candidates)
+    const b =
+      st.gates.planApprovalBinding(projectDir, candidates) ??
+      (human ? null : solePlanRowFallback(st, projectDir))
     s.approvedPlan = b?.name ?? ""
     s.approvedPlanKey = b?.key ?? ""
   } else {
@@ -122,14 +158,17 @@ function planApprovalStampFieldsBody(s: GateState): {
  * @param st The plan-verdict state.
  * @param s The session's gate state (stamped by stampPlanApproval).
  * @param projectDir The project directory the approval is recorded under.
+ * @param provenance Who approved the plan ("human" or "reviewer"), persisted
+ *     to the row's provenance column (informational only).
  */
 function recordDurablePlanApprovalBody(
   st: PlanVerdictState,
   s: GateState,
   projectDir: string,
+  provenance: "human" | "reviewer",
 ): void {
   if (s.approvedPlan === "") return
-  st.ledger.recordPlanApprovalDurable(s.approvedPlan, s.approvedPlanKey, projectDir)
+  st.ledger.recordPlanApprovalDurable(s.approvedPlan, s.approvedPlanKey, projectDir, provenance)
 }
 
 /**
@@ -171,7 +210,7 @@ function applyApprovalBindingBody(
   const s0 = st.ledger.state(sessionID)
   const priorActive = s0.activePlan
   let s = s0
-  stampPlanApprovalBody(st, s, "APPROVE", projectDir, candidates, ingestText)
+  stampPlanApprovalBody(st, s, "APPROVE", projectDir, candidates, ingestText, human)
   const bound = s.approvedPlan
   if (approvalResetsScope(priorActive, bound, s0.taskComplete)) {
     // Reset-at-capture: snapshot the just-stamped identity, rebuild the
@@ -226,7 +265,7 @@ function stampPlanVerdict(
   if (result === "APPROVE") {
     return applyApprovalBindingBody(st, sessionID, projectDir, candidates, false, ingestText)
   }
-  stampPlanApprovalBody(st, s, result, projectDir, candidates, ingestText)
+  stampPlanApprovalBody(st, s, result, projectDir, candidates, ingestText, false)
   return s
 }
 
@@ -290,7 +329,7 @@ async function journalPlanApprovalBody(
     // can nudge again.
     st.clearIntentNudge(sid)
   }
-  recordDurablePlanApprovalBody(st, approved, projectDir)
+  recordDurablePlanApprovalBody(st, approved, projectDir, "reviewer")
 }
 
 /**
@@ -301,7 +340,11 @@ async function journalPlanApprovalBody(
  */
 export function createPlanVerdict(st: PlanVerdictState): {
   planApprovalStampFields(s: GateState): { plan?: string; planKey?: string; plansSig?: string }
-  recordDurablePlanApproval(s: GateState, projectDir: string): void
+  recordDurablePlanApproval(
+    s: GateState,
+    projectDir: string,
+    provenance: "human" | "reviewer",
+  ): void
   applyApprovalBinding(
     sessionID: string,
     projectDir: string,
@@ -319,7 +362,8 @@ export function createPlanVerdict(st: PlanVerdictState): {
 } {
   return {
     planApprovalStampFields: (s) => planApprovalStampFieldsBody(s),
-    recordDurablePlanApproval: (s, projectDir) => recordDurablePlanApprovalBody(st, s, projectDir),
+    recordDurablePlanApproval: (s, projectDir, provenance) =>
+      recordDurablePlanApprovalBody(st, s, projectDir, provenance),
     applyApprovalBinding: (sessionID, projectDir, candidates, human) =>
       applyApprovalBindingBody(st, sessionID, projectDir, candidates, human),
     journalPlanApproval: (sid, raw, result, journalMarker, source, traceMarker) =>

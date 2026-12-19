@@ -57,8 +57,14 @@ export interface CcApprovalStore {
     sessionID?: string,
     opts?: { rekey?: boolean },
   ): DurablePlanApprovalState
-  /** Records a durable, project-scoped approval for a plan identity. */
-  recordPlanApprovalDurable(name: string, key: string, projectDir: string): void
+  /** Records a durable, project-scoped approval for a plan identity;
+   *  `provenance` is who approved it ("human" or "reviewer"). */
+  recordPlanApprovalDurable(
+    name: string,
+    key: string,
+    projectDir: string,
+    provenance?: "human" | "reviewer",
+  ): void
 }
 
 /**
@@ -180,12 +186,13 @@ export function boundVerdictApproval(
 ): {
   name: string
   key: string
+  provenance: "reviewer"
 } | null {
   const bound = bindingForScan(scan, candidates)
-  if (bound !== undefined) return bound
+  if (bound !== undefined) return { ...bound, provenance: "reviewer" }
   const sole = soleDecomposedPlan(scan)
   // The sole plan is a scan member, so its key exists.
-  if (sole !== "") return { name: sole, key: scan.fileKeys.get(sole)! }
+  if (sole !== "") return { name: sole, key: scan.fileKeys.get(sole)!, provenance: "reviewer" }
   return null
 }
 /**
