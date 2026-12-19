@@ -15,7 +15,12 @@ applies.
 The standalone CLI read surfaces (the `evidence`, `review`, `status`,
 `stats`, `log`, `ps`, `prov`, and `prov-views` commands) read the journal
 database at the home root (`<home>/turnstile.db`); the harness is a data
-key on every row. They no longer walk the legacy JSONL trees, rotation
+key on every row. A writer outside the two adapters (a script or subagent
+one-liner) declares its harness with the `TURNSTILE_HARNESS` environment
+variable: a journaler created without an explicit harness argument reads it
+instead of defaulting to `opencode`, and an unknown value throws (see
+[configuration.md](../usage/configuration.md)). They no longer walk the
+legacy JSONL trees, rotation
 generations, gzip archives, or `anchors.jsonl`. The read surfaces open the
 database read-write, so a first read on a fresh home creates the database
 file (about 190 KB, plus `-shm`/`-wal` side files while it is open); no

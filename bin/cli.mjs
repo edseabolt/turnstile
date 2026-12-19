@@ -101,9 +101,9 @@ Commands:
              (read-only; review [sessionID|latest] defaults to the most recent
              session; --json prints machine-readable output)
   plans      Search the turnstile plan store (the journal database's approvals
-             full-text index) and print one line per hit: name, updated_at,
-             snippet (read-only; plans <query> [--project <dir>]; --json
-             prints machine-readable output)
+             full-text index) and print one line per hit: name, harness,
+             updated_at, snippet (read-only; plans <query> [--project <dir>];
+             --json prints machine-readable output)
   migrate    Convert the legacy file journals into the journal database
              (migrate [--dry-run] [--prune] [--home <dir>]; --dry-run lists
              what would convert and writes nothing; --prune deletes the

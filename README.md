@@ -613,7 +613,8 @@ for known keys warn and keep the default. Warnings are journaled and
 summarized once into the session
 context; a malformed config file never breaks the host. The full table
 (every key, default, and environment variable: `TURNSTILE_TRACE`,
-`TURNSTILE_HOME`, `TURNSTILE_CONFIG`, `TURNSTILE_PROJECT_CONFIG`) is in
+`TURNSTILE_HOME`, `TURNSTILE_CONFIG`, `TURNSTILE_PROJECT_CONFIG`,
+`TURNSTILE_HARNESS`) is in
 [`docs/usage/configuration.md`](docs/usage/configuration.md);
 `schemas/turnstile.schema.json` ships with the package for editor
 completion.

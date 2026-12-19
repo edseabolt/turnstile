@@ -329,6 +329,68 @@ test("createJournalerForConfig opens the database inside the resolved home", () 
   }
 })
 
+test("createJournalerForConfig keys an omitted harness to TURNSTILE_HARNESS=claude-code", () => {
+  const dir = scratch()
+  try {
+    const base = defaultConfig({})
+    const j = createJournalerForConfig(
+      { ...base, home: dir, trace: false },
+      { TURNSTILE_HARNESS: "claude-code" },
+    )
+    assert.equal(j.harness, "claude-code")
+  } finally {
+    fs.rmSync(dir, { recursive: true, force: true })
+  }
+})
+
+test("createJournalerForConfig throws on an unknown TURNSTILE_HARNESS value", () => {
+  const dir = scratch()
+  try {
+    const base = defaultConfig({})
+    assert.throws(
+      () =>
+        createJournalerForConfig(
+          { ...base, home: dir, trace: false },
+          { TURNSTILE_HARNESS: "vscode" },
+        ),
+      /TURNSTILE_HARNESS must be one of: opencode, claude-code/,
+    )
+  } finally {
+    fs.rmSync(dir, { recursive: true, force: true })
+  }
+})
+
+test("createJournalerForConfig defaults an omitted harness to opencode when TURNSTILE_HARNESS is unset or empty", () => {
+  const dir = scratch()
+  try {
+    const base = defaultConfig({})
+    const unset = createJournalerForConfig({ ...base, home: dir, trace: false }, {})
+    assert.equal(unset.harness, "opencode")
+    const empty = createJournalerForConfig(
+      { ...base, home: dir, trace: false },
+      { TURNSTILE_HARNESS: "" },
+    )
+    assert.equal(empty.harness, "opencode")
+  } finally {
+    fs.rmSync(dir, { recursive: true, force: true })
+  }
+})
+
+test("createJournalerForConfig lets an explicit harness argument win over TURNSTILE_HARNESS", () => {
+  const dir = scratch()
+  try {
+    const base = defaultConfig({})
+    const j = createJournalerForConfig(
+      { ...base, home: dir, trace: false },
+      { TURNSTILE_HARNESS: "claude-code" },
+      "opencode",
+    )
+    assert.equal(j.harness, "opencode")
+  } finally {
+    fs.rmSync(dir, { recursive: true, force: true })
+  }
+})
+
 test("anchor with no pending refs or no bound sinks is a no-op", async () => {
   const dir = scratch()
   const opened = openDatabase(dbPath(dir), { busyTimeoutMs: 50 })

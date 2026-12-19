@@ -5,8 +5,8 @@
 // This is the `turnstile plans` surface. It opens the journal database
 // read-only, runs the query through the storage port's `searchApprovals`,
 // optionally narrows the hits to one project's scope (`--project <dir>`),
-// and prints `name  updated_at  snippet` per hit (or a JSON envelope with
-// `--json`).
+// and prints `name  harness  updated_at  snippet` per hit (or a JSON
+// envelope with `--json`).
 //
 // Contract: read-only. It exits 0 on a search (including zero hits) and 2 on
 // a usage error (missing query, unknown flag).
@@ -21,8 +21,9 @@ import { projectScope } from "../src/journal/project-scope.mjs"
 const USAGE = `Usage: opencode-turnstile plans <query> [--project <dir>] [--json] [--help]
 
 Search the turnstile plan store (the journal database's approvals full-text
-index) and print one line per hit: plan name, last-updated timestamp, and a
-snippet of the matching plan text. Read-only: nothing is written.
+index) and print one line per hit: plan name, harness data key, last-updated
+timestamp, and a snippet of the matching plan text. Read-only: nothing is
+written.
 
 Options:
   <query>          FTS5 match query (required)
@@ -143,7 +144,7 @@ function emit(hits, json) {
     // The snippet can span the plan's newlines; a one-line-per-hit surface
     // flattens them.
     const snippet = String(r.snippet).replace(/\s+/g, " ").trim()
-    process.stdout.write(`${r.name}  ${r.updatedAt}  ${snippet}\n`)
+    process.stdout.write(`${r.name}  ${r.harness}  ${r.updatedAt}  ${snippet}\n`)
   }
 }
 
