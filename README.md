@@ -227,8 +227,9 @@ Full lifecycle semantics: [`docs/usage/waivers.md`](docs/usage/waivers.md).
 
 With `planUserReview: true`, turnstile inserts a human checkpoint after the
 planner: the plan-reviewer dispatch blocks until you answer from your own
-prompt with **`PLAN REVIEWED:`** (accept; edit the plan file first if you
-wish) or **`PLAN REJECTED:`** (retire the task scope). The literals work only
+prompt with **`PLAN REVIEWED:`** (accept the plan as recorded; to change
+it, send revisions back through the planner) or **`PLAN REJECTED:`**
+(retire the task scope). The literals work only
 in your own prompt, waivers do not bypass the pause, and the pending state
 survives a restart. Config: `planReviewAcceptMarker` /
 `planReviewRejectMarker` rename the literals.

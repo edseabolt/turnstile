@@ -229,10 +229,11 @@ function planReviewPendingMessage(deps: PlanGateDeps): string {
   return (
     `BLOCKED by turnstile: user plan review is enabled (planUserReview) and the planner ` +
     `wrote a plan for this task. Present the plan (in the turnstile plan store) to ` +
-    `the user for review and edits; dispatch this plan-reviewer only after the user's ` +
-    `OWN prompt contains ${deps.planReviewAcceptMarker} (accept — the edited file is ` +
-    `what the reviewer reads), or ${deps.planReviewRejectMarker} to abort/regenerate ` +
-    `without a reviewer round. Do not fabricate or relay these markers.`
+    `the user for review; plan changes go back through the planner. Dispatch this ` +
+    `plan-reviewer only after the user's OWN prompt contains ` +
+    `${deps.planReviewAcceptMarker} (accept; the plan is accepted as recorded in the ` +
+    `plan store), or ${deps.planReviewRejectMarker} to abort/regenerate without a ` +
+    `reviewer round. Do not fabricate or relay these markers.`
   )
 }
 

@@ -183,10 +183,13 @@ Set `"planUserReview": true` in `~/.config/opencode/turnstile.json` to insert
 a human checkpoint between the planner and the plan-reviewer: after the
 planner dispatch is admitted, the plan-reviewer dispatch is blocked with a
 `BLOCKED by turnstile:` message naming the pending plan, and you resolve
-the pause from your own prompt: `PLAN REVIEWED:` accepts the written plan
-(edit the plan text first if you wish; the edited text is what the reviewer
-reads), `PLAN REJECTED:` rejects it (the task scope is retired with no
-counted plan-reviewer dispatch; a new planner dispatch re-arms the pause).
+the pause from your own prompt: `PLAN REVIEWED:` accepts the plan as
+recorded in the plan store (to change the plan, send revisions back
+through the planner; a re-recorded draft supersedes the old rows and
+invalidates the approval, and the re-armed pause makes the plan-reviewer
+review the new draft before executor work resumes), `PLAN REJECTED:`
+rejects it (the task scope is retired with no counted plan-reviewer
+dispatch; a new planner dispatch re-arms the pause).
 
 A pause armed by an earlier planner dispatch stays armed until you accept or
 reject, even if you switch to a plan you wrote yourself (`PLAN APPROVED:`);
