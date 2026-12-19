@@ -107,3 +107,22 @@ test("every agent template stem is a configured or installer agent name", () => 
     )
   }
 })
+
+test("reviewer templates scope re-review execution and test-runner pins the canonical marker", () => {
+  // Both reviewer templates must keep the first-review instruction and the
+  // re-review scoping protocol in the Pass 1 evidence bullet, and the
+  // test-runner template must pin the canonical gate marker to its parser
+  // source and validator. The templates are self-contained duplicates, so
+  // the same assertions run against each copy to stop silent divergence.
+  for (const name of ["reviewer", "reviewer2"]) {
+    const text = readFileSync(join(agentsDir, `${name}.md`), "utf8")
+    assert.match(text, /Run the relevant tests and type\/static checks yourself/)
+    assert.match(text, /On a re-review round/)
+    assert.match(text, /Scoping bounds re-execution, not verification depth/)
+    assert.match(text, /run the full chain\./)
+  }
+  const tr = readFileSync(join(agentsDir, "test-runner.md"), "utf8")
+  assert.match(tr, /canonical marker/)
+  assert.match(tr, /src\/markers\/markers\.ts/)
+  assert.match(tr, /scripts\/check-markers\.mjs/)
+})

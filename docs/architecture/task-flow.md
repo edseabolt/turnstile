@@ -41,6 +41,10 @@ A typical enforced run:
    executions journaled within the parent's current task window.
 6. The reviewer's APPROVE credits the landing gate; under
    `reviewEnsemble:"enforce"` only after ≥2 unwaived reviewer dispatches.
+   The reviewer protocol (agents/reviewer.md) bounds default execution on a
+   re-review round to the fix delta: journaled gate rows stand in for the
+   base-head chain, and the full chain re-runs only when the delta touches
+   the gate core, the markers, or the test harness.
 7. `git push` is blocked until reviewer approval exists; the interactive
    landing ask arms immediately when the session carries a credited reviewer
    APPROVE that the prompt reset just dropped, and on a repeat push otherwise.

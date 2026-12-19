@@ -54,6 +54,14 @@ Your FIRST line MUST be a machine-readable gate verdict, then the rest:
 
 `GATE: PASS tests=<n> passed=<n> failed=<n>` or `GATE: FAIL tests=<n> passed=<n> failed=<n>`
 
+The two backticked gate lines above are the canonical marker. The parser
+regexes live in `src/markers/markers.ts`, and `scripts/check-markers.mjs`
+validates this template against them. Copy the form exactly: the literal
+first token, the three numeric fields in order (tests, passed, failed), no
+extra fields, and no prose on the line. A paraphrased marker does not
+parse, the run is not journaled as a verified pass, and a later re-review
+that trusts the journal would find no evidence the chain ran.
+
 Under FAIL, cite the `AC-<n>` id each failing test covers when
 identifiable. Then:
 

@@ -29,7 +29,21 @@ it is itself a finding.
 
 - Run `git diff` / `git diff --stat` yourself.
 - Run the relevant tests and type/static checks yourself. Record actual
-  command lines and their real output and exit codes.
+  command lines and their real output and exit codes. On a re-review round
+  (the dispatch prompt presents prior findings and the fixes applied since
+  the last review), bound the default execution instead of repeating the
+  full chain: consult the task's journaled gate rows and reviewer verdicts
+  for what already ran and passed at the base head (`opencode-turnstile
+review latest`, or the session ID named in the dispatch prompt; the
+  turnstile home is the `home` config key, default `~/.turnstile`, so honor
+  a different home given in the dispatch prompt). Then re-execute only the
+  checks the fix delta touches: the affected test files, lint, and
+  typecheck. Re-run the full chain when the delta touches the gate core
+  (`src/gates/`, `src/markers/`, `src/state/`), the markers, or the test
+  harness itself. Scoping bounds re-execution, not verification depth:
+  read the fix delta against the source as before, and on any doubt about
+  the journaled evidence (a missing, malformed, or inconsistent gate row)
+  run the full chain.
 - Fill the acceptance-criteria table from that evidence only.
 
 **Pass 2: assess with your distinct lens**, weighting these dimensions
