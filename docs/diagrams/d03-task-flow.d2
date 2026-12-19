@@ -32,7 +32,7 @@ flow: {
 
   orch -> hooks: "dispatch plan-reviewer"
   hooks -> hooks: "planReviewerDispatch map updated\n(in-memory, round-scoped attribution)"
-  hooks -> orch: "BLOCKED: planner-plan-unrecorded (planner ran but\nno plan row reached the store after its dispatch:\nre-dispatch the planner or echo the plan in the prompt)" {
+  hooks -> orch: "BLOCKED: planner-plan-unrecorded (planner ran but\nno plan row reached the store after its dispatch:\nre-dispatch the planner or echo the plan in a\nfenced block carrying ## Decomposition)" {
     style.stroke: "#c0392b"
   }
   agents -> hooks: "VERDICT: APPROVE crit=…"

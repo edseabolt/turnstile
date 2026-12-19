@@ -66,7 +66,7 @@ export interface DispatchGuardState {
   planReviewPrompt: Map<string, string>
   /** Per-plan maintenance dispatch counters. */
   maintenanceCounts: Map<string, number>
-  /** Evicts oldest entries from planReviewerDispatch past the cap. */
+  /** Evicts oldest entries from planReviewerDispatch and plannerDispatchAt past the cap. */
   boundDispatches(): void
   /** Evicts oldest entries from planReviewTarget past the cap. */
   boundTargets(): void

@@ -270,7 +270,7 @@ export interface TurnstileContext {
   boundSessionDirs(): void
   /** Evicts oldest entries from deltaWindows past the cap. */
   boundDeltaWindows(): void
-  /** Evicts oldest entries from planReviewerDispatch past the cap. */
+  /** Evicts oldest entries from planReviewerDispatch and plannerDispatchAt past the cap. */
   boundDispatches(): void
   /** Evicts oldest entries from planReviewTarget (and planReviewPrompt,
    *  which evicts with it) past the cap. */
