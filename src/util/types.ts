@@ -1346,8 +1346,8 @@ export interface TurnstileConfig {
   requirementsPhase: boolean
   /**
    * Literal marker that, appearing in the user's own prompt, accepts the
-   * written plan and unblocks the plan-reviewer dispatch (the edited file is
-   * what the reviewer reads). Only consulted while `planUserReview` is on.
+   * plan as recorded in the plan store and unblocks the plan-reviewer
+   * dispatch. Only consulted while `planUserReview` is on.
    * Default `PLAN REVIEWED:`.
    */
   planReviewAcceptMarker: string

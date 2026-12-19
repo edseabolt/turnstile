@@ -244,8 +244,8 @@ function planUserReviewSection(c: PolicyConfig): string {
   return (
     `User plan review: after the planner writes the plan, present the plan name ` +
     `(and a short summary) to the user and STOP; the plan-reviewer dispatch is blocked ` +
-    `until the user's own prompt contains ${c.planReviewAcceptMarker} (accept: edit the ` +
-    `plan text first if they wish; the edited text is what the reviewer reads) or ` +
+    `until the user's own prompt contains ${c.planReviewAcceptMarker} (accept; the plan ` +
+    `is accepted as recorded in the plan store) or ` +
     `${c.planReviewRejectMarker} (abort/regenerate). These literals work only in the ` +
     `user's own prompt; waivers do not bypass this pause.`
   )
