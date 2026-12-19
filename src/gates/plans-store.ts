@@ -59,6 +59,10 @@ export interface PlansScan {
   /** Every plan name → its full text (the preview, scope, and echo
    * surfaces read from here; no file reads). */
   texts: Map<string, string>
+  /** The newest row's `updatedAt` stamp (null when the project holds no
+   * plan rows); the planner-plan presence gate compares it against the
+   * planner dispatch time. */
+  newestUpdatedAt: string | null
 }
 /**
  * sha256 hex of a plan text's spec region: the per-plan content identity
@@ -109,7 +113,23 @@ export function scanFromRows(rows: ApprovalRow[]): PlansScan {
     wholeFileKeys: new Map(withText.map((r) => [r.name, wholeKeyOf(r.plan!)])),
     texts: new Map(withText.map((r) => [r.name, r.plan!])),
     decompFile: names.find((n) => decomp.has(n)) ?? null,
+    newestUpdatedAt: newestUpdatedAtOf(withText),
   }
+}
+
+/**
+ * The newest `updatedAt` stamp across the scanned rows: ISO stamps compare
+ * lexicographically (every row is stamped with `new Date().toISOString()`
+ * on the same process clock), so a max pick is a max pick in time.
+ * @param rows The scanned rows (text-bearing, valid names only).
+ * @returns The newest stamp, or null when there are no rows.
+ */
+function newestUpdatedAtOf(rows: ApprovalRow[]): string | null {
+  let newest: string | null = null
+  for (const r of rows) {
+    if (newest === null || r.updatedAt > newest) newest = r.updatedAt
+  }
+  return newest
 }
 /**
  * The mutable cache cell owned by one `createPlansScanCache` instance: the
@@ -252,6 +272,39 @@ export function ingestMissingDraftPlan(
   if (planText(journaler, projectDir, name) !== null) return true
   const body = ingestionBody(text)
   return body === null ? false : recordDraftPlan(journaler, projectDir, name, body)
+}
+
+/**
+ * Ingests a plan echoed in a dispatch prompt at dispatch time: the
+ * planner-plan presence gate's admit arm for a plan that reached the
+ * reviewer's prompt but never a plan-store row. When any candidate already
+ * has a row the echo is redundant and the call reports true without
+ * rewriting it; otherwise the strongest plan shape in the text
+ * ({@link ingestionBody}) is recorded as a draft under the first candidate
+ * name that survives the row-name alphabet, else the plan heading's derived
+ * name. A text with no plan-shaped body ingests nothing and reports false,
+ * so a planless dispatch prompt can never pollute the store through this
+ * path. Fail-open (see {@link recordDraftPlan}).
+ * @param journaler The telemetry writer.
+ * @param projectDir The current project directory (the scope key).
+ * @param candidates The plan names the dispatch prompt names (may be empty).
+ * @param text The dispatch prompt text the plan is carried in.
+ * @returns True when a plan row exists for the echo after the call.
+ */
+export function ingestPlanEcho(
+  journaler: PlansStorePort,
+  projectDir: string,
+  candidates: string[],
+  text: string,
+): boolean {
+  for (const c of candidates) {
+    if (planText(journaler, projectDir, c) !== null) return true
+  }
+  const body = ingestionBody(text)
+  if (body === null) return false
+  const name = candidates.find((c) => sanitizePlanName(c) !== "") ?? planNameFromHeading(body)
+  if (name === "") return false
+  return recordDraftPlan(journaler, projectDir, name, body)
 }
 /** A fenced code block: an info string line, then the body captured whole. */
 const FENCED_BLOCK_RE = /```[^\n]*\n([\s\S]*?)```/g

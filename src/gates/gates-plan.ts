@@ -40,6 +40,13 @@ interface PlanGates {
     ledger: GateLedger,
     prompt?: string,
   ): void
+  enforcePlannerPlanRecorded(
+    sessionID: string,
+    projectDir: string,
+    plannerDispatchAt: number,
+    candidates: string[],
+    prompt: string,
+  ): void
   plansSignature(projectDir: string): string | null
   planEchoText(projectDir: string, names: string[]): string
   planSummary(projectDir: string, activeName?: string): { file: string; head: string } | undefined

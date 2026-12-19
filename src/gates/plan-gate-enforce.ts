@@ -16,7 +16,8 @@ import type { GateState, TurnstileConfig } from "../util/types.ts"
 import { BlockError, journalProvWaiver, waiverCovers, waiverStateNote } from "./gates-common.ts"
 import type { PlanGateRed } from "./plan-gate-status.ts"
 import { decompFallback, planGateStages, referencedPlans } from "./plan-gate-status.ts"
-import { journalPlansUnreadable, type PlansScan } from "./plans-store.ts"
+import { ingestPlanEcho, journalPlansUnreadable, type PlansScan } from "./plans-store.ts"
+import { sanitizePlanName } from "../state/ledger.ts"
 
 /**
  * The plans a decomposition-gate dispatch resolves, in exclusive fallback
@@ -324,6 +325,82 @@ function enforcePlanApproval(
 }
 
 /**
+ * Journals the `planner-plan-unrecorded` blocked row and throws the
+ * deliberate block: a planner ran in the current task scope but no plan row
+ * reached the plan store after the planner dispatch. The message names both
+ * recoveries and carries no waiver escape tail: a waiver cannot conjure a
+ * plan to review, so the two recoveries are the only exits.
+ * @param st The plan-gate-enforce state.
+ * @param sessionID The dispatching session ID.
+ * @param candidates The plan names the dispatch prompt names (the row the
+ *     journal entry names; empty when none).
+ * @throws BlockError with a `BLOCKED by turnstile:` prefix (always).
+ */
+function blockPlannerPlanUnrecorded(
+  st: PlanGateEnforceState,
+  sessionID: string,
+  candidates: string[],
+): never {
+  const plan = candidates.find((c) => sanitizePlanName(c) !== "") ?? ""
+  st.journaler.journal({
+    type: "blocked",
+    sessionID,
+    agent: st.config.agents.planReviewer,
+    reason: "planner-plan-unrecorded",
+    plan: sanitizePlanName(plan),
+  })
+  throw new BlockError(
+    `BLOCKED by turnstile: the planner ran for this task, but no plan row reached the ` +
+      `turnstile plan store after the planner dispatch (the planner's delivered plan was ` +
+      `never recorded). Re-dispatch the planner subagent (its delivered plan is recorded ` +
+      `mechanically), or paste the full plan text into this plan-reviewer dispatch prompt ` +
+      `(an echoed plan is recorded at dispatch). Then dispatch the plan-reviewer again.`,
+    "plan-gate",
+  )
+}
+
+/**
+ * Enforces the planner-plan presence gate: when a planner ran in the current
+ * task scope, a plan-reviewer dispatch requires evidence that the round's
+ * plan reached the plan store. Two admit arms: a plan-shaped echo in the
+ * dispatch prompt itself is ingested as a draft row at dispatch time (the
+ * echo-by-construction write), or the project's newest plan row carries an
+ * `updatedAt` at or after the planner dispatch (the mechanical delivery
+ * write). Otherwise the dispatch is blocked: the reviewer never reviews a
+ * plan that exists only in a dispatch prompt. An unreadable plan store fails
+ * open (journaled, dispatch proceeds).
+ * @param st The shared plan-gate enforce state.
+ * @param sessionID The parent session ID.
+ * @param projectDir The current project directory (the scope key).
+ * @param plannerDispatchAt Epoch ms of the parent's latest planner dispatch
+ *     attempt (the freshness anchor).
+ * @param candidates The plan names the dispatch prompt names plus the
+ *     planner prompt's candidates.
+ * @param prompt The dispatch prompt text (the echo ingestion body).
+ * @throws Error with a `BLOCKED by turnstile:` prefix when no admit arm
+ *     holds.
+ */
+function enforcePlannerPlanRecordedBody(
+  st: PlanGateEnforceState,
+  sessionID: string,
+  projectDir: string,
+  plannerDispatchAt: number,
+  candidates: string[],
+  prompt: string,
+): void {
+  if (ingestPlanEcho(st.journaler, projectDir, candidates, prompt)) return
+  try {
+    const newest = st.cache.get(projectDir).newestUpdatedAt
+    if (newest !== null && newest >= new Date(plannerDispatchAt).toISOString()) return
+  } catch (e) {
+    // Journal the fail-open so an unreadable plan store stays observable.
+    journalPlansUnreadable(st.journaler, e)
+    return
+  }
+  blockPlannerPlanUnrecorded(st, sessionID, candidates)
+}
+
+/**
  * Creates the plan-gate enforcement functions, bound to one resolved config +
  * journaler + plans-scan cache + status mirror. The bodies live at module
  * level; the factory only builds the shared state object.
@@ -362,6 +439,13 @@ interface PlanGateEnforceSurfaces {
     ledger: GateLedger,
     prompt?: string,
   ): void
+  enforcePlannerPlanRecorded(
+    sessionID: string,
+    projectDir: string,
+    plannerDispatchAt: number,
+    candidates: string[],
+    prompt: string,
+  ): void
 }
 
 export function createPlanGateEnforce(
@@ -382,5 +466,7 @@ export function createPlanGateEnforce(
       enforceDecomposition(st, sessionID, prompt, projectDir, ledger),
     enforcePlanApproval: (sessionID, projectDir, ledger, prompt) =>
       enforcePlanApproval(st, sessionID, projectDir, ledger, prompt),
+    enforcePlannerPlanRecorded: (sessionID, projectDir, plannerDispatchAt, candidates, prompt) =>
+      enforcePlannerPlanRecordedBody(st, sessionID, projectDir, plannerDispatchAt, candidates, prompt),
   }
 }

@@ -89,12 +89,13 @@ test("plans-store: scanFromRows skips textless and hostile-name rows", () => {
 })
 
 test("plans-store: scanFromRows detects decomposition and sorts names", () => {
-  const plain = row({ key: "k2", name: "a-plain.md", plan: "# no decomp" })
+  const plain = row({ key: "k2", name: "a-plain.md", plan: "# no decomp", updatedAt: "2026-02-02T00:00:00.000Z" })
   const scan = scanFromRows([row({ key: "k1", name: "z-plan.md", plan: PLAN }), plain])
   assert.deepEqual(scan.names, ["a-plain.md", "z-plan.md"])
   assert.deepEqual([...scan.decomp], ["z-plan.md"])
   assert.equal(scan.decompFile, "z-plan.md")
   assert.notEqual(scan.fileKeys.get("z-plan.md"), scan.wholeFileKeys.get("z-plan.md"))
+  assert.equal(scan.newestUpdatedAt, "2026-02-02T00:00:00.000Z", "the newest stamp wins")
 })
 
 test("plans-store: scanFromRows on no rows keys the empty sentinel", () => {
@@ -102,6 +103,7 @@ test("plans-store: scanFromRows on no rows keys the empty sentinel", () => {
   assert.equal(scan.key, "empty")
   assert.equal(scan.names.length, 0)
   assert.equal(scan.decompFile, null)
+  assert.equal(scan.newestUpdatedAt, null)
 })
 
 test("plans-store: a rows-signature hit returns the cached scan without rehashing", () => {
