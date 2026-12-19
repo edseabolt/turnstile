@@ -547,6 +547,11 @@ describe("evidence git-hook family", () => {
       /"\$1" = "post-merge" \] && \[ "\$state" = "MERGE_HEAD" \] && continue/,
       "MERGE_HEAD is exempted on post-merge only",
     )
+    assert.match(
+      body,
+      /"\$1" = "post-merge" \] && \[ -e "\$gitdir\/MERGE_HEAD" \]; then/,
+      "the commit path is skipped on post-merge while MERGE_HEAD exists",
+    )
   })
 
   test("the shared body skips the re-emit while the schema sources are dirty", () => {
@@ -756,7 +761,9 @@ describe("evidence hook family in a temp repo", () => {
     // rc 3, which must restore instead: no content-free badge commit, no
     // tracked modification, HEAD left at the fetched commit. (A --no-ff
     // merge is covered by the exemption test below: the shared body
-    // exempts MERGE_HEAD on post-merge, so the emit runs on that path.)
+    // exempts MERGE_HEAD on post-merge, so the emit runs on that path and
+    // the volatile restore applies; a substantive refresh defers because
+    // the commit path is skipped while MERGE_HEAD exists.)
     const repo = initHookRepo()
     const fork = fs.mkdtempSync(join(os.tmpdir(), "turnstile-hooks-volatile-"))
     try {
@@ -866,12 +873,112 @@ describe("evidence hook family in a temp repo", () => {
       armVolatile(repo)
       execFileSync("git", ["merge", "-q", "--no-ff", "FETCH_HEAD"], { cwd: repo })
       assert.equal(badgeCount(repo), 2, "the volatile refresh is suppressed, not skipped")
-      assert.match(logSubjects(repo)[0], /^Merge/, "HEAD is the merge commit")
+      const head = logSubjects(repo)[0]
+      assert.ok(head !== undefined, "the merge produced at least one commit")
+      assert.match(head, /^Merge/, "HEAD is the merge commit")
       const status = execFileSync("git", ["status", "--porcelain"], {
         cwd: repo,
         encoding: "utf8",
       })
       assert.equal(status, "", "the emit ran past the guard and the restore left the tree clean")
+    } finally {
+      fs.rmSync(repo, { recursive: true, force: true })
+      fs.rmSync(fork, { recursive: true, force: true })
+    }
+  })
+
+  test("a --no-ff merge with a substantive refresh defers cleanly (no partial commit during a merge)", () => {
+    // The exemption lets the emit run on a divergent merge, but the commit
+    // path is a pathspec commit, which git refuses while MERGE_HEAD exists
+    // ("fatal: cannot do a partial commit during a merge."). A substantively
+    // stale badge (the rc-0 emitter paired with a modified badge pair) must
+    // therefore defer: the hook exits 0, no badge commit stacks during the
+    // merge, and the modified pair is left unstaged for the next commit's
+    // post-commit re-stamp.
+    const repo = initHookRepo()
+    const fork = fs.mkdtempSync(join(os.tmpdir(), "turnstile-hooks-noff-substantive-"))
+    try {
+      fs.writeFileSync(join(repo, "scripts", "evidence.mjs"), STUB_EMITTER)
+      execFileSync("git", ["add", "scripts"], { cwd: repo })
+      execFileSync("git", ["commit", "-q", "-m", "add stub emitter"], { cwd: repo })
+      assert.equal(badgeCount(repo), 1, "the first badge commit stacks (exit-0 arm)")
+      execFileSync("git", ["clone", "-q", repo, fork], { cwd: repo })
+      execFileSync("git", ["config", "user.name", "turnstile test"], { cwd: fork })
+      execFileSync("git", ["config", "user.email", "test@turnstile.invalid"], { cwd: fork })
+      fs.writeFileSync(join(fork, "c.txt"), "c.txt\n")
+      execFileSync("git", ["add", "c.txt"], { cwd: fork })
+      execFileSync("git", ["commit", "-q", "-m", "add c.txt"], { cwd: fork })
+      execFileSync("git", ["fetch", "-q", fork], { cwd: repo })
+      commitFile(repo, "local.txt")
+      const handJson = '{"stub":true,"stale":"substantive"}\n'
+      const handMd = "# evidence\nstale substantive edit\n"
+      fs.writeFileSync(join(repo, ".turnstile", "evidence.json"), handJson)
+      fs.writeFileSync(join(repo, ".turnstile", "evidence.md"), handMd)
+      // Throws on non-zero, so a clean return asserts the hook exited 0
+      // instead of dying on the refused partial commit.
+      execFileSync("git", ["merge", "-q", "--no-ff", "FETCH_HEAD"], { cwd: repo })
+      assert.equal(badgeCount(repo), 1, "no badge commit stacked during the merge")
+      const head = logSubjects(repo)[0]
+      assert.ok(head !== undefined, "the merge produced at least one commit")
+      assert.match(head, /^Merge/, "HEAD is the merge commit")
+      const status = execFileSync("git", ["status", "--porcelain", "--", ".turnstile"], {
+        cwd: repo,
+        encoding: "utf8",
+      })
+      const lines = status.split("\n").filter((line) => line.length > 0)
+      assert.ok(lines.length > 0, "the substantive refresh is deferred, not committed")
+      for (const line of lines)
+        assert.match(
+          line,
+          /^ M /,
+          "the deferred pair is unstaged, with no hook-added index entries",
+        )
+      const committedJson = execFileSync("git", ["show", "HEAD:.turnstile/evidence.json"], {
+        cwd: repo,
+        encoding: "utf8",
+      })
+      assert.notEqual(committedJson, handJson, "the stale edit did not land in the merge commit")
+    } finally {
+      fs.rmSync(repo, { recursive: true, force: true })
+      fs.rmSync(fork, { recursive: true, force: true })
+    }
+  })
+
+  test("a --no-ff merge with a pre-dirty pair and a volatile refresh defers cleanly (rc-3 fall-through)", () => {
+    // The rc-3 suppression may only undo the emit's own write: a hand edit
+    // before the merge makes the pre-emit snapshot non-empty, so the
+    // suppression is refused and the run falls through to the MERGE_HEAD
+    // guard, which exits 0 and leaves the hand edit unstaged.
+    const repo = initHookRepo()
+    const fork = fs.mkdtempSync(join(os.tmpdir(), "turnstile-hooks-noff-predirty-"))
+    try {
+      fs.writeFileSync(join(repo, "scripts", "evidence.mjs"), VOLATILE_STUB_EMITTER)
+      execFileSync("git", ["add", "scripts"], { cwd: repo })
+      execFileSync("git", ["commit", "-q", "-m", "add stub emitter"], { cwd: repo })
+      assert.equal(badgeCount(repo), 1, "the first badge commit stacks (exit-0 arm)")
+      execFileSync("git", ["clone", "-q", repo, fork], { cwd: repo })
+      execFileSync("git", ["config", "user.name", "turnstile test"], { cwd: fork })
+      execFileSync("git", ["config", "user.email", "test@turnstile.invalid"], { cwd: fork })
+      fs.writeFileSync(join(fork, "c.txt"), "c.txt\n")
+      execFileSync("git", ["add", "c.txt"], { cwd: fork })
+      execFileSync("git", ["commit", "-q", "-m", "add c.txt"], { cwd: fork })
+      execFileSync("git", ["fetch", "-q", fork], { cwd: repo })
+      commitFile(repo, "local.txt")
+      armVolatile(repo)
+      const handEdit = "# evidence\nhand edit\n"
+      fs.writeFileSync(join(repo, ".turnstile", "evidence.md"), handEdit)
+      execFileSync("git", ["merge", "-q", "--no-ff", "FETCH_HEAD"], { cwd: repo })
+      assert.equal(badgeCount(repo), 1, "no badge commit stacked during the merge")
+      const status = execFileSync("git", ["status", "--porcelain", "--", ".turnstile"], {
+        cwd: repo,
+        encoding: "utf8",
+      })
+      assert.match(status, /^ M /, "the hand edit is left unstaged")
+      const working = execFileSync("git", ["show", ":.turnstile/evidence.md"], {
+        cwd: repo,
+        encoding: "utf8",
+      })
+      assert.notEqual(working, handEdit, "the hand edit never reached the index")
     } finally {
       fs.rmSync(repo, { recursive: true, force: true })
       fs.rmSync(fork, { recursive: true, force: true })
