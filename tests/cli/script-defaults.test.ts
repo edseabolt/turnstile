@@ -542,6 +542,11 @@ describe("evidence git-hook family", () => {
     assert.match(body, /--emit-if-stale/, "the staleness-gated emit")
     for (const state of ["rebase-merge", "rebase-apply", "CHERRY_PICK_HEAD", "MERGE_HEAD"])
       assert.match(body, new RegExp(state), `the ${state} guard`)
+    assert.match(
+      body,
+      /"\$1" = "post-merge" \] && \[ "\$state" = "MERGE_HEAD" \] && continue/,
+      "MERGE_HEAD is exempted on post-merge only",
+    )
   })
 
   test("the shared body skips the re-emit while the schema sources are dirty", () => {
@@ -750,9 +755,8 @@ describe("evidence hook family in a temp repo", () => {
     // CI). A fetched commit merged with --ff-only then fires post-merge with
     // rc 3, which must restore instead: no content-free badge commit, no
     // tracked modification, HEAD left at the fetched commit. (A --no-ff
-    // merge cannot serve here: git removes MERGE_HEAD only after the
-    // post-merge hook, so the shared body's in-progress-state guard skips
-    // the emit entirely on that path.)
+    // merge is covered by the exemption test below: the shared body
+    // exempts MERGE_HEAD on post-merge, so the emit runs on that path.)
     const repo = initHookRepo()
     const fork = fs.mkdtempSync(join(os.tmpdir(), "turnstile-hooks-volatile-"))
     try {
@@ -829,6 +833,45 @@ describe("evidence hook family in a temp repo", () => {
         encoding: "utf8",
       })
       assert.equal(committed, handEdit, "the hand edit is preserved in the badge commit")
+    } finally {
+      fs.rmSync(repo, { recursive: true, force: true })
+      fs.rmSync(fork, { recursive: true, force: true })
+    }
+  })
+
+  test("a --no-ff merge refreshes the badge (MERGE_HEAD is stale on post-merge)", () => {
+    // git removes MERGE_HEAD only after the post-merge hook returns, so the
+    // in-progress guard would skip the emit on every divergent merge. The
+    // exemption lets the emit run: with the volatile stub armed, the rc-3
+    // suppression restores the pair (badge count unchanged, tree clean),
+    // which proves the emit executed past the guard instead of exiting.
+    const repo = initHookRepo()
+    const fork = fs.mkdtempSync(join(os.tmpdir(), "turnstile-hooks-noff-"))
+    try {
+      fs.writeFileSync(join(repo, "scripts", "evidence.mjs"), VOLATILE_STUB_EMITTER)
+      execFileSync("git", ["add", "scripts"], { cwd: repo })
+      execFileSync("git", ["commit", "-q", "-m", "add stub emitter"], { cwd: repo })
+      assert.equal(badgeCount(repo), 1, "the first badge commit stacks (exit-0 arm)")
+      armVolatile(repo)
+      commitFile(repo, "a.txt")
+      assert.equal(badgeCount(repo), 2, "post-commit keeps the volatile re-stamp")
+      execFileSync("git", ["clone", "-q", repo, fork], { cwd: repo })
+      execFileSync("git", ["config", "user.name", "turnstile test"], { cwd: fork })
+      execFileSync("git", ["config", "user.email", "test@turnstile.invalid"], { cwd: fork })
+      fs.writeFileSync(join(fork, "c.txt"), "c.txt\n")
+      execFileSync("git", ["add", "c.txt"], { cwd: fork })
+      execFileSync("git", ["commit", "-q", "-m", "add c.txt"], { cwd: fork })
+      execFileSync("git", ["fetch", "-q", fork], { cwd: repo })
+      commitFile(repo, "local.txt")
+      armVolatile(repo)
+      execFileSync("git", ["merge", "-q", "--no-ff", "FETCH_HEAD"], { cwd: repo })
+      assert.equal(badgeCount(repo), 2, "the volatile refresh is suppressed, not skipped")
+      assert.match(logSubjects(repo)[0], /^Merge/, "HEAD is the merge commit")
+      const status = execFileSync("git", ["status", "--porcelain"], {
+        cwd: repo,
+        encoding: "utf8",
+      })
+      assert.equal(status, "", "the emit ran past the guard and the restore left the tree clean")
     } finally {
       fs.rmSync(repo, { recursive: true, force: true })
       fs.rmSync(fork, { recursive: true, force: true })

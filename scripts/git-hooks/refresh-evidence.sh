@@ -10,10 +10,18 @@
 
 # Never stack a badge commit on top of an in-progress git operation
 # (rebase, cherry-pick, merge): the operation owns HEAD until it finishes.
+# On post-merge the merge that created MERGE_HEAD is already complete; git
+# removes the file only after this hook returns.
 # The state files live in the git dir, which in a linked worktree is
 # .git/worktrees/<name>/, so resolve it instead of assuming .git/.
 gitdir=$(git rev-parse --git-dir 2>/dev/null) || exit 0
 for state in rebase-merge rebase-apply CHERRY_PICK_HEAD MERGE_HEAD; do
+  # post-merge fires after the merge is complete from git's perspective:
+  # git removes MERGE_HEAD only after this hook returns, so on that hook
+  # alone MERGE_HEAD is stale state, not an in-progress operation. The
+  # other state files still guard: a cherry-pick or rebase can
+  # legitimately be in progress when post-merge runs.
+  [ "$1" = "post-merge" ] && [ "$state" = "MERGE_HEAD" ] && continue
   [ -e "$gitdir/$state" ] && exit 0
 done
 
