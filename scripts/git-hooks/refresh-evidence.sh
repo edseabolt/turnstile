@@ -10,10 +10,18 @@
 
 # Never stack a badge commit on top of an in-progress git operation
 # (rebase, cherry-pick, merge): the operation owns HEAD until it finishes.
+# On post-merge the merge that created MERGE_HEAD is already complete; git
+# removes the file only after this hook returns.
 # The state files live in the git dir, which in a linked worktree is
 # .git/worktrees/<name>/, so resolve it instead of assuming .git/.
 gitdir=$(git rev-parse --git-dir 2>/dev/null) || exit 0
 for state in rebase-merge rebase-apply CHERRY_PICK_HEAD MERGE_HEAD; do
+  # post-merge fires after the merge is complete from git's perspective:
+  # git removes MERGE_HEAD only after this hook returns, so on that hook
+  # alone MERGE_HEAD is stale state, not an in-progress operation. The
+  # other state files still guard: a cherry-pick or rebase can
+  # legitimately be in progress when post-merge runs.
+  [ "$1" = "post-merge" ] && [ "$state" = "MERGE_HEAD" ] && continue
   [ -e "$gitdir/$state" ] && exit 0
 done
 
@@ -56,7 +64,9 @@ if [ "$rc" -eq 3 ]; then
   # requests non-amber in CI.
   if [ "$1" = "post-merge" ] && [ -z "$pre" ] && badge_pair_tracked_modified; then
     git checkout -- .turnstile/evidence.json .turnstile/evidence.md && exit 0
-    # A failed restore falls through: the commit path below cleans the tree.
+    # A failed restore falls through: on post-merge the MERGE_HEAD guard
+    # below leaves the tree untouched, and the other hooks take the commit
+    # path.
   fi
   rc=0
 fi
@@ -67,6 +77,15 @@ fi
   echo "turnstile: evidence auto-refresh failed; run it to see the error: $emit" >&2
   exit 0
 }
+# A pathspec commit is refused during a merge ("fatal: cannot do a
+# partial commit during a merge."), and MERGE_HEAD is still on disk
+# when post-merge runs, so the badge commit is skipped here: the
+# volatile restore above undid the emit's own write, and any
+# substantive refresh or pre-existing dirt is left untouched,
+# deferring to the next commit's post-commit re-stamp.
+if [ "$1" = "post-merge" ] && [ -e "$gitdir/MERGE_HEAD" ]; then
+  exit 0
+fi
 # git status --porcelain covers both a tracked modification and the untracked
 # first-time pair, so the initial badge commit is stacked too, not just
 # refreshes of an already-committed badge.

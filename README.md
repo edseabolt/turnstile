@@ -676,10 +676,14 @@ whenever the badge changed, including the first badge (an untracked pair
 is committed, not just a refresh). One exception: after a pull or merge,
 a refresh whose diff is only the volatile fields (the emit timestamp and
 the journal head; the substantive content is unchanged) is not
-committed. The hook restores the badge pair instead, so a fast-forward
-pull never stacks a content-free badge commit; a divergent pull defers
-the refresh to the next commit (the hook's in-progress guard skips the
-emit while a merge is still in progress). Post-commit and post-rewrite
+committed. The hook restores the badge pair instead, so a pull never
+stacks a content-free badge commit, fast-forward or divergent: on
+post-merge the hook's in-progress guard exempts MERGE_HEAD (git removes
+it only after the hook returns), so the volatile-only restore applies on
+a divergent pull too. A substantive refresh during a merge still defers
+to the next commit: git refuses a partial commit while a merge is in
+progress, and that next commit's post-commit re-stamp covers it.
+Post-commit and post-rewrite
 keep the re-stamp, which is what keeps multi-commit pull requests
 non-amber in CI. On a pull-request branch merged from base, re-run the
 emit without `--emit-if-stale` (the staleness gate would skip: the

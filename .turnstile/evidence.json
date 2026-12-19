@@ -1,36 +1,36 @@
 {
   "schema": "turnstile-evidence/v1",
-  "generatedAt": "2026-12-19T06:21:28.309Z",
+  "generatedAt": "2026-12-19T16:27:13.344Z",
   "noJournal": false,
   "noTask": false,
-  "task": "t-4dd3f2cb",
-  "green": true,
-  "emittedAt": "2026-12-19T06:21:28.307Z",
+  "task": "t-76174932",
+  "green": false,
+  "emittedAt": "2026-12-19T16:27:13.335Z",
   "plan": {
     "verdict": "APPROVE",
-    "marker": "VERDICT: APPROVE crit=0 high=0 med=0 low=3",
-    "at": "2026-12-19T06:19:34.053Z",
-    "source": "session-prompt",
+    "marker": "VERDICT: APPROVE crit=0 high=0 med=0 low=0",
+    "at": "2026-12-19T15:42:53.240Z",
+    "source": "subagent-synthetic",
     "stale": false
   },
   "tests": {
     "result": "PASS",
-    "marker": "GATE: PASS tests=3285 passed=3285 failed=0",
-    "at": "2026-12-19T06:03:18.354Z",
-    "verified": null,
-    "mode": null,
+    "marker": "GATE: PASS tests=3288 passed=3288 failed=0",
+    "at": "2026-12-19T15:38:09.703Z",
+    "verified": true,
+    "mode": "enforce",
     "exitZeroRuns": 0
   },
   "review": {
-    "approves": 2,
+    "approves": 1,
     "expected": 2
   },
   "waivers": 0,
-  "blocks": 0,
-  "dispatches": 0,
+  "blocks": 2,
+  "dispatches": 13,
   "nearMisses": 0,
   "journal": {
-    "lines": 98,
-    "head": "sha256:4989c6b45c63"
+    "lines": 626,
+    "head": "sha256:73957709b78b"
   }
 }

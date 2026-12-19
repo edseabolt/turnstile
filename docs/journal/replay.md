@@ -256,9 +256,13 @@ invoke it after every head-moving operation: `post-commit` after a commit,
 amend. Each stacks an evidence-only refresh commit only when the badge
 changed. One exception: after a fast-forward pull or merge, a refresh whose
 diff is only the volatile fields (the emit timestamp and the journal head) is
-restored rather than committed, so a fast-forward pull never stacks a
-content-free badge commit; a divergent pull defers the refresh to the next
-commit, and the other hooks keep the re-stamp. On a pull-request branch merged
+restored rather than committed, so a pull never stacks a content-free
+badge commit, fast-forward or divergent (the in-progress guard exempts
+MERGE_HEAD on post-merge, so the volatile-only restore applies there),
+and the other hooks keep the re-stamp. A substantive refresh on a
+divergent pull still defers to the next commit: the commit path is
+skipped while MERGE_HEAD exists, because git refuses a partial commit
+during a merge, and the next commit's re-stamp covers it. On a pull-request branch merged
 from base, re-run the emit without `--emit-if-stale` (the staleness gate would
 skip: the suppressed run's emit row already postdates the merge) and commit
 both files before pushing, or CI's staleness notice reads amber. The CI
