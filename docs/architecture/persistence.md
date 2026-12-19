@@ -13,7 +13,9 @@ written and read through the storage port (`upsertApproval` /
 `getApproval`) by both harnesses: the OpenCode dispatch path records the
 bound plan at verdict time, and the Claude Code adapter records it after
 the hook cycle commits and probes the record (read-only) in its plan
-gate. The session-state anchor store is the database's
+gate. Each record carries a `provenance` label (`"reviewer"` or
+`"human"`, informational only; see
+[the file-layout doc](../journal/file-layout.md)). The session-state anchor store is the database's
 `anchors` table. Size
 control for the journal is the retention feature
 (`journal.retention.maxRows` / `maxAgeDays`): the step in

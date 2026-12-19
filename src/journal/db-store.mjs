@@ -593,10 +593,11 @@ function evidenceBundles(prepare, filter) {
  */
 function upsertApproval(prepare, row) {
   prepare(
-    "INSERT INTO approvals (harness, project, key, name, scheme, updated_at, created_at, plan)" +
-      " VALUES (?, ?, ?, ?, ?, ?, ?, ?)" +
+    "INSERT INTO approvals (harness, project, key, name, scheme, updated_at, created_at, plan, provenance)" +
+      " VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)" +
       " ON CONFLICT(harness, project, key) DO UPDATE SET name = excluded.name," +
-      " scheme = excluded.scheme, updated_at = excluded.updated_at, plan = excluded.plan",
+      " scheme = excluded.scheme, updated_at = excluded.updated_at, plan = excluded.plan," +
+      " provenance = excluded.provenance",
   ).run(
     row.harness,
     row.project,
@@ -606,6 +607,7 @@ function upsertApproval(prepare, row) {
     row.updatedAt,
     row.createdAt,
     row.plan,
+    row.provenance,
   )
 }
 
@@ -636,7 +638,7 @@ function deleteApproval(prepare, harness, project, key) {
 function getApproval(prepare, harness, project, key) {
   const row = preparedGet(
     prepare,
-    "SELECT harness, project, key, name, scheme, updated_at, created_at, plan FROM approvals" +
+    "SELECT harness, project, key, name, scheme, updated_at, created_at, plan, provenance FROM approvals" +
       " WHERE harness = ? AND project = ? AND key = ?",
     [harness, project, key],
   )
@@ -651,6 +653,7 @@ function getApproval(prepare, harness, project, key) {
         updatedAt: row.updated_at,
         createdAt: row.created_at,
         plan: row.plan,
+        provenance: row.provenance,
       }
 }
 /**
@@ -667,7 +670,7 @@ function searchApprovals(prepare, query) {
   let rows
   try {
     rows = prepare(
-      "SELECT a.harness, a.project, a.key, a.name, a.scheme, a.updated_at, a.created_at, a.plan," +
+      "SELECT a.harness, a.project, a.key, a.name, a.scheme, a.updated_at, a.created_at, a.plan, a.provenance," +
         " snippet(approvals_fts, 0, '[', ']', '…', 12) AS snippet" +
         " FROM approvals_fts f JOIN approvals a ON a.rowid = f.rowid" +
         " WHERE approvals_fts MATCH ? ORDER BY rank",
@@ -684,6 +687,7 @@ function searchApprovals(prepare, query) {
     updatedAt: row.updated_at,
     createdAt: row.created_at,
     plan: row.plan,
+    provenance: row.provenance,
     snippet: row.snippet,
   }))
 }
@@ -697,7 +701,7 @@ function searchApprovals(prepare, query) {
  */
 function approvalsForProject(prepare, harness, project) {
   return prepare(
-    "SELECT harness, project, key, name, scheme, updated_at, created_at, plan FROM approvals" +
+    "SELECT harness, project, key, name, scheme, updated_at, created_at, plan, provenance FROM approvals" +
       " WHERE harness = ? AND project = ? ORDER BY updated_at, key",
   )
     .all(harness, project)
@@ -710,6 +714,7 @@ function approvalsForProject(prepare, harness, project) {
       updatedAt: row.updated_at,
       createdAt: row.created_at,
       plan: row.plan,
+      provenance: row.provenance,
     }))
 }
 

@@ -22,9 +22,7 @@
 //   opencode-turnstile review [<sessionID|latest>] [--json] [--tail <n>]
 //                             [--help]
 
-import { createHash } from "node:crypto"
 import * as fs from "node:fs"
-import * as path from "node:path"
 
 import {
   dbPathFor,
@@ -44,6 +42,7 @@ import {
   resolveConfig,
 } from "./journal-fold.mjs"
 import { emitJson, emitJsonError, runWithRuntimeGuard } from "./envelope.mjs"
+import { projectScope } from "../src/journal/project-scope.mjs"
 
 const USAGE = `Usage: opencode-turnstile review [<sessionID|latest>] [--json] [--tail <n>]
                            [--help]
@@ -155,7 +154,8 @@ function resolveLatest(tail) {
 
 /**
  * Folds the `plan` rows: every row in order (result, ts, plan name, planKey,
- * plansSig presence), the last-wins verdict, and the WAIVED count.
+ * plansSig presence, provenance source), the last-wins verdict, and the
+ * WAIVED count.
  * @param {Record<string, unknown>[]} entries Parsed journal entries, oldest-first.
  * @returns {{ rows: Record<string, unknown>[], verdict: string | null, waivers: number }}
  *     The plan history.
@@ -172,6 +172,7 @@ function foldPlanHistory(entries) {
       plan: typeof e.plan === "string" ? e.plan : null,
       planKey: typeof e.planKey === "string" ? e.planKey : null,
       hasPlansSig: e.plansSig !== undefined,
+      source: typeof e.source === "string" ? e.source : null,
     })
     if (e.result === "APPROVE" || e.result === "BLOCK" || e.result === "STALE") verdict = e.result
     if (e.result === "WAIVED") waivers++
@@ -429,18 +430,12 @@ function decompositionItemOf(block, files, entries) {
 
 /**
  * The project scope of the current working directory: the same canonicalized
- * sha256 prefix the plan store keys rows under (resolve, then realpath
- * through symlinks; a nonexistent path keeps the lexical resolve).
+ * sha256 prefix the plan store keys rows under (the shared
+ * `projectScope` source; resolve, then realpath through symlinks).
  * @returns {string} The 16-hex-char project scope.
  */
 function cwdProjectScope() {
-  let dir = path.resolve(process.cwd())
-  try {
-    dir = fs.realpathSync(dir)
-  } catch {
-    // keep the resolved path
-  }
-  return createHash("sha256").update(dir).digest("hex").slice(0, 16)
+  return projectScope(process.cwd())
 }
 
 /**
@@ -499,6 +494,40 @@ function loadPlanRow(store, planName, files, entries) {
 }
 
 /**
+ * Reads the bound plan's newest plan-store row (read-only): the approval
+ * state and provenance the Plan section renders. Null when the database is
+ * absent, the plan is unbound, or no row carries the name.
+ * @param {object | null} store The open journal database's storage port.
+ * @param {string | null} planName The bound plan name, or null.
+ * @returns {Record<string, unknown> | null} The row summary
+ *     (`name`, `scheme`, `provenance`, `updatedAt`), or null.
+ */
+function planStoreRow(store, planName) {
+  if (planName === null || store === null) return null
+  const project = cwdProjectScope()
+  let best = null
+  for (const harness of ["opencode", "claude-code"]) {
+    let rows
+    try {
+      rows = store.approvalsForProject(harness, project)
+    } catch {
+      return null
+    }
+    for (const r of rows) {
+      if (r.name === planName && (best === null || r.updatedAt > best.updatedAt)) best = r
+    }
+  }
+  return best === null
+    ? null
+    : {
+        name: best.name,
+        scheme: best.scheme ?? "-",
+        provenance: best.provenance ?? "-",
+        updatedAt: best.updatedAt,
+      }
+}
+
+/**
  * Assembles the bundle object (also the `--json` payload).
  * @param {string} sessionID The task's session ID.
  * @param {{ rows: number, entries: Record<string, unknown>[] }} scoped The
@@ -521,6 +550,7 @@ function buildBundle(sessionID, scoped, entries, reviewerAgent, store) {
       last: entries[entries.length - 1]?.ts ?? null,
     },
     plan,
+    planStore: planStoreRow(store, boundPlan),
     decomposition: loadPlanRow(store, boundPlan, files, entries),
     files,
     gates: foldGateHistory(entries),
@@ -549,9 +579,16 @@ function renderPlanSection(b) {
     const key = r.planKey ? ` · key ${r.planKey}` : ""
     const sig = r.hasPlansSig ? " · stamp known" : ""
     const name = r.plan ? ` · plan ${r.plan}` : ""
-    lines.push(`- ${clockOf(r.ts)} plan ${r.result}${name}${key}${sig}`)
+    const source = r.source ? ` · source ${r.source}` : ""
+    lines.push(`- ${clockOf(r.ts)} plan ${r.result}${name}${key}${sig}${source}`)
   }
   lines.push(`- waivers: ${b.plan.waivers}`)
+  if (b.planStore) {
+    lines.push(
+      `- plan store: ${b.planStore.name} · scheme ${b.planStore.scheme} · ` +
+        `provenance ${b.planStore.provenance} · updated ${b.planStore.updatedAt}`,
+    )
+  }
   return lines
 }
 

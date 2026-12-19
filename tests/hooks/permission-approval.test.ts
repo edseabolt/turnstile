@@ -159,7 +159,7 @@ function makeGates(metricsDir: string): {
 const APPROVALS_DDL = `CREATE TABLE IF NOT EXISTS approvals (
   harness TEXT NOT NULL, project TEXT NOT NULL, key TEXT NOT NULL,
   name TEXT NOT NULL, scheme TEXT, updated_at TEXT NOT NULL,
-  created_at TEXT, plan TEXT, PRIMARY KEY (harness, project, key))`
+  created_at TEXT, plan TEXT, provenance TEXT, PRIMARY KEY (harness, project, key))`
 
 /**
  * Makes the plan store unreadable on the live handles: dropping the approvals

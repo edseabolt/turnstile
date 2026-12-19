@@ -822,7 +822,7 @@ function freshCcState(): CcSessionState {
 function flushPendingApprovals(deps: EnforceDeps, state: CcSessionState): void {
   for (const p of state.pendingApprovals) {
     try {
-      deps.approvals.recordPlanApprovalDurable(p.name, p.key, deps.projectDir)
+      deps.approvals.recordPlanApprovalDurable(p.name, p.key, deps.projectDir, "reviewer")
     } catch (e) {
       try {
         deps.journalTelemetry({ type: "error", error: `approval flush: ${String(e)}` })

@@ -273,7 +273,9 @@ describe("prompt admission: approval capture", () => {
     const { deps } = makeDeps({ plans: fx, approvals: approvals.port })
     const state = freshState()
     admitPrompt(promptPayload("PLAN APPROVED: plan-a.md"), state, deps)
-    assert.deepEqual(state.pendingApprovals, [{ name: "plan-a.md", key: keyOf(fx, "plan-a.md") }])
+    assert.deepEqual(state.pendingApprovals, [
+      { name: "plan-a.md", key: keyOf(fx, "plan-a.md"), provenance: "human" },
+    ])
     // Queued, not yet flushed: the port records nothing at capture time.
     assert.deepEqual(approvals.records, [])
   })

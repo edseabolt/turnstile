@@ -82,6 +82,13 @@ describe what the migration engine converts (see
   records whose plan content shares one content key intentionally collapse,
   last write wins: the read path verifies a plan by its content key, so a
   name-keyed identity would split records the read path cannot tell apart.
+  The `provenance` column records who granted the approval: `"reviewer"`
+  (a plan-reviewer APPROVE), `"human"` (a human release or prompt
+  admission), or null (a draft row, a pre-provenance row from before the
+  column existed, or an approval recorded by an older writer). The label is
+  informational only, surfaced by the `status` and `review` CLIs: it never
+  affects the verdict, and only a `scheme: "spec"` record satisfies the
+  plan gate.
 
   New rows carry `scheme = 'spec'`; the key is the plan's
   spec-region sha256. A row without the tag was written under the legacy
@@ -108,9 +115,14 @@ describe what the migration engine converts (see
   whose probe cache still remembers the record the edited plan no longer
   matches.
 
-  A record is written when a _bound_ plan-reviewer APPROVE credits the gate.
-  An unbound approval records nothing: human releases, prompts naming no
-  single plan, a reviewer approval whose dispatch named no resolvable plan.
+  A record is written when a _bound_ plan-reviewer APPROVE credits the
+  gate (provenance `"reviewer"`), or when a human release or prompt
+  admission records one (provenance `"human"`). An unbound reviewer
+  approval falls back to the project's sole plan row: when the plan store
+  holds exactly one text-bearing row for the project, the approval binds to
+  it; with zero or multiple rows it records nothing. Human releases and
+  prompt admissions never fall back: they record only when they name a
+  single resolvable plan.
 
 - **the `evidence` table** (inside `turnstile.db`): the first-class evidence
   bundle store. One row per emitted artifact bundle, keyed

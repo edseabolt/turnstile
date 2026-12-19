@@ -73,6 +73,7 @@ function row(overrides: Partial<ApprovalRow>): ApprovalRow {
     updatedAt: "2026-01-01T00:00:00.000Z",
     createdAt: "2026-01-01T00:00:00.000Z",
     plan: PLAN,
+    provenance: null,
     ...overrides,
   }
 }
@@ -210,6 +211,7 @@ test("plans-store: an identical re-record keeps the existing row's scheme", () =
       updatedAt: "2026-01-02T00:00:00.000Z",
       createdAt: "2026-01-01T00:00:00.000Z",
       plan: PLAN,
+      provenance: null,
     })
     const approved = port.store.approvalsForProject("test", scope)[0]!
     assert.equal(approved.scheme, "spec")
@@ -513,6 +515,60 @@ test("plans-store: plansSignature mirrors the scan key and fails open null", () 
     }
     assert.equal(plansSignature(broken, "/p"), null)
     assert.equal(journal.length, 1)
+  } finally {
+    closeDatabase(opened)
+  }
+})
+
+test("plans-store: an identical re-record keeps the row's provenance", () => {
+  const { port, opened } = openedStore()
+  try {
+    assert.equal(recordDraftPlan(port, "/p", "plan.md", PLAN), true)
+    const scope = projectScope("/p")
+    const key = port.store.approvalsForProject("test", scope)[0]!.key
+    // Approve with reviewer provenance, then re-record the identical plan.
+    port.store.upsertApproval({
+      harness: "test",
+      project: scope,
+      key,
+      name: "plan.md",
+      scheme: "spec",
+      updatedAt: "2026-01-02T00:00:00.000Z",
+      createdAt: "2026-01-01T00:00:00.000Z",
+      plan: PLAN,
+      provenance: "reviewer",
+    })
+    assert.equal(recordDraftPlan(port, "/p", "plan.md", PLAN), true)
+    const r = port.store.approvalsForProject("test", scope)[0]!
+    assert.equal(r.scheme, "spec", "the approval survives the re-record")
+    assert.equal(r.provenance, "reviewer", "the provenance survives the re-record")
+  } finally {
+    closeDatabase(opened)
+  }
+})
+
+test("plans-store: a re-record with new content creates a fresh draft row with no provenance", () => {
+  const { port, opened } = openedStore()
+  try {
+    assert.equal(recordDraftPlan(port, "/p", "plan.md", PLAN), true)
+    const scope = projectScope("/p")
+    const key = port.store.approvalsForProject("test", scope)[0]!.key
+    port.store.upsertApproval({
+      harness: "test",
+      project: scope,
+      key,
+      name: "plan.md",
+      scheme: "spec",
+      updatedAt: "2026-01-02T00:00:00.000Z",
+      createdAt: "2026-01-01T00:00:00.000Z",
+      plan: PLAN,
+      provenance: "human",
+    })
+    assert.equal(recordDraftPlan(port, "/p", "plan.md", `${PLAN}edited`), true)
+    const rows = port.store.approvalsForProject("test", scope)
+    assert.equal(rows.length, 1, "the edited plan supersedes the old row")
+    assert.equal(rows[0]!.scheme, DRAFT_SCHEME, "the new content is an unapproved draft")
+    assert.equal(rows[0]!.provenance, null, "a fresh draft carries no provenance")
   } finally {
     closeDatabase(opened)
   }

@@ -198,7 +198,7 @@ test("plansSignature fails open on an unreadable plan store", () => {
     raw.exec(`CREATE TABLE IF NOT EXISTS approvals (
       harness TEXT NOT NULL, project TEXT NOT NULL, key TEXT NOT NULL,
       name TEXT NOT NULL, scheme TEXT, updated_at TEXT NOT NULL,
-      created_at TEXT, plan TEXT, PRIMARY KEY (harness, project, key))`)
+      created_at TEXT, plan TEXT, provenance TEXT, PRIMARY KEY (harness, project, key))`)
     raw.close()
   }
   const errors = journalEntries(metricsDir).filter((e) => e.type === "error")

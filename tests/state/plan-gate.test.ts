@@ -856,7 +856,7 @@ test("plan gate: plan-file change invalidates every approved session", async () 
           sessionID: "p1",
           input: { agent: "executor", prompt: "do the work" },
         }),
-      /no plan approval for "plan\.md"/,
+      /durable plan approval for "plan\.md" no longer covers/,
     )
     await assert.rejects(
       () =>
@@ -865,7 +865,7 @@ test("plan gate: plan-file change invalidates every approved session", async () 
           sessionID: "p2",
           input: { agent: "executor", prompt: "do the work" },
         }),
-      /no plan approval for "plan\.md"/,
+      /durable plan approval for "plan\.md" no longer covers/,
     )
     // Re-approving both releases both.
     await callTool(h, "execute.after", {
@@ -920,7 +920,9 @@ test("plan gate: approve then edit blocks the first dispatch", async () => {
     // Re-plan: re-record the draft under a new body (the row key is the
     // content hash, so the new body supersedes the approved row).
     seedDraftPlans(metricsDir, project, { "plan.md": "# P revised\n" })
-    // First dispatch must be blocked — there is no prior scan to trust.
+    // First dispatch must be blocked — there is no prior scan to trust. The
+    // sole-plan-row fallback bound the approval, so the edit invalidates
+    // through the durable-approval probe.
     await assert.rejects(
       () =>
         callTool(h, "execute.before", {
@@ -928,7 +930,7 @@ test("plan gate: approve then edit blocks the first dispatch", async () => {
           sessionID: "p1",
           input: { agent: "executor", prompt: "do the work" },
         }),
-      /no plan approval for "plan\.md"/,
+      /durable plan approval for "plan\.md" no longer covers/,
     )
   } finally {
     restore()
@@ -1080,13 +1082,16 @@ function dirSignature(metricsDir: string, project: string): string {
 }
 
 /**
- * An unbound APPROVE delivered on the edge child journals the stamped
- * plan-store signature with the plan entry (and no bound identity), so a
- * later restart can replay the stamp and re-validate the approval against
- * the dir.
+ * An APPROVE over an ambiguous plan store (two rows: the sole-row fallback
+ * cannot resolve) journals the stamped plan-store signature with the plan
+ * entry (and no bound identity), so a later restart can replay the stamp
+ * and re-validate the approval against the dir.
  */
 test("plan gate: an unbound APPROVE journals the stamped plan-store signature", async () => {
-  const { h, metricsDir, restore, project } = await bootWithPlan()
+  const { h, metricsDir, restore, project } = await bootWithPlans({
+    "plan-a.md": "# A\n",
+    "plan-b.md": "# B\n",
+  })
   try {
     await reviewRound(h, "p1", "c1", "review the plan", APPROVE)
     const entry = journalEntries(metricsDir).find(
@@ -1501,7 +1506,9 @@ test("plan gate: a same-length content rewrite invalidates the approval", async 
       sessionID: "p1",
       input: { agent: "executor", prompt: "do the work" },
     })
-    // Same-length rewrite (both 4 bytes), a different content key.
+    // Same-length rewrite (both 4 bytes), a different content key. The
+    // sole-plan-row fallback bound the approval to plan.md, so the rewrite
+    // invalidates through the durable-approval probe.
     seedDraftPlans(metricsDir, project, { "plan.md": "# Q\n" })
     await assert.rejects(
       () =>
@@ -1510,7 +1517,7 @@ test("plan gate: a same-length content rewrite invalidates the approval", async 
           sessionID: "p1",
           input: { agent: "executor", prompt: "do the work" },
         }),
-      /no plan approval for "plan\.md"/,
+      /durable plan approval for "plan\.md" no longer covers/,
     )
   } finally {
     restore()
@@ -1643,7 +1650,7 @@ test("plan gate: unreadable plan file mid-scan fails open (executor allowed)", a
     raw.exec(`CREATE TABLE IF NOT EXISTS approvals (
       harness TEXT NOT NULL, project TEXT NOT NULL, key TEXT NOT NULL,
       name TEXT NOT NULL, scheme TEXT, updated_at TEXT NOT NULL,
-      created_at TEXT, plan TEXT, PRIMARY KEY (harness, project, key))`)
+      created_at TEXT, plan TEXT, provenance TEXT, PRIMARY KEY (harness, project, key))`)
     raw.close()
     // The failed scan fails open (executor not blocked) and journals a
     // `type:"error"` so the silent suppression is observable.
@@ -1777,9 +1784,11 @@ test("plan gate: approval survives a same-content move between directories", asy
 })
 
 /**
- * A content change after a move invalidates loudly: the signature stamped at A
- * differs from B's, so the next dispatch blocks and journals exactly one
- * replay-inert STALE entry (and a journal carrying only it restores nothing).
+ * A content change after a move invalidates loudly: the sole-plan-row
+ * fallback binds the reviewer APPROVE to the project's one plan row, so the
+ * changed content at B drops the bound approval as per-plan stale
+ * (`plan-edited`) and journals exactly one replay-inert STALE entry (and a
+ * journal carrying only it restores nothing).
  */
 test("plan gate: a content change after a move invalidates loudly with STALE", async () => {
   const { h, metricsDir, restore, projectB, sessionRecords } = await bootWithMove(
@@ -1812,7 +1821,7 @@ test("plan gate: a content change after a move invalidates loudly with STALE", a
     )
     const stale = journalEntries(metricsDir).filter((l) => l.result === "STALE")
     assert.equal(stale.length, 1)
-    assert.equal(stale[0]!.reason, "signature-mismatch")
+    assert.equal(stale[0]!.reason, "plan-edited")
     // A STALE entry is replay-inert: a journal carrying only it must not restore
     // the plan-approval gate.
     const replayDir = tmpDir()
@@ -1900,7 +1909,7 @@ test("promptPlanNames and planApprovalBinding resolve the dispatch's plan candid
   raw.exec(`CREATE TABLE IF NOT EXISTS approvals (
     harness TEXT NOT NULL, project TEXT NOT NULL, key TEXT NOT NULL,
     name TEXT NOT NULL, scheme TEXT, updated_at TEXT NOT NULL,
-    created_at TEXT, plan TEXT, PRIMARY KEY (harness, project, key))`)
+    created_at TEXT, plan TEXT, provenance TEXT, PRIMARY KEY (harness, project, key))`)
   raw.close()
   assert.ok(
     journalEntries(metricsDir).some(
@@ -2961,6 +2970,7 @@ test("plan gate: a legacy whole-file-keyed record covers an unchanged plan and i
     updatedAt: "2026-01-01T00:00:00.000Z",
     createdAt: "2026-01-01T00:00:00.000Z",
     plan: null,
+    provenance: null,
   })
   // A fresh ledger over the same metrics dir (the production wiring: the
   // ledger reads the journaler's database).
@@ -3020,6 +3030,7 @@ test("plan gate: a legacy durable record admits an unchanged plan after a restar
     // legacy sidecar verified against): a textless row is invisible to the
     // plan store until re-approved.
     plan: body,
+    provenance: null,
   })
   ageOutReplay(metricsDir, "p1")
   await restartOver(metricsDir, project, "", async (h2) => {

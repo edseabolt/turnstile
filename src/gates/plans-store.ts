@@ -2,7 +2,8 @@
  * @fileoverview The DB-backed plan store: the single source for plan text
  * and plan identity, replacing the plan-store row scan. Plans live as rows
  * in the `approvals` table (`plan` column, `scheme: "draft"` until a
- * plan-reviewer or human approval flips the row to `"spec"`); every read
+ * plan-reviewer or human approval flips the row to `"spec"`, with a
+ * `provenance` label recording who approved it); every read
  * surface (decomposition gate, plan echo, dispatch guards, CLI search)
  * resolves through this module, and no plan is ever pulled from a path.
  * Bound to the injected plan-store port like the other gate modules; every
@@ -179,8 +180,10 @@ export function journalPlansUnreadable(journaler: PlansStorePort, e: unknown): v
  * already-approved plan never invalidates its durable approval. The
  * supersede path (delete the old rows, then upsert) runs inside one
  * `withImmediateWrite` unit, so a crash cannot leave the plan deleted
- * without its replacement. Fail-open: a database error journals and
- * reports false.
+ * without its replacement. An identical re-record also carries the row's
+ * `provenance` through (a re-record is not a new approval); a new draft
+ * row records null (unapproved, no provenance). Fail-open: a database
+ * error journals and reports false.
  * @param journaler The telemetry writer (its storage port writes the row).
  * @param projectDir The current project directory (the scope key).
  * @param name The plan name (path-free; a hostile name is dropped).
@@ -215,6 +218,7 @@ export function recordDraftPlan(
         updatedAt: new Date().toISOString(),
         createdAt: same?.createdAt ?? new Date().toISOString(),
         plan: text,
+        provenance: same?.provenance ?? null,
       })
     })
     return true

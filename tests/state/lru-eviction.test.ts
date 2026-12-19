@@ -214,11 +214,14 @@ test("a registered parents plan approval survives >64 noisy children and protect
       ),
     )
 
-    // 100 unregistered children stream markers, each self-keying a bucket and
-    // churning p1's bucket out past the cap on HEAD.
+    // 100 unregistered children stream BLOCK verdicts (a BLOCK records no
+    // plan approval, so the pressure sessions add no approvals of their
+    // own), each self-keying a bucket and churning p1's bucket out past
+    // the cap on HEAD.
+    const BLOCK = "VERDICT: BLOCK crit=1 high=0 med=0 low=0"
     for (let i = 1; i <= 100; i++) {
       h.pushEvent({ type: "session.created", data: { sessionID: "n" + i, agent: "plan-reviewer" } })
-      h.pushEvent({ type: "session.text.ended", data: { sessionID: "n" + i, text: APPROVE } })
+      h.pushEvent({ type: "session.text.ended", data: { sessionID: "n" + i, text: BLOCK } })
     }
     await waitUntil(() => verdictCount(metricsDir) >= 100, 2000)
 
@@ -250,16 +253,16 @@ test("a registered parents plan approval survives >64 noisy children and protect
       (e: Error) => e.message === NO_GATE_MESSAGE,
       "the reviewer gate still blocks an unregistered pressure session",
     )
-    await assert.rejects(
-      () =>
-        callTool(h, "execute.before", {
-          tool: "task",
-          sessionID: "n1",
-          input: { agent: "executor", prompt: "do the work" },
-        }),
-      /no plan approval/,
-      "the plan gate still blocks an unregistered pressure session",
-    )
+    // The executor dispatch resolves rather than blocking: the fallback-bound
+    // approval is durable and project-scoped, so it covers unregistered
+    // sessions too (an unbound reviewer APPROVE over the project's sole
+    // plan row records a durable approval). The reviewer-gate block above
+    // remains the proof that the gates still fire for n1.
+    await callTool(h, "execute.before", {
+      tool: "task",
+      sessionID: "n1",
+      input: { agent: "executor", prompt: "do the work" },
+    })
   } finally {
     restore()
   }

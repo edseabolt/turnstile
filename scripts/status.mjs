@@ -50,6 +50,7 @@ import {
   fmtSession,
 } from "./journal-fold.mjs"
 import { emitJson, emitJsonError, runWithRuntimeGuard } from "./envelope.mjs"
+import { projectScope } from "../src/journal/project-scope.mjs"
 
 const USAGE = `Usage: opencode-turnstile status [--json] [--check-updates]
 
@@ -982,7 +983,8 @@ function pluginLoadDoc(row) {
  *     blockedReasons: Array<[string, number]>, pluginLoad: object | null,
  *     waiverCounts: object | null, update: object | null, advisory: string,
  *     config: object | null, replayTruncated: number | false,
- *     search: "full-text" | "sequential-scan" | null }}
+ *     search: "full-text" | "sequential-scan" | null,
+ *     planJournalRefs: Record<string, Record<string, unknown>> }
  *     parts The conditional aggregates.
  * @returns {Record<string, unknown>} The stable-key JSON document.
  */
@@ -1002,6 +1004,9 @@ function statusJsonDoc(base, parts) {
     replayTruncated: parts.replayTruncated === false ? false : { tailLines: parts.replayTruncated },
     // The search mode the open probed (null when no database was opened).
     search: parts.search,
+    // The newest `type:plan` journal row per plan name (the per-plan
+    // approval provenance references; `base.plans` carries the rows).
+    planJournalRefs: Object.fromEntries(parts.planJournalRefs ?? new Map()),
   }
 }
 
@@ -1029,6 +1034,7 @@ function readStatusTail(home, replayTailLines) {
         ...readTailEntries(db.store, replayTailLines),
         search: searchMode(db.store),
         rekeyNotice: flag === null ? null : SCOPE_REKEY_NOTICE,
+        plans: readPlanApprovals(db.store),
       }
     } finally {
       db.close()
@@ -1036,8 +1042,49 @@ function readStatusTail(home, replayTailLines) {
   } catch (e) {
     const msg = unopenableDatabaseMessage(process.env, home, e)
     if (msg !== null) process.stderr.write(`${msg}\n`)
-    return { entries: [], truncated: false, search: null, rekeyNotice: null }
+    return { entries: [], truncated: false, search: null, rekeyNotice: null, plans: [] }
   }
+}
+
+/**
+ * Reads the current directory's plan-store rows across both harness
+ * families (read-only): one entry per `approvals` row, the surface the
+ * per-plan approval provenance section renders. Fail-open: an unreadable
+ * read yields no rows.
+ * @param {object} store The storage port of an open journal database.
+ * @returns {Array<Record<string, unknown>>} The plan rows, `updated_at` order.
+ */
+function readPlanApprovals(store) {
+  const project = projectScope(process.cwd())
+  const rows = []
+  for (const harness of ["opencode", "claude-code"]) {
+    try {
+      rows.push(...store.approvalsForProject(harness, project))
+    } catch {
+      return []
+    }
+  }
+  return rows.sort((a, b) => (a.updatedAt < b.updatedAt ? -1 : a.updatedAt > b.updatedAt ? 1 : 0))
+}
+
+/**
+ * Folds the most recent `type:plan` journal row per plan name: the reference
+ * the per-plan approval provenance section prints beside each plan row.
+ * @param {Record<string, unknown>[]} entries Parsed journal entries, oldest-first.
+ * @returns {Map<string, Record<string, unknown>>} Plan name → its newest
+ *     journal row (`ts`, `sessionID`, `result`).
+ */
+function planJournalRefsOf(entries) {
+  const refs = new Map()
+  for (const e of entries) {
+    if (e.type !== "plan" || typeof e.plan !== "string" || e.plan === "") continue
+    refs.set(e.plan, {
+      ts: typeof e.ts === "string" ? e.ts : "",
+      sessionID: typeof e.sessionID === "string" ? e.sessionID : null,
+      result: typeof e.result === "string" ? e.result : "?",
+    })
+  }
+  return refs
 }
 
 /**
@@ -1071,6 +1118,7 @@ async function emitNoJournalStatus(flags, base, home, advisory, configBlock, sea
         config: configBlock,
         replayTruncated: false,
         search,
+        planJournalRefs: new Map(),
       }),
     )
   } else {
@@ -1098,6 +1146,10 @@ async function emitNoJournalStatus(flags, base, home, advisory, configBlock, sea
  * @param {number | false} v.truncated The replay truncation marker.
  * @param {"full-text" | "sequential-scan" | null} v.search The search mode
  *     the open probed (null when no database was opened).
+ * @param {Array<Record<string, unknown>>} v.plans The cwd project's plan
+ *     store rows (empty when the database holds none).
+ * @param {Map<string, Record<string, unknown>>} v.planJournalRefs The newest
+ *     `type:plan` journal row per plan name.
  * @param {object | null} v.setupRow The newest setup row, or null.
  * @param {{ checked: boolean, latest?: string, error?: string } | null} v.update
  *     The update-check result, or null.
@@ -1130,12 +1182,40 @@ function renderStatusText(v) {
   }
   const loaded = loadedPluginLine(v.setupRow)
   if (loaded) table += `\n${loaded}`
+  table += renderPlanApprovalsSection(v.plans, v.planJournalRefs)
   if (v.update) {
     const line = updateLineText(v.update)
     if (line) table += `\n${line}`
   }
   if (v.advisory) table += `\n${v.advisory}`
   return table
+}
+
+/**
+ * Renders the per-plan approval provenance section: one line per plan-store
+ * row of the current directory's project (name, scheme, provenance,
+ * updated-at) plus the newest `type:plan` journal row reference for that
+ * plan. Provenance null (a draft row or a pre-provenance database) renders
+ * as `-`. Empty when the project holds no plan rows.
+ * @param {Array<Record<string, unknown>>} plans The plan store rows.
+ * @param {Map<string, Record<string, unknown>>} planJournalRefs The newest
+ *     `type:plan` journal row per plan name.
+ * @returns {string} The section text ("" when there are no rows).
+ */
+function renderPlanApprovalsSection(plans, planJournalRefs) {
+  if (!plans || plans.length === 0) return ""
+  const lines = []
+  for (const r of plans) {
+    const provenance = r.provenance ?? "-"
+    const ref = planJournalRefs.get(r.name)
+    const journal = ref
+      ? ` · journal ${ref.result} ${ref.sessionID ?? "?"} @ ${ref.ts}`
+      : " · journal -"
+    lines.push(
+      `- ${r.name} · scheme ${r.scheme ?? "-"} · provenance ${provenance} · updated ${r.updatedAt}${journal}`,
+    )
+  }
+  return `\nplan approvals (current project):\n${lines.join("\n")}`
 }
 
 /**
@@ -1159,7 +1239,13 @@ function foldStatus(entries, base) {
       ? withCacheHitRates(buildTokenUsage(tokenRows, agentBySessionOf(entries)))
       : null
   const setupRow = newestSetupRow(entries)
-  return { ...folded, tokenUsage, setupRow, pluginLoad: pluginLoadDoc(setupRow) }
+  return {
+    ...folded,
+    tokenUsage,
+    setupRow,
+    pluginLoad: pluginLoadDoc(setupRow),
+    planJournalRefs: planJournalRefsOf(entries),
+  }
 }
 
 /**
@@ -1225,6 +1311,7 @@ function emitStatusJson(base, folded, update, advisory, configBlock, truncated, 
       config: configBlock,
       replayTruncated: truncated,
       search,
+      planJournalRefs: folded.planJournalRefs,
     }),
   )
 }
@@ -1259,6 +1346,8 @@ function emitStatusText(base, observeSessions, folded, truncated, update, adviso
     update,
     advisory,
     search,
+    plans: base.plans,
+    planJournalRefs: folded.planJournalRefs,
   })
   process.stdout.write(`${table}\n`)
 }
@@ -1297,13 +1386,14 @@ async function main(argv) {
 
   const { home, tailLines: replayTailLines, observeSessions } = resolveStatusConfig(process.env)
   const dbPath = dbPathFor(process.env, home)
-  const { entries, truncated, search, rekeyNotice } = readStatusTail(home, replayTailLines)
+  const { entries, truncated, search, rekeyNotice, plans } = readStatusTail(home, replayTailLines)
 
   const base = {
     journal: dbPath,
     noJournal: entries.length === 0,
     suspension: resolveSuspension(process.env),
     sessions: {},
+    plans,
   }
 
   const advisory = [autoacceptAdvisory(process.env), rekeyNotice]

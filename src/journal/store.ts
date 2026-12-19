@@ -162,7 +162,9 @@ export interface EvidenceFilter {
  * or null for the legacy whole-file scheme or an unknown scheme. `plan` is
  * the plan's text (null on rows written before the plan store existed,
  * until the plan is re-recorded); `createdAt` is the row's first-insert
- * time, absent from updates. */
+ * time, absent from updates. `provenance` is who approved the plan
+ * (`"human"` or `"reviewer"`), null on draft rows and rows written before
+ * the column existed; informational only (the gate reads `scheme`). */
 export interface ApprovalRow {
   harness: string
   project: string
@@ -172,6 +174,7 @@ export interface ApprovalRow {
   updatedAt: string
   createdAt: string
   plan: string | null
+  provenance: string | null
 }
 /** One FTS search hit over the approvals table: the row plus the matched
  * snippet (`[`/`]` around terms, `…` at the window edges). */

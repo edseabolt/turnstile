@@ -270,6 +270,7 @@ function runStatusWithMalformedInstalled(dir: string, args: string[] = []) {
   }
   for (const f of [
     "db-store.mjs",
+    "project-scope.mjs",
     "schema.mjs",
     "shape-guard.mjs",
     "schema-upgrade.mjs",
