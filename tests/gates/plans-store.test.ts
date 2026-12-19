@@ -89,7 +89,12 @@ test("plans-store: scanFromRows skips textless and hostile-name rows", () => {
 })
 
 test("plans-store: scanFromRows detects decomposition and sorts names", () => {
-  const plain = row({ key: "k2", name: "a-plain.md", plan: "# no decomp", updatedAt: "2026-02-02T00:00:00.000Z" })
+  const plain = row({
+    key: "k2",
+    name: "a-plain.md",
+    plan: "# no decomp",
+    updatedAt: "2026-02-02T00:00:00.000Z",
+  })
   const scan = scanFromRows([row({ key: "k1", name: "z-plan.md", plan: PLAN }), plain])
   assert.deepEqual(scan.names, ["a-plain.md", "z-plan.md"])
   assert.deepEqual([...scan.decomp], ["z-plan.md"])

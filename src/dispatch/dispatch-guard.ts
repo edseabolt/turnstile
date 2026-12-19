@@ -1020,7 +1020,13 @@ async function planStorePresenceFailOpen(
         ...(st.plannerPlanTarget.get(sessionID) ?? []),
       ]),
     ]
-    st.gates.enforcePlannerPlanRecorded(sessionID, projectDir, plannerDispatchAt, candidates, prompt)
+    st.gates.enforcePlannerPlanRecorded(
+      sessionID,
+      projectDir,
+      plannerDispatchAt,
+      candidates,
+      prompt,
+    )
   } catch (e) {
     if (e instanceof BlockError) throw e
     st.journaler.journal({ type: "error", sessionID, error: `plan-store gate: ${e}` })

@@ -467,6 +467,13 @@ export function createPlanGateEnforce(
     enforcePlanApproval: (sessionID, projectDir, ledger, prompt) =>
       enforcePlanApproval(st, sessionID, projectDir, ledger, prompt),
     enforcePlannerPlanRecorded: (sessionID, projectDir, plannerDispatchAt, candidates, prompt) =>
-      enforcePlannerPlanRecordedBody(st, sessionID, projectDir, plannerDispatchAt, candidates, prompt),
+      enforcePlannerPlanRecordedBody(
+        st,
+        sessionID,
+        projectDir,
+        plannerDispatchAt,
+        candidates,
+        prompt,
+      ),
   }
 }

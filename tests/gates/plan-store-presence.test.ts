@@ -19,10 +19,7 @@ import * as path from "node:path"
 import { BlockError } from "../../src/gates/gates.ts"
 import { createHooksCore, type TurnstileContext } from "../../src/hooks/hooks-core.ts"
 import type { TurnstileConfig } from "../../src/util/types.ts"
-import {
-  closeDatabase,
-  openDatabase,
-} from "../../src/journal/db.ts"
+import { openDatabase } from "../../src/journal/db.ts"
 import {
   ingestPlanEcho,
   planText,
@@ -115,9 +112,10 @@ test("planner-plan presence: a plan-reviewer dispatch with no recorded plan bloc
   const { ctx, metricsDir } = coreWith({})
   await dispatchExpect(ctx, "p1", "planner", "plan it", false)
   await dispatchExpect(ctx, "p1", "plan-reviewer", "review it", true)
-  assert.deepEqual(entriesOf(metricsDir, "blocked").map((r) => [r.agent, r.reason]), [
-    ["plan-reviewer", "planner-plan-unrecorded"],
-  ])
+  assert.deepEqual(
+    entriesOf(metricsDir, "blocked").map((r) => [r.agent, r.reason]),
+    [["plan-reviewer", "planner-plan-unrecorded"]],
+  )
 })
 
 test("planner-plan presence: a row recorded after the planner dispatch admits", async () => {
@@ -135,9 +133,10 @@ test("planner-plan presence: only rows at or after the planner dispatch admit", 
   // row now predates the planner dispatch, so it cannot admit the round.
   ctx.plannerDispatchAt.set("p1", Date.now() + 60_000)
   await dispatchExpect(ctx, "p1", "plan-reviewer", "review it", true)
-  assert.deepEqual(entriesOf(metricsDir, "blocked").map((r) => r.reason), [
-    "planner-plan-unrecorded",
-  ])
+  assert.deepEqual(
+    entriesOf(metricsDir, "blocked").map((r) => r.reason),
+    ["planner-plan-unrecorded"],
+  )
 })
 
 test("planner-plan presence: an echoed plan in the dispatch prompt is recorded and admits", async () => {
