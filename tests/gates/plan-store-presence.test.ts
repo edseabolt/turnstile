@@ -2,12 +2,16 @@
  * @fileoverview Planner-plan presence gate tests: the gate that blocks a
  * plan-reviewer dispatch when a planner ran in the current task scope but
  * no plan row reached the plan store after the planner dispatch. Covers the
- * admit arms (a row recorded at or after the planner dispatch; a plan-shaped
- * echo ingested at dispatch time), the block (reason, journal row, exact
- * key set, blocked dispatch stamp), the fail-open arms (an unreadable plan
- * store; an internal gate error), the no-planner pass-through, and the
- * task-scope reset dropping the freshness anchor. The echo-ingestion unit
- * branches live here too, driven against a real database store.
+ * freshness-first admit arm (a row recorded at or after the planner
+ * dispatch, the `>=` boundary included; a fenced plan echo ingested as the
+ * side-effect write on a freshness miss, refreshing a stale same-named
+ * row), the block (reason, journal row, exact key set, blocked dispatch
+ * stamp; a stale row the prompt merely names never admits), the pollution
+ * probes (planless prose records nothing), the fail-open arms (an
+ * unreadable plan store; an internal gate error), the no-planner
+ * pass-through, and the task-scope reset dropping the freshness anchor. The
+ * echo-ingestion unit branches live here too, driven against a real
+ * database store.
  */
 
 import { test } from "node:test"
@@ -42,6 +46,16 @@ const PLAN_TEXT = [
   "- chunk-1: do it",
   "",
 ].join("\n")
+
+/**
+ * Wraps a text in a fenced code block: the only echo shape that ingests
+ * (the fenced `## Decomposition` arm).
+ * @param text The text to fence.
+ * @returns The fenced form (the recorded body is `text` plus one newline).
+ */
+function fenced(text: string): string {
+  return `\`\`\`\n${text}\n\`\`\``
+}
 
 /**
  * Reads journal entries of one type with the volatile `ts` field stripped,
@@ -142,10 +156,82 @@ test("planner-plan presence: only rows at or after the planner dispatch admit", 
 test("planner-plan presence: an echoed plan in the dispatch prompt is recorded and admits", async () => {
   const { ctx } = coreWith({})
   await dispatchExpect(ctx, "p1", "planner", "plan it", false)
-  await dispatchExpect(ctx, "p1", "plan-reviewer", `review this:\n${PLAN_TEXT}`, false)
+  // The plan text rides inside a fenced code block: only the fenced
+  // `## Decomposition` arm ingests.
+  await dispatchExpect(ctx, "p1", "plan-reviewer", `review this:\n${fenced(PLAN_TEXT)}`, false)
   const text = planText(ctx.journaler, ctx.currentProjectDir("p1"), "presence-gate-plan.md")
   assert.ok(text !== null, "the echoed plan was recorded as a draft row")
   assert.ok(text.includes("## Decomposition"), "the recorded body is the plan text")
+})
+
+test("planner-plan presence: a stale row the prompt merely names must block", async () => {
+  const { ctx, metricsDir } = coreWith({})
+  await dispatchExpect(ctx, "p1", "planner", "plan it", false)
+  assert.equal(seedPlanRow(ctx, "p1", PLAN_TEXT, "plan.md"), true)
+  // A task-scope reset drops the anchor; the new task's planner re-stamps
+  // it and its delivery fails to record, leaving the earlier row stale. The
+  // backdate keeps the staleness deterministic (a same-ms stamp would read
+  // as fresh).
+  ctx.admitPrompt("p1", { text: "a different task entirely" }, "")
+  await dispatchExpect(ctx, "p1", "planner", "plan it again", false)
+  const anchorMs = ctx.plannerDispatchAt.get("p1")!
+  assert.equal(
+    seedPlanRow(ctx, "p1", PLAN_TEXT, "plan.md", new Date(anchorMs - 60_000).toISOString()),
+    true,
+    "the row was re-stamped behind the new anchor",
+  )
+  await dispatchExpect(ctx, "p1", "plan-reviewer", "review plan.md", true)
+  assert.deepEqual(
+    entriesOf(metricsDir, "blocked").map((r) => r.reason),
+    ["planner-plan-unrecorded"],
+  )
+})
+
+test("planner-plan presence: a stale same-named row refreshes when the prompt echoes the plan", async () => {
+  const { ctx } = coreWith({})
+  await dispatchExpect(ctx, "p1", "planner", "plan it", false)
+  const anchorMs = ctx.plannerDispatchAt.get("p1")!
+  assert.equal(
+    seedPlanRow(ctx, "p1", PLAN_TEXT, "plan.md", new Date(anchorMs - 60_000).toISOString()),
+    true,
+    "the stale row landed",
+  )
+  // The admission itself proves the refresh: freshness-first admits only a
+  // row at or after the anchor, so the echo write must have re-stamped the
+  // stale same-named row.
+  await dispatchExpect(ctx, "p1", "plan-reviewer", `review plan.md:\n${fenced(PLAN_TEXT)}`, false)
+})
+
+test("planner-plan presence: a row stamped exactly at the anchor admits (>= boundary)", async () => {
+  const { ctx } = coreWith({})
+  await dispatchExpect(ctx, "p1", "planner", "plan it", false)
+  const anchorMs = ctx.plannerDispatchAt.get("p1")!
+  assert.ok(anchorMs !== undefined, "the planner dispatch stamped the anchor")
+  assert.equal(
+    seedPlanRow(ctx, "p1", PLAN_TEXT, undefined, new Date(anchorMs).toISOString()),
+    true,
+    "the row landed stamped exactly at the anchor",
+  )
+  await dispatchExpect(ctx, "p1", "plan-reviewer", "review it", false)
+})
+
+test("planner-plan presence: planless prose never ingests (pollution probes)", async () => {
+  const { ctx, metricsDir } = coreWith({})
+  await dispatchExpect(ctx, "p1", "planner", "plan it", false)
+  // A prose ATX heading is not a plan echo: nothing is recorded, the
+  // dispatch blocks.
+  await dispatchExpect(
+    ctx,
+    "p1",
+    "plan-reviewer",
+    "# Plan review round 2\n\nPlease review the plan.",
+    true,
+  )
+  // A bare `*.md` mention is not a plan echo either.
+  await dispatchExpect(ctx, "p1", "plan-reviewer", "check docs/notes.md too", true)
+  assert.equal(entriesOf(metricsDir, "blocked").length, 2, "both probes blocked")
+  assert.equal(planText(ctx.journaler, ctx.currentProjectDir("p1"), "plan-review-round-2.md"), null)
+  assert.equal(planText(ctx.journaler, ctx.currentProjectDir("p1"), "notes.md"), null)
 })
 
 test("planner-plan presence: no planner dispatch keeps today's behavior", async () => {
@@ -234,10 +320,12 @@ function openedPort(): { port: PlansStorePort; dir: string; journal: unknown[] }
   }
 }
 
-test("ingestPlanEcho: an existing candidate row short-circuits without a rewrite", () => {
+test("ingestPlanEcho: a bare candidate mention records nothing (no existence short-circuit)", () => {
   const { port, dir } = openedPort()
   assert.equal(recordDraftPlan(port, dir, "plan.md", PLAN_TEXT), true)
-  assert.equal(ingestPlanEcho(port, dir, ["plan.md"], "prose with no plan shape"), true)
+  // No short-circuit: a prompt that merely names a recorded row reports
+  // false and leaves the row untouched (the caller admits by freshness).
+  assert.equal(ingestPlanEcho(port, dir, ["plan.md"], "prose with no plan shape"), false)
   assert.equal(planText(port, dir, "plan.md"), PLAN_TEXT, "the row text is untouched")
 })
 
@@ -247,23 +335,42 @@ test("ingestPlanEcho: a text with no plan-shaped body ingests nothing", () => {
   assert.equal(planText(port, dir, "review-it-no-plan-here.md"), null)
 })
 
+test("ingestPlanEcho: planless prose never records a row", () => {
+  const { port, dir } = openedPort()
+  // A prose ATX heading (no fence) and a bare `*.md` mention are not plan
+  // echoes: the looser ingestion arms are not reachable from here.
+  assert.equal(
+    ingestPlanEcho(port, dir, [], "# Plan review round 2\n\nPlease review the plan."),
+    false,
+  )
+  assert.equal(ingestPlanEcho(port, dir, [], "check docs/notes.md too"), false)
+  assert.equal(planText(port, dir, "plan-review-round-2.md"), null)
+  assert.equal(planText(port, dir, "notes.md"), null)
+})
+
+test("ingestPlanEcho: a fenced block without the marker ingests nothing", () => {
+  const { port, dir } = openedPort()
+  assert.equal(ingestPlanEcho(port, dir, [], fenced("# A Plan\n\nno decomposition here")), false)
+  assert.equal(planText(port, dir, "a-plan.md"), null)
+})
+
 test("ingestPlanEcho: the first viable candidate names the row", () => {
   const { port, dir } = openedPort()
-  assert.equal(ingestPlanEcho(port, dir, ["named.md", "other.md"], PLAN_TEXT), true)
-  assert.equal(planText(port, dir, "named.md"), PLAN_TEXT)
+  assert.equal(ingestPlanEcho(port, dir, ["named.md", "other.md"], fenced(PLAN_TEXT)), true)
+  assert.equal(planText(port, dir, "named.md"), `${PLAN_TEXT}\n`)
 })
 
 test("ingestPlanEcho: a heading derives the row name without candidates", () => {
   const { port, dir } = openedPort()
-  assert.equal(ingestPlanEcho(port, dir, [], PLAN_TEXT), true)
-  assert.equal(planText(port, dir, "presence-gate-plan.md"), PLAN_TEXT)
+  assert.equal(ingestPlanEcho(port, dir, [], fenced(PLAN_TEXT)), true)
+  assert.equal(planText(port, dir, "presence-gate-plan.md"), `${PLAN_TEXT}\n`)
 })
 
 test("ingestPlanEcho: an unresolvable row name ingests nothing", () => {
   const { port, dir } = openedPort()
-  // The body carries the marker but no `# ` heading and no candidates, so
-  // no valid row name resolves.
-  assert.equal(ingestPlanEcho(port, dir, [], "body\n## Decomposition\n- chunk-1"), false)
+  // The fenced body carries the marker but no `# ` heading and no
+  // candidates, so no valid row name resolves.
+  assert.equal(ingestPlanEcho(port, dir, [], fenced("body\n## Decomposition\n- chunk-1")), false)
 })
 
 test("ingestPlanEcho: a hostile store journals and reports false", () => {
@@ -277,7 +384,9 @@ test("ingestPlanEcho: a hostile store journals and reports false", () => {
     } as unknown as PlansStorePort["store"],
     journal: (e) => journal.push(e),
   }
-  assert.equal(ingestPlanEcho(port, "/p", [], PLAN_TEXT), false)
+  // The fenced body passes the echo shape check, so the hostile store is
+  // actually reached (an unfenced text would fail before the store).
+  assert.equal(ingestPlanEcho(port, "/p", [], fenced(PLAN_TEXT)), false)
   assert.ok(
     journal.some((e) => String((e as Record<string, unknown>).error).includes("plan store")),
     "the store error is journaled",

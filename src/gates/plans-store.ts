@@ -275,21 +275,41 @@ export function ingestMissingDraftPlan(
 }
 
 /**
+ * Extracts the plan body a dispatch prompt echoes: the first fenced code
+ * block carrying the literal `## Decomposition` marker (scanning every
+ * fence, so an early snippet fence can never shadow a real plan later in
+ * the same text). This is the only shape the echo accepts: the looser
+ * whole-text and fence-free arms of {@link ingestionBody} stay with
+ * {@link ingestMissingDraftPlan}, so a planless prompt (prose with a
+ * heading, a bare marker mention, or a `*.md` reference) records nothing.
+ * @param text The dispatch prompt text.
+ * @returns The fenced plan body, or null when no fence carries the marker.
+ */
+function echoBody(text: string): string | null {
+  for (const fence of text.matchAll(FENCED_BLOCK_RE)) {
+    if (carriesDecomposition(fence[1]!)) return fence[1]!
+  }
+  return null
+}
+
+/**
  * Ingests a plan echoed in a dispatch prompt at dispatch time: the
- * planner-plan presence gate's admit arm for a plan that reached the
- * reviewer's prompt but never a plan-store row. When any candidate already
- * has a row the echo is redundant and the call reports true without
- * rewriting it; otherwise the strongest plan shape in the text
- * ({@link ingestionBody}) is recorded as a draft under the first candidate
+ * planner-plan presence gate's side-effect write on a freshness miss. There
+ * is NO candidate-row-existence short-circuit: the caller admits by
+ * freshness, so on a freshness miss the write always runs, and an identical
+ * re-record of a stale same-named row refreshes its `updatedAt` (a plan
+ * deliberately pasted into the dispatch prompt is this round's plan). The
+ * body is the fenced `## Decomposition` block the prompt carries
+ * ({@link echoBody}); it is recorded as a draft under the first candidate
  * name that survives the row-name alphabet, else the plan heading's derived
- * name. A text with no plan-shaped body ingests nothing and reports false,
- * so a planless dispatch prompt can never pollute the store through this
- * path. Fail-open (see {@link recordDraftPlan}).
+ * name. A prompt with no fenced plan block ingests nothing and reports
+ * false, so a planless dispatch prompt can never pollute the store through
+ * this path. Fail-open (see {@link recordDraftPlan}).
  * @param journaler The telemetry writer.
  * @param projectDir The current project directory (the scope key).
  * @param candidates The plan names the dispatch prompt names (may be empty).
  * @param text The dispatch prompt text the plan is carried in.
- * @returns True when a plan row exists for the echo after the call.
+ * @returns True when the echo write landed a row.
  */
 export function ingestPlanEcho(
   journaler: PlansStorePort,
@@ -297,10 +317,7 @@ export function ingestPlanEcho(
   candidates: string[],
   text: string,
 ): boolean {
-  for (const c of candidates) {
-    if (planText(journaler, projectDir, c) !== null) return true
-  }
-  const body = ingestionBody(text)
+  const body = echoBody(text)
   if (body === null) return false
   const name = candidates.find((c) => sanitizePlanName(c) !== "") ?? planNameFromHeading(body)
   if (name === "") return false

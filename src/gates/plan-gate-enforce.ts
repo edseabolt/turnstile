@@ -354,21 +354,40 @@ function blockPlannerPlanUnrecorded(
       `turnstile plan store after the planner dispatch (the planner's delivered plan was ` +
       `never recorded). Re-dispatch the planner subagent (its delivered plan is recorded ` +
       `mechanically), or paste the full plan text into this plan-reviewer dispatch prompt ` +
-      `(an echoed plan is recorded at dispatch). Then dispatch the plan-reviewer again.`,
+      `inside a fenced code block that carries a ## Decomposition heading (an echoed plan ` +
+      `is recorded at dispatch). Then dispatch the plan-reviewer again.`,
     "plan-gate",
   )
 }
 
 /**
+ * Whether the project's plan store holds a row written at or after the
+ * freshness anchor: the planner-plan presence gate's single admit signal.
+ * ISO stamps compare lexicographically (see {@link newestUpdatedAtOf}), so
+ * the `>=` boundary admits a row stamped exactly at the anchor. One copy:
+ * both freshness reads (before and after the echo write) go through here.
+ * @param st The shared plan-gate enforce state.
+ * @param projectDir The current project directory (the scope key).
+ * @param anchorISO The anchor stamp (the planner dispatch time, ISO).
+ * @returns True when the newest plan row is at or after the anchor.
+ */
+function freshSince(st: PlanGateEnforceState, projectDir: string, anchorISO: string): boolean {
+  const newest = st.cache.get(projectDir).newestUpdatedAt
+  return newest !== null && newest >= anchorISO
+}
+
+/**
  * Enforces the planner-plan presence gate: when a planner ran in the current
  * task scope, a plan-reviewer dispatch requires evidence that the round's
- * plan reached the plan store. Two admit arms: a plan-shaped echo in the
- * dispatch prompt itself is ingested as a draft row at dispatch time (the
- * echo-by-construction write), or the project's newest plan row carries an
- * `updatedAt` at or after the planner dispatch (the mechanical delivery
- * write). Otherwise the dispatch is blocked: the reviewer never reviews a
- * plan that exists only in a dispatch prompt. An unreadable plan store fails
- * open (journaled, dispatch proceeds).
+ * plan reached the plan store. FRESHNESS FIRST: the only admit signal is a
+ * plan row whose `updatedAt` is at or after the planner dispatch. On a
+ * freshness miss the prompt's fenced plan echo is ingested as the
+ * side-effect write (`ingestPlanEcho`; its return value never decides
+ * admission) and the scan is re-read (the rows-signature cache invalidates
+ * on the write), so a just-written echo row admits; a stale row the prompt
+ * merely names never does. Otherwise the dispatch is blocked: the reviewer
+ * never reviews a plan that exists only in a dispatch prompt. An unreadable
+ * plan store fails open (journaled, dispatch proceeds).
  * @param st The shared plan-gate enforce state.
  * @param sessionID The parent session ID.
  * @param projectDir The current project directory (the scope key).
@@ -388,16 +407,20 @@ function enforcePlannerPlanRecordedBody(
   candidates: string[],
   prompt: string,
 ): void {
-  if (ingestPlanEcho(st.journaler, projectDir, candidates, prompt)) return
+  const anchorISO = new Date(plannerDispatchAt).toISOString()
   try {
-    const newest = st.cache.get(projectDir).newestUpdatedAt
-    if (newest !== null && newest >= new Date(plannerDispatchAt).toISOString()) return
+    if (freshSince(st, projectDir, anchorISO)) return
+    // Freshness miss: the echo write is a side effect only; the re-scan
+    // below decides (the cache rebuilds because the write changed the rows
+    // signature).
+    ingestPlanEcho(st.journaler, projectDir, candidates, prompt)
+    if (freshSince(st, projectDir, anchorISO)) return
+    blockPlannerPlanUnrecorded(st, sessionID, candidates)
   } catch (e) {
+    if (e instanceof BlockError) throw e
     // Journal the fail-open so an unreadable plan store stays observable.
     journalPlansUnreadable(st.journaler, e)
-    return
   }
-  blockPlannerPlanUnrecorded(st, sessionID, candidates)
 }
 
 /**
