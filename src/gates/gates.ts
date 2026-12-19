@@ -209,6 +209,39 @@ export interface Gates {
     prompt?: string,
   ): void
   /**
+   * Enforces the planner-plan presence gate for a plan-reviewer dispatch:
+   * when a planner ran in the current task scope (the caller threads the
+   * epoch-ms stamp of the parent's latest planner dispatch attempt), the
+   * dispatch requires evidence that the round's plan reached the plan store.
+   * Two admit arms, in order: a plan-shaped echo in the dispatch prompt is
+   * ingested as a draft plan row at dispatch time (the echo-by-construction
+   * write), or the project's newest plan row carries an `updatedAt` at or
+   * after the planner dispatch (the mechanical delivery write). Otherwise
+   * the dispatch is blocked with a deliberate `BLOCKED by turnstile:` error
+   * naming both recoveries (re-dispatch the planner, or paste the plan text
+   * into the dispatch prompt); the block message carries no waiver escape
+   * tail, because a waiver cannot conjure a plan to review. A session that
+   * never dispatched a planner is not this gate's caller (the dispatch guard
+   * skips it), and an unreadable plan store fails open (journaled, dispatch
+   * proceeds).
+   * @param sessionID The parent session ID.
+   * @param projectDir The current project directory (the scope key).
+   * @param plannerDispatchAt Epoch ms of the parent's latest planner
+   *     dispatch attempt (the freshness anchor).
+   * @param candidates The plan names the dispatch prompt names plus the
+   *     planner prompt's candidates.
+   * @param prompt The dispatch prompt text (the echo ingestion body).
+   * @throws Error with a `BLOCKED by turnstile:` prefix when no admit arm
+   *     holds.
+   */
+  enforcePlannerPlanRecorded(
+    sessionID: string,
+    projectDir: string,
+    plannerDispatchAt: number,
+    candidates: string[],
+    prompt: string,
+  ): void
+  /**
    * Returns the current plan-store signature for approval-time stamping, or
    * null when the dir is absent or unreadable (fail-open: an unstampable
    * approval behaves as unknown and is validated on the next enforcing

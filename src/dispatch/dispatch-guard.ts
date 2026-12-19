@@ -58,12 +58,15 @@ export interface DispatchGuardState {
   /** Parent → plan file names from its latest planner dispatch (the
    *  delivered plan's row-name candidates). */
   plannerPlanTarget: Map<string, string[]>
+  /** Parent → Date.now() of its latest planner dispatch attempt (the
+   *  planner-plan presence gate's freshness anchor). */
+  plannerDispatchAt: Map<string, number>
   /** Parent → the raw prompt of its latest plan-reviewer dispatch (the
    *  plan-verdict pre-bind ingestion body). */
   planReviewPrompt: Map<string, string>
   /** Per-plan maintenance dispatch counters. */
   maintenanceCounts: Map<string, number>
-  /** Evicts oldest entries from planReviewerDispatch past the cap. */
+  /** Evicts oldest entries from planReviewerDispatch and plannerDispatchAt past the cap. */
   boundDispatches(): void
   /** Evicts oldest entries from planReviewTarget past the cap. */
   boundTargets(): void
@@ -142,9 +145,13 @@ function recordPlanReviewDispatch(
   if (agent === st.config.agents.planner) {
     // The planner's prompt names the plan file(s) the delivered plan lands
     // under: the delivery layer's row-name candidates (a unique candidate
-    // names the row; otherwise the plan's heading derives it).
+    // names the row; otherwise the plan's heading derives it). The dispatch
+    // time is stamped beside them: the planner-plan presence gate compares
+    // the plan rows' freshness against it.
     st.plannerPlanTarget.set(sessionID, st.gates.promptPlanNames(prompt))
+    st.plannerDispatchAt.set(sessionID, Date.now())
     st.boundTargets()
+    st.boundDispatches()
     return
   }
   if (agent !== st.config.agents.planReviewer) return
@@ -878,10 +885,16 @@ async function guardedTaskDispatchBody(
       loopSuspensionFailOpen(st, sessionID, "review")
       reviewerDecisionRecheckBody(st, sessionID, agent)
     }
-    // The user-review pause sits after the reviewer recheck and before the
-    // executor branch; unreachable while dormant (arming implies engagement).
-    // Fail-open: only the deliberate block throws.
-    if (agent === st.config.agents.planReviewer) planReviewPauseFailOpen(st, sessionID)
+    // The planner-plan presence gate runs first (a plan the store never
+    // received is the recording gap, not a review pause), then the
+    // user-review pause, whose message presumes a recorded plan. Both sit
+    // after the reviewer recheck and before the executor branch; unreachable
+    // while dormant (arming implies engagement).
+    // Fail-open: only the deliberate blocks throw.
+    if (agent === st.config.agents.planReviewer) {
+      await planStorePresenceFailOpen(st, sessionID, prompt)
+      planReviewPauseFailOpen(st, sessionID)
+    }
     // The question pause covers every pipeline dispatch (block, then the
     // user-relayed answer); unreachable while dormant. Fail-open likewise.
     const answered = questionPauseFailOpen(st, sessionID, agent, prompt)
@@ -978,6 +991,45 @@ function questionPauseFailOpen(
     if (e instanceof BlockError) throw e
     st.journaler.journal({ type: "error", sessionID, error: `question pause: ${e}` })
     return prompt
+  }
+}
+
+/**
+ * Runs the planner-plan presence gate wrapped fail-open: a session whose
+ * parent never dispatched a planner in the current task scope returns
+ * immediately (behavior unchanged); otherwise the gate decides against the
+ * project dir and the prompt's plan candidates. An internal error journals
+ * and falls through (dispatch allowed): only the deliberate block rethrows
+ * for the outer fail-open catch.
+ * @param st The dispatch-guard state.
+ * @param sessionID The dispatching session ID.
+ * @param prompt The dispatch prompt.
+ */
+async function planStorePresenceFailOpen(
+  st: DispatchGuardState,
+  sessionID: string,
+  prompt: string,
+): Promise<void> {
+  try {
+    const plannerDispatchAt = st.plannerDispatchAt.get(sessionID)
+    if (plannerDispatchAt === undefined) return
+    const projectDir = await st.resolveProjectDir(sessionID)
+    const candidates = [
+      ...new Set([
+        ...st.gates.promptPlanNames(prompt),
+        ...(st.plannerPlanTarget.get(sessionID) ?? []),
+      ]),
+    ]
+    st.gates.enforcePlannerPlanRecorded(
+      sessionID,
+      projectDir,
+      plannerDispatchAt,
+      candidates,
+      prompt,
+    )
+  } catch (e) {
+    if (e instanceof BlockError) throw e
+    st.journaler.journal({ type: "error", sessionID, error: `plan-store gate: ${e}` })
   }
 }
 

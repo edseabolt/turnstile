@@ -75,6 +75,9 @@ export interface PromptAdmissionState {
   /** Parent → plan file names from its latest planner dispatch (the
    *  delivered plan's row-name candidates). */
   plannerPlanTarget: Map<string, string[]>
+  /** Parent → Date.now() of its latest planner dispatch attempt (the
+   *  planner-plan presence gate's freshness anchor). */
+  plannerDispatchAt: Map<string, number>
   /** Parent → the raw prompt of its latest plan-reviewer dispatch (the
    *  plan-verdict pre-bind ingestion body). */
   planReviewPrompt: Map<string, string>
@@ -189,6 +192,7 @@ function dropTaskScopeBody(st: PromptAdmissionState, sessionID: string): void {
   st.planReviewTarget.delete(sessionID)
   st.planReviewPrompt.delete(sessionID)
   st.plannerPlanTarget.delete(sessionID)
+  st.plannerDispatchAt.delete(sessionID)
   // Evidence is task-scoped, exactly like gate state: a task-scope change
   // drops the in-memory correlation.
   st.evidence.clear(sessionID)

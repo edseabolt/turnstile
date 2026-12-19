@@ -26,6 +26,7 @@ function textlessScan(): PlansScan {
     fileKeys: new Map([["a.md", "k1"]]),
     wholeFileKeys: new Map([["a.md", "w1"]]),
     texts: new Map(),
+    newestUpdatedAt: null,
   }
 }
 

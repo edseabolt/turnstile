@@ -125,6 +125,7 @@ test("plans-store.ts exposes the store helpers and scan-cache factory", async ()
     "activePlan",
     "createPlansScanCache",
     "ingestMissingDraftPlan",
+    "ingestPlanEcho",
     "journalPlansUnreadable",
     "planNameFromHeading",
     "planText",

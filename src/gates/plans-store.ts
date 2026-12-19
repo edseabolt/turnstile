@@ -59,6 +59,10 @@ export interface PlansScan {
   /** Every plan name → its full text (the preview, scope, and echo
    * surfaces read from here; no file reads). */
   texts: Map<string, string>
+  /** The newest row's `updatedAt` stamp (null when the project holds no
+   * plan rows); the planner-plan presence gate compares it against the
+   * planner dispatch time. */
+  newestUpdatedAt: string | null
 }
 /**
  * sha256 hex of a plan text's spec region: the per-plan content identity
@@ -109,7 +113,23 @@ export function scanFromRows(rows: ApprovalRow[]): PlansScan {
     wholeFileKeys: new Map(withText.map((r) => [r.name, wholeKeyOf(r.plan!)])),
     texts: new Map(withText.map((r) => [r.name, r.plan!])),
     decompFile: names.find((n) => decomp.has(n)) ?? null,
+    newestUpdatedAt: newestUpdatedAtOf(withText),
   }
+}
+
+/**
+ * The newest `updatedAt` stamp across the scanned rows: ISO stamps compare
+ * lexicographically (every row is stamped with `new Date().toISOString()`
+ * on the same process clock), so a max pick is a max pick in time.
+ * @param rows The scanned rows (text-bearing, valid names only).
+ * @returns The newest stamp, or null when there are no rows.
+ */
+function newestUpdatedAtOf(rows: ApprovalRow[]): string | null {
+  let newest: string | null = null
+  for (const r of rows) {
+    if (newest === null || r.updatedAt > newest) newest = r.updatedAt
+  }
+  return newest
 }
 /**
  * The mutable cache cell owned by one `createPlansScanCache` instance: the
@@ -253,6 +273,56 @@ export function ingestMissingDraftPlan(
   const body = ingestionBody(text)
   return body === null ? false : recordDraftPlan(journaler, projectDir, name, body)
 }
+
+/**
+ * Extracts the plan body a dispatch prompt echoes: the first fenced code
+ * block carrying the literal `## Decomposition` marker (scanning every
+ * fence, so an early snippet fence can never shadow a real plan later in
+ * the same text). This is the only shape the echo accepts: the looser
+ * whole-text and fence-free arms of {@link ingestionBody} stay with
+ * {@link ingestMissingDraftPlan}, so a planless prompt (prose with a
+ * heading, a bare marker mention, or a `*.md` reference) records nothing.
+ * @param text The dispatch prompt text.
+ * @returns The fenced plan body, or null when no fence carries the marker.
+ */
+function echoBody(text: string): string | null {
+  for (const fence of text.matchAll(FENCED_BLOCK_RE)) {
+    if (carriesDecomposition(fence[1]!)) return fence[1]!
+  }
+  return null
+}
+
+/**
+ * Ingests a plan echoed in a dispatch prompt at dispatch time: the
+ * planner-plan presence gate's side-effect write on a freshness miss. There
+ * is NO candidate-row-existence short-circuit: the caller admits by
+ * freshness, so on a freshness miss the write always runs, and an identical
+ * re-record of a stale same-named row refreshes its `updatedAt` (a plan
+ * deliberately pasted into the dispatch prompt is this round's plan). The
+ * body is the fenced `## Decomposition` block the prompt carries
+ * ({@link echoBody}); it is recorded as a draft under the first candidate
+ * name that survives the row-name alphabet, else the plan heading's derived
+ * name. A prompt with no fenced plan block ingests nothing and reports
+ * false, so a planless dispatch prompt can never pollute the store through
+ * this path. Fail-open (see {@link recordDraftPlan}).
+ * @param journaler The telemetry writer.
+ * @param projectDir The current project directory (the scope key).
+ * @param candidates The plan names the dispatch prompt names (may be empty).
+ * @param text The dispatch prompt text the plan is carried in.
+ * @returns True when the echo write landed a row.
+ */
+export function ingestPlanEcho(
+  journaler: PlansStorePort,
+  projectDir: string,
+  candidates: string[],
+  text: string,
+): boolean {
+  const body = echoBody(text)
+  if (body === null) return false
+  const name = candidates.find((c) => sanitizePlanName(c) !== "") ?? planNameFromHeading(body)
+  if (name === "") return false
+  return recordDraftPlan(journaler, projectDir, name, body)
+}
 /** A fenced code block: an info string line, then the body captured whole. */
 const FENCED_BLOCK_RE = /```[^\n]*\n([\s\S]*?)```/g
 /**
@@ -265,19 +335,18 @@ function carriesDecomposition(body: string): boolean {
 }
 /**
  * Picks the strongest plan shape in a text: a fenced block carrying
- * `## Decomposition` wins (scanning every fence, so an early fence carrying
- * only a bare heading or a snippet comment can never shadow a real plan
- * later in the same text); otherwise the whole text when it carries the
- * marker; otherwise a fence-free text with an ATX heading (a planner-style
- * bare plan prompt). A fenced text with no marker anywhere yields null: its
- * fences are snippets, not plans.
+ * `## Decomposition` wins (the same scan {@link echoBody} runs, so an early
+ * fence carrying only a bare heading or a snippet comment can never shadow a
+ * real plan later in the same text); otherwise the whole text when it
+ * carries the marker; otherwise a fence-free text with an ATX heading (a
+ * planner-style bare plan prompt). A fenced text with no marker anywhere
+ * yields null: its fences are snippets, not plans.
  * @param text The ingestion text.
  * @returns The body to record, or null when nothing is plan-shaped.
  */
 function ingestionBody(text: string): string | null {
-  for (const fence of text.matchAll(FENCED_BLOCK_RE)) {
-    if (carriesDecomposition(fence[1]!)) return fence[1]!
-  }
+  const fenced = echoBody(text)
+  if (fenced !== null) return fenced
   if (carriesDecomposition(text)) return text
   if (!text.includes("```") && looksLikePlanBody(text)) return text
   return null

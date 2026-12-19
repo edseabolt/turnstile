@@ -23,6 +23,7 @@ flow: {
 
   orch -> hooks: "dispatch planner"
   hooks -> journal: "dispatch journaled at guard exit; blocked:true when a guard rejects"
+  hooks -> hooks: "planner dispatch stamps the plan-store\nfreshness anchor (plannerDispatchAt)"
   hooks -> orch: "allowed (no gate for planner besides caps)" {
     style.stroke-dash: 4
   }
@@ -31,6 +32,9 @@ flow: {
 
   orch -> hooks: "dispatch plan-reviewer"
   hooks -> hooks: "planReviewerDispatch map updated\n(in-memory, round-scoped attribution)"
+  hooks -> orch: "BLOCKED: planner-plan-unrecorded (planner ran but\nno plan row reached the store after its dispatch:\nre-dispatch the planner or echo the plan in a\nfenced block carrying ## Decomposition)" {
+    style.stroke: "#c0392b"
+  }
   agents -> hooks: "VERDICT: APPROVE crit=…"
   hooks -> journal: "plan entry — APPROVE journals plansSignature\nplus bound plan/planKey"
 
