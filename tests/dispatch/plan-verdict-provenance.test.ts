@@ -138,3 +138,15 @@ test("the human arm records the durable approval with human provenance", () => {
     { name: "plan-a.md", key: "k-a", projectDir: "/p", provenance: "human" },
   ])
 })
+
+test("the human arm never takes the sole-plan-row fallback", () => {
+  // An unbound human approval with exactly one plan row must bind nothing
+  // and record nothing: the fallback is reviewer-only, so a dropped human
+  // ternary would bind the human approval to the row and this stays red.
+  const { st, writes } = stateOver({ binding: null, rows: [planRow("solo.md", "k-solo")] })
+  const surfaces = createPlanVerdict(st)
+  const s = surfaces.applyApprovalBinding("p1", "/p", ["solo.md"], true)
+  assert.equal(s.approvedPlan, "")
+  assert.equal(s.approvedPlanKey, "")
+  assert.deepEqual(writes, [])
+})
