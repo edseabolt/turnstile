@@ -234,10 +234,10 @@ a `plan-review` `pause` row), and the next plan-reviewer dispatch is blocked
 with a deliberate `BLOCKED by turnstile:` error naming the pending plan and
 the two literals.
 
-The user edits the plan text if they wish, then accepts or
-rejects via their OWN prompt: `planReviewAcceptMarker` (default
-`PLAN REVIEWED:`) clears the pause so the reviewer dispatch proceeds (the
-edited file is what the reviewer reads at dispatch time), and
+The user accepts or rejects via their OWN prompt:
+`planReviewAcceptMarker` (default `PLAN REVIEWED:`) clears the pause so
+the reviewer dispatch proceeds (the reviewer reads the plan text from the
+plan store; the accept does not change it), and
 `planReviewRejectMarker` (default `PLAN REJECTED:`) retires the task scope
 with no counted plan-reviewer dispatch (a new planner dispatch re-arms the
 pause).

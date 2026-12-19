@@ -697,10 +697,11 @@ function planReviewPendingBlockBody(st: DispatchGuardState, sessionID: string): 
   throw new BlockError(
     `BLOCKED by turnstile: user plan review is enabled (planUserReview) and the planner ` +
       `recorded a plan for this task in the turnstile plan store. Present the plan to ` +
-      `the user for review and edits; dispatch this ${st.config.agents.planReviewer} only ` +
-      `after the user's OWN prompt contains ${st.config.planReviewAcceptMarker} (accept — ` +
-      `the edited file is what the reviewer reads), or ${st.config.planReviewRejectMarker} ` +
-      `to abort/regenerate without a reviewer round. Do not fabricate or relay these markers.`,
+      `the user for review; plan changes go back through the planner. Dispatch this ` +
+      `${st.config.agents.planReviewer} only after the user's OWN prompt contains ` +
+      `${st.config.planReviewAcceptMarker} (accept; the plan is accepted as recorded in ` +
+      `the plan store), or ${st.config.planReviewRejectMarker} to abort/regenerate ` +
+      `without a reviewer round. Do not fabricate or relay these markers.`,
     "plan-gate",
   )
 }

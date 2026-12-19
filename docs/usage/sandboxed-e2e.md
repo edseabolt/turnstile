@@ -81,7 +81,7 @@ enforcement. The stub tier asserts the resume dispatch strictly: its
 scripted APPROVE must let the executor dispatch through. An APPROVE is not
 guaranteed, and neither is a clean
 dispatch: a live model that BLOCKs the toy demo plan, implements directly
-instead of dispatching the executor, or edits the plan during
+instead of dispatching the executor, or re-records the plan during
 implementation (legitimately staling the approval) all pass the suite,
 because the machinery allowed nothing unapproved. Only the stub tier pins
 APPROVE and the surfaced block text, because the stub scripts those
