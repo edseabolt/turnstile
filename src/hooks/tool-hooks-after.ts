@@ -9,6 +9,7 @@
  * `after` never gates: every failure journals fail-open.
  */
 
+import { isMarkerContracted, isReviewerAgent } from "../config/reviewers.ts"
 import { agentFromDeliveryEvent } from "../dispatch/child-registration.ts"
 import { dispatchStampKey } from "../dispatch/dispatch-guard.ts"
 import { planNameFromHeading, recordDraftPlan } from "../gates/plans-store.ts"
@@ -64,7 +65,10 @@ async function awaitEdgeFor(ctx: TurnstileContext, agent: string, child: string)
 
 /**
  * Handles a bare-output delivery: a marker-less, non-empty delivery
- * from an agent in the bare-output list. The suppression (a streamed
+ * from a marker-contracted agent: in the bare-output list or a reviewer-set
+ * member, per `isMarkerContracted` (reviewer-set members are
+ * VERDICT-contracted by definition, so a second reviewer needs no bareOutput
+ * entry). The suppression (a streamed
  * verdict in the child's own text hiding a summarized, marker-less
  * delivery) is scoped to the plan-reviewer only. reviewer/test-runner
  * keep their pre-suppression behavior: a marker-less delivery violates
@@ -85,7 +89,7 @@ async function handleBareOutput(
   output: string,
 ): Promise<void> {
   const bare =
-    ctx.config.agents.bareOutput.includes(agent) &&
+    isMarkerContracted(ctx.config.agents, agent) &&
     output !== "" &&
     !ctx.hasMarker(output) &&
     (agent !== ctx.config.agents.planReviewer || ctx.ledger.childVerdict(child).marker === "")
@@ -101,8 +105,6 @@ async function handleBareOutput(
     ...(nearMisses.length > 0 ? { nearMiss: nearMisses } : {}),
   })
 }
-
-import { isReviewerAgent } from "../config/reviewers.ts"
 
 /**
  * Applies reviewer-APPROVE capture (landing gate) when the delivery's
