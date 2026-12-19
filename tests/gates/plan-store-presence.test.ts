@@ -31,6 +31,7 @@ import {
   type PlansStorePort,
 } from "../../src/gates/plans-store.ts"
 import { journalEntries, isolatedEnv, seedPlanRow, tmpDir } from "../support/helpers.ts"
+import { projectScope } from "../../src/state/ledger.ts"
 
 /** A plan-shaped text: an ATX heading (the row-name source) and a
  * decomposition block (the ingestion marker). */
@@ -125,7 +126,20 @@ async function dispatchExpect(
 test("planner-plan presence: a plan-reviewer dispatch with no recorded plan blocks", async () => {
   const { ctx, metricsDir } = coreWith({})
   await dispatchExpect(ctx, "p1", "planner", "plan it", false)
-  await dispatchExpect(ctx, "p1", "plan-reviewer", "review it", true)
+  await assert.rejects(
+    () =>
+      ctx.handleTaskDispatch({
+        tool: "task",
+        sessionID: "p1",
+        input: { agent: "plan-reviewer", prompt: "review it" },
+      }),
+    (e: unknown) => {
+      assert.ok(e instanceof BlockError)
+      assert.match(e.message, /Re-dispatch the planner/)
+      assert.match(e.message, /fenced code block that carries a ## Decomposition/)
+      return true
+    },
+  )
   assert.deepEqual(
     entriesOf(metricsDir, "blocked").map((r) => [r.agent, r.reason]),
     [["plan-reviewer", "planner-plan-unrecorded"]],
@@ -137,6 +151,29 @@ test("planner-plan presence: a row recorded after the planner dispatch admits", 
   await dispatchExpect(ctx, "p1", "planner", "plan it", false)
   assert.equal(seedPlanRow(ctx, "p1", PLAN_TEXT), true, "the seed row landed")
   await dispatchExpect(ctx, "p1", "plan-reviewer", "review it", false)
+})
+
+test("planner-plan presence: a freshness hit performs no echo write", async () => {
+  const { ctx } = coreWith({})
+  await dispatchExpect(ctx, "p1", "planner", "plan it", false)
+  // A fresh row stamped past the anchor (the restamp seam behind seedPlanRow's
+  // updatedAt option) admits on freshness alone; the prompt's fenced plan
+  // echo differs from the stored text, so a write-first reordering would
+  // replace the row and show up here.
+  const anchorMs = ctx.plannerDispatchAt.get("p1")!
+  const freshStamp = new Date(anchorMs + 60_000).toISOString()
+  assert.equal(seedPlanRow(ctx, "p1", PLAN_TEXT, "plan.md", freshStamp), true)
+  const echoText = "# Echo Plan\n\n## Decomposition\n\n- chunk-9: must not be recorded"
+  await dispatchExpect(ctx, "p1", "plan-reviewer", `review plan.md:\n${fenced(echoText)}`, false)
+  assert.equal(
+    planText(ctx.journaler, ctx.currentProjectDir("p1"), "plan.md"),
+    PLAN_TEXT,
+    "the fresh row's text is untouched",
+  )
+  const row = ctx.journaler.store
+    .approvalsForProject(ctx.journaler.harness, projectScope(ctx.currentProjectDir("p1")))
+    .find((r) => r.name === "plan.md")
+  assert.equal(row?.updatedAt, freshStamp, "the fresh row's stamp is untouched")
 })
 
 test("planner-plan presence: only rows at or after the planner dispatch admit", async () => {
@@ -237,6 +274,19 @@ test("planner-plan presence: planless prose never ingests (pollution probes)", a
 test("planner-plan presence: no planner dispatch keeps today's behavior", async () => {
   const { ctx } = coreWith({})
   await dispatchExpect(ctx, "p1", "plan-reviewer", "review it", false)
+})
+
+test("planner-plan presence: the presence gate decides before the user-review pause", async () => {
+  const { ctx, metricsDir } = coreWith({ planUserReview: true })
+  await dispatchExpect(ctx, "p1", "planner", "plan it", false)
+  // With the pause armed and no plan row recorded, the recording gap is the
+  // blocking reason: the pause's message presumes a recorded plan, so the
+  // presence gate must sit before it.
+  await dispatchExpect(ctx, "p1", "plan-reviewer", "review it", true)
+  assert.deepEqual(
+    entriesOf(metricsDir, "blocked").map((r) => r.reason),
+    ["planner-plan-unrecorded"],
+  )
 })
 
 test("planner-plan presence: the blocked row carries the exact key set", async () => {
@@ -352,6 +402,18 @@ test("ingestPlanEcho: a fenced block without the marker ingests nothing", () => 
   const { port, dir } = openedPort()
   assert.equal(ingestPlanEcho(port, dir, [], fenced("# A Plan\n\nno decomposition here")), false)
   assert.equal(planText(port, dir, "a-plan.md"), null)
+})
+
+test("ingestPlanEcho: an unfenced marker text records nothing (fenced-only echo)", () => {
+  const { port, dir } = openedPort()
+  // The echo accepts only the fenced arm: an unfenced text carrying the
+  // literal marker is the ingestion paths' third loosening direction and is
+  // out of reach here. With a heading present, only the fenced-only
+  // narrowing stands between this text and a recorded row.
+  assert.equal(ingestPlanEcho(port, dir, [], "prose\n## Decomposition\n- chunk-1"), false)
+  assert.equal(ingestPlanEcho(port, dir, [], "# Prose Plan\n\n## Decomposition\n- chunk-1"), false)
+  assert.equal(planText(port, dir, "prose.md"), null)
+  assert.equal(planText(port, dir, "prose-plan.md"), null)
 })
 
 test("ingestPlanEcho: the first viable candidate names the row", () => {

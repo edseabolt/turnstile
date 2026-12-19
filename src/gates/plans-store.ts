@@ -335,19 +335,18 @@ function carriesDecomposition(body: string): boolean {
 }
 /**
  * Picks the strongest plan shape in a text: a fenced block carrying
- * `## Decomposition` wins (scanning every fence, so an early fence carrying
- * only a bare heading or a snippet comment can never shadow a real plan
- * later in the same text); otherwise the whole text when it carries the
- * marker; otherwise a fence-free text with an ATX heading (a planner-style
- * bare plan prompt). A fenced text with no marker anywhere yields null: its
- * fences are snippets, not plans.
+ * `## Decomposition` wins (the same scan {@link echoBody} runs, so an early
+ * fence carrying only a bare heading or a snippet comment can never shadow a
+ * real plan later in the same text); otherwise the whole text when it
+ * carries the marker; otherwise a fence-free text with an ATX heading (a
+ * planner-style bare plan prompt). A fenced text with no marker anywhere
+ * yields null: its fences are snippets, not plans.
  * @param text The ingestion text.
  * @returns The body to record, or null when nothing is plan-shaped.
  */
 function ingestionBody(text: string): string | null {
-  for (const fence of text.matchAll(FENCED_BLOCK_RE)) {
-    if (carriesDecomposition(fence[1]!)) return fence[1]!
-  }
+  const fenced = echoBody(text)
+  if (fenced !== null) return fenced
   if (carriesDecomposition(text)) return text
   if (!text.includes("```") && looksLikePlanBody(text)) return text
   return null

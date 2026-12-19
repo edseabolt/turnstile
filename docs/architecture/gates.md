@@ -89,14 +89,22 @@ the dispatch prompt's plan echo is ingested as the side-effect write
 carrying a `## Decomposition` heading ingests, so a planless prompt
 records nothing) and the scan is re-read, so a just-written echo row
 admits and a stale same-named row the prompt merely names never does.
+The admit signal is the project's newest plan row stamp regardless of
+name, so a concurrent session's plan write in the same project after
+this parent's planner dispatch can admit this parent's reviewer
+dispatch (an accepted trade-off: per-project freshness over per-plan
+bookkeeping).
 The block message names both recoveries (re-dispatch the planner, or
 paste the plan text into the dispatch prompt inside a fenced code block
 that carries a `## Decomposition` heading) and carries no waiver escape
 tail: a waiver cannot conjure a plan to review. The gate is wrapped
-fail-open: an unreadable plan store journals a `plan store unreadable` row
-and the dispatch proceeds, and any other internal error journals a
-`plan-store gate:` row and proceeds. The Claude Code adapter has no
-plan-reviewer surface and is untouched.
+fail-open for an unreadable plan store: reads fail, a `plan store
+unreadable` row is journaled, and the dispatch proceeds. A store that
+reads but rejects writes (for example `SQLITE_BUSY` or a read-only
+filesystem) is not covered by that arm: every reviewer dispatch blocks
+and both named recoveries stay unavailable until writes succeed. Any
+other internal error journals a `plan-store gate:` row and proceeds.
+The Claude Code adapter has no plan-reviewer surface and is untouched.
 
 ### Reviewer credit grounding
 
