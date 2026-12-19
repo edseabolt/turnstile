@@ -196,7 +196,11 @@ Environment variables (override the file):
   `claude-code` so the row lands in the Claude Code partition instead of the
   OpenCode default. An unknown value throws instead of silently falling
   back; the two adapters always pass their harness explicitly and never
-  consult this variable.
+  consult this variable. This is not a config key: it has no file-layer
+  equivalent, because it is an input to journaler construction, not a
+  layered-config override. The value match is exact and untrimmed, so a
+  sloppy shell export (` claude-code`, `Claude-Code`) fails loudly rather
+  than keying rows to the wrong partition.
 
 ## Reading and writing the config: the `config` subcommand
 

@@ -353,7 +353,54 @@ test("createJournalerForConfig throws on an unknown TURNSTILE_HARNESS value", ()
           { ...base, home: dir, trace: false },
           { TURNSTILE_HARNESS: "vscode" },
         ),
-      /TURNSTILE_HARNESS must be one of: opencode, claude-code/,
+      /unknown harness "vscode": must be one of: opencode, claude-code/,
+    )
+  } finally {
+    fs.rmSync(dir, { recursive: true, force: true })
+  }
+})
+
+test("createJournalerForConfig throws on a whitespace-padded TURNSTILE_HARNESS value", () => {
+  const dir = scratch()
+  try {
+    const base = defaultConfig({})
+    assert.throws(
+      () =>
+        createJournalerForConfig(
+          { ...base, home: dir, trace: false },
+          { TURNSTILE_HARNESS: " claude-code" },
+        ),
+      /unknown harness " claude-code"/,
+    )
+  } finally {
+    fs.rmSync(dir, { recursive: true, force: true })
+  }
+})
+
+test("createJournalerForConfig throws on a case-mismatched TURNSTILE_HARNESS value", () => {
+  const dir = scratch()
+  try {
+    const base = defaultConfig({})
+    assert.throws(
+      () =>
+        createJournalerForConfig(
+          { ...base, home: dir, trace: false },
+          { TURNSTILE_HARNESS: "Claude-Code" },
+        ),
+      /unknown harness "Claude-Code"/,
+    )
+  } finally {
+    fs.rmSync(dir, { recursive: true, force: true })
+  }
+})
+
+test("createJournalerForConfig throws on an explicit near-miss harness argument", () => {
+  const dir = scratch()
+  try {
+    const base = defaultConfig({})
+    assert.throws(
+      () => createJournalerForConfig({ ...base, home: dir, trace: false }, {}, "claude_code"),
+      /unknown harness "claude_code": must be one of: opencode, claude-code/,
     )
   } finally {
     fs.rmSync(dir, { recursive: true, force: true })
