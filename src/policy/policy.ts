@@ -260,7 +260,6 @@ function planUserReviewSection(c: PolicyConfig): string {
  * backticks and quoting no marker syntax (the planUserReviewSection
  * precedent); the feature is OpenCode-host-only, so the Claude Code head
  * omits it.
- * @param c The resolved config slice (the ask switch).
  * @returns The proactive plan-review ask line.
  */
 function planReviewAskSection(): string {
