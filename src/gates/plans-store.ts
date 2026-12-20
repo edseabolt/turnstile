@@ -194,14 +194,16 @@ export function journalPlansUnreadable(journaler: PlansStorePort, e: unknown): v
  * Normalizes a plan row name to the form every binding and scan consumer
  * resolves: a valid name without the `.md` extension gains it, so a raw
  * mention (or an out-of-plugin writer) lands under the name the plan-store
- * scan and the approval binding match against. Invalid names stay "".
+ * scan and the approval binding match against. A name whose `.md` form
+ * would overflow the length cap keeps its sanitized raw form instead of
+ * being dropped. Invalid names stay "".
  * @param name The raw plan name.
  * @returns The normalized name, or "" when the name is invalid.
  */
 function normalizePlanName(name: string): string {
   const n = sanitizePlanName(name)
   if (n === "" || n.endsWith(".md")) return n
-  return sanitizePlanName(`${n}.md`)
+  return sanitizePlanName(`${n}.md`) || n
 }
 
 /**

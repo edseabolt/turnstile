@@ -187,6 +187,27 @@ test("plans-store: recordDraftPlan rejects a hostile name and empty text", () =>
   }
 })
 
+test("plans-store: recordDraftPlan stores an extension-less name at the length cap under its raw form", () => {
+  const { port, opened } = openedStore()
+  try {
+    // 127 chars + ".md" would overflow the 128-char name cap, so the raw
+    // sanitized form is stored instead of the row being dropped.
+    const longName = "a".repeat(127)
+    assert.equal(recordDraftPlan(port, "/p", longName, PLAN), true)
+    // A shorter extension-less name still gains the extension (distinct text:
+    // the row key is the content hash, so identical text would collapse the
+    // two rows onto one key).
+    assert.equal(recordDraftPlan(port, "/p", "short", PLAN + "more\n"), true)
+    const names = port.store
+      .approvalsForProject("test", projectScope("/p"))
+      .map((r) => r.name)
+      .sort()
+    assert.deepEqual(names, [longName, "short.md"])
+  } finally {
+    closeDatabase(opened)
+  }
+})
+
 test("plans-store: recordDraftPlan supersedes an earlier row under the same name", () => {
   const { port, opened } = openedStore()
   try {
