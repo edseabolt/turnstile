@@ -352,6 +352,7 @@ function capturePlanReviewBody(
     state.approvedPlanKey = ""
     state.hasPlanVerdict = false
     state.planReviewCandidates = []
+    state.planReviewIssues = []
     state.policyInjected = false
     state.reviewerDispatches = 0
     state.unboundApproval = false

@@ -484,11 +484,15 @@ describe("prompt admission: plan-review capture", () => {
       planReviewPending: true,
       approvedPlan: "plan-a.md",
       policyInjected: true,
+      planReviewCandidates: ["plan-a.md"],
+      planReviewIssues: ["545"],
     })
     const out = admitPrompt(promptPayload(`${REJECT} start over`), state, deps)
     assert.equal(state.planReviewPending, false)
     assert.equal(state.approvedPlan, "")
     assert.equal(state.policyInjected, false)
+    assert.deepEqual(state.planReviewCandidates, [])
+    assert.deepEqual(state.planReviewIssues, [])
     assert.deepEqual(out.rows, [{ type: "plan-review", action: "reject" }])
   })
 
