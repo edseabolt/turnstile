@@ -507,10 +507,17 @@ durable-record-backed**. The approved record is the plan file's name plus
 its approval-time content key, captured by the review gate's verdict
 credit and held in the session's own state. The binding comes from the
 plan-reviewer dispatch prompt: the dispatch journals a `plan-target` row
-carrying the prompt's plan names, and the verdict capture binds the unique
-candidate that exists in the current scan, falling back to the sole
-decomposed plan (the OpenCode `planApprovalBinding` rule and the
-pre-existing CC fallback). The approval-time spec key rides the row
+carrying the prompt's plan names and issue numbers, and the verdict capture
+binds the unique candidate that exists in the current scan, falling back to
+the sole decomposed plan (the OpenCode `planApprovalBinding` rule and the
+pre-existing CC fallback). Binding precedence on the verdict paths: a
+unique decomposed plan whose filename carries the dispatch prompt's issue
+numbers binds first (a deliberate divergence from the Claude Code human
+arm's candidates-first order, because the observed mis-bind was a
+unique-but-wrong candidate: a prose citation of an unrelated plan), then
+the prompt-candidates intersection, then the reviewer-only sole-plan-row
+fallback; a fallback-bound or unbound APPROVE journals a `plan-binding` row
+naming the reason. The approval-time spec key rides the row
 (`planKey`) and replays with it, so the plan gate detects a re-plan the
 same way the OpenCode reconcile does: a bound approval whose plan's
 current key differs, or whose file is gone, blocks the executor dispatch
@@ -540,8 +547,9 @@ plan-review pause flag, the waiver scope, the ensemble count max-wins, the
 policy-injection latch), the gate or the admission runs against that state,
 and the rows earned persist before the verdict returns. A plan-reviewer
 dispatch journals a `plan-target` row with the dispatch prompt's plan
-names (last-wins on replay), and a verdict approval binds the unique
-existing candidate, falling back to the sole decomposed plan; the
+names and issue numbers (last-wins on replay), and a verdict approval
+binds the unique existing candidate (a unique issue-number filename match
+first), falling back to the sole decomposed plan; the
 approval-time spec key rides the row (`planKey`) and replays with it, so
 the gate blocks a dispatch when the bound plan's content has changed or
 the file is gone. When both binding rules resolve nothing the approval
