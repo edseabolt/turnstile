@@ -290,10 +290,18 @@ function recordAskedHandsOn(ctx: TurnstileContext, id: string, parent: string): 
  * @param id The host request id of the ask.
  * @param sid The session the ask was raised in.
  * @param parent The parent session the ask belongs to.
+ * @param plan The plan file the ask names ("" when the message names
+ *     none: the stolen-latch echo or a prefix-only message).
  */
-function recordPlanAskLatch(ctx: TurnstileContext, id: string, sid: string, parent: string): void {
+function recordPlanAskLatch(
+  ctx: TurnstileContext,
+  id: string,
+  sid: string,
+  parent: string,
+  plan: string,
+): void {
   ctx.awaitingPlanAsk.delete(sid)
-  ctx.planGateAsks.set(id, { sessionID: parent, recordedAt: Date.now() })
+  ctx.planGateAsks.set(id, { sessionID: parent, recordedAt: Date.now(), plan })
   ctx.boundPlanAsks()
 }
 
@@ -311,6 +319,24 @@ function recordLandingAskEcho(ctx: TurnstileContext, id: string, sid: string): v
   recordAskedLanding(ctx, id, ctx.ledger.parentOf(sid))
 }
 
+/**
+ * Extracts the plan file a plan-gate ask names from its echoed message:
+ * the evaluate handler composes `${PREFIX} — ${file}`, optionally followed
+ * by `: ${head}` when the trace quotes the plan head, so the file is the
+ * text between the dash separator and the first head separator. A message
+ * without the prefix (the stolen-latch empty echo) names no file. A file
+ * name containing ": " would truncate at it; the binding then fails to
+ * resolve and fails open (journaled, never thrown).
+ * @param message The ask's echoed message.
+ * @returns The plan file path, or "" when the message names none.
+ */
+function planFileFromAskMessage(message: string): string {
+  if (!message.startsWith(PLAN_ASK_MESSAGE_PREFIX)) return ""
+  const rest = message.slice(PLAN_ASK_MESSAGE_PREFIX.length).trimStart()
+  const body = rest.startsWith("—") ? rest.slice(1).trimStart() : rest
+  const head = body.indexOf(": ")
+  return head === -1 ? body : body.slice(0, head)
+}
 /**
  * Records a plan-gate ask: when the message carries the plan-ask prefix
  * (the evaluate echo) or when the session is live-latched and the ask
@@ -348,7 +374,7 @@ function recordAskedPlan(ctx: TurnstileContext, id: string, sid: string, message
         reason: "plan-gate",
       })
     }
-    recordPlanAskLatch(ctx, id, sid, parent)
+    recordPlanAskLatch(ctx, id, sid, parent, planFileFromAskMessage(message))
   } else if (message === "" && ctx.hasLiveLandingAsk(sid)) {
     recordLandingAskEcho(ctx, id, sid)
   }
@@ -433,6 +459,48 @@ function journalProvDenied(ctx: TurnstileContext, sessionID: string, kind: ProvD
 }
 
 /**
+ * Binds the durable human plan approval on an "always" reply: resolves the
+ * ask's plan against the current plan store (the content key is re-resolved
+ * at reply time: the file may have changed since the ask), stamps the
+ * binding via the shared approval-binding path, and records the durable
+ * approval with human provenance so the plan-store row carries the human
+ * decision. Skipped when the ask named no plan file (the stolen-latch
+ * echo); the caller skips it when the approval was already human-stamped
+ * before the grant (a human prompt approval: the durable row already
+ * carries human provenance). Fail-open: a resolution failure or a throw
+ * is journaled and never propagates — the in-memory approval stamps as
+ * before the binding existed, with no durable write.
+ * @param ctx The shared per-setup context.
+ * @param planRecord The recorded ask the reply applies to.
+ */
+function bindHumanPlanApproval(
+  ctx: TurnstileContext,
+  planRecord: { sessionID: string; recordedAt: number; plan?: string },
+): void {
+  const plan = planRecord.plan ?? ""
+  if (plan === "") return
+  const parent = planRecord.sessionID
+  try {
+    const projectDir = ctx.currentProjectDir(parent)
+    const bound = ctx.applyApprovalBinding(parent, projectDir, [plan], true)
+    if (bound.approvedPlan === "") {
+      ctx.journaler.journal({
+        type: "error",
+        sessionID: parent,
+        error: `plan approval binding: no plan-store row resolved for ${plan}`,
+      })
+      return
+    }
+    ctx.recordDurablePlanApproval(bound, projectDir, "human")
+  } catch (e) {
+    ctx.journaler.journal({
+      type: "error",
+      sessionID: parent,
+      error: `plan approval binding: ${e}`,
+    })
+  }
+}
+/**
  * Applies a human reply to a RECORDED plan-gate ask (the dispatcher's
  * falsy-record guard guarantees the record exists): "always" releases
  * the plan gate for the rest of the task and records provenance; "once"
@@ -451,11 +519,16 @@ function applyPlanGrant(ctx: TurnstileContext, rid: string, reply: unknown): voi
     // A standing human approval releases the plan gate for the
     // rest of the task and records provenance. The sticky row
     // (scope/kind) is what the boot replay folds back into a
-    // restored standing release after a restart.
+    // restored standing release after a restart. When the
+    // approval was already human-stamped before this reply (a
+    // human prompt approval), the durable row already carries
+    // human provenance and the binding is skipped.
+    const wasHuman = s.humanApproval === true
     s.humanApproval = true
     s.hasPlanVerdict = true
     noteFastReply(ctx, planRecord.recordedAt, parent, "always")
     ctx.journaler.journal(decisionEntry(parent, "always", { kind: "plan" }))
+    if (!wasHuman) bindHumanPlanApproval(ctx, planRecord)
   } else if (reply === "once") {
     // A plan-gate single-dispatch grant: consumed by exactly one
     // executor dispatch in execute.before (the .plan

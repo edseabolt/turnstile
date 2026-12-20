@@ -6,14 +6,29 @@
  * on/off, bound/unbound approval), the one-shot consume, the latch TTL
  * expiry, the trace on/off message shape, and the fail-open arm (an arming
  * error is journaled, never thrown, and leaves the gate path unchanged).
+ * Also covers the reply path (AC-2): an "always" reply binds the durable
+ * human plan approval (provenance "human", the plan-store row flips
+ * `draft -> spec`), a key-resolution failure or a binding throw fails open
+ * (journaled, the grant stands, no durable write), "once"/reject never
+ * bind, and the ask record carries the plan parsed from the echoed message.
  */
 import { test } from "node:test"
 import assert from "node:assert/strict"
+import * as path from "node:path"
 import { createHooksCore, type TurnstileContext } from "../../src/hooks/hooks-core.ts"
 import { permissionEvaluate } from "../../src/hooks/permission-evaluate.ts"
+import { createEventHandlers } from "../../src/hooks/event-stream-handlers.ts"
 import { PLAN_ASK_MESSAGE_PREFIX } from "../../src/hooks/delivery.ts"
+import { closeDatabase, openDatabase } from "../../src/journal/db.ts"
+import { projectScope } from "../../src/journal/project-scope.mjs"
 import type { TurnstileConfig } from "../../src/util/types.ts"
-import { isolatedEnv, journalEntries, seedPlanRow, tmpDir } from "../support/helpers.ts"
+import {
+  isolatedEnv,
+  journalEntries,
+  removeDraftPlan,
+  seedPlanRow,
+  tmpDir,
+} from "../support/helpers.ts"
 
 /** A minimal approving plan-reviewer verdict marker. */
 const APPROVE = "VERDICT: APPROVE crit=0 high=0 med=0 low=0"
@@ -196,5 +211,171 @@ test("an arming error is journaled and never thrown: the verdict credit is uncha
     assert.equal(errors.length, 1, "the arming error is journaled once")
     const ev = evaluateTask(ctx)
     assert.equal(ev.effect, undefined, "the failed arm never asks")
+  })
+})
+
+// ── Reply path: the "always" binding (AC-2) ──────────────────────────────────
+/**
+ * Records the ask the evaluate arm forced (driving the permission.asked
+ * handler with the arm's echoed message) and returns the handlers table so
+ * a test can deliver the reply.
+ * @param ctx The hooks-core context.
+ * @param message The ask's echoed message.
+ * @param id The host request id the reply will carry.
+ */
+function recordAsk(
+  ctx: TurnstileContext,
+  message: string,
+  id = "req-1",
+): Record<string, (p: Record<string, unknown>) => void> {
+  const handlers = createEventHandlers(ctx) as Record<string, (p: Record<string, unknown>) => void>
+  handlers["permission.asked"]!({ sessionID: "p1", id, message })
+  return handlers
+}
+/** The durable plan-store rows for the parent's project, ts fields intact. */
+function planRows(metricsDir: string, ctx: TurnstileContext): Array<Record<string, any>> {
+  const db = openDatabase(path.join(metricsDir, "turnstile.db"))
+  try {
+    return db.store.approvalsForProject(
+      ctx.journaler.harness,
+      projectScope(ctx.currentProjectDir("p1")),
+    ) as unknown as Array<Record<string, any>>
+  } finally {
+    closeDatabase(db)
+  }
+}
+test("an always reply binds the durable human approval and re-stamps the row's provenance", async () => {
+  await inProject(async () => {
+    const { ctx, metricsDir } = coreWith({ planReviewAsk: true })
+    await deliverBoundApprove(ctx, true)
+    const ev = evaluateTask(ctx)
+    assert.equal(ev.effect, "ask")
+    // The reviewer APPROVE already recorded the row with reviewer
+    // provenance; the human reply re-stamps it as the human's decision.
+    assert.equal(planRows(metricsDir, ctx)[0]!.provenance, "reviewer")
+    const handlers = recordAsk(ctx, String(ev.message))
+    handlers["permission.replied"]!({ sessionID: "p1", requestID: "req-1", reply: "always" })
+    const s = ctx.ledger.state("p1")
+    assert.equal(s.humanApproval, true, "the in-memory approval stamps")
+    assert.equal(s.approvedPlan, "plan.md", "the binding stamps the plan name")
+    assert.notEqual(s.approvedPlanKey, "", "the content key re-resolves at reply time")
+    const rows = planRows(metricsDir, ctx)
+    assert.equal(rows.length, 1)
+    assert.equal(rows[0]!.scheme, "spec", "the plan-store row stays an approved spec")
+    assert.equal(rows[0]!.provenance, "human", "the durable row carries human provenance")
+    assert.equal(
+      journalEntries(metricsDir).some(
+        (e) => e.type === "error" && String(e.error).includes("plan approval binding"),
+      ),
+      false,
+      "no binding error is journaled on the happy path",
+    )
+  })
+})
+test("a key-resolution failure fails open: the grant stands, no durable write", async () => {
+  await inProject(async () => {
+    const { ctx, metricsDir } = coreWith({ planReviewAsk: true })
+    await deliverBoundApprove(ctx, true)
+    const ev = evaluateTask(ctx)
+    assert.equal(ev.effect, "ask")
+    // Drop the plan row after the ask: the reply-time re-resolution finds
+    // nothing to bind against.
+    removeDraftPlan(metricsDir, ctx.currentProjectDir("p1"), "plan.md")
+    const handlers = recordAsk(ctx, String(ev.message))
+    handlers["permission.replied"]!({ sessionID: "p1", requestID: "req-1", reply: "always" })
+    const s = ctx.ledger.state("p1")
+    assert.equal(s.humanApproval, true, "the in-memory approval still stamps")
+    assert.equal(s.approvedPlan, "", "no binding lands")
+    assert.equal(planRows(metricsDir, ctx).length, 0, "no durable row is written")
+    const errors = journalEntries(metricsDir).filter(
+      (e) => e.type === "error" && String(e.error).includes("plan approval binding"),
+    )
+    assert.equal(errors.length, 1, "the resolution failure is journaled once")
+  })
+})
+test("a binding throw is journaled and never propagates (fail-open seam)", async () => {
+  await inProject(async () => {
+    const { ctx, metricsDir } = coreWith({ planReviewAsk: true })
+    await deliverBoundApprove(ctx, true)
+    const ev = evaluateTask(ctx)
+    const handlers = recordAsk(ctx, String(ev.message))
+    const real = ctx.applyApprovalBinding
+    ;(ctx as unknown as Record<string, unknown>).applyApprovalBinding = () => {
+      throw new TypeError("boom")
+    }
+    try {
+      handlers["permission.replied"]!({ sessionID: "p1", requestID: "req-1", reply: "always" })
+    } finally {
+      ;(ctx as unknown as Record<string, unknown>).applyApprovalBinding = real
+    }
+    assert.equal(ctx.ledger.state("p1").humanApproval, true, "the grant still releases")
+    const errors = journalEntries(metricsDir).filter(
+      (e) => e.type === "error" && /plan approval binding: TypeError: boom/.test(String(e.error)),
+    )
+    assert.equal(errors.length, 1, "the throw is journaled once")
+  })
+})
+test("once and reject replies never bind the durable record", async () => {
+  await inProject(async () => {
+    const { ctx, metricsDir } = coreWith({ planReviewAsk: true })
+    await deliverBoundApprove(ctx, true)
+    const ev = evaluateTask(ctx)
+    const handlers = recordAsk(ctx, String(ev.message), "req-once")
+    handlers["permission.replied"]!({ sessionID: "p1", requestID: "req-once", reply: "once" })
+    assert.equal(ctx.ledger.state("p1").humanApproval, false, "once stamps no standing approval")
+    assert.equal(
+      planRows(metricsDir, ctx)[0]!.provenance,
+      "reviewer",
+      "once leaves the reviewer provenance",
+    )
+    // Reject leg: record a fresh ask directly (the once grant does not
+    // re-arm the one-shot latch) and reply reject.
+    ctx.planGateAsks.set("req-reject", {
+      sessionID: "p1",
+      recordedAt: Date.now(),
+      plan: "plan.md",
+    })
+    handlers["permission.replied"]!({ sessionID: "p1", requestID: "req-reject", reply: "reject" })
+    assert.equal(
+      planRows(metricsDir, ctx)[0]!.provenance,
+      "reviewer",
+      "reject leaves the reviewer provenance",
+    )
+  })
+})
+test("the ask record carries the plan parsed from the echoed message", async () => {
+  await inProject(async () => {
+    const { ctx } = coreWith({ planReviewAsk: true })
+    await deliverBoundApprove(ctx, true)
+    const ev = evaluateTask(ctx)
+    recordAsk(ctx, String(ev.message), "req-a")
+    assert.equal(ctx.planGateAsks.get("req-a")!.plan, "plan.md", "the plain echo parses")
+    recordAsk(ctx, `${PLAN_ASK_MESSAGE_PREFIX} — plan.md: some traced head`, "req-b")
+    assert.equal(ctx.planGateAsks.get("req-b")!.plan, "plan.md", "the head is stripped")
+    recordAsk(ctx, PLAN_ASK_MESSAGE_PREFIX, "req-c")
+    assert.equal(ctx.planGateAsks.get("req-c")!.plan, "", "a prefix-only message names no file")
+    recordAsk(ctx, "", "req-d")
+    assert.equal(ctx.planGateAsks.has("req-d"), false, "an unprefixed message is not recorded")
+  })
+})
+test("an always reply on an already-human approval skips the durable re-bind", async () => {
+  await inProject(async () => {
+    const { ctx, metricsDir } = coreWith({ planReviewAsk: true })
+    await deliverBoundApprove(ctx, true)
+    const ev = evaluateTask(ctx)
+    const handlers = recordAsk(ctx, String(ev.message))
+    // The approval was already human-stamped before the reply (a human
+    // prompt approval): the durable row already carries human provenance,
+    // so the binding is skipped and the reviewer row is left untouched.
+    ctx.ledger.state("p1").humanApproval = true
+    handlers["permission.replied"]!({ sessionID: "p1", requestID: "req-1", reply: "always" })
+    assert.equal(planRows(metricsDir, ctx)[0]!.provenance, "reviewer", "no re-bind happened")
+    assert.equal(
+      journalEntries(metricsDir).some(
+        (e) => e.type === "error" && String(e.error).includes("plan approval binding"),
+      ),
+      false,
+      "the skipped binding journals nothing",
+    )
   })
 })

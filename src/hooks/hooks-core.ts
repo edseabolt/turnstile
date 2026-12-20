@@ -173,7 +173,7 @@ export interface TurnstileContext {
   /** Parent → Date.now() of its latest admitted prompt (task window). */
   taskWindows: Map<string, number>
   /** Plan-gate permission asks, keyed by host request id. */
-  planGateAsks: Map<string, { sessionID: string; recordedAt: number }>
+  planGateAsks: Map<string, { sessionID: string; recordedAt: number; plan?: string }>
   /** Parents escalated to a plan ask, awaiting the stream event. */
   awaitingPlanAsk: Map<string, number>
   /** Parents armed for a proactive plan-review ask (one-shot, carries the
@@ -360,6 +360,10 @@ export interface TurnstileContext {
     planKey?: string
     plansSig?: string
   }
+  /** Stamps a plan approval's binding against the current plan store. */
+  applyApprovalBinding: ReturnType<typeof createPlanVerdict>["applyApprovalBinding"]
+  /** Records the bound plan identity durably under the project. */
+  recordDurablePlanApproval: ReturnType<typeof createPlanVerdict>["recordDurablePlanApproval"]
   /** Splits a self-keyed delivery's children into edge and unresolved. */
   discoverCandidates(sid: string): {
     edge: string[]
@@ -525,7 +529,7 @@ interface CoreState {
    *  planner-plan presence gate's freshness anchor). */
   plannerDispatchAt: Map<string, number>
   taskWindows: Map<string, number>
-  planGateAsks: Map<string, { sessionID: string; recordedAt: number }>
+  planGateAsks: Map<string, { sessionID: string; recordedAt: number; plan?: string }>
   maxTrackedPlanAsks: number
   awaitingPlanAsk: Map<string, number>
   awaitingPlanAskTtlMs: number
@@ -2288,7 +2292,7 @@ function buildCorePlanAskMaps(st: CoreState): void {
   // unrelated permission ask (bash, write, …) can never match or release the
   // plan gate, and concurrent sessions cannot clobber each other (values
   // carry their own session). Bounded: evict oldest past the cap.
-  st.planGateAsks = new Map<string, { sessionID: string; recordedAt: number }>()
+  st.planGateAsks = new Map<string, { sessionID: string; recordedAt: number; plan?: string }>()
 
   // Cap on tracked plan-gate asks: evict oldest (insertion order) past it.
   st.maxTrackedPlanAsks = 50
@@ -2915,6 +2919,8 @@ type CoreServiceViews2 = Pick<
   | "handleReadBudget"
   | "lastMatch"
   | "planApprovalStampFields"
+  | "applyApprovalBinding"
+  | "recordDurablePlanApproval"
   | "discoverCandidates"
   | "plausibleUnresolved"
   | "mostRecentUnresolved"
@@ -2935,6 +2941,8 @@ function coreServiceViews2(st: CoreState): CoreServiceViews2 {
     handleReadBudget: st.handleReadBudget,
     lastMatch: st.lastMatch,
     planApprovalStampFields: st.planApprovalStampFields,
+    applyApprovalBinding: st.applyApprovalBinding,
+    recordDurablePlanApproval: st.recordDurablePlanApproval,
     discoverCandidates: st.discoverCandidates,
     plausibleUnresolved: st.plausibleUnresolved,
     mostRecentUnresolved: st.mostRecentUnresolved,
