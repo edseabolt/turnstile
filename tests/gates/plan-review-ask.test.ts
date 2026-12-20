@@ -383,6 +383,32 @@ test("an always reply on an already-human approval skips the durable re-bind", a
   })
 })
 
+test("an always reply on a plan-less ask skips the binding and journals nothing", async () => {
+  await inProject(async () => {
+    const { ctx, metricsDir } = coreWith({ planReviewAsk: true })
+    await deliverBoundApprove(ctx, true)
+    // A plan-less ask record: the stolen-latch echo, where the echoed
+    // message named no plan file.
+    ctx.planGateAsks.set("req-plain", { sessionID: "p1", recordedAt: Date.now() })
+    const handlers = createEventHandlers(ctx) as Record<
+      string,
+      (p: Record<string, unknown>) => void
+    >
+    handlers["permission.replied"]!({ sessionID: "p1", requestID: "req-plain", reply: "always" })
+    assert.equal(ctx.ledger.state("p1").humanApproval, true, "the grant still releases")
+    assert.equal(
+      planRows(metricsDir, ctx)[0]!.provenance,
+      "reviewer",
+      "no durable human binding was written",
+    )
+    assert.equal(
+      journalEntries(metricsDir).some((e) => e.type === "error"),
+      false,
+      "the skipped binding journals nothing",
+    )
+  })
+})
+
 // ── Policy line ──────────────────────────────────────────────────────────────
 
 test("policy: the proactive plan-review ask line appears only when planReviewAsk is on", () => {
