@@ -580,3 +580,32 @@ test("plans-store: a re-record with new content creates a fresh draft row with n
     closeDatabase(opened)
   }
 })
+
+test("plans-store: recordDraftPlan stores an extension-less name under its .md form", () => {
+  const { port, opened } = openedStore()
+  try {
+    // A raw mention (or an out-of-plugin writer) without the extension lands
+    // under the name the plan-store scan and the approval binding match.
+    assert.equal(recordDraftPlan(port, "/p", "issue-601-plan-binding", PLAN), true)
+    const scan = createPlansScanCache(port).get("/p")
+    assert.deepEqual(scan.names, ["issue-601-plan-binding.md"])
+    assert.equal(planText(port, "/p", "issue-601-plan-binding.md"), PLAN)
+  } finally {
+    closeDatabase(opened)
+  }
+})
+
+test("plans-store: ingestMissingDraftPlan recognizes an existing row by its .md form", () => {
+  const { port, opened } = openedStore()
+  try {
+    recordDraftPlan(port, "/p", "stored.md", PLAN)
+    // The extension-less mention short-circuits against the .md row: no
+    // supersede, no second row, and the stored text survives.
+    assert.equal(ingestMissingDraftPlan(port, "/p", "stored", "## other"), true)
+    const rows = port.store.approvalsForProject("test", projectScope("/p"))
+    assert.equal(rows.length, 1)
+    assert.equal(rows[0]!.plan, PLAN)
+  } finally {
+    closeDatabase(opened)
+  }
+})
