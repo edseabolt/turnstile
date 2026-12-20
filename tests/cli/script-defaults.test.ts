@@ -523,18 +523,23 @@ describe("evidence git-hook family", () => {
     )
     const recognized = [...emitter.matchAll(/a === "(--[\w-]+)"/g)].map((m) => m[1])
     assert.ok(recognized.length > 0, "evidence.mjs's flag grammar was extracted")
-    for (let i = 0; i < tokens.length; i++) {
-      const flag = tokens[i]
-      assert.ok(flag !== undefined, "the hook's argument list is well-formed")
-      assert.match(flag, /^--/, `every hook argument is a flag; got "${flag}"`)
-      assert.ok(recognized.includes(flag), `${flag} is a flag evidence.mjs parses`)
-      if (valueFlags.includes(flag)) {
-        const value = tokens[++i]
-        assert.ok(value && !value.startsWith("--"), `${flag} carries a value`)
+    // A value token follows a value flag; the hook passes its own name as a
+    // shell-variable expansion (`"$1"`), so a value token may be a quoted
+    // shell variable, not only a literal.
+    let expectValue = false
+    for (const token of tokens) {
+      if (expectValue) {
+        assert.ok(!token.startsWith("--"), `the value token "${token}" is a value, not a flag`)
+        expectValue = false
+        continue
       }
+      assert.match(token, /^--/, `every hook argument is a flag; got "${token}"`)
+      assert.ok(recognized.includes(token), `${token} is a flag evidence.mjs parses`)
+      if (valueFlags.includes(token)) expectValue = true
     }
     assert.ok(tokens.includes("--emit-if-stale"), "the emit is staleness-gated")
     assert.ok(tokens.includes("--out"), "the emit names an output path")
+    assert.match(body, /--hook \\"\$1\\"/, "the hook names itself to the emitter")
   })
 
   test("the shared body gates on staleness and guards every in-progress state", () => {

@@ -216,6 +216,14 @@ before; a child-keyed last line resolves to the parent session whose tree
 the window reads. An
 explicit `--task` reads only that session's tree.
 
+A hook-fired emit (`--hook <name>`, the git hook family's invocation)
+removes the global-tail fallback: it binds only to the emitting session's
+own task, and when neither `OPENCODE_SESSION_ID` nor
+`CLAUDE_CODE_SESSION_ID` carries a well-shaped session id it writes nothing,
+journals one `evidence` `event:"skip"` row (`reason:"no-emitter-session"`,
+shared family) naming the hook, and exits 0, so a hook badge commit can
+never project another session's task.
+
 Nothing is filtered out
 of a larger object: the document is built from whitelisted keys, so a
 journal field cannot leak into a public artifact by oversight. It adds no
