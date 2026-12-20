@@ -302,6 +302,7 @@ type DefaultEnforcementScalars = Pick<
   | "alwaysEnforce"
   | "planImpactStrict"
   | "planUserReview"
+  | "planReviewAsk"
   | "requirementsPhase"
   | "requireTestOverlap"
 >
@@ -332,6 +333,12 @@ function defaultEnforcementScalars(): DefaultEnforcementScalars {
     // blocked after a planner dispatch until the user's own prompt carries
     // the accept or reject literal. Default false: fully-automated flow.
     planUserReview: false,
+    // Proactive human plan-review ask (opt-in): after a plan-reviewer APPROVE,
+    // the next task dispatch raises a host permission ask naming the plan
+    // file, before the first executor dispatch; an "always" reply stamps the
+    // human approval and binds the durable plan record. OpenCode-host-only.
+    // Default false: the fully-automated flow.
+    planReviewAsk: false,
     // Requirements phase (opt-in): when true, non-trivial tasks dispatch the
     // requirements subagent before the planner; the orchestrator relays the
     // spec's Open Questions to the user and passes the finalized spec verbatim

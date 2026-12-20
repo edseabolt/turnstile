@@ -255,6 +255,16 @@ within the supported compat range), the task arm's behavior follows `escalation`
 (`enforcePlanApproval`) blocks with the stop-and-report instruction and release flows via
 `PLAN APPROVED:` plus the sticky waiver/ask paths.
 
+Before the red-gate check, the task arm consumes the proactive plan-review
+ask latch: with `planReviewAsk` on, a plan-reviewer APPROVE bound to a plan
+armed the one-shot `pendingPlanReviewAsk` latch (plan file + TTL), and the
+next task dispatch turns it into a forced ask naming the plan file (reason
+`plan-review`), regardless of the gate color. On the reply path, an
+`always` answer to a recorded plan ask stamps the human approval and binds
+the durable plan record with provenance `human` (the plan-store row flips
+`draft` to `spec`); a resolution failure journals and continues (the grant
+still releases the gate).
+
 The landing arm does the same when a push lacks reviewer approval and the
 parent carries a live `pendingLandingAsk` latch; the write/edit arm does the
 same for the hands-on gate: a

@@ -50,3 +50,17 @@ as the dispatch prompt; the user can cancel instead with `QUESTION
 CANCELLED:` in their own prompt. The full semantics live in
 [usage/worked-session.md](usage/worked-session.md) and
 [architecture/gates.md](architecture/gates.md).
+
+## Proactive plan-review ask
+
+With `planReviewAsk: true` (default `false`, OpenCode host only), you do
+not need to watch for the reviewer's verdict: after a plan-reviewer
+`VERDICT: APPROVE` bound to a plan, the next task dispatch raises a host
+permission ask naming the plan file. Reply `always` to approve the plan
+durably (the same human-provenance record a `PLAN APPROVED:` prompt
+writes), `once` to release just that dispatch, or `reject` to keep the
+plan gate red. The ask fires once per approval; a restart between the
+approval and the dispatch skips it. See
+[architecture/gates.md](architecture/gates.md) and the README's
+[Proactive plan-review ask](../README.md#proactive-plan-review-ask-opt-in)
+section.

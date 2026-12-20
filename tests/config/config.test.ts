@@ -174,6 +174,8 @@ test("mergeConfig rejects numeric values for boolean keys and keeps the default"
     "intentNudge",
     "alwaysEnforce",
     "planImpactStrict",
+    "planUserReview",
+    "planReviewAsk",
   ] as const
   for (const key of booleanKeys) {
     for (const value of [1, 2]) {

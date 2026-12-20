@@ -23,6 +23,7 @@ const BOOLEAN_KEYS = [
   "alwaysEnforce",
   "planImpactStrict",
   "planUserReview",
+  "planReviewAsk",
   "requirementsPhase",
 ] as const
 

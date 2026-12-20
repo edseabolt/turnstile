@@ -35,6 +35,7 @@
   "alwaysEnforce": false,
   "planImpactStrict": false,
   "planUserReview": false,
+  "planReviewAsk": false,
   "requirementsPhase": false,
   "planReviewAcceptMarker": "PLAN REVIEWED:",
   "planReviewRejectMarker": "PLAN REJECTED:",

@@ -37,8 +37,12 @@ flow: {
   }
   agents -> hooks: "VERDICT: APPROVE crit=…"
   hooks -> journal: "plan entry — APPROVE journals plansSignature\nplus bound plan/planKey"
+  hooks -> hooks: "planReviewAsk on + bound plan: arm the one-shot\nask latch (pendingPlanReviewAsk) for the next\ntask dispatch"
 
   orch -> hooks: "dispatch executor"
+  hooks -> hooks: "evaluateTaskArm: a live latch (pendingPlanReviewAsk)\nis consumed one-shot into a host ask\n(reason 'plan-review') before the red-gate check;\nthe ask names the bound plan file only"
+  hooks -> user: "proactive plan-review ask\n('turnstile: plan approval required')"
+  user -> hooks: "reply: always (binds the durable human approval) /\nonce (one dispatch) / reject"
   hooks -> hooks: "maintenance dispatch? prompt declares scope +\ndiff only non-src surfaces → skip plan gates,\njournal {type:maintenance}, cap 4/plan"
   hooks -> orch: "BLOCKED: no-plan-verdict (plan gate red, no waiver)" {
     style.stroke: "#c0392b"

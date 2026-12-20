@@ -96,6 +96,15 @@ type ToastShow = NonNullable<NonNullable<Host["tui"]>["toast"]>["show"]
  */
 const askLatchTtlMs = 5_000
 
+/**
+ * TTL (ms) for the proactive plan-review ask latch (`pendingPlanReviewAsk`).
+ * Unlike the host-internal ask latches above, this latch spans the reviewer
+ * verdict → the parent's next task dispatch (a full LLM turn), so it gets a
+ * much longer window: a dispatch arriving minutes after the approval still
+ * raises the ask, while a dispatch that never arrives stops latching.
+ */
+const planReviewAskLatchTtlMs = 10 * 60_000
+
 /** Cap on tracked per-child marker-retry counters (maxSessions scale). */
 const MAX_TRACKED_MARKER_RETRIES = 64
 
@@ -173,9 +182,12 @@ export interface TurnstileContext {
   /** Parent → Date.now() of its latest admitted prompt (task window). */
   taskWindows: Map<string, number>
   /** Plan-gate permission asks, keyed by host request id. */
-  planGateAsks: Map<string, { sessionID: string; recordedAt: number }>
+  planGateAsks: Map<string, { sessionID: string; recordedAt: number; plan?: string }>
   /** Parents escalated to a plan ask, awaiting the stream event. */
   awaitingPlanAsk: Map<string, number>
+  /** Parents armed for a proactive plan-review ask (one-shot, carries the
+   *  bound plan file the ask must name). */
+  pendingPlanReviewAsk: Map<string, { at: number; file: string }>
   /** Parents armed for a landing ask, awaiting the stream event. */
   pendingLandingAsk: Map<string, number>
   /** Parents armed for a hands-on ask, awaiting the stream event. */
@@ -231,6 +243,8 @@ export interface TurnstileContext {
   maxTrackedPlanAsks: number
   /** Latch TTL for awaiting-plan-ask markers. */
   awaitingPlanAskTtlMs: number
+  /** Latch TTL for pending-plan-review-ask arms. */
+  pendingPlanReviewAskTtlMs: number
   /** Cap on tracked pending-landing-ask arms. */
   maxTrackedLandingAsks: number
   /** Latch TTL for pending-landing-ask arms. */
@@ -281,6 +295,8 @@ export interface TurnstileContext {
   boundPlanAsks(): void
   /** Evicts oldest entries from awaitingPlanAsk past the cap. */
   boundAwaitingAsks(): void
+  /** Evicts oldest entries from pendingPlanReviewAsk past the cap. */
+  boundPlanReviewAsks(): void
   /** Evicts oldest entries from pendingLandingAsk past the cap. */
   boundLandingAsks(): void
   /** Evicts oldest entries from pendingHandsOnAsk past the cap. */
@@ -353,6 +369,10 @@ export interface TurnstileContext {
     planKey?: string
     plansSig?: string
   }
+  /** Stamps a plan approval's binding against the current plan store. */
+  applyApprovalBinding: ReturnType<typeof createPlanVerdict>["applyApprovalBinding"]
+  /** Records the bound plan identity durably under the project. */
+  recordDurablePlanApproval: ReturnType<typeof createPlanVerdict>["recordDurablePlanApproval"]
   /** Splits a self-keyed delivery's children into edge and unresolved. */
   discoverCandidates(sid: string): {
     edge: string[]
@@ -518,10 +538,18 @@ interface CoreState {
    *  planner-plan presence gate's freshness anchor). */
   plannerDispatchAt: Map<string, number>
   taskWindows: Map<string, number>
-  planGateAsks: Map<string, { sessionID: string; recordedAt: number }>
+  planGateAsks: Map<string, { sessionID: string; recordedAt: number; plan?: string }>
   maxTrackedPlanAsks: number
   awaitingPlanAsk: Map<string, number>
   awaitingPlanAskTtlMs: number
+  pendingPlanReviewAsk: Map<string, { at: number; file: string }>
+  pendingPlanReviewAskTtlMs: number
+  planReviewAsk: boolean
+  /** Arms the one-shot proactive plan-review ask latch (see
+   *  {@link armPlanReviewAsk}). */
+  armPlanReviewAsk(sessionID: string, file: string): void
+  /** Evicts oldest entries from pendingPlanReviewAsk past the cap. */
+  boundPlanReviewAsks(): void
   pendingLandingAsk: Map<string, number>
   maxTrackedLandingAsks: number
   pendingLandingAskTtlMs: number
@@ -906,6 +934,31 @@ function clearIntentNudge(st: CoreState, sessionID: string): void {
     st.intentNudgedKinds.delete(`${sessionID}:${kind}`)
   }
 }
+/**
+ * Arms the one-shot proactive plan-review ask latch for a parent: the next
+ * task dispatch consumes it into a host permission ask naming the bound plan
+ * file (see {@link armPlanReviewAsk} callers in the plan-verdict concern).
+ * Bounded by boundPlanReviewAsks; the entry carries its arm time so the
+ * consume expires it like the other ask latches.
+ * @param st The core state.
+ * @param sessionID The parent session to arm.
+ * @param file The bound plan file the ask must name.
+ */
+function armPlanReviewAsk(st: CoreState, sessionID: string, file: string): void {
+  st.pendingPlanReviewAsk.set(sessionID, { at: Date.now(), file })
+  st.boundPlanReviewAsks()
+  // The arm row makes "armed and expired" distinguishable from "never
+  // armed" in the journal; the consume row is the `plan-review` ask the
+  // evaluate arm journals (see forcePlanAsk). Replay-inert: the ledger
+  // never replays permission rows.
+  st.journaler.journal({
+    type: "permission",
+    sessionID,
+    reason: "plan-review",
+    event: "ask-armed",
+    plan: file,
+  })
+}
 
 function boundDeltaWindows(st: CoreState): void {
   evictTo(st.deltaWindows, st.maxTrackedDeltaWindows)
@@ -932,6 +985,9 @@ function boundPlanAsks(st: CoreState): void {
 
 function boundAwaitingAsks(st: CoreState): void {
   evictTo(st.awaitingPlanAsk, st.maxTrackedPlanAsks)
+}
+function boundPlanReviewAsks(st: CoreState): void {
+  evictTo(st.pendingPlanReviewAsk, st.maxTrackedPlanAsks)
 }
 
 /** The maps and TTL one ask-latch family reads and expires against. */
@@ -1929,6 +1985,7 @@ function buildCoreConfig(opts: TurnstileOptions, st: CoreState): void {
       store?.store ?? null,
     )
     st.config = config
+    st.planReviewAsk = config.planReviewAsk
     st.configWarnings =
       storeWarning === undefined ? configWarnings : [...configWarnings, storeWarning]
   } finally {
@@ -2255,7 +2312,7 @@ function buildCorePlanAskMaps(st: CoreState): void {
   // unrelated permission ask (bash, write, …) can never match or release the
   // plan gate, and concurrent sessions cannot clobber each other (values
   // carry their own session). Bounded: evict oldest past the cap.
-  st.planGateAsks = new Map<string, { sessionID: string; recordedAt: number }>()
+  st.planGateAsks = new Map<string, { sessionID: string; recordedAt: number; plan?: string }>()
 
   // Cap on tracked plan-gate asks: evict oldest (insertion order) past it.
   st.maxTrackedPlanAsks = 50
@@ -2274,6 +2331,14 @@ function buildCorePlanAskMaps(st: CoreState): void {
   // record an unrelated later ask (whose approval would then release the plan
   // gate). The value is single-sourced at module scope (`askLatchTtlMs`).
   st.awaitingPlanAskTtlMs = askLatchTtlMs
+  // Parents armed for the proactive plan-review ask (a plan-reviewer APPROVE
+  // with a bound plan under `planReviewAsk`): parent → arm time + the bound
+  // plan file the ask must name. One-shot: the next task dispatch consumes
+  // it (see permission-evaluate). Bounded by boundPlanReviewAsks, and the
+  // entry expires on its own longer TTL (`planReviewAskLatchTtlMs`) so a
+  // dispatch that never arrives cannot latch a parent indefinitely.
+  st.pendingPlanReviewAsk = new Map<string, { at: number; file: string }>()
+  st.pendingPlanReviewAskTtlMs = planReviewAskLatchTtlMs
 }
 
 function buildCoreLandingAskMaps(st: CoreState): void {
@@ -2474,6 +2539,7 @@ function bindCoreBounders(st: CoreState): void {
   st.boundTaskWindows = boundTaskWindows.bind(null, st)
   st.boundPlanAsks = boundPlanAsks.bind(null, st)
   st.boundAwaitingAsks = boundAwaitingAsks.bind(null, st)
+  st.boundPlanReviewAsks = boundPlanReviewAsks.bind(null, st)
   st.boundLandingAsks = boundLandingAsks.bind(null, st)
   st.boundHandsOnAsks = boundHandsOnAsks.bind(null, st)
   st.boundHandsOnGateAsks = boundHandsOnGateAsks.bind(null, st)
@@ -2507,6 +2573,7 @@ function bindCoreDeliveryHelpers(st: CoreState): void {
   st.recordDispatch = recordDispatch.bind(null, st)
   st.surfaceNearMissDiagnostics = surfaceNearMissDiagnostics.bind(null, st)
   st.clearIntentNudge = clearIntentNudge.bind(null, st)
+  st.armPlanReviewAsk = armPlanReviewAsk.bind(null, st)
   st.hasLiveAwaitingAsk = hasLiveAwaitingAsk.bind(null, st)
   st.hasLiveLandingAsk = hasLiveLandingAsk.bind(null, st)
   st.hasLiveHandsOnAsk = hasLiveHandsOnAsk.bind(null, st)
@@ -2667,6 +2734,7 @@ type CoreMapViews = Pick<
   | "taskWindows"
   | "planGateAsks"
   | "awaitingPlanAsk"
+  | "pendingPlanReviewAsk"
   | "pendingLandingAsk"
   | "pendingHandsOnAsk"
   | "lastLandingEscalateAt"
@@ -2700,6 +2768,7 @@ function coreMapViews(st: CoreState): CoreMapViews {
     taskWindows: st.taskWindows,
     planGateAsks: st.planGateAsks,
     awaitingPlanAsk: st.awaitingPlanAsk,
+    pendingPlanReviewAsk: st.pendingPlanReviewAsk,
     pendingLandingAsk: st.pendingLandingAsk,
     pendingHandsOnAsk: st.pendingHandsOnAsk,
     lastLandingEscalateAt: st.lastLandingEscalateAt,
@@ -2728,6 +2797,7 @@ type CoreConstViews = Pick<
   | "maxTrackedNearMiss"
   | "maxTrackedPlanAsks"
   | "awaitingPlanAskTtlMs"
+  | "pendingPlanReviewAskTtlMs"
   | "maxTrackedLandingAsks"
   | "pendingLandingAskTtlMs"
   | "maxTrackedHandsOnAsks"
@@ -2751,6 +2821,7 @@ function coreConstViews(st: CoreState): CoreConstViews {
     maxTrackedNearMiss: st.maxTrackedNearMiss,
     maxTrackedPlanAsks: st.maxTrackedPlanAsks,
     awaitingPlanAskTtlMs: st.awaitingPlanAskTtlMs,
+    pendingPlanReviewAskTtlMs: st.pendingPlanReviewAskTtlMs,
     maxTrackedLandingAsks: st.maxTrackedLandingAsks,
     pendingLandingAskTtlMs: st.pendingLandingAskTtlMs,
     maxTrackedHandsOnAsks: st.maxTrackedHandsOnAsks,
@@ -2782,6 +2853,7 @@ type CoreBounderViews = Pick<
   | "boundTaskWindows"
   | "boundPlanAsks"
   | "boundAwaitingAsks"
+  | "boundPlanReviewAsks"
   | "boundLandingAsks"
   | "boundHandsOnAsks"
   | "boundHandsOnGateAsks"
@@ -2802,6 +2874,7 @@ function coreBounderViews(st: CoreState): CoreBounderViews {
     boundTaskWindows: st.boundTaskWindows,
     boundPlanAsks: st.boundPlanAsks,
     boundAwaitingAsks: st.boundAwaitingAsks,
+    boundPlanReviewAsks: st.boundPlanReviewAsks,
     boundLandingAsks: st.boundLandingAsks,
     boundHandsOnAsks: st.boundHandsOnAsks,
     boundHandsOnGateAsks: st.boundHandsOnGateAsks,
@@ -2866,6 +2939,8 @@ type CoreServiceViews2 = Pick<
   | "handleReadBudget"
   | "lastMatch"
   | "planApprovalStampFields"
+  | "applyApprovalBinding"
+  | "recordDurablePlanApproval"
   | "discoverCandidates"
   | "plausibleUnresolved"
   | "mostRecentUnresolved"
@@ -2886,6 +2961,8 @@ function coreServiceViews2(st: CoreState): CoreServiceViews2 {
     handleReadBudget: st.handleReadBudget,
     lastMatch: st.lastMatch,
     planApprovalStampFields: st.planApprovalStampFields,
+    applyApprovalBinding: st.applyApprovalBinding,
+    recordDurablePlanApproval: st.recordDurablePlanApproval,
     discoverCandidates: st.discoverCandidates,
     plausibleUnresolved: st.plausibleUnresolved,
     mostRecentUnresolved: st.mostRecentUnresolved,
