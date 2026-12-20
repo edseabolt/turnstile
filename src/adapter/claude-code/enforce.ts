@@ -327,7 +327,9 @@ function replayPlanApprovalRow(row: CcRow, state: CcSessionState): void {
 /**
  * Replays one `plan-target` row: a candidates array restores the verdict
  * capture's binding candidates (string entries only) and an issues array
- * restores the dispatch prompt's issue numbers (string entries only),
+ * restores the dispatch prompt's issue numbers (digit-string entries only,
+ * the shape `promptIssueNumbers` writes: a malformed entry would build an
+ * invalid binding pattern and roll back the cycle's earned credit),
  * last-wins over the chronological replay: an empty array is the legitimate
  * "the prompt named no plan" and overrides older candidates. A non-array
  * field restores nothing; a family without the row keeps the empty default.
@@ -338,7 +340,7 @@ function replayPlanTargetRow(row: CcRow, state: CcSessionState): void {
   if (!Array.isArray(row.candidates)) return
   state.planReviewCandidates = row.candidates.filter((c): c is string => typeof c === "string")
   state.planReviewIssues = Array.isArray(row.issues)
-    ? row.issues.filter((i): i is string => typeof i === "string")
+    ? row.issues.filter((i): i is string => typeof i === "string" && /^\d{1,6}$/.test(i))
     : []
 }
 

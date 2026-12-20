@@ -655,6 +655,21 @@ describe("enforcement wiring: plan-approval binding and durable record", () => {
       (lastRow(issued.store, "sess-1", "verdict") as { plan?: string }).plan,
       "issue-545-work.md",
     )
+    // A junk issues array (a regex-metacharacter entry, an overlong digit
+    // run) replays to its digit-only subset: the malformed entries are
+    // dropped, and the surviving number still binds its unique match.
+    const junked = makeDeps({ plans: issuePlans })
+    seedRows(junked.store, "sess-1", [
+      { type: "plan-target", candidates: ["b.md"], issues: ["5(45", "1234567", "545"] },
+    ])
+    runHookWithState(
+      childStopPayload("VERDICT: APPROVE crit=0 high=0 med=0 low=0", "plan-reviewer"),
+      junked.deps,
+    )
+    assert.equal(
+      (lastRow(junked.store, "sess-1", "verdict") as { plan?: string }).plan,
+      "issue-545-work.md",
+    )
   })
 
   test("an executor dispatch is blocked when the bound plan's content changed", () => {
