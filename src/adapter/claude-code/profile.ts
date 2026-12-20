@@ -12,7 +12,11 @@
  * allows (fail-open).
  */
 import { BlockError } from "../../gates/gates.ts"
-import { bindingForScan, referencedPlans } from "../../gates/plan-gate-status.ts"
+import {
+  bindingForScan,
+  issueNumberPlanMatches,
+  referencedPlans,
+} from "../../gates/plan-gate-status.ts"
 import {
   createPlansScanCache,
   type PlansScan,
@@ -171,28 +175,53 @@ export function soleDecomposedPlan(scan: PlansScan): string {
 }
 /**
  * Resolves the plan identity a verdict approval binds, by the first rule
- * that resolves: the journaled dispatch candidates intersected with the
- * current scan (`bindingForScan`, the OpenCode `planApprovalBinding` rule),
- * else the sole decomposed plan (the pre-existing CC fallback), else
- * nothing.
+ * that resolves: a unique decomposed plan whose filename carries one of the
+ * dispatch prompt's issue numbers (when issues are given), else the
+ * journaled dispatch candidates intersected with the current scan
+ * (`bindingForScan`, the OpenCode `planApprovalBinding` rule), else the sole
+ * decomposed plan (the pre-existing CC fallback), else nothing. The rule
+ * that resolved rides the return so a fallback-bound approval is
+ * distinguishable from a candidates-bound one.
  * @param candidates The plan names the plan-reviewer dispatch prompt
  *     mentioned (replayed from the session's `plan-target` row).
  * @param scan The current plan-store scan.
- * @returns The bound identity, or null when nothing binds.
+ * @param issues The issue numbers the dispatch prompt named (replayed from
+ *     the session's `plan-target` row; empty when the row predates the
+ *     field).
+ * @returns The bound identity with its rule, or null when nothing binds.
  */
 export function boundVerdictApproval(
   candidates: string[],
   scan: PlansScan,
+  issues: string[] = [],
 ): {
   name: string
   key: string
   provenance: "reviewer"
+  rule: "issue" | "candidates" | "sole-decomposed"
 } | null {
+  const issueHits = issueNumberPlanMatches(issues, scan)
+  if (issueHits.length === 1) {
+    // The unique issue match is a scan member, so its key exists.
+    return {
+      name: issueHits[0]!,
+      key: scan.fileKeys.get(issueHits[0]!)!,
+      provenance: "reviewer",
+      rule: "issue",
+    }
+  }
   const bound = bindingForScan(scan, candidates)
-  if (bound !== undefined) return { ...bound, provenance: "reviewer" }
+  if (bound !== undefined) return { ...bound, provenance: "reviewer", rule: "candidates" }
   const sole = soleDecomposedPlan(scan)
   // The sole plan is a scan member, so its key exists.
-  if (sole !== "") return { name: sole, key: scan.fileKeys.get(sole)!, provenance: "reviewer" }
+  if (sole !== "") {
+    return {
+      name: sole,
+      key: scan.fileKeys.get(sole)!,
+      provenance: "reviewer",
+      rule: "sole-decomposed",
+    }
+  }
   return null
 }
 /**

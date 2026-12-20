@@ -32,7 +32,7 @@ import {
 } from "./identity.ts"
 import { admitPrompt, ensembleWaived, type CcAdmissionState } from "./prompt-admission.ts"
 import { effectiveReviewerSet, isReviewerAgent } from "../../config/reviewers.ts"
-import { promptPlanNames } from "../../gates/plan-gate-status.ts"
+import { promptIssueNumbers, promptPlanNames } from "../../gates/plan-gate-status.ts"
 import {
   applyVerdictRow,
   boundVerdictApproval,
@@ -295,6 +295,7 @@ function replayPlanReviewRow(row: CcRow, state: CcSessionState): void {
     state.approvedPlanKey = ""
     state.hasPlanVerdict = false
     state.planReviewCandidates = []
+    state.planReviewIssues = []
     state.policyInjected = false
     state.reviewerDispatches = 0
     state.unboundApproval = false
@@ -325,16 +326,20 @@ function replayPlanApprovalRow(row: CcRow, state: CcSessionState): void {
 
 /**
  * Replays one `plan-target` row: a candidates array restores the verdict
- * capture's binding candidates (string entries only), last-wins over the
- * chronological replay: an empty array is the legitimate "the prompt named
- * no plan" and overrides older candidates. A non-array field restores
- * nothing; a family without the row keeps the empty default.
+ * capture's binding candidates (string entries only) and an issues array
+ * restores the dispatch prompt's issue numbers (string entries only),
+ * last-wins over the chronological replay: an empty array is the legitimate
+ * "the prompt named no plan" and overrides older candidates. A non-array
+ * field restores nothing; a family without the row keeps the empty default.
  * @param row The replayed row (lenient at the wire).
  * @param state The session state being rebuilt.
  */
 function replayPlanTargetRow(row: CcRow, state: CcSessionState): void {
   if (!Array.isArray(row.candidates)) return
   state.planReviewCandidates = row.candidates.filter((c): c is string => typeof c === "string")
+  state.planReviewIssues = Array.isArray(row.issues)
+    ? row.issues.filter((i): i is string => typeof i === "string")
+    : []
 }
 
 /**
@@ -531,13 +536,16 @@ function reviewGateSeams(
  */
 /**
  * Records one verdict credit with its plan binding: the binding resolves
- * from the journaled dispatch candidates (falling back to the sole
- * decomposed plan), the credit row carries the bound name and its
+ * from the journaled dispatch candidates and issue numbers (falling back to
+ * the sole decomposed plan), the credit row carries the bound name and its
  * approval-time content key, and the durable record QUEUES rather than
  * writes: this seam runs inside the cycle's write unit, and the port's
  * failure paths journal through the raw journaler, which would nest a
  * second immediate transaction and roll the whole cycle (the credit row
- * with it) back. The queue drains post-commit.
+ * with it) back. The queue drains post-commit. A binding that resolved
+ * nothing, or resolved only through the sole-decomposed fallback, journals
+ * a `plan-binding` telemetry row naming the reason, so a silent mis-bind is
+ * diagnosable (a candidates- or issue-bound approval journals nothing new).
  * @param marker The credited marker text.
  * @param leg The payload's child leg key, null when unattributable.
  * @param deps The enforcement deps (the plan store resolves the binding).
@@ -553,6 +561,7 @@ function recordVerdictCredit(
   const bound = boundVerdictApproval(
     state.planReviewCandidates,
     plansCacheFor(deps).get(deps.projectDir),
+    state.planReviewIssues,
   )
   state.newRows.push({
     type: "verdict",
@@ -561,6 +570,15 @@ function recordVerdictCredit(
     ...(bound !== null ? { planKey: bound.key } : {}),
     ...(leg === null ? {} : { leg }),
   })
+  if (bound === null || bound.rule === "sole-decomposed") {
+    deps.journalTelemetry({
+      type: "plan-binding",
+      reason: bound?.rule ?? "unbound",
+      candidates: state.planReviewCandidates,
+      issues: state.planReviewIssues,
+      plan: bound?.name ?? "",
+    })
+  }
   if (bound !== null) state.pendingApprovals.push(bound)
 }
 
@@ -674,12 +692,14 @@ function armPlanReview(payload: ClaudeCodePayload, deps: EnforceDeps, state: CcS
 
 /**
  * Captures the plan-reviewer dispatch's binding candidates at dispatch time:
- * the dispatch prompt's plan names journal as one `plan-target` row, and the
- * verdict capture replays them to bind the approval (the CC mirror of the
- * OpenCode dispatch guard's `planReviewTarget` channel). Fires on every
- * plan-reviewer dispatch regardless of `planUserReview`; any other target
- * journals nothing, and a promptless dispatch journals an empty candidates
- * row (the legitimate "the prompt named no plan").
+ * the dispatch prompt's plan names and issue numbers journal as one
+ * `plan-target` row, and the verdict capture replays them to bind the
+ * approval (the CC mirror of the OpenCode dispatch guard's
+ * `planReviewTarget` channel; the issue numbers drive the binding's
+ * issue-number precedence rule). Fires on every plan-reviewer dispatch
+ * regardless of `planUserReview`; any other target journals nothing, and a
+ * promptless dispatch journals an empty candidates row (the legitimate "the
+ * prompt named no plan").
  * @param payload The host payload (the dispatch target and prompt are read
  *     from it).
  * @param deps The enforcement deps (the stage-name set).
@@ -691,9 +711,11 @@ function capturePlanTargets(
   state: CcSessionState,
 ): void {
   if (subagentTypeOf(payload, deps.stageNames) !== "plan-reviewer") return
+  const prompt = dispatchPromptOf(payload)
   state.newRows.push({
     type: "plan-target",
-    candidates: promptPlanNames(dispatchPromptOf(payload)),
+    candidates: promptPlanNames(prompt),
+    issues: promptIssueNumbers(prompt),
   })
 }
 
@@ -800,6 +822,7 @@ function freshCcState(): CcSessionState {
     policyInjected: false,
     reviewerDispatches: 0,
     planReviewCandidates: [],
+    planReviewIssues: [],
     pendingApprovals: [],
     creditedLegs: new Set<string>(),
     lastChildCredit: null,

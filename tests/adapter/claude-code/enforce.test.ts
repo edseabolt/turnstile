@@ -438,6 +438,18 @@ describe("enforcement wiring: plan-approval binding and durable record", () => {
     assert.deepEqual(lastRow(store, "sess-1", "plan-target"), {
       type: "plan-target",
       candidates: ["b.md"],
+      issues: [],
+    })
+  })
+
+  test("a plan-reviewer dispatch journals its prompt's issue numbers beside the candidates", () => {
+    const fx = makeMultiDecompPlansDir("issue-545-work.md", "b.md")
+    const { deps, store } = makeDeps({ plans: fx })
+    runHookWithState(planReviewerDispatch("review #545 work, see b.md"), deps)
+    assert.deepEqual(lastRow(store, "sess-1", "plan-target"), {
+      type: "plan-target",
+      candidates: ["b.md"],
+      issues: ["545"],
     })
   })
 
@@ -451,6 +463,7 @@ describe("enforcement wiring: plan-approval binding and durable record", () => {
     assert.deepEqual(lastRow(store, "sess-1", "plan-target"), {
       type: "plan-target",
       candidates: [],
+      issues: [],
     })
   })
 
@@ -480,6 +493,12 @@ describe("enforcement wiring: plan-approval binding and durable record", () => {
     )
     assert.deepEqual(
       telemetry.filter((r) => r.type === "error"),
+      [],
+    )
+    // A candidates-bound credit journals no plan-binding row (only a
+    // fallback-bound or unbound one does).
+    assert.deepEqual(
+      telemetry.filter((r) => r.type === "plan-binding"),
       [],
     )
   })
@@ -621,6 +640,21 @@ describe("enforcement wiring: plan-approval binding and durable record", () => {
       emptied.deps,
     )
     assert.equal((lastRow(emptied.store, "sess-1", "verdict") as { plan?: string }).plan, "")
+    // A replayed issues array restores beside the candidates (string entries
+    // only), and a unique issue-number match binds over the candidates.
+    const issuePlans = makeMultiDecompPlansDir("issue-545-work.md", "b.md")
+    const issued = makeDeps({ plans: issuePlans })
+    seedRows(issued.store, "sess-1", [
+      { type: "plan-target", candidates: ["b.md"], issues: ["545", 42] },
+    ])
+    runHookWithState(
+      childStopPayload("VERDICT: APPROVE crit=0 high=0 med=0 low=0", "plan-reviewer"),
+      issued.deps,
+    )
+    assert.equal(
+      (lastRow(issued.store, "sess-1", "verdict") as { plan?: string }).plan,
+      "issue-545-work.md",
+    )
   })
 
   test("an executor dispatch is blocked when the bound plan's content changed", () => {
@@ -1009,6 +1043,15 @@ describe("enforcement wiring: review gate", () => {
     assert.deepEqual(refire, { action: "allow" })
     assert.deepEqual(telemetry, [
       { type: "capture-fallback", reason: "no payload output" },
+      // The store holds no plan rows, so the credited verdict binds nothing
+      // and the unbound binding is journaled.
+      {
+        type: "plan-binding",
+        reason: "unbound",
+        candidates: [],
+        issues: [],
+        plan: "",
+      },
       { type: "leg-already-credited", leg: "/tmp/child.jsonl" },
     ])
     assert.deepEqual(stateRows(store, "sess-1"), [
@@ -1109,6 +1152,15 @@ describe("enforcement wiring: fail-open paths", () => {
     )
     assert.deepEqual(telemetry, [
       { type: "capture-fallback", reason: "no payload output" },
+      // The store holds no plan rows, so the credited verdict binds nothing
+      // and the unbound binding is journaled.
+      {
+        type: "plan-binding",
+        reason: "unbound",
+        candidates: [],
+        issues: [],
+        plan: "",
+      },
       { type: "lock-overrun", budgetMs: 5000, error: "post-commit fault" },
     ])
   })
@@ -1198,6 +1250,16 @@ describe("enforcement wiring: fail-open paths", () => {
       },
     ])
     assert.deepEqual(telemetry, [
+      // The child result's credit binds the sole decomposed plan through the
+      // fallback (no plan-reviewer dispatch journaled candidates), so the
+      // fallback binding is journaled before the stop's relay row.
+      {
+        type: "plan-binding",
+        reason: "sole-decomposed",
+        candidates: [],
+        issues: [],
+        plan: "plan-a.md",
+      },
       { type: "stop-credit-relay", kind: "verdict", outcome: "relayed" },
     ])
     // The replayed verdict credit greens the executor dispatch.

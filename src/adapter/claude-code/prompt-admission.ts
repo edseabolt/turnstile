@@ -19,7 +19,12 @@ import type { TurnstileConfig } from "../../util/types.ts"
 import type { JournalStore } from "../../journal/store.ts"
 import { promptTextOf } from "../../hooks/delivery.ts"
 import { parseWaiverScope } from "../../markers/markers.ts"
-import { issuePlanMatches, promptPlanNames, referencedPlans } from "../../gates/plan-gate-status.ts"
+import {
+  issuePlanMatches,
+  promptIssueNumbers,
+  promptPlanNames,
+  referencedPlans,
+} from "../../gates/plan-gate-status.ts"
 import type { PlansScan } from "../../gates/plans-store.ts"
 import { ingestMissingDraftPlan } from "../../gates/plans-store.ts"
 import { ccPolicyHeadFor } from "../../policy/policy.ts"
@@ -63,6 +68,13 @@ export interface CcAdmissionState {
    * binding candidates, cleared with the task scope on a reject.
    */
   planReviewCandidates: string[]
+  /**
+   * The issue numbers the newest plan-reviewer dispatch prompt named
+   * (replayed last-wins from the `plan-target` rows, alongside
+   * `planReviewCandidates`); the verdict binding's issue-number precedence
+   * input, cleared with the task scope on a reject.
+   */
+  planReviewIssues: string[]
   /**
    * The durable approval writes this cycle earned, queued for the post-commit
    * flush (the port's failure paths journal through the raw journaler, which
@@ -224,8 +236,9 @@ function recordBoundApproval(
  * planner lands in the store before binding), then the plan name binds into
  * the session state and an APPROVE row journals. A prompt
  * binding nothing (zero or multiple candidates at every binding rule)
- * records the unbound-approval flag, journals the row with `plan: ""`, and
- * returns the additionalContext notice naming the re-statement shape: the
+ * records the unbound-approval flag, journals the row with `plan: ""` plus
+ * a `plan-binding` telemetry row naming why nothing bound, and returns the
+ * additionalContext notice naming the re-statement shape: the
  * capture is recorded, the plan gate stays red, and any prior binding stays
  * live (the same no-op-for-scope rule as the OpenCode admission). A
  * coercion that throws journals and is swallowed.
@@ -244,12 +257,13 @@ function captureApprovalBody(
 ): string | undefined {
   try {
     if (text.indexOf(deps.config.approvalMarker) === -1) return undefined
+    const names = [...new Set(promptPlanNames(text))]
     // Pre-bind ingestion from the RAW prompt names (unfiltered by the scan):
     // a plan supplied outside the planner (named and carried by the approval
     // prompt itself) lands in the store first, so the binding below resolves
     // against a scan that already holds it. A name with an existing row is
     // left untouched.
-    for (const name of [...new Set(promptPlanNames(text))]) {
+    for (const name of names) {
       ingestMissingDraftPlan(plansPort(deps), deps.projectDir, name, text)
     }
     const scan = plansCacheFor(deps).get(deps.projectDir)
@@ -260,6 +274,13 @@ function captureApprovalBody(
     }
     state.unboundApproval = true
     rows.push({ type: "plan", result: "APPROVE", plan: "", source: "session-prompt" })
+    deps.journalTelemetry({
+      type: "plan-binding",
+      reason: names.length === 0 ? "unbound-no-candidates" : "unbound",
+      candidates: names,
+      issues: promptIssueNumbers(text),
+      plan: "",
+    })
     return unboundApprovalNotice(deps, scan)
   } catch (e) {
     deps.journalTelemetry({ type: "error", error: `approval capture: ${String(e)}` })
