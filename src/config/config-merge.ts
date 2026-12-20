@@ -213,6 +213,7 @@ function assignScalar(config: TurnstileConfig, key: keyof TurnstileConfig, value
   else if (key === "alwaysEnforce") config.alwaysEnforce = value as boolean
   else if (key === "planImpactStrict") config.planImpactStrict = value as boolean
   else if (key === "planUserReview") config.planUserReview = value as boolean
+  else if (key === "planReviewAsk") config.planReviewAsk = value as boolean
   else if (key === "requirementsPhase") config.requirementsPhase = value as boolean
   else if (key === "requireTestOverlap") config.requireTestOverlap = value as boolean
   else if (key === "planReviewAcceptMarker") config.planReviewAcceptMarker = value as string

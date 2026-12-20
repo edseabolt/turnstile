@@ -43,6 +43,7 @@ const BOOLEAN_KEYS: readonly (keyof TurnstileConfig)[] = [
   "alwaysEnforce",
   "planImpactStrict",
   "planUserReview",
+  "planReviewAsk",
   "requirementsPhase",
   "requireTestOverlap",
 ]

@@ -1336,6 +1336,14 @@ export interface TurnstileConfig {
    */
   planUserReview: boolean
   /**
+   * When true, after a plan-reviewer APPROVE the next task dispatch raises
+   * a host permission ask naming the plan file, before the first executor
+   * dispatch; an "always" reply stamps the human approval and binds the
+   * durable plan record. OpenCode-host-only. Default false: the
+   * fully-automated flow.
+   */
+  planReviewAsk: boolean
+  /**
    * Requirements phase (opt-in): when true, non-trivial tasks dispatch the
    * requirements subagent before the planner; the orchestrator relays the
    * spec's Open Questions to the user and passes the finalized spec verbatim
