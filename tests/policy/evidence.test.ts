@@ -324,10 +324,13 @@ test("evidence attributes a child's touched paths and test files to the parent",
  *  follow the parseMarkersBody order: touchedFiles before has. */
 test("evidence promotion merges parent and child buckets across window fields", () => {
   const t = createEvidenceTracker(cfg(), parentOfP1())
+  // The window bound is taken before the records: a bound taken after the
+  // parent hit races the wall clock (a 1ms tick makes the hit out-of-window
+  // and the assertion vacuous), which is a CI-only flake.
+  const since = Date.now()
   // Parent hit (in-window) + child touch: the touchedFiles read promotes the
   // child on lastTouch; the parent's hit evidence must survive the merge.
   t.observe("p1", "npm test", 0, "ok tests/a.test.ts")
-  const since = Date.now()
   t.touched("c1", "src/a.ts")
   assert.deepEqual(t.touchedFiles("p1", since), ["src/a.ts"])
   assert.equal(t.has("p1", since), true, "parent hit survives the child promotion")
@@ -340,8 +343,8 @@ test("evidence promotion merges parent and child buckets across window fields", 
   // Mirror: parent touch-only + child hit. The has read promotes the child
   // on last; the parent's touched set must survive the merge.
   const t2 = createEvidenceTracker(cfg(), parentOfP1())
-  t2.touched("p1", "src/b.ts")
   const since2 = Date.now()
+  t2.touched("p1", "src/b.ts")
   t2.observe("c1", "npm test", 0, "ok tests/b.test.ts")
   assert.equal(t2.has("p1", since2), true)
   assert.deepEqual(t2.testFiles("p1", since2), ["tests/b.test.ts"])
