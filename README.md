@@ -241,8 +241,12 @@ reviewer approves: the next task dispatch raises a host permission ask
 naming the plan file, before the first executor dispatch. Reply `always`
 to approve the plan durably (the plan-store row flips `draft` to `spec`
 with human provenance, the same record a `PLAN APPROVED:` prompt writes),
-`once` to release exactly that dispatch, or `reject` to keep the gate
-red. The ask fires once per reviewer approval and is in-memory: a restart
+`once` to release exactly that dispatch, or `reject` to deny it. The ask
+fires regardless of the plan gate's color, so the reply's meaning depends
+on that color: on a green gate a `reject` is advisory only (the dispatch
+proceeds, and the denial is journaled as a prov-denied row), while on a
+red gate the gate stays red. The ask fires once per reviewer approval and
+is in-memory: a restart
 between the approval and the dispatch skips it (fail-open). The mode is
 OpenCode-host-only: the Claude Code adapter shares the config key but
 implements no ask surface for it. Unlike `planUserReview`, the pipeline

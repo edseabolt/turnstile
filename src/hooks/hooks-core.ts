@@ -96,6 +96,15 @@ type ToastShow = NonNullable<NonNullable<Host["tui"]>["toast"]>["show"]
  */
 const askLatchTtlMs = 5_000
 
+/**
+ * TTL (ms) for the proactive plan-review ask latch (`pendingPlanReviewAsk`).
+ * Unlike the host-internal ask latches above, this latch spans the reviewer
+ * verdict → the parent's next task dispatch (a full LLM turn), so it gets a
+ * much longer window: a dispatch arriving minutes after the approval still
+ * raises the ask, while a dispatch that never arrives stops latching.
+ */
+const planReviewAskLatchTtlMs = 10 * 60_000
+
 /** Cap on tracked per-child marker-retry counters (maxSessions scale). */
 const MAX_TRACKED_MARKER_RETRIES = 64
 
@@ -938,6 +947,17 @@ function clearIntentNudge(st: CoreState, sessionID: string): void {
 function armPlanReviewAsk(st: CoreState, sessionID: string, file: string): void {
   st.pendingPlanReviewAsk.set(sessionID, { at: Date.now(), file })
   st.boundPlanReviewAsks()
+  // The arm row makes "armed and expired" distinguishable from "never
+  // armed" in the journal; the consume row is the `plan-review` ask the
+  // evaluate arm journals (see forcePlanAsk). Replay-inert: the ledger
+  // never replays permission rows.
+  st.journaler.journal({
+    type: "permission",
+    sessionID,
+    reason: "plan-review",
+    event: "ask-armed",
+    plan: file,
+  })
 }
 
 function boundDeltaWindows(st: CoreState): void {
@@ -2315,10 +2335,10 @@ function buildCorePlanAskMaps(st: CoreState): void {
   // with a bound plan under `planReviewAsk`): parent → arm time + the bound
   // plan file the ask must name. One-shot: the next task dispatch consumes
   // it (see permission-evaluate). Bounded by boundPlanReviewAsks, and the
-  // entry expires like awaitingPlanAsk so a dispatch that never arrives
-  // cannot latch a parent indefinitely.
+  // entry expires on its own longer TTL (`planReviewAskLatchTtlMs`) so a
+  // dispatch that never arrives cannot latch a parent indefinitely.
   st.pendingPlanReviewAsk = new Map<string, { at: number; file: string }>()
-  st.pendingPlanReviewAskTtlMs = askLatchTtlMs
+  st.pendingPlanReviewAskTtlMs = planReviewAskLatchTtlMs
 }
 
 function buildCoreLandingAskMaps(st: CoreState): void {

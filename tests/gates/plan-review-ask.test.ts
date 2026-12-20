@@ -121,7 +121,9 @@ test("planReviewAsk arms on a bound reviewer APPROVE and asks on the next dispat
       "the ask uses the plan-ask message prefix",
     )
     assert.ok(String(ev.message).includes("plan.md"), "the ask names the plan file")
-    const rows = permissionRows(metricsDir).filter((r) => r.reason === "plan-review")
+    const rows = permissionRows(metricsDir).filter(
+      (r) => r.reason === "plan-review" && r.action === "ask",
+    )
     assert.equal(rows.length, 1, "exactly one plan-review ask row is journaled")
     assert.equal(rows[0]!.plan, "plan.md", "the ask record carries the plan file")
     assert.equal(ctx.awaitingPlanAsk.has("p1"), true, "the stream-event latch is armed")
@@ -162,6 +164,18 @@ test("planReviewAsk on but the approval is unbound: no latch, no ask", async () 
 })
 
 // ── TTL expiry ───────────────────────────────────────────────────────────────
+test("a dispatch a minute after the arm still raises the ask", async () => {
+  await inProject(async () => {
+    const { ctx } = coreWith({ planReviewAsk: true })
+    await deliverBoundApprove(ctx, true)
+    const armed = ctx.pendingPlanReviewAsk.get("p1")
+    assert.ok(armed, "the latch is armed")
+    // A full LLM turn can take minutes: the latch must outlive one.
+    armed!.at = Date.now() - 60_000
+    const ev = evaluateTask(ctx)
+    assert.equal(ev.effect, "ask", "a dispatch 60s after the arm still asks")
+  })
+})
 test("an expired plan-review ask latch is consumed silently: no ask", async () => {
   await inProject(async () => {
     const { ctx } = coreWith({ planReviewAsk: true })
@@ -172,6 +186,35 @@ test("an expired plan-review ask latch is consumed silently: no ask", async () =
     const ev = evaluateTask(ctx)
     assert.equal(ev.effect, undefined, "an expired arm never asks")
     assert.equal(ctx.pendingPlanReviewAsk.has("p1"), false, "the expired entry is deleted")
+  })
+})
+
+// ── Arm journal row ──────────────────────────────────────────────────────────
+test("arming journals a plan-review ask-armed row naming the plan file", async () => {
+  await inProject(async () => {
+    const { ctx, metricsDir } = coreWith({ planReviewAsk: true })
+    await deliverBoundApprove(ctx, true)
+    const armed = permissionRows(metricsDir).filter((r) => r.event === "ask-armed")
+    assert.equal(armed.length, 1, "exactly one ask-armed row is journaled")
+    assert.equal(armed[0]!.reason, "plan-review", "the row carries the plan-review reason")
+    assert.equal(armed[0]!.plan, "plan.md", "the row names the bound plan file")
+    assert.equal(armed[0]!.sessionID, "p1", "the row is keyed on the parent")
+  })
+})
+
+// ── Suspension ───────────────────────────────────────────────────────────────
+test("a suspended parent's dispatch deletes the armed latch without asking", async () => {
+  await inProject(async () => {
+    const { ctx } = coreWith({ planReviewAsk: true })
+    await deliverBoundApprove(ctx, true)
+    ctx.ledger.setSuspended("p1", true)
+    const ev = evaluateTask(ctx)
+    assert.equal(ev.effect, undefined, "a suspended parent never asks")
+    assert.equal(
+      ctx.pendingPlanReviewAsk.has("p1"),
+      false,
+      "the suspension deletes the armed latch",
+    )
   })
 })
 

@@ -86,10 +86,15 @@ function consumePlanReviewAsk(ctx: TurnstileContext, parent: string): string {
  * @param pe The host permission evaluate payload (mutated in place).
  */
 function evaluateTaskArm(ctx: TurnstileContext, parent: string, pe: PermissionEvaluateEvent): void {
-  // Gate suspension: both evaluate arms are inert while the parent is
-  // suspended: the dispatch guards already computed and journaled the
-  // red status upstream, so no ask and no latch here.
-  if (ctx.ledger.isSuspended(parent)) return
+  // Gate suspension: inert, and the armed plan-review latch is deleted (the
+  // one-shot consume, mirroring the landing/hands-on arms) so a latch armed
+  // before the suspension cannot fire a mislabeled plan-review ask after
+  // `TURNSTILE ON:`: the next reviewer approval re-arms it, so no ask is
+  // lost.
+  if (ctx.ledger.isSuspended(parent)) {
+    ctx.pendingPlanReviewAsk.delete(parent)
+    return
+  }
   // Proactive plan-review ask (planReviewAsk): a bound reviewer APPROVE
   // armed the one-shot latch; the next task dispatch consumes it into a
   // host ask naming the bound plan file, before the red-gate check (the

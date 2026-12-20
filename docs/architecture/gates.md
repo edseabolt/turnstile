@@ -452,7 +452,10 @@ policy injection described in [hooks](hooks.md#claude-code-hook-surfaces).
   An `always` reply stamps the human approval and binds the durable plan
   record with provenance `human` (the plan-store row flips `draft` to
   `spec`), the same record the `PLAN APPROVED:` prompt path writes;
-  `once` releases exactly one dispatch and `reject` keeps the gate red.
+  `once` releases exactly one dispatch and `reject` denies it. Because the
+  ask fires regardless of the gate color, a `reject` on a green gate is
+  advisory only: the dispatch proceeds and the denial is journaled as a
+  prov-denied row; on a red gate the gate stays red.
   The latch is in-memory: a restart between the approval and the dispatch
   silently skips the ask (fail-open), and an unbound approval (no plan
   attached to the verdict) arms nothing. With the config off, behavior is
