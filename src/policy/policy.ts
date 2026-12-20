@@ -28,6 +28,7 @@ export type PolicyConfig = Pick<
   | "waiverMarker"
   | "approvalMarker"
   | "planUserReview"
+  | "planReviewAsk"
   | "requirementsPhase"
   | "maxRequirementsRounds"
   | "planReviewAcceptMarker"
@@ -252,6 +253,26 @@ function planUserReviewSection(c: PolicyConfig): string {
 }
 
 /**
+ * Proactive plan-review ask line: tells the orchestrator the host itself will
+ * raise the plan-approval ask after the reviewer approves, so the orchestrator
+ * answers it instead of improvising. Appended only when `planReviewAsk` is
+ * on, so the default policy text stays byte-identical. Written without
+ * backticks and quoting no marker syntax (the planUserReviewSection
+ * precedent); the feature is OpenCode-host-only, so the Claude Code head
+ * omits it.
+ * @param c The resolved config slice (the ask switch).
+ * @returns The proactive plan-review ask line.
+ */
+function planReviewAskSection(): string {
+  return (
+    `Proactive plan review: after the plan reviewer approves a plan, the host ` +
+    `will ask the user to approve the plan file before the first executor ` +
+    `dispatch. Answer the ask; do not fabricate approval markers on the ` +
+    `user's behalf.`
+  )
+}
+
+/**
  * Requirements-phase line: the pre-planner spec extraction choreography:
  * dispatch, Open Questions relay, verbatim spec hand-off, and the loop cap.
  * Appended only when `requirementsPhase` is on, so the default policy text
@@ -396,6 +417,7 @@ export function orchestratorPolicyFor(c: PolicyConfig): string {
       verificationSection(),
       questionSection(c),
       ...(c.planUserReview ? [planUserReviewSection(c)] : []),
+      ...(c.planReviewAsk ? [planReviewAskSection()] : []),
       ...(c.requirementsPhase ? [requirementsPhaseSection(c)] : []),
     ].join("\n"),
   ].join("\n\n")

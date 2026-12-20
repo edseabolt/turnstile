@@ -16,6 +16,8 @@ import { test } from "node:test"
 import assert from "node:assert/strict"
 import * as path from "node:path"
 import { createHooksCore, type TurnstileContext } from "../../src/hooks/hooks-core.ts"
+import { orchestratorPolicyFor } from "../../src/policy/policy.ts"
+import { defaultConfig, mergeConfig } from "../../src/config/config.ts"
 import { permissionEvaluate } from "../../src/hooks/permission-evaluate.ts"
 import { createEventHandlers } from "../../src/hooks/event-stream-handlers.ts"
 import { PLAN_ASK_MESSAGE_PREFIX } from "../../src/hooks/delivery.ts"
@@ -25,6 +27,7 @@ import type { TurnstileConfig } from "../../src/util/types.ts"
 import {
   isolatedEnv,
   journalEntries,
+  expectedPolicy,
   removeDraftPlan,
   seedPlanRow,
   tmpDir,
@@ -378,4 +381,19 @@ test("an always reply on an already-human approval skips the durable re-bind", a
       "the skipped binding journals nothing",
     )
   })
+})
+
+// ── Policy line ──────────────────────────────────────────────────────────────
+
+test("policy: the proactive plan-review ask line appears only when planReviewAsk is on", () => {
+  const defaultText = expectedPolicy({})
+  assert.ok(!defaultText.includes("Proactive plan review:"), "absent under the default config")
+  const enabled = expectedPolicy({ planReviewAsk: true })
+  assert.ok(enabled.includes("Proactive plan review:"))
+  assert.ok(enabled.includes("the host will ask the user to approve the plan file"))
+  assert.ok(enabled.includes("do not fabricate approval markers"))
+  // The builder is the real one: the enabled text is exactly what the plugin
+  // would inject for that config.
+  const { config } = mergeConfig(defaultConfig({}), { planReviewAsk: true })
+  assert.equal(enabled, orchestratorPolicyFor(config))
 })
