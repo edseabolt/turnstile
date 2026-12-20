@@ -86,6 +86,10 @@ refused-note -> suspend: "" {
   style.opacity: 0
 }
 
+planask-note: "proactive plan-review ask (planReviewAsk): a bound\nplan-reviewer APPROVE arms the one-shot latch\n(pendingPlanReviewAsk); the next task dispatch\n(evaluateTaskArm) consumes it into a host ask\n(reason 'plan-review') naming the bound plan file,\nbefore the red-gate check. Permission 'always'\nbinds the durable human approval. The latch is\nin-memory and TTL-scoped, so a dispatch that never\narrives cannot ask later." {
+  style.stroke-dash: 4
+  shape: parallelogram
+}
 planok-note: "bound approval (dispatch-named plan):\nname + per-file key;\nbound-plan edit/removal ⇒ plan-edited / plan-missing STALE;\nunbound approval: path-free plansSignature;\nplan-store change ⇒ signature-mismatch STALE ⇒ re-review." {
   style.stroke-dash: 4
   shape: parallelogram
@@ -96,6 +100,9 @@ handson-note: "hands-on gate (parent write/edit only):\ntask-scoped handsOnBlock
   shape: parallelogram
 }
 planok-note -> planok: "" {
+  style.opacity: 0
+}
+planask-note -> planok: "" {
   style.opacity: 0
 }
 reviewed-note -> reviewed: "" {
