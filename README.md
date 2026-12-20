@@ -671,7 +671,12 @@ This sets `core.hooksPath` to `scripts/git-hooks`, so git runs the repo's
 own copies (note this replaces any existing hooks directory). The family
 covers every head-moving operation: `post-commit` after a commit,
 `post-merge` after a pull or merge, and `post-rewrite` after a rebase or
-amend. Each runs the command above and stacks an evidence-only commit
+amend. Each runs the command above with `--hook <name>`, which scopes the
+emit to the running session's own task (`OPENCODE_SESSION_ID`, else
+`CLAUDE_CODE_SESSION_ID`); when neither variable carries a session id (a
+plain terminal), the emit is skipped and journaled instead of falling back
+to the global journal tail, so a hook badge commit can never carry another
+session's task. Each hook stacks an evidence-only commit
 whenever the badge changed, including the first badge (an untracked pair
 is committed, not just a refresh). One exception: after a pull or merge,
 a refresh whose diff is only the volatile fields (the emit timestamp and

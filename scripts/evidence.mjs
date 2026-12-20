@@ -31,13 +31,19 @@
 //
 //   opencode-turnstile evidence [--task <session|latest>] [--format json|markdown]
 //                               [--out <path>] [--validate <path>]
-//                               [--emit-if-stale] [--help]
+//                               [--emit-if-stale] [--hook <name>] [--help]
 //
 // `--task` defaults to `latest` (with the host-provided `OPENCODE_SESSION_ID`,
 // the emitting session's own last task, resolved to its parent through
 // `child-edge` rows when that session is child-keyed; without the variable,
 // the session owning the last journaled line in the global tail, resolved the
 // same way);
+// `--hook <name>` marks a git-hook-fired emit: the emit binds only to the
+// emitting session's own task (the `OPENCODE_SESSION_ID`, else the
+// `CLAUDE_CODE_SESSION_ID`), and when neither variable carries a well-shaped
+// session id the emit is skipped and one `event:"skip"` row is journaled;
+// the global tail is never scanned, so a hook can never project another
+// session's task into the badge.
 // `--format` defaults to `json`. `--out` writes the artifact (and, for a
 // `.json` path, the sibling `.md` the Action posts) instead of stdout, and
 // journals one chained `event:"emit"` row plus one content-addressed
@@ -92,7 +98,7 @@ import { emitJson, emitJsonError, runWithRuntimeGuard } from "./envelope.mjs"
 
 const USAGE = `Usage: opencode-turnstile evidence [--task <session|latest>] [--format json|markdown]
                                      [--out <path>] [--validate <path>] [--emit-if-stale]
-                                     [--help]
+                                     [--hook <name>] [--help]
 
 Emit a shareable evidence summary for one task. An artifact write (--out)
 appends one chained emit event and one evidence bundle row to the journal;
@@ -108,6 +114,11 @@ Options:
   --task <session|latest>  Task to summarize (default: latest; with
                            OPENCODE_SESSION_ID set, the emitting session's
                            own last task, otherwise the global tail's)
+  --hook <name>            Mark a git-hook-fired emit: binds to the emitting
+                           session's own task only (OPENCODE_SESSION_ID, else
+                           CLAUDE_CODE_SESSION_ID); with no well-shaped
+                           session id the emit is skipped, one skip row is
+                           journaled, and the global tail is never scanned
   --format json|markdown   Output format (default: json)
   --out <path>             Write to <path> (a .json path also writes the
                            sibling .md) instead of stdout; a noTask emit
@@ -902,10 +913,10 @@ function validateDoc(doc, jsonPath) {
 
 /**
  * Parses the evidence arguments. Recognizes --task, --format, --out,
- * --validate, --emit-if-stale, and --help; a conflict or an unknown flag
- * throws (exit 2).
+ * --validate, --emit-if-stale, --hook, and --help; a conflict or an unknown
+ * flag throws (exit 2).
  * @param {string[]} argv Arguments after the `evidence` subcommand.
- * @returns {{ task: string | null, format: string, out: string | null, validate: string | null, emitIfStale: boolean, help: boolean }} Parsed flags.
+ * @returns {{ task: string | null, format: string, out: string | null, validate: string | null, emitIfStale: boolean, hook: string | null, help: boolean }} Parsed flags.
  */
 function parseArgs(argv) {
   const flags = {
@@ -914,6 +925,7 @@ function parseArgs(argv) {
     out: null,
     validate: null,
     emitIfStale: false,
+    hook: null,
     help: false,
   }
   for (let i = 0; i < argv.length; i++) {
@@ -927,6 +939,7 @@ function parseArgs(argv) {
     else if (a === "--format") flags.format = val()
     else if (a === "--out") flags.out = val()
     else if (a === "--validate") flags.validate = val()
+    else if (a === "--hook") flags.hook = val()
     else if (a === "--emit-if-stale") flags.emitIfStale = true
     else if (a === "--help") flags.help = true
     else throw new Error(`unknown argument "${a}"`)
@@ -1453,12 +1466,12 @@ async function main(argv) {
 
   const { home, tailLines, reviewEnsemble, epochEntries } = resolveEvidenceConfig(process.env)
   const bar = ensembleBar(reviewEnsemble)
-  // The emitter's session id, when the host provides a well-shaped one. An
-  // absent or ill-shaped value is null (fail-open: `latest` falls back to the
-  // global tail scan).
-  const emitterRaw = process.env.OPENCODE_SESSION_ID
-  const emitter =
-    typeof emitterRaw === "string" && REPLAY_SESSION_RE.test(emitterRaw) ? emitterRaw : null
+  // The emitter's session id, when the environment provides a well-shaped
+  // one: the OpenCode host variable first, then the Claude Code adapter's
+  // (a UUID `CLAUDE_CODE_SESSION_ID` is already in the shared shape). An
+  // absent or ill-shaped value is null (fail-open: interactive `latest`
+  // falls back to the global tail scan; a `--hook` emit skips instead).
+  const emitter = emitterSessionId()
 
   if (flags.validate !== null) {
     return runValidate(flags.validate)
@@ -1488,6 +1501,11 @@ async function main(argv) {
     // success lands before the finally closes the database.
     if (taskArg !== "latest") {
       return await emitExplicitTask(flags, db, home, taskArg, bar, epochEntries, dbOpenError)
+    }
+    // A hook-fired emit never scans the global tail (#605): without a
+    // well-shaped emitter id it skips and journals the skip reason instead.
+    if (flags.hook !== null && emitter === null) {
+      return emitHookSkip(db, flags.hook, epochEntries)
     }
     if (emitter !== null) {
       return await emitEmitterTask(flags, db, home, emitter, bar, epochEntries)
@@ -1639,6 +1657,61 @@ async function emitEmitterTask(flags, db, home, emitter, bar, epochEntries) {
   }
   const window = taskWindow(readTaskTree(db, taskSid), taskSid, bar)
   return emitTaskWindow(flags, db, home, taskSid, window, bar, epochEntries)
+}
+
+/**
+ * Resolves the emitting session's id from the environment: the OpenCode host
+ * variable when well-shaped, else the Claude Code adapter's (a UUID
+ * `CLAUDE_CODE_SESSION_ID` sanitizes to itself, so the raw value already
+ * matches the shared shape rule). An absent or ill-shaped value is null.
+ * @returns {string | null} The well-shaped emitter session id, or null.
+ */
+function emitterSessionId() {
+  for (const raw of [process.env.OPENCODE_SESSION_ID, process.env.CLAUDE_CODE_SESSION_ID]) {
+    if (typeof raw === "string" && REPLAY_SESSION_RE.test(raw)) return raw
+  }
+  return null
+}
+
+/**
+ * The hook-mode skip path: a git-hook-fired emit with no well-shaped emitter
+ * id writes nothing and journals one `event:"skip"` row in the shared family
+ * (no session id, so the row is fold-inert for gate state), instead of
+ * falling back to the global journal tail (#605: a hook badge commit must
+ * never project another session's task). Fail-open: a journal failure is a
+ * one-line stderr note and the exit code stays 0, so the git operation is
+ * never blocked.
+ * @param {object | null} db The opened journal database (null: the append
+ *     cannot land, one stderr note is written instead).
+ * @param {string} hook The hook name the emitter was invoked with.
+ * @param {number} epochEntries The configured epoch-close cadence.
+ * @returns {number} The process exit code (always 0).
+ */
+function emitHookSkip(db, hook, epochEntries) {
+  if (db === null) {
+    process.stderr.write("evidence: could not journal the hook skip event\n")
+  } else {
+    try {
+      const appended = appendChainedEntry(
+        db.store,
+        "opencode",
+        "shared",
+        { type: "evidence", event: "skip", reason: "no-emitter-session", hook },
+        epochEntries,
+      )
+      if (!appended) {
+        process.stderr.write("evidence: could not journal the hook skip event\n")
+      }
+    } catch (e) {
+      process.stderr.write(
+        `evidence: could not journal the hook skip event: ${e instanceof Error ? e.message : String(e)}\n`,
+      )
+    }
+  }
+  process.stderr.write(
+    `evidence: hook ${hook} skipped: no emitting session id; not falling back to the global journal tail\n`,
+  )
+  return 0
 }
 
 /**
