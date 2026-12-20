@@ -440,6 +440,23 @@ policy injection described in [hooks](hooks.md#claude-code-hook-surfaces).
   admission captures: the accept literal unblocks the reviewer dispatch,
   the reject literal also clears the approved plan and the policy-injection
   latch (the task-retire analog). Waivers do not bypass the pause.
+- **Proactive plan-review ask.** With `planReviewAsk` on (OpenCode host
+  only), a plan-reviewer APPROVE bound to a plan arms a one-shot in-memory
+  latch (`pendingPlanReviewAsk`, carrying the plan file and a TTL) in the
+  plan-verdict concern (`src/dispatch/plan-verdict.ts`), journaled as a
+  `plan-review` `ask-armed` row. The next task dispatch consumes the latch
+  in `evaluateTaskArm` (`src/hooks/permission-evaluate.ts`) before the
+  red-gate check and forces a host permission ask naming the plan file
+  (reason `plan-review`, so the PERM table distinguishes it from a
+  red-gate `plan-gate` ask); the ask fires regardless of the gate color.
+  An `always` reply stamps the human approval and binds the durable plan
+  record with provenance `human` (the plan-store row flips `draft` to
+  `spec`), the same record the `PLAN APPROVED:` prompt path writes;
+  `once` releases exactly one dispatch and `reject` keeps the gate red.
+  The latch is in-memory: a restart between the approval and the dispatch
+  silently skips the ask (fail-open), and an unbound approval (no plan
+  attached to the verdict) arms nothing. With the config off, behavior is
+  byte-identical to the passive-marker flow.
 - **Review gate.** A child result or stop capture is parsed for
   `GATE: PASS` / `VERDICT: APPROVE` markers. A single message within the
   30 KB band is parsed directly; otherwise the gate falls back to the
