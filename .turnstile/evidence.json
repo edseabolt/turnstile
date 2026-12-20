@@ -1,11 +1,11 @@
 {
   "schema": "turnstile-evidence/v1",
-  "generatedAt": "2026-12-20T04:22:26.862Z",
+  "generatedAt": "2026-12-20T04:22:35.112Z",
   "noJournal": false,
   "noTask": false,
   "task": "t-5fe18a1d",
   "green": false,
-  "emittedAt": "2026-12-20T04:22:26.859Z",
+  "emittedAt": "2026-12-20T04:22:35.109Z",
   "plan": {
     "verdict": "BLOCK",
     "marker": "VERDICT: BLOCK crit=0 high=0 med=0 low=0",
@@ -30,7 +30,7 @@
   "dispatches": 0,
   "nearMisses": 0,
   "journal": {
-    "lines": 99,
-    "head": "sha256:c78b5382ae9c"
+    "lines": 101,
+    "head": "sha256:958b8799d190"
   }
 }
