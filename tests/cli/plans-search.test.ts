@@ -304,3 +304,18 @@ test("--drafts with zero draft rows exits 0 with no output", () => {
     rmSync(dir, { recursive: true, force: true })
   }
 })
+
+test("a query together with --drafts exits 2 with the usage error", () => {
+  const dir = tmpDir()
+  try {
+    const r = runPlans(dir, ["somequery", "--drafts"])
+    assert.equal(code(r), 2)
+    assert.match(r.stderr, /a query with --drafts is not supported/)
+    const rJson = runPlans(dir, ["somequery", "--drafts", "--json"])
+    assert.equal(code(rJson), 2)
+    const doc = JSON.parse(rJson.stdout)
+    assert.equal(doc.error.code, "usage")
+  } finally {
+    rmSync(dir, { recursive: true, force: true })
+  }
+})

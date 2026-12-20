@@ -10,8 +10,8 @@
 // row (or a JSON envelope with `--json`).
 //
 // Contract: read-only. It exits 0 on a search or listing (including zero
-// rows) and 2 on a usage error (missing query without --drafts, unknown
-// flag).
+// rows) and 2 on a usage error (missing query without --drafts, a query
+// together with --drafts, unknown flag).
 //
 //   opencode-turnstile plans [query] [--drafts] [--project <dir>] [--json] [--help]
 
@@ -130,6 +130,19 @@ function main(argv) {
   if (!args.drafts && args.query === "") {
     if (args.json) emitJsonError("plans", "usage", "a query is required")
     else process.stderr.write("a query is required\n")
+    return 2
+  }
+  if (args.drafts && args.query !== "") {
+    if (args.json)
+      emitJsonError(
+        "plans",
+        "usage",
+        "a query with --drafts is not supported (the draft listing takes no query)",
+      )
+    else
+      process.stderr.write(
+        "a query with --drafts is not supported (the draft listing takes no query)\n",
+      )
     return 2
   }
   const home = resolveHome(process.env)
