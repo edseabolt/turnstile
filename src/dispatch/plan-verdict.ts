@@ -38,6 +38,10 @@ export interface PlanVerdictState {
   clearIntentNudge(sessionID: string): void
   /** Performs a full task-scope reset for a parent. */
   resetTaskScope(sessionID: string, merge?: boolean): void
+  /** Whether the proactive plan-review ask is enabled (config.planReviewAsk). */
+  planReviewAsk: boolean
+  /** Arms the one-shot proactive plan-review ask latch for the parent. */
+  armPlanReviewAsk(sessionID: string, file: string): void
 }
 
 /**
@@ -270,6 +274,28 @@ function stampPlanVerdict(
 }
 
 /**
+ * Arms the proactive plan-review ask when the config enables it and the
+ * approval is bound to a plan: the next task dispatch consumes the latch
+ * into a host permission ask naming the plan file. Fail-open: an arming
+ * error is journaled, never thrown (the verdict credit must not depend on
+ * the ask path).
+ * @param st The plan-verdict state.
+ * @param sid The parent session the approval bound for.
+ * @param approved The approved bucket (its `approvedPlan` is the bound file).
+ */
+function armPlanReviewAskIfBound(st: PlanVerdictState, sid: string, approved: GateState): void {
+  if (!st.planReviewAsk || approved.approvedPlan === "") return
+  try {
+    st.armPlanReviewAsk(sid, approved.approvedPlan)
+  } catch (e) {
+    st.journaler.journal({
+      type: "error",
+      sessionID: sid,
+      error: `plan-review ask arm failed: ${String(e)}`,
+    })
+  }
+}
+/**
  * The shared journal+trace pair for the two attributed arms of
  * `attributePlanVerdict`: stamps the plan approval against the current
  * plan store (so replay re-validates it), sets the parent's plan-verdict
@@ -328,6 +354,7 @@ async function journalPlanApprovalBody(
     // like the human-marker approval arm, so a later task's detected intents
     // can nudge again.
     st.clearIntentNudge(sid)
+    armPlanReviewAskIfBound(st, sid, approved)
   }
   recordDurablePlanApprovalBody(st, approved, projectDir, "reviewer")
 }

@@ -71,6 +71,8 @@ function stateOver(opts: { binding: { name: string; key: string } | null; rows: 
     resolveProjectDir: async (_sid: string) => "/p",
     clearIntentNudge: () => {},
     resetTaskScope: () => {},
+    planReviewAsk: false,
+    armPlanReviewAsk: () => {},
   }
   return { st, s, writes }
 }

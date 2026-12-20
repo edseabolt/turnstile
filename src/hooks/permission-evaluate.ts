@@ -28,6 +28,8 @@ import type { PermissionEvaluateEvent } from "../util/types.ts"
  * @param pe The host permission evaluate payload (mutated in place).
  * @param file The plan file path to name in the ask.
  * @param head The trace-gated plan head ("" when the trace is off).
+ * @param reason The gate reason for the journal row ("plan-gate" or
+ *     "plan-review").
  */
 function forcePlanAsk(
   ctx: TurnstileContext,
@@ -35,6 +37,7 @@ function forcePlanAsk(
   pe: PermissionEvaluateEvent,
   file: string,
   head: string,
+  reason: string,
 ): void {
   pe.effect = "ask"
   pe.message = head
@@ -48,9 +51,27 @@ function forcePlanAsk(
     action: "ask",
     // The requestID is attached to the subsequent permission.asked
     // stream event (matched by message prefix / latch).
-    reason: "plan-gate",
+    reason,
     plan: file,
   })
+}
+/**
+ * Consumes the one-shot proactive plan-review ask latch (armed by the
+ * plan-verdict concern on a bound reviewer APPROVE under `planReviewAsk`):
+ * deletes the armed entry and returns the plan file to name, or "" when no
+ * latch is armed or the arm expired its TTL (a dispatch that never arrived
+ * must not ask later). The consume is one-shot: expired or not, the entry
+ * is gone after this call.
+ * @param ctx The shared per-setup context.
+ * @param parent The parent session dispatching.
+ * @returns The bound plan file, or "" when no live latch is armed.
+ */
+function consumePlanReviewAsk(ctx: TurnstileContext, parent: string): string {
+  const armed = ctx.pendingPlanReviewAsk.get(parent)
+  if (armed === undefined) return ""
+  ctx.pendingPlanReviewAsk.delete(parent)
+  if (Date.now() - armed.at > ctx.pendingPlanReviewAskTtlMs) return ""
+  return armed.file
 }
 
 /**
@@ -69,6 +90,16 @@ function evaluateTaskArm(ctx: TurnstileContext, parent: string, pe: PermissionEv
   // suspended: the dispatch guards already computed and journaled the
   // red status upstream, so no ask and no latch here.
   if (ctx.ledger.isSuspended(parent)) return
+  // Proactive plan-review ask (planReviewAsk): a bound reviewer APPROVE
+  // armed the one-shot latch; the next task dispatch consumes it into a
+  // host ask naming the bound plan file, before the red-gate check (the
+  // ask fires regardless of the gate color). The ask names the file only:
+  // no plan body is quoted on this path.
+  const askFile = consumePlanReviewAsk(ctx, parent)
+  if (askFile !== "") {
+    forcePlanAsk(ctx, parent, pe, askFile, "", "plan-review")
+    return
+  }
   const status = ctx.gates.planGateStatus(ctx.currentProjectDir(parent), ctx.ledger, parent)
   if (!status.red) return
   // Under `escalation: "block"` (the default) the arm stays inert: the
@@ -81,7 +112,14 @@ function evaluateTaskArm(ctx: TurnstileContext, parent: string, pe: PermissionEv
   // trace is enabled (SECURITY.md redaction contract), mirroring how
   // the waiver quote is trace-gated at capture. Without it the ask
   // still names the plan file.
-  forcePlanAsk(ctx, parent, pe, status.summary!.file, ctx.config.trace ? status.summary!.head : "")
+  forcePlanAsk(
+    ctx,
+    parent,
+    pe,
+    status.summary!.file,
+    ctx.config.trace ? status.summary!.head : "",
+    "plan-gate",
+  )
 }
 
 /**
