@@ -47,6 +47,8 @@ import { dirname, join } from "node:path"
 import { fileURLToPath } from "node:url"
 
 import { closeDatabase, openDatabase } from "../../src/journal/db.ts"
+import { deriveSessionKey } from "../../src/adapter/claude-code/identity.ts"
+import { REPLAY_SESSION_RE } from "../../scripts/journal-fold.mjs"
 import { canonicalJson, sha256Hex16 } from "../../src/journal/chain.ts"
 import { evidenceStaleFor } from "../../src/hooks/evidence-freshness.ts"
 import { newState } from "../../src/state/state.ts"
@@ -119,14 +121,16 @@ function metricsDir(): string {
  * @param dir The temp metrics directory.
  * @param args Arguments after the subcommand (e.g. `["--format", "json"]`).
  * @param opts Optional spawn overrides; `session` sets `OPENCODE_SESSION_ID`
- *     for the child (emitter-scoped `latest` resolution), and `cwd` sets the
- *     child's working directory (the `--emit-if-stale` git walk runs there).
+ *     for the child (emitter-scoped `latest` resolution), `ccSession` sets
+ *     `CLAUDE_CODE_SESSION_ID` (the Claude Code adapter's emitter identity),
+ *     and `cwd` sets the child's working directory (the `--emit-if-stale` git
+ *     walk runs there).
  * @returns The spawn result with stdout coerced to string.
  */
 function runEvidence(
   dir: string,
   args: string[] = [],
-  opts: { session?: string; cwd?: string } = {},
+  opts: { session?: string; ccSession?: string; cwd?: string } = {},
 ) {
   return spawnSync(process.execPath, [evidenceScript, ...args], {
     ...(opts.cwd !== undefined ? { cwd: opts.cwd } : {}),
@@ -136,6 +140,8 @@ function runEvidence(
       // always exercise the global scan, never this suite's own session.
       OPENCODE_SESSION_ID: "",
       ...(opts.session !== undefined ? { OPENCODE_SESSION_ID: opts.session } : {}),
+      CLAUDE_CODE_SESSION_ID: "",
+      ...(opts.ccSession !== undefined ? { CLAUDE_CODE_SESSION_ID: opts.ccSession } : {}),
       TURNSTILE_HOME: dir,
       TURNSTILE_CONFIG: join(dir, "absent-config.json"),
     },
@@ -505,6 +511,138 @@ test("evidence: a shape-invalid last line is skipped so the next valid owner win
     assert.equal(code(res), 0)
     const obj = parseEvidence(res.stdout)
     assert.equal(obj.task, taskHandle("sp-valid"))
+  } finally {
+    rmSync(dir, { recursive: true, force: true })
+  }
+})
+
+test("evidence: a hook-fired emit with no session id skips and journals the skip row", () => {
+  // docstring: a git-hook emit must never project the global tail's task
+  // (#605): with no well-shaped emitter id it writes no artifact, exits 0,
+  // and journals one `event:"skip"` row naming the hook and the reason.
+  const dir = metricsDir()
+  try {
+    seedJournal(dir, greenTask("sp-tail"))
+    const out = join(dir, "e.json")
+    const res = runEvidence(dir, ["--hook", "post-commit", "--out", out])
+    assert.equal(code(res), 0)
+    assert.equal(existsSync(out), false, "no artifact is written")
+    assert.match(res.stderr, /skipped: no emitting session id/)
+    const rows = journalEntries(dir)
+    const skips = rows.filter((r) => r.type === "evidence" && r.event === "skip")
+    assert.equal(skips.length, 1)
+    assert.equal(skips[0]!.reason, "no-emitter-session")
+    assert.equal(skips[0]!.hook, "post-commit")
+    assert.equal(skips[0]!.sessionID, undefined, "the skip row carries no session id")
+  } finally {
+    rmSync(dir, { recursive: true, force: true })
+  }
+})
+
+test("evidence: a hook-fired emit with an ill-shaped session id skips the same way", () => {
+  // docstring: an ill-shaped value in either identity variable is treated as
+  // absent, so the hook emit takes the skip path, never the global scan.
+  const dir = metricsDir()
+  try {
+    seedJournal(dir, greenTask("sp-tail"))
+    const out = join(dir, "e.json")
+    const oc = runEvidence(dir, ["--hook", "post-merge", "--out", out], {
+      session: "bad session id",
+    })
+    assert.equal(code(oc), 0)
+    assert.equal(existsSync(out), false)
+    assert.match(oc.stderr, /skipped: no emitting session id/)
+    const cc = runEvidence(dir, ["--hook", "post-commit", "--out", out], {
+      ccSession: "bad/session:id",
+    })
+    assert.equal(code(cc), 0)
+    assert.equal(existsSync(out), false)
+    assert.match(cc.stderr, /skipped: no emitting session id/)
+  } finally {
+    rmSync(dir, { recursive: true, force: true })
+  }
+})
+
+test("evidence: a hook-fired emit with a well-shaped session id emits only that task", () => {
+  // docstring: with a well-shaped OPENCODE_SESSION_ID the hook emit binds to
+  // that session's own task, even when the global tail's newest row belongs
+  // to a different session.
+  const dir = metricsDir()
+  try {
+    seedDatedRows(dir, greenTask("sp-hook", 1))
+    seedDatedRows(dir, greenTask("sp-noise", 10_000))
+    const res = runEvidence(dir, ["--hook", "post-commit", "--format", "json"], {
+      session: "sp-hook",
+    })
+    assert.equal(code(res), 0)
+    const obj = parseEvidence(res.stdout)
+    assert.equal(obj.task, taskHandle("sp-hook"), "the emitter's own task wins")
+  } finally {
+    rmSync(dir, { recursive: true, force: true })
+  }
+})
+
+test("evidence: a hook-fired emit falls back to CLAUDE_CODE_SESSION_ID for identity", () => {
+  // docstring: when the OpenCode variable is absent, a well-shaped Claude
+  // Code session id names the emitter, so a CC hook emit binds to the CC
+  // session's own task.
+  const dir = metricsDir()
+  try {
+    seedDatedRows(dir, greenTask("cc-task-01", 1))
+    seedDatedRows(dir, greenTask("sp-noise", 10_000))
+    const res = runEvidence(dir, ["--hook", "post-commit", "--format", "json"], {
+      ccSession: "cc-task-01",
+    })
+    assert.equal(code(res), 0)
+    const obj = parseEvidence(res.stdout)
+    assert.equal(obj.task, taskHandle("cc-task-01"))
+  } finally {
+    rmSync(dir, { recursive: true, force: true })
+  }
+})
+
+test("evidence: the CC adapter's session key matches the raw CLAUDE_CODE_SESSION_ID for UUID ids", () => {
+  // docstring: a UUID session_id sanitizes to itself, so the emitter's raw
+  // CLAUDE_CODE_SESSION_ID resolves to the same family the adapter's rows
+  // live in; a raw id outside the shared shape is rejected by the shape rule
+  // (the safe path), never bound as-is.
+  const uuid = "3f2b9c1a-7d4e-4f60-9a81-2c5b0e8d7f31"
+  assert.equal(deriveSessionKey({ session_id: uuid }), uuid)
+  assert.match(uuid, REPLAY_SESSION_RE)
+  const hostile = "bad session id"
+  assert.equal(deriveSessionKey({ session_id: hostile }), "bad_session_id")
+  assert.equal(REPLAY_SESSION_RE.test(hostile), false)
+})
+
+test("evidence: without --hook the global-tail fallback is preserved", () => {
+  // docstring: the interactive CLI keeps its behavior: no --hook and no
+  // session id means `latest` scans the global tail as before.
+  const dir = metricsDir()
+  try {
+    seedDatedRows(dir, greenTask("sp-old", 1))
+    seedDatedRows(dir, greenTask("sp-new", 10_000))
+    const res = runEvidence(dir, ["--format", "json"])
+    assert.equal(code(res), 0)
+    const obj = parseEvidence(res.stdout)
+    assert.equal(obj.task, taskHandle("sp-new"))
+  } finally {
+    rmSync(dir, { recursive: true, force: true })
+  }
+})
+
+test("evidence: a hook skip whose journal append fails still exits 0", () => {
+  // docstring: the skip path is fail-open: an unopenable database turns the
+  // append into a one-line stderr note, the skip message still prints, and
+  // the git operation is never blocked.
+  const dir = metricsDir()
+  try {
+    mkdirSync(join(dir, "turnstile.db"))
+    const out = join(dir, "e.json")
+    const res = runEvidence(dir, ["--hook", "post-commit", "--out", out])
+    assert.equal(code(res), 0)
+    assert.equal(existsSync(out), false)
+    assert.match(res.stderr, /could not journal the hook skip event/)
+    assert.match(res.stderr, /skipped: no emitting session id/)
   } finally {
     rmSync(dir, { recursive: true, force: true })
   }

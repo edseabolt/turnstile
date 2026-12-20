@@ -187,6 +187,27 @@ test("plans-store: recordDraftPlan rejects a hostile name and empty text", () =>
   }
 })
 
+test("plans-store: recordDraftPlan stores an extension-less name at the length cap under its raw form", () => {
+  const { port, opened } = openedStore()
+  try {
+    // 127 chars + ".md" would overflow the 128-char name cap, so the raw
+    // sanitized form is stored instead of the row being dropped.
+    const longName = "a".repeat(127)
+    assert.equal(recordDraftPlan(port, "/p", longName, PLAN), true)
+    // A shorter extension-less name still gains the extension (distinct text:
+    // the row key is the content hash, so identical text would collapse the
+    // two rows onto one key).
+    assert.equal(recordDraftPlan(port, "/p", "short", PLAN + "more\n"), true)
+    const names = port.store
+      .approvalsForProject("test", projectScope("/p"))
+      .map((r) => r.name)
+      .sort()
+    assert.deepEqual(names, [longName, "short.md"])
+  } finally {
+    closeDatabase(opened)
+  }
+})
+
 test("plans-store: recordDraftPlan supersedes an earlier row under the same name", () => {
   const { port, opened } = openedStore()
   try {
@@ -576,6 +597,35 @@ test("plans-store: a re-record with new content creates a fresh draft row with n
     assert.equal(rows.length, 1, "the edited plan supersedes the old row")
     assert.equal(rows[0]!.scheme, DRAFT_SCHEME, "the new content is an unapproved draft")
     assert.equal(rows[0]!.provenance, null, "a fresh draft carries no provenance")
+  } finally {
+    closeDatabase(opened)
+  }
+})
+
+test("plans-store: recordDraftPlan stores an extension-less name under its .md form", () => {
+  const { port, opened } = openedStore()
+  try {
+    // A raw mention (or an out-of-plugin writer) without the extension lands
+    // under the name the plan-store scan and the approval binding match.
+    assert.equal(recordDraftPlan(port, "/p", "issue-601-plan-binding", PLAN), true)
+    const scan = createPlansScanCache(port).get("/p")
+    assert.deepEqual(scan.names, ["issue-601-plan-binding.md"])
+    assert.equal(planText(port, "/p", "issue-601-plan-binding.md"), PLAN)
+  } finally {
+    closeDatabase(opened)
+  }
+})
+
+test("plans-store: ingestMissingDraftPlan recognizes an existing row by its .md form", () => {
+  const { port, opened } = openedStore()
+  try {
+    recordDraftPlan(port, "/p", "stored.md", PLAN)
+    // The extension-less mention short-circuits against the .md row: no
+    // supersede, no second row, and the stored text survives.
+    assert.equal(ingestMissingDraftPlan(port, "/p", "stored", "## other"), true)
+    const rows = port.store.approvalsForProject("test", projectScope("/p"))
+    assert.equal(rows.length, 1)
+    assert.equal(rows[0]!.plan, PLAN)
   } finally {
     closeDatabase(opened)
   }

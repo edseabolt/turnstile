@@ -719,6 +719,32 @@ function approvalsForProject(prepare, harness, project) {
 }
 
 /**
+ * Reads every draft (recorded-but-unapproved) approval row across all
+ * projects, `updated_at` order. Serves the plan store's draft reconciliation
+ * surface (`plans --drafts`).
+ * @param {Prepare} prepare The prepare-once cache.
+ * @returns {Array<Record<string, unknown>>} The draft rows.
+ */
+function draftApprovals(prepare) {
+  return prepare(
+    "SELECT harness, project, key, name, scheme, updated_at, created_at, plan, provenance FROM approvals" +
+      " WHERE scheme = 'draft' ORDER BY updated_at, key",
+  )
+    .all()
+    .map((row) => ({
+      harness: row.harness,
+      project: row.project,
+      key: row.key,
+      name: row.name,
+      scheme: row.scheme,
+      updatedAt: row.updated_at,
+      createdAt: row.created_at,
+      plan: row.plan,
+      provenance: row.provenance,
+    }))
+}
+
+/**
  * Upserts one user-level config row.
  * @param {Prepare} prepare The prepare-once cache.
  * @param {Record<string, unknown>} row The config row (port shape).
@@ -972,6 +998,7 @@ function readMembers(prepare, fullTextSearch) {
     getApproval: (harness, project, key) => getApproval(prepare, harness, project, key),
     searchApprovals: (query) => searchApprovals(prepare, query),
     approvalsForProject: (harness, project) => approvalsForProject(prepare, harness, project),
+    draftApprovals: () => draftApprovals(prepare),
     configRows: (scope) => configRows(prepare, scope),
     getMeta: (key) => getMeta(prepare, key),
     getFollowCursor: (name, harness) => getFollowCursor(prepare, name, harness),

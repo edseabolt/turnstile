@@ -63,6 +63,7 @@ function freshState(overrides: Partial<CcAdmissionState> = {}): CcAdmissionState
     policyInjected: false,
     reviewerDispatches: 0,
     planReviewCandidates: [],
+    planReviewIssues: [],
     pendingApprovals: [],
     ...overrides,
   }
@@ -224,6 +225,31 @@ describe("prompt admission: approval capture", () => {
     assert.deepEqual(out.rows.slice(1), [
       { type: "plan", result: "APPROVE", plan: "", source: "session-prompt" },
     ])
+  })
+
+  test("an unbound approval journals the plan-binding telemetry row", () => {
+    const fx = makePlansStore({ "a.md": "no decomposition\n" })
+    const { deps, telemetry } = makeDeps({ plans: fx })
+    admitPrompt(promptPayload("PLAN APPROVED: go"), freshState(), deps)
+    assert.deepEqual(telemetry, [
+      {
+        type: "plan-binding",
+        reason: "unbound-no-candidates",
+        candidates: [],
+        issues: [],
+        plan: "",
+      },
+    ])
+  })
+
+  test("a bound approval journals no plan-binding telemetry row", () => {
+    const fx = makePlansStore({ "plan-sole.md": "## Decomposition\n" })
+    const { deps, telemetry } = makeDeps({ plans: fx })
+    admitPrompt(promptPayload("PLAN APPROVED: see plan-sole.md"), freshState(), deps)
+    assert.deepEqual(
+      telemetry.filter((r) => r.type === "plan-binding"),
+      [],
+    )
   })
 
   test("an ambiguous approval keeps a prior binding live", () => {
@@ -458,11 +484,15 @@ describe("prompt admission: plan-review capture", () => {
       planReviewPending: true,
       approvedPlan: "plan-a.md",
       policyInjected: true,
+      planReviewCandidates: ["plan-a.md"],
+      planReviewIssues: ["545"],
     })
     const out = admitPrompt(promptPayload(`${REJECT} start over`), state, deps)
     assert.equal(state.planReviewPending, false)
     assert.equal(state.approvedPlan, "")
     assert.equal(state.policyInjected, false)
+    assert.deepEqual(state.planReviewCandidates, [])
+    assert.deepEqual(state.planReviewIssues, [])
     assert.deepEqual(out.rows, [{ type: "plan-review", action: "reject" }])
   })
 

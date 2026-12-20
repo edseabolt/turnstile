@@ -163,6 +163,24 @@ export interface EvidenceCaptureSkipRow {
 }
 
 /**
+ * Telemetry row recording why a plan approval bound the way it did: appended
+ * when the binding resolved through a fallback or resolved nothing (a
+ * candidates- or issue-bound approval journals nothing new). Mirrors the
+ * OpenCode journal's `plan-binding` entry.
+ */
+export interface PlanBindingRow {
+  type: "plan-binding"
+  /** Why the binding resolved as it did (the rule name, or `unbound`). */
+  reason: string
+  /** The plan names the binding resolved from (the candidates). */
+  candidates: string[]
+  /** The issue numbers the binding resolved from. */
+  issues: string[]
+  /** The bound plan name ("" when nothing bound). */
+  plan: string
+}
+
+/**
  * Every row the shim can journal (telemetry, usage capture, and cursor state).
  */
 export type ShimTelemetryRow =
@@ -177,6 +195,7 @@ export type ShimTelemetryRow =
   | StopCreditRelayRow
   | EvidenceObservedRow
   | EvidenceCaptureSkipRow
+  | PlanBindingRow
 
 /**
  * Host-facing seams the shim depends on. Injected so tests observe journaling

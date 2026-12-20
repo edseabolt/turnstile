@@ -360,6 +360,7 @@ describe("plan gate", () => {
       name: "b.md",
       key: twoScan.fileKeys.get("b.md"),
       provenance: "reviewer",
+      rule: "candidates",
     })
     assert.equal(boundVerdictApproval(["a.md", "b.md"], twoScan), null)
     assert.deepEqual(boundVerdictApproval([], oneScan)?.name, "plan-a.md")
@@ -369,6 +370,35 @@ describe("plan gate", () => {
 
   test("soleDecomposedPlan yields the empty name for an empty scan", () => {
     assert.equal(soleDecomposedPlan(scanFromRows([])), "")
+  })
+
+  test("boundVerdictApproval binds a unique issue-number match first", () => {
+    const fx = track(makeMultiDecompStore("issue-545-work.md", "other.md"))
+    const scan = createPlansScanCache(fx.port).get(fx.projectDir)
+    // The unique issue match binds even over an explicit unrelated mention.
+    assert.deepEqual(boundVerdictApproval(["other.md"], scan, ["545"]), {
+      name: "issue-545-work.md",
+      key: scan.fileKeys.get("issue-545-work.md"),
+      provenance: "reviewer",
+      rule: "issue",
+    })
+  })
+
+  test("boundVerdictApproval falls through an ambiguous or missing issue match", () => {
+    const two = track(makeMultiDecompStore("issue-545-a.md", "issue-545-b.md", "named.md"))
+    const twoScan = createPlansScanCache(two.port).get(two.projectDir)
+    // Two filenames carry 545: ambiguous, falls through to the candidates.
+    assert.deepEqual(boundVerdictApproval(["named.md"], twoScan, ["545"]), {
+      name: "named.md",
+      key: twoScan.fileKeys.get("named.md"),
+      provenance: "reviewer",
+      rule: "candidates",
+    })
+    // No filename carries the issue: falls through, and with no candidates
+    // and two decomposed plans, nothing binds.
+    const miss = track(makeMultiDecompStore("a.md", "b.md"))
+    const missScan = createPlansScanCache(miss.port).get(miss.projectDir)
+    assert.equal(boundVerdictApproval([], missScan, ["999"]), null)
   })
 
   test("the plan-store port forwards telemetry rows to the deps' sink", () => {

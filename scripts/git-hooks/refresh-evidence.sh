@@ -1,7 +1,10 @@
 #!/bin/sh
 # turnstile evidence auto-refresh body, shared by the post-commit,
 # post-merge, and post-rewrite shims: after any head-moving operation,
-# re-emit the evidence bundle only when the badge is stale. Evidence-only
+# re-emit the evidence bundle only when the badge is stale. The emit is
+# session-scoped: it binds only to the emitting session's own task (via the
+# hook name passed through --hook), and without a session id it is skipped
+# and journaled, never projected from the global journal tail. Evidence-only
 # commits (the emit's own commit) are skipped by the emitter's walk-back,
 # so this cannot loop. A volatile-only refresh (exit 3: only the emit
 # timestamp and journal fields moved) is suppressed on post-merge by
@@ -37,7 +40,7 @@ fi
 
 # The emitter command is single-sourced so the failure hint below names the
 # same invocation the hook runs.
-emit="node scripts/evidence.mjs --task latest --out .turnstile/evidence.json --emit-if-stale"
+emit="node scripts/evidence.mjs --task latest --hook \"$1\" --out .turnstile/evidence.json --emit-if-stale"
 # The badge pair's state before the emit: the post-merge suppression below
 # may only undo the emit's own write, never a pre-existing dirty state.
 pre=$(git status --porcelain -- .turnstile/evidence.json .turnstile/evidence.md)

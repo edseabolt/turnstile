@@ -333,15 +333,24 @@ export interface Gates {
    * being the sha256 hex of the plan's spec region); zero candidates, an
    * ambiguous set, an
    * absent dir, or an unreadable dir fail open to undefined (the approval
-   * stays unbound and keeps the dir-signature rule).
+   * stays unbound and keeps the dir-signature rule). When `text` is
+   * non-empty, a unique decomposed plan whose filename carries one of the
+   * text's issue numbers binds first — a deliberate divergence from the
+   * Claude Code human arm's candidates-first order, because the observed
+   * mis-bind was a unique-but-wrong candidate (a prose citation of an
+   * unrelated plan); otherwise the candidates intersection rule applies
+   * unchanged.
    * @param projectDir The current project directory.
    * @param candidates The plan names extracted from the dispatch prompt
    *     (`promptPlanNames` output).
+   * @param text The raw text the candidates were extracted from ("" when
+   *     absent): its issue numbers drive the precedence rule.
    * @returns The unique bound identity, or undefined when unresolvable.
    */
   planApprovalBinding(
     projectDir: string,
     candidates: string[],
+    text?: string,
   ): { name: string; key: string } | undefined
   /**
    * Classifies a parent tool call's target path against the bound active

@@ -72,6 +72,45 @@ function solePlanRowFallback(
 }
 
 /**
+ * The binding-reason strings a plan APPROVE can journal: `bound` (the
+ * binding resolved through the primary rules), `sole-row-fallback` (the
+ * reviewer-only sole plan row resolved it), `unbound-no-candidates` (nothing
+ * bound and the candidates list was empty), and `unbound` (nothing bound
+ * otherwise). A BLOCK approval journals no reason.
+ */
+type PlanBindingReason = "bound" | "sole-row-fallback" | "unbound-no-candidates" | "unbound"
+
+/**
+ * Journals one `plan-binding` entry naming why an approval bound the way it
+ * did: written whenever the binding resolved through a fallback or resolved
+ * nothing, so a silent mis-bind stays diagnosable (on the reviewer verdict
+ * path after the `plan` entry, on the human approval path before it).
+ * Telemetry only: never throws into the caller (the capture paths are
+ * fail-open), and replay-inert (`parseReplayEntry` returns null for
+ * unlisted types).
+ * @param st The plan-verdict state.
+ * @param sessionID The parent session the approval bound for.
+ * @param reason The binding reason.
+ * @param candidates The deduped candidates the binding resolved from.
+ * @param plan The bound plan name ("" when nothing bound).
+ */
+function journalPlanBindingBody(
+  st: PlanVerdictState,
+  sessionID: string,
+  reason: PlanBindingReason,
+  candidates: string[],
+  plan: string,
+): void {
+  st.journaler.journal({
+    type: "plan-binding",
+    sessionID,
+    reason,
+    candidates: [...new Set(candidates)],
+    plan,
+  })
+}
+
+/**
  * Stamps a plan-reviewer verdict's approval against the current plan-store
  * signature so a later re-plan is detectable at dispatch time. An APPROVE
  * against an unreadable dir stamps "" (unknown): the approval is accepted
@@ -83,7 +122,9 @@ function solePlanRowFallback(
  * verdicts only: a human approval never falls back), and when that
  * resolves nothing too, the approval stays unbound (the dir-signature rule
  * applies). A BLOCK clears the stamp and the identity (hygiene). Mutates
- * `s` in place.
+ * `s` in place and returns why the binding resolved as it did (`""` for a
+ * BLOCK): `bound`, `sole-row-fallback`, `unbound-no-candidates`, or
+ * `unbound`.
  * @param st The plan-verdict state.
  * @param s The session's gate state (mutated).
  * @param result The verdict result ("APPROVE" or "BLOCK").
@@ -96,6 +137,7 @@ function solePlanRowFallback(
  *     supplied outside the planner is in the store by the time it binds.
  * @param human True when the approval came from the human release channel
  *     (the human arm never takes the sole-row fallback).
+ * @returns The binding reason, or "" for a BLOCK.
  */
 function stampPlanApprovalBody(
   st: PlanVerdictState,
@@ -105,7 +147,7 @@ function stampPlanApprovalBody(
   candidates: string[],
   ingestText: string,
   human: boolean,
-): void {
+): PlanBindingReason | "" {
   if (result === "APPROVE") {
     // Pre-bind ingestion from the RAW candidate names (unfiltered by the
     // scan): each not-yet-recorded candidate lands as a draft row first, so
@@ -118,16 +160,17 @@ function stampPlanApprovalBody(
       }
     }
     s.plansSignature = st.gates.plansSignature(projectDir) ?? ""
-    const b =
-      st.gates.planApprovalBinding(projectDir, candidates) ??
-      (human ? null : solePlanRowFallback(st, projectDir))
+    const primary = st.gates.planApprovalBinding(projectDir, candidates, ingestText)
+    const b = primary ?? (human ? null : solePlanRowFallback(st, projectDir))
     s.approvedPlan = b?.name ?? ""
     s.approvedPlanKey = b?.key ?? ""
-  } else {
-    s.plansSignature = ""
-    s.approvedPlan = ""
-    s.approvedPlanKey = ""
+    if (b !== null) return primary !== null ? "bound" : "sole-row-fallback"
+    return [...new Set(candidates)].length === 0 ? "unbound-no-candidates" : "unbound"
   }
+  s.plansSignature = ""
+  s.approvedPlan = ""
+  s.approvedPlanKey = ""
+  return ""
 }
 
 /**
@@ -176,6 +219,99 @@ function recordDurablePlanApprovalBody(
 }
 
 /**
+ * The reset-at-capture rebuild: snapshots the just-stamped identity, rebuilds
+ * the task scope CLEAN (no grace merge: `resetState`'s merge arm would carry
+ * the old scope's releases into the new one whenever the boot-replay grace is
+ * still armed), and re-applies the identity to the fresh bucket. The
+ * worktree identity is not task scope: the clean rebuild must not wipe the
+ * fingerprint, or a later interrupted-review recovery carry would find none
+ * to match against.
+ * @param st The plan-verdict state.
+ * @param sessionID The parent session the approval binds for.
+ * @param s The bucket stamped by the binding (its identity is saved).
+ * @param s0 The pre-stamp bucket (its task fingerprint is saved).
+ * @returns The fresh bucket carrying the re-applied identity.
+ */
+function reapplyStampAfterScopeReset(
+  st: PlanVerdictState,
+  sessionID: string,
+  s: GateState,
+  s0: GateState,
+): GateState {
+  const savedPlan = s.approvedPlan
+  const savedKey = s.approvedPlanKey
+  const savedSig = s.plansSignature
+  const savedFingerprint = s0.taskFingerprint
+  st.resetTaskScope(sessionID, false)
+  const fresh = st.ledger.state(sessionID)
+  fresh.approvedPlan = savedPlan
+  fresh.approvedPlanKey = savedKey
+  fresh.plansSignature = savedSig
+  fresh.taskFingerprint = savedFingerprint
+  return fresh
+}
+
+/**
+ * Applies a plan-approval's binding and the pinned scope-transition rule:
+ * stamps the approval against the current plan store FIRST (the binding name
+ * falls out of the stamp), then, when the bound name differs from the
+ * bucket's `activePlan` (including the first binding over the planless ""):
+ * resets the task scope with a clean (non-merge) rebuild, counters,
+ * waiver family, ask latches, evidence, dispatch targets: BEFORE the new
+ * scope is used, re-applying the saved stamp identity to the fresh bucket.
+ * The clean rebuild matters: `resetState`'s merge arm would carry the old
+ * scope's releases into the new one whenever the boot-replay grace is
+ * still armed (a reviewer verdict arriving with no parent prompt admitted
+ * since the restart). An unbound approval (`""`) is a no-op for scope: no
+ * reset, no `activePlan` write (an unbound stamp must not wipe the live
+ * identity: the planless fallback would silently revert to per-prompt
+ * resets). Either way the approved bucket gets `hasPlanVerdict` (plus
+ * `humanApproval` when the capture is human); a bound approval also sets
+ * `activePlan` to the bound name.
+ * @param st The plan-verdict state.
+ * @param sessionID The parent session the approval binds for.
+ * @param projectDir The current project directory (for the plan-store scan).
+ * @param candidates The plan names the approval's dispatch prompt named.
+ * @param human True when the approval provenance is a human prompt marker.
+ * @param ingestText The raw text the candidates were extracted from: the
+ *     body each not-yet-recorded candidate is ingested from before the
+ *     stamp resolves (empty for the human arm, whose capture site already
+ *     ingested the prompt).
+ * @returns The approved bucket (post-reset when the scope changed) and the
+ *     binding reason the stamp resolved.
+ */
+function applyApprovalBindingWithReason(
+  st: PlanVerdictState,
+  sessionID: string,
+  projectDir: string,
+  candidates: string[],
+  human: boolean,
+  ingestText = "",
+): { s: GateState; reason: PlanBindingReason | "" } {
+  const s0 = st.ledger.state(sessionID)
+  const priorActive = s0.activePlan
+  let s = s0
+  const reason = stampPlanApprovalBody(st, s, "APPROVE", projectDir, candidates, ingestText, human)
+  const bound = s.approvedPlan
+  if (approvalResetsScope(priorActive, bound, s0.taskComplete)) {
+    s = reapplyStampAfterScopeReset(st, sessionID, s, s0)
+  }
+  s.hasPlanVerdict = true
+  if (human) s.humanApproval = true
+  if (bound !== "") s.activePlan = bound
+  // The human arm journals here (its only journaling site): a human
+  // approval that bound through no fallback journals nothing, and one that
+  // bound nothing journals why. A fallback-bound human approval journals
+  // only its bound `plan` entry: the human arm never takes the sole-row
+  // fallback, so its non-bound reasons are `unbound-no-candidates` and
+  // `unbound`.
+  if (human && reason !== "" && reason !== "bound") {
+    journalPlanBindingBody(st, sessionID, reason, candidates, s.approvedPlan)
+  }
+  return { s, reason }
+}
+
+/**
  * Applies a plan-approval's binding and the pinned scope-transition rule:
  * stamps the approval against the current plan store FIRST (the binding name
  * falls out of the stamp), then, when the bound name differs from the
@@ -211,33 +347,32 @@ function applyApprovalBindingBody(
   human: boolean,
   ingestText = "",
 ): GateState {
-  const s0 = st.ledger.state(sessionID)
-  const priorActive = s0.activePlan
-  let s = s0
-  stampPlanApprovalBody(st, s, "APPROVE", projectDir, candidates, ingestText, human)
-  const bound = s.approvedPlan
-  if (approvalResetsScope(priorActive, bound, s0.taskComplete)) {
-    // Reset-at-capture: snapshot the just-stamped identity, rebuild the
-    // task scope CLEAN (no grace merge: see the doc), and re-apply it to
-    // the fresh bucket.
-    const savedPlan = s.approvedPlan
-    const savedKey = s.approvedPlanKey
-    const savedSig = s.plansSignature
-    const savedFingerprint = s0.taskFingerprint
-    st.resetTaskScope(sessionID, false)
-    s = st.ledger.state(sessionID)
-    s.approvedPlan = savedPlan
-    s.approvedPlanKey = savedKey
-    s.plansSignature = savedSig
-    // The worktree identity is not task scope: the clean rebuild must not
-    // wipe the stamp, or a later interrupted-review recovery carry would
-    // find no fingerprint to match against.
-    s.taskFingerprint = savedFingerprint
+  return applyApprovalBindingWithReason(st, sessionID, projectDir, candidates, human, ingestText).s
+}
+
+/**
+ * The reviewer arm's binding-reason tail: a fallback-bound or unbound APPROVE
+ * journals why it bound the way it did, after the `plan` entry (the
+ * unreadable-store case already journals its own `plan store unreadable`
+ * error row). A candidates- or issue-bound approval journals nothing.
+ * @param st The plan-verdict state.
+ * @param sid The parent session the approval bound for.
+ * @param result The verdict result ("APPROVE" or "BLOCK").
+ * @param reason The binding reason the stamp resolved ("" for a BLOCK).
+ * @param candidates The round's binding candidates.
+ * @param approvedPlan The bound plan name ("" when nothing bound).
+ */
+function journalReviewerBindingReason(
+  st: PlanVerdictState,
+  sid: string,
+  result: "APPROVE" | "BLOCK",
+  reason: PlanBindingReason | "",
+  candidates: string[],
+  approvedPlan: string,
+): void {
+  if (result === "APPROVE" && reason !== "" && reason !== "bound") {
+    journalPlanBindingBody(st, sid, reason, candidates, approvedPlan)
   }
-  s.hasPlanVerdict = true
-  if (human) s.humanApproval = true
-  if (bound !== "") s.activePlan = bound
-  return s
 }
 
 /**
@@ -255,7 +390,8 @@ function applyApprovalBindingBody(
  *     plan-reviewer dispatch prompt): the body each not-yet-recorded
  *     candidate is ingested from before the stamp resolves. Empty for the
  *     human-binding arm, whose capture site already ingested the prompt.
- * @returns The approved bucket (post-reset when the scope changed).
+ * @returns The approved bucket (post-reset when the scope changed) and the
+ *     binding reason ("" for a BLOCK).
  */
 function stampPlanVerdict(
   st: PlanVerdictState,
@@ -265,12 +401,20 @@ function stampPlanVerdict(
   projectDir: string,
   candidates: string[],
   ingestText: string,
-): GateState {
+): { approved: GateState; reason: PlanBindingReason | "" } {
   if (result === "APPROVE") {
-    return applyApprovalBindingBody(st, sessionID, projectDir, candidates, false, ingestText)
+    const applied = applyApprovalBindingWithReason(
+      st,
+      sessionID,
+      projectDir,
+      candidates,
+      false,
+      ingestText,
+    )
+    return { approved: applied.s, reason: applied.reason }
   }
   stampPlanApprovalBody(st, s, result, projectDir, candidates, ingestText, false)
-  return s
+  return { approved: s, reason: "" }
 }
 
 /**
@@ -327,7 +471,7 @@ async function journalPlanApprovalBody(
   const s = st.ledger.state(sid)
   s.hasPlanVerdict = result === "APPROVE"
   const projectDir = await st.resolveProjectDir(sid)
-  const approved = stampPlanVerdict(
+  const { approved, reason } = stampPlanVerdict(
     st,
     sid,
     s,
@@ -348,6 +492,10 @@ async function journalPlanApprovalBody(
     // unstampable approval spreads nothing (legacy lines unchanged).
     ...planApprovalStampFieldsBody(approved),
   })
+  // A fallback-bound or unbound APPROVE journals why it bound the way it
+  // did, after the `plan` entry (the unreadable-store case already journals
+  // its own `plan store unreadable` error row).
+  journalReviewerBindingReason(st, sid, result, reason, candidates, approved.approvedPlan)
   st.journaler.traceEvent("plan-reviewer", "verdict", traceMarker, sid)
   if (result === "APPROVE") {
     // The attributed task has its plan: clear the intent-nudge latch exactly

@@ -1919,6 +1919,42 @@ test("promptPlanNames and planApprovalBinding resolve the dispatch's plan candid
 })
 
 /**
+ * The verdict paths' binding precedence: when the dispatch text names issue
+ * numbers, a unique decomposed plan whose filename carries one binds first —
+ * over an explicit `.md` mention of an unrelated plan (the observed mis-bind
+ * was a unique-but-wrong candidate, a prose citation) — and an ambiguous
+ * issue match falls through to the candidates intersection. Without text the
+ * candidates rule applies unchanged.
+ */
+test("planApprovalBinding prefers a unique issue-number match over a wrong .md mention", () => {
+  const { project, gates } = bootUnitPlans({
+    "issue-545-work.md": DECOY_BODY,
+    "issue-546-next.md": WORK_BODY,
+    "unrelated.md": "# U\nuni body\n## Decomposition\n\n- chunk-1\n",
+  })
+  // A unique issue match binds over the explicit unrelated .md mention.
+  const bound = gates.planApprovalBinding(
+    project,
+    ["unrelated.md"],
+    "review for #545, see unrelated.md",
+  )
+  assert.equal(bound?.name, "issue-545-work.md")
+  // An ambiguous issue match (two filenames carry 545) falls through to the
+  // candidates intersection.
+  const ambiguous = bootUnitPlans({
+    "issue-545-a.md": DECOY_BODY,
+    "issue-545-b.md": WORK_BODY,
+    "named.md": "# N\nnamed body\n## Decomposition\n\n- chunk-1\n",
+  })
+  assert.equal(
+    ambiguous.gates.planApprovalBinding(ambiguous.project, ["named.md"], "fix #545")?.name,
+    "named.md",
+  )
+  // No text: the candidates rule applies unchanged (no issue precedence).
+  assert.equal(gates.planApprovalBinding(project, ["unrelated.md"])?.name, "unrelated.md")
+})
+
+/**
  * The red plan-gate summary names the first blocker: the prompt-referenced
  * existing plans in prompt order, else the session's bound plan when it still
  * exists, else the first sorted pending plan (the legacy fallback). A prompt
