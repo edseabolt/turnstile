@@ -27,6 +27,7 @@ import { DatabaseSync } from "node:sqlite"
 
 import { seedDraftPlans, tmpDir } from "../support/helpers.ts"
 import { closeDatabase, openDatabase } from "../../src/journal/db.ts"
+import { projectScope } from "../../src/journal/project-scope.mjs"
 import { recordDraftPlan, type PlansStorePort } from "../../src/gates/plans-store.ts"
 
 const reviewScript = join(
@@ -221,6 +222,99 @@ test("an unopenable database exits 1 with the open failure", () => {
     const r = runPlans(dir, ["decomposition"])
     assert.equal(code(r), 1)
     assert.match(r.stderr, /could not open the journal database/)
+  } finally {
+    rmSync(dir, { recursive: true, force: true })
+  }
+})
+
+/**
+ * Flips one draft plan row to an approved spec row in the home's plan store,
+ * so the drafts listing's scheme filter is exercisable against both shapes.
+ * @param home The temp turnstile home.
+ * @param projectDir The project directory the row is scoped under.
+ * @param name The plan row name.
+ */
+function flipToSpec(home: string, projectDir: string, name: string): void {
+  const realDir = fs.realpathSync(projectDir)
+  const db = openDatabase(join(home, "turnstile.db"))
+  const scope = projectScope(realDir)
+  const row = db.store.approvalsForProject("opencode", scope).find((r) => r.name === name)
+  if (row !== undefined) db.store.upsertApproval({ ...row, scheme: "spec" })
+  closeDatabase(db)
+}
+
+test("--drafts lists only the draft rows, one line per row", () => {
+  const dir = tmpDir()
+  try {
+    const project = tmpDir("turnstile-plans-project-")
+    seedDraftPlans(dir, project, { "draft-plan.md": BODY, "spec-plan.md": BODY + "extra\n" })
+    flipToSpec(dir, project, "spec-plan.md")
+    const r = runPlans(dir, ["--drafts"], project)
+    assert.equal(code(r), 0)
+    assert.match(r.stdout, /^draft-plan\.md {2}opencode {2}\S+ {2}\S+ {2}\S+\n$/)
+    assert.doesNotMatch(r.stdout, /spec-plan\.md/)
+  } finally {
+    rmSync(dir, { recursive: true, force: true })
+  }
+})
+
+test("--drafts --project narrows the listing to the named project's scope", () => {
+  const dir = tmpDir()
+  try {
+    const mine = seedProject(dir, "mine.md")
+    seedProject(dir, "theirs.md")
+    const r = runPlans(dir, ["--drafts", "--project", mine], mine)
+    assert.equal(code(r), 0)
+    assert.match(r.stdout, /mine\.md/)
+    assert.doesNotMatch(r.stdout, /theirs\.md/)
+  } finally {
+    rmSync(dir, { recursive: true, force: true })
+  }
+})
+
+test("--drafts --json prints the envelope with the draft row fields", () => {
+  const dir = tmpDir()
+  try {
+    const project = seedProject(dir, "feat.md")
+    const r = runPlans(dir, ["--drafts", "--json"], project)
+    assert.equal(code(r), 0)
+    const doc = JSON.parse(r.stdout)
+    assert.equal(doc.command, "plans")
+    assert.equal(doc.data.hits.length, 1)
+    const hit = doc.data.hits[0]
+    assert.equal(hit.name, "feat.md")
+    assert.equal(hit.scheme, "draft")
+    assert.equal(typeof hit.createdAt, "string")
+    assert.equal(typeof hit.updatedAt, "string")
+    assert.equal("snippet" in hit, false)
+  } finally {
+    rmSync(dir, { recursive: true, force: true })
+  }
+})
+
+test("--drafts with zero draft rows exits 0 with no output", () => {
+  const dir = tmpDir()
+  try {
+    const project = seedProject(dir, "feat.md")
+    flipToSpec(dir, project, "feat.md")
+    const r = runPlans(dir, ["--drafts"], project)
+    assert.equal(code(r), 0)
+    assert.equal(r.stdout, "")
+  } finally {
+    rmSync(dir, { recursive: true, force: true })
+  }
+})
+
+test("a query together with --drafts exits 2 with the usage error", () => {
+  const dir = tmpDir()
+  try {
+    const r = runPlans(dir, ["somequery", "--drafts"])
+    assert.equal(code(r), 2)
+    assert.match(r.stderr, /a query with --drafts is not supported/)
+    const rJson = runPlans(dir, ["somequery", "--drafts", "--json"])
+    assert.equal(code(rJson), 2)
+    const doc = JSON.parse(rJson.stdout)
+    assert.equal(doc.error.code, "usage")
   } finally {
     rmSync(dir, { recursive: true, force: true })
   }

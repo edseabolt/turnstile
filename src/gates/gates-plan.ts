@@ -60,6 +60,7 @@ interface PlanGates {
   planApprovalBinding(
     projectDir: string,
     candidates: string[],
+    text?: string,
   ): { name: string; key: string } | undefined
   planImpactFor(
     projectDir: string,

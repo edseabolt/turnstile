@@ -95,21 +95,32 @@ export function promptIssueNumbers(text: string): string[] {
 }
 
 /**
- * The decomposed plans whose filenames carry one of the text's issue
- * numbers (the digits bounded by non-digits on both sides, so `545` does
- * not match `issue-5450-x.md`). Pure text over the scan; callers bind only
- * a unique match.
- * @param text The text scanned for issue numbers.
+ * The decomposed plans whose filenames carry one of the given issue numbers
+ * (the digits bounded by non-digits on both sides, so `545` does not match
+ * `issue-5450-x.md`). Pure text over the scan; callers bind only a unique
+ * match.
+ * @param numbers The issue numbers (digit strings) to match filenames
+ *     against.
  * @param scan The current plan-store scan.
  * @returns The matching decomposed plan names, scan order, deduped.
  */
-export function issuePlanMatches(text: string, scan: PlansScan): string[] {
-  const numbers = promptIssueNumbers(text)
+export function issueNumberPlanMatches(numbers: string[], scan: PlansScan): string[] {
   if (numbers.length === 0) return []
   const hits = [...scan.decomp].filter((name) =>
     numbers.some((n) => new RegExp(`(?:^|\\D)${n}(?!\\d)`).test(name)),
   )
   return [...new Set(hits)]
+}
+
+/**
+ * The decomposed plans whose filenames carry one of the text's issue
+ * numbers. Pure text over the scan; callers bind only a unique match.
+ * @param text The text scanned for issue numbers.
+ * @param scan The current plan-store scan.
+ * @returns The matching decomposed plan names, scan order, deduped.
+ */
+export function issuePlanMatches(text: string, scan: PlansScan): string[] {
+  return issueNumberPlanMatches(promptIssueNumbers(text), scan)
 }
 
 /**
@@ -622,27 +633,42 @@ export function bindingForScan(
 }
 
 /**
- * Returns the plan identity to bind an approval to: the dispatch prompt's
- * plan candidates intersected with the project's plan rows. Exactly one
- * distinct candidate that exists in the store binds (`{ name, key }`, the
- * key being that plan's spec-region sha256 hex); zero candidates, an
- * ambiguous set, or an unreadable store fail open to undefined (the
- * approval stays unbound and keeps the store-signature rule). The candidate
- * intersection itself is the exported {@link bindingForScan} core, shared
- * with the Claude Code verdict capture.
+ * Returns the plan identity to bind an approval to: when `text` is
+ * non-empty, a unique decomposed plan whose filename carries one of the
+ * text's issue numbers binds first (a deliberate divergence from the Claude
+ * Code human arm's candidates-first order, because the observed mis-bind
+ * was a unique-but-wrong candidate, a prose citation of an unrelated plan);
+ * otherwise the dispatch prompt's plan candidates intersected with the
+ * project's plan rows. Exactly one distinct candidate that exists in the
+ * store binds (`{ name, key }`, the key being that plan's spec-region sha256
+ * hex); zero candidates, an ambiguous set, or an unreadable store fail open
+ * to undefined (the approval stays unbound and keeps the store-signature
+ * rule). The candidate intersection itself is the exported
+ * {@link bindingForScan} core, shared with the Claude Code verdict capture.
  * @param st The shared plan-gate status state.
  * @param projectDir The current project directory.
  * @param candidates The plan names extracted from the dispatch prompt
  *     (`promptPlanNames` output).
+ * @param text The raw text the candidates were extracted from ("" when
+ *     absent): its issue numbers drive the precedence rule.
  * @returns The unique bound identity, or undefined when unresolvable.
  */
 function planApprovalBinding(
   st: PlanGateStatusState,
   projectDir: string,
   candidates: string[],
+  text = "",
 ): { name: string; key: string } | undefined {
   try {
-    return bindingForScan(st.cache.get(projectDir), candidates)
+    const scan = st.cache.get(projectDir)
+    if (text !== "") {
+      const issueHits = issueNumberPlanMatches(promptIssueNumbers(text), scan)
+      if (issueHits.length === 1) {
+        // The unique issue match is a scan member, so its key exists.
+        return { name: issueHits[0]!, key: scan.fileKeys.get(issueHits[0]!)! }
+      }
+    }
+    return bindingForScan(scan, candidates)
   } catch (e) {
     // Journal the fail-open so the unreadable plan store stays observable.
     journalPlansUnreadable(st.journaler, e)
@@ -720,6 +746,7 @@ interface PlanGateStatusSurfaces {
   planApprovalBinding(
     projectDir: string,
     candidates: string[],
+    text?: string,
   ): { name: string; key: string } | undefined
   planImpactFor(
     projectDir: string,
@@ -747,8 +774,8 @@ export function createPlanGateStatus(
     planSummary: (projectDir, activeName) => planSummary(st, projectDir, activeName),
     plansSignature: (projectDir) => plansSignature(st, projectDir),
     planEchoText: (projectDir, names) => planEchoTextOf(st, projectDir, names),
-    planApprovalBinding: (projectDir, candidates) =>
-      planApprovalBinding(st, projectDir, candidates),
+    planApprovalBinding: (projectDir, candidates, text) =>
+      planApprovalBinding(st, projectDir, candidates, text),
     planImpactFor: (projectDir, activePlan, targetPath, matchInText) =>
       planImpactFor(st, projectDir, activePlan, targetPath, matchInText),
   }

@@ -31,12 +31,18 @@ interface DurableCall {
  * @param opts The binding result and the project's plan rows.
  * @returns The state plus the captured writes.
  */
-function stateOver(opts: { binding: { name: string; key: string } | null; rows: ApprovalRow[] }): {
+function stateOver(opts: {
+  binding: { name: string; key: string } | null
+  rows: ApprovalRow[]
+  textBinding?: { name: string; key: string } | null
+}): {
   st: PlanVerdictState
   s: GateState
   writes: DurableCall[]
+  journaled: Record<string, unknown>[]
 } {
   const writes: DurableCall[] = []
+  const journaled: Record<string, unknown>[] = []
   const s = {
     plansSignature: "unset",
     approvedPlan: "unset",
@@ -48,7 +54,7 @@ function stateOver(opts: { binding: { name: string; key: string } | null; rows: 
   } as unknown as GateState
   const st: PlanVerdictState = {
     journaler: {
-      journal: () => {},
+      journal: (row: Record<string, unknown>) => journaled.push(row),
       traceEvent: () => {},
       harness: "test",
       store: { approvalsForProject: () => opts.rows },
@@ -64,7 +70,12 @@ function stateOver(opts: { binding: { name: string; key: string } | null; rows: 
     } as unknown as GateLedger,
     gates: {
       plansSignature: (_projectDir: string) => "sig",
-      planApprovalBinding: (_projectDir: string, _candidates: string[]) => opts.binding,
+      // The fake honors the text argument: a non-empty dispatch text binds
+      // the issue-number match (the verdict paths' precedence rule), an
+      // empty one resolves nothing, so a test can pin that the raw text
+      // reaches the binding resolution.
+      planApprovalBinding: (_projectDir: string, _candidates: string[], text?: string) =>
+        text === undefined || text === "" ? opts.binding : (opts.textBinding ?? opts.binding),
     } as unknown as Gates,
     planReviewTarget: new Map([["p1", ["plan-a.md"]]]),
     planReviewPrompt: new Map(),
@@ -72,7 +83,7 @@ function stateOver(opts: { binding: { name: string; key: string } | null; rows: 
     clearIntentNudge: () => {},
     resetTaskScope: () => {},
   }
-  return { st, s, writes }
+  return { st, s, writes, journaled }
 }
 
 /** A draft plan row with the identity fields filled in. */
@@ -149,4 +160,96 @@ test("the human arm never takes the sole-plan-row fallback", () => {
   assert.equal(s.approvedPlan, "")
   assert.equal(s.approvedPlanKey, "")
   assert.deepEqual(writes, [])
+})
+
+test("a verdict APPROVE threads the dispatch text into the binding resolution", async () => {
+  // The divergence pin: the verdict path passes the raw dispatch text, so a
+  // unique issue-number match can bind over an explicit unrelated .md
+  // mention (the fake resolves the issue match only when text arrives).
+  const { st, writes } = stateOver({
+    binding: null,
+    rows: [],
+    textBinding: { name: "issue-545-work.md", key: "k-545" },
+  })
+  st.planReviewPrompt.set("p1", "review for #545, see unrelated.md")
+  const surfaces = createPlanVerdict(st)
+  await surfaces.journalPlanApproval("p1", "c1", "APPROVE", "VERDICT: APPROVE", "reviewer", "m")
+  assert.deepEqual(writes, [
+    { name: "issue-545-work.md", key: "k-545", projectDir: "/p", provenance: "reviewer" },
+  ])
+})
+
+test("a fallback-bound APPROVE journals plan-binding after the plan entry", async () => {
+  const { st, journaled } = stateOver({ binding: null, rows: [planRow("solo.md", "k-solo")] })
+  const surfaces = createPlanVerdict(st)
+  await surfaces.journalPlanApproval("p1", "c1", "APPROVE", "VERDICT: APPROVE", "reviewer", "m")
+  assert.equal(journaled.length, 2)
+  assert.equal(journaled[0]!.type, "plan")
+  assert.deepEqual(journaled[1], {
+    type: "plan-binding",
+    sessionID: "p1",
+    reason: "sole-row-fallback",
+    candidates: ["plan-a.md"],
+    plan: "solo.md",
+  })
+})
+
+test("an unbound APPROVE with no candidates journals unbound-no-candidates", async () => {
+  const { st, journaled } = stateOver({ binding: null, rows: [] })
+  st.planReviewTarget.set("p1", [])
+  const surfaces = createPlanVerdict(st)
+  await surfaces.journalPlanApproval("p1", "c1", "APPROVE", "VERDICT: APPROVE", "reviewer", "m")
+  const binding = journaled.find((r) => r.type === "plan-binding")
+  assert.deepEqual(binding, {
+    type: "plan-binding",
+    sessionID: "p1",
+    reason: "unbound-no-candidates",
+    candidates: [],
+    plan: "",
+  })
+})
+
+test("a candidates-bound APPROVE journals no plan-binding row", async () => {
+  const { st, journaled } = stateOver({ binding: { name: "plan-a.md", key: "k-a" }, rows: [] })
+  const surfaces = createPlanVerdict(st)
+  await surfaces.journalPlanApproval("p1", "c1", "APPROVE", "VERDICT: APPROVE", "reviewer", "m")
+  assert.deepEqual(
+    journaled.filter((r) => r.type === "plan-binding"),
+    [],
+  )
+})
+
+test("a BLOCK verdict journals no plan-binding row", async () => {
+  const { st, journaled } = stateOver({ binding: null, rows: [] })
+  const surfaces = createPlanVerdict(st)
+  await surfaces.journalPlanApproval("p1", "c1", "BLOCK", "VERDICT: BLOCK", "reviewer", "m")
+  assert.deepEqual(
+    journaled.filter((r) => r.type === "plan-binding"),
+    [],
+  )
+})
+
+test("the human arm journals plan-binding only when it binds nothing", () => {
+  // Bound: no plan-binding row. Unbound: one row, after nothing else (the
+  // human arm's plan entry journals at its capture site, after this call).
+  const bound = stateOver({ binding: { name: "plan-a.md", key: "k-a" }, rows: [] })
+  const boundSurfaces = createPlanVerdict(bound.st)
+  boundSurfaces.applyApprovalBinding("p1", "/p", ["plan-a.md"], true)
+  assert.deepEqual(
+    bound.journaled.filter((r) => r.type === "plan-binding"),
+    [],
+  )
+  const unbound = stateOver({ binding: null, rows: [] })
+  const unboundSurfaces = createPlanVerdict(unbound.st)
+  const s = unboundSurfaces.applyApprovalBinding("p1", "/p", ["plan-a.md"], true)
+  assert.equal(s.approvedPlan, "")
+  assert.deepEqual(unbound.journaled, [
+    {
+      type: "plan-binding",
+      sessionID: "p1",
+      reason: "unbound",
+      candidates: ["plan-a.md"],
+      plan: "",
+    },
+  ])
 })

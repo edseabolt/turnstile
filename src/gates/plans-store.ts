@@ -191,6 +191,22 @@ export function journalPlansUnreadable(journaler: PlansStorePort, e: unknown): v
   journaler.journal({ type: "error", error: `plan store unreadable: ${e}` })
 }
 /**
+ * Normalizes a plan row name to the form every binding and scan consumer
+ * resolves: a valid name without the `.md` extension gains it, so a raw
+ * mention (or an out-of-plugin writer) lands under the name the plan-store
+ * scan and the approval binding match against. A name whose `.md` form
+ * would overflow the length cap keeps its sanitized raw form instead of
+ * being dropped. Invalid names stay "".
+ * @param name The raw plan name.
+ * @returns The normalized name, or "" when the name is invalid.
+ */
+function normalizePlanName(name: string): string {
+  const n = sanitizePlanName(name)
+  if (n === "" || n.endsWith(".md")) return n
+  return sanitizePlanName(`${n}.md`) || n
+}
+
+/**
  * Records (or updates) one plan row as a draft: the plan text enters the
  * database under the text's spec-region content key with `scheme: "draft"`.
  * Recording a draft for a name replaces any other row carrying that name
@@ -206,7 +222,8 @@ export function journalPlansUnreadable(journaler: PlansStorePort, e: unknown): v
  * error journals and reports false.
  * @param journaler The telemetry writer (its storage port writes the row).
  * @param projectDir The current project directory (the scope key).
- * @param name The plan name (path-free; a hostile name is dropped).
+ * @param name The plan name (path-free; a hostile name is dropped; a valid
+ *     name without the `.md` extension is stored under its `.md` form).
  * @param text The plan text to store.
  * @returns True when the row landed.
  */
@@ -216,7 +233,7 @@ export function recordDraftPlan(
   name: string,
   text: string,
 ): boolean {
-  const n = sanitizePlanName(name)
+  const n = normalizePlanName(name)
   if (n === "" || text === "") return false
   const key = sanitizePlanKey(specKeyOf(text))
   const project = projectScope(projectDir)
@@ -268,10 +285,11 @@ export function ingestMissingDraftPlan(
   name: string,
   text: string,
 ): boolean {
-  if (sanitizePlanName(name) === "") return false
-  if (planText(journaler, projectDir, name) !== null) return true
+  const n = normalizePlanName(name)
+  if (n === "") return false
+  if (planText(journaler, projectDir, n) !== null) return true
   const body = ingestionBody(text)
-  return body === null ? false : recordDraftPlan(journaler, projectDir, name, body)
+  return body === null ? false : recordDraftPlan(journaler, projectDir, n, body)
 }
 
 /**
@@ -319,7 +337,7 @@ export function ingestPlanEcho(
 ): boolean {
   const body = echoBody(text)
   if (body === null) return false
-  const name = candidates.find((c) => sanitizePlanName(c) !== "") ?? planNameFromHeading(body)
+  const name = candidates.find((c) => normalizePlanName(c) !== "") ?? planNameFromHeading(body)
   if (name === "") return false
   return recordDraftPlan(journaler, projectDir, name, body)
 }
