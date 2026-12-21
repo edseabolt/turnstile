@@ -60,14 +60,16 @@ with their producer identity (model/host when recorded), for one session,
 or for
 every session when no sessionID is given. Read-only: nothing is written.
 
-With --verify, instead checks the journal hash chain: every journal file
-family folds across its rotation generations, each committed epoch's Merkle
-root is re-derived, and the epoch refs are verified against the configured
-anchor sinks. Exit 0 when the chain is intact and anchored; exit 1 on the
-first broken link or any unanchored/mismatched ref; exit 2 on usage errors.
+With --verify, instead checks the journal hash chain: every journal
+family's rows in the database fold oldest-first, each committed
+epoch's Merkle root is re-derived, and the epoch refs are verified against
+the configured anchor sinks. Exit 0 when the chain is intact and anchored;
+exit 1 on the first broken link or any unanchored/mismatched ref; exit 2 on
+usage errors.
 
-With --verify --session <id>, the check is scoped: only the shared journal
-and that session's sink fold, each prov:* row reports its inclusion proof
+With --verify --session <id>, the check is scoped: only that session's rows
+and every harness's shared family in the journal database fold, each
+prov:* row reports its inclusion proof
 (row hash, Merkle path, anchored status, weakest vouching trust domain),
 and a mutated prov:* row is localized to the row and its epoch. --json is
 honored in scoped mode only.
@@ -79,8 +81,9 @@ Options:
                     configured replayTailLines)
   --verify          Verify the journal hash chain and anchors instead of
                     rendering
-  --session <id>    With --verify: scope the check to one session's sink
-                    plus the shared journal, with per-row inclusion proofs
+  --session <id>    With --verify: scope the check to that session's rows
+                    and every harness's shared family in the journal
+                    database, with per-row inclusion proofs
   --help            Show this help`
 
 /** Render bound for `prov:stated` text so one long prompt cannot blow out a row. */
@@ -273,13 +276,13 @@ function emit(entries, json) {
 }
 
 /**
- * Resolves the config, walks the sinks, and filters to the prov rows (the
- * resolve-and-read step of `main`). A malformed explicit session ID writes
- * the error to stderr.
+ * Resolves the config, reads the journal database, and filters to the prov
+ * rows (the resolve-and-read step of `main`). A malformed explicit session
+ * ID writes the error to stderr.
  * @param {{ sessionID: string, tail: number | null }} args The parsed args.
- * @returns {{ files: string[], entries: Record<string, unknown>[] } | number}
- *     The walked files with the prov entries, or the exit code to return
- *     when the session ID is malformed (2).
+ * @returns {{ entries: Record<string, unknown>[] } | number}
+ *     The prov entries, or the exit code to return when the session ID is
+ *     malformed (2).
  */
 function resolveAndRead(args, json) {
   const { home, tailLines } = resolveConfig(process.env, args.tail)
@@ -459,8 +462,8 @@ async function verifyAndReport(args, store) {
 }
 
 /**
- * Entry point. Parses args, walks the journal sinks, and prints the prov
- * rows. An empty ledger exits 0 with no output; usage errors exit 2.
+ * Entry point. Parses args, reads the journal database, and prints the
+ * prov rows. An empty ledger exits 0 with no output; usage errors exit 2.
  * @param {string[]} argv Arguments after the `prov` subcommand.
  * @returns {number | Promise<number>} The process exit code.
  */

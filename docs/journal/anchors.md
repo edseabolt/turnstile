@@ -129,7 +129,8 @@ export, a factory throw, or a malformed sink each become a journaled
 `anchor-sink:` warning and the entry is skipped, never a boot failure.
 
 **Row-level inclusion proofs (`prov --verify --session <id>`).** The scoped
-variant folds only the shared journal and the target session's sink.
+variant folds the target session's rows and every harness's shared family
+in the journal database.
 `merklePath`/`merklePathRoot` (`src/journal/chain.ts`) derive a per-row audit
 path under the same Bitcoin-style pairwise/self-hash conventions as
 `merkleRoot` (odd nodes hashed with themselves, plus a final root self-hash,
