@@ -546,8 +546,8 @@ numbers binds first (a deliberate divergence from the Claude Code human
 arm's candidates-first order, because the observed mis-bind was a
 unique-but-wrong candidate: a prose citation of an unrelated plan), then
 the prompt-candidates intersection, then the reviewer-only sole-plan-row
-fallback, which binds only a row whose text carries a `## Decomposition`
-heading (the same decomposed-only rule the Claude Code fallback applies),
+fallback, which binds only a row whose text carries the `## Decomposition`
+marker (the same decomposed-only rule the Claude Code fallback applies),
 so a verdict can never bind a non-plan row; a fallback-bound or unbound
 APPROVE journals a `plan-binding` row
 naming the reason. The approval-time spec key rides the row
