@@ -12,7 +12,7 @@
 import { isMarkerContracted, isReviewerAgent } from "../config/reviewers.ts"
 import { agentFromDeliveryEvent } from "../dispatch/child-registration.ts"
 import { dispatchStampKey } from "../dispatch/dispatch-guard.ts"
-import { planNameFromHeading, recordDraftPlan } from "../gates/plans-store.ts"
+import { carriesDecomposition, recordDraftPlan, resolvePlanRowName } from "../gates/plans-store.ts"
 import { asSessionID, classifyDelivery } from "./delivery.ts"
 import { isBashTool, isTaskTool, isWriteEditTool, writeEditTargets } from "./tool-normalize.ts"
 import { observeToolEvent } from "./surface-selfcheck.ts"
@@ -168,13 +168,18 @@ async function attributePlanDelivery(
 
 /**
  * Records a delivered planner result as a plan-store draft row (the
- * production write path for planner-produced plans): the row name is the
- * planner dispatch prompt's unique `*.md` candidate when there is exactly
- * one, otherwise the plan's first `# ` heading derives it; a delivery with
- * neither names nothing and is dropped with a one-line journal row
- * (observability only). Fail-open: any error journals and
- * never touches the delivery. Exported for the fail-open test, which drives
- * the guard with a hostile context.
+ * production write path for planner-produced plans). The delivery is
+ * shape-admitted: only a text carrying the `## Decomposition` marker
+ * records,
+ * so a background-dispatch notification or other planless delivery journals
+ * a one-line drop row and records nothing. The row name resolves through the
+ * shared rule ({@link resolvePlanRowName}): the plan's first `# ` heading
+ * owns it, a dispatch prompt's `*.md` candidate only when it agrees with the
+ * heading or already names an existing row, else the single candidate; a
+ * delivery with no resolvable name is dropped with a one-line journal row
+ * (observability only). Fail-open: any error journals and never touches the
+ * delivery. Exported for the fail-open test, which drives the guard with a
+ * hostile context.
  * @param ctx The shared per-setup context.
  * @param child The planner's child session ID (resolved to its parent for
  *     the dispatch candidates and the project scope).
@@ -187,9 +192,21 @@ export function recordPlannerPlanDelivery(
 ): void {
   try {
     if (output === "") return
+    if (!carriesDecomposition(output)) {
+      ctx.journaler.journal({
+        type: "error",
+        error: `planner plan delivery dropped: no plan-shaped body for child ${child}`,
+      })
+      return
+    }
     const parent = ctx.ledger.parentOf(child)
     const candidates = [...new Set(ctx.plannerPlanTarget.get(parent) ?? [])]
-    const name = candidates.length === 1 ? candidates[0]! : planNameFromHeading(output)
+    const name = resolvePlanRowName(
+      ctx.journaler,
+      ctx.currentProjectDir(parent),
+      candidates,
+      output,
+    )
     if (name === "") {
       ctx.journaler.journal({
         type: "error",

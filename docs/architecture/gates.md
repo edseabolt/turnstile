@@ -86,9 +86,19 @@ carry an `updatedAt` at or after the anchor (the mechanical delivery
 write; a row stamped exactly at the anchor admits). On a freshness miss
 the dispatch prompt's plan echo is ingested as the side-effect write
 (`ingestPlanEcho` in `src/gates/plans-store.ts`: only a fenced code block
-carrying a `## Decomposition` heading ingests, so a planless prompt
+carrying the `## Decomposition` marker ingests, so a planless prompt
 records nothing) and the scan is re-read, so a just-written echo row
 admits and a stale same-named row the prompt merely names never does.
+The mechanical delivery write is shape-admitted too
+(`recordPlannerPlanDelivery` in `src/hooks/tool-hooks-after.ts`): a
+planner result is recorded only when its text carries the `## Decomposition`
+marker, so a background-dispatch notification or other planless delivery
+journals a drop row and records nothing. Row names resolve through one
+rule (`resolvePlanRowName` in `src/gates/plans-store.ts`): the plan's
+first heading owns the name; a dispatch prompt's `*.md` mention names the
+row only when it agrees with that heading or already names an existing
+row (a re-plan supersedes in place), so a prose doc citation ("follow
+AGENTS.md") never names a plan row.
 The admit signal is the project's newest plan row stamp regardless of
 name, so a concurrent session's plan write in the same project after
 this parent's planner dispatch can admit this parent's reviewer
@@ -96,7 +106,7 @@ dispatch (an accepted trade-off: per-project freshness over per-plan
 bookkeeping).
 The block message names both recoveries (re-dispatch the planner, or
 paste the plan text into the dispatch prompt inside a fenced code block
-that carries a `## Decomposition` heading) and carries no waiver escape
+that carries the `## Decomposition` marker) and carries no waiver escape
 tail: a waiver cannot conjure a plan to review. The gate is wrapped
 fail-open for an unreadable plan store: reads fail, a `plan store
 unreadable` row is journaled, and the dispatch proceeds. A store that
@@ -536,7 +546,10 @@ numbers binds first (a deliberate divergence from the Claude Code human
 arm's candidates-first order, because the observed mis-bind was a
 unique-but-wrong candidate: a prose citation of an unrelated plan), then
 the prompt-candidates intersection, then the reviewer-only sole-plan-row
-fallback; a fallback-bound or unbound APPROVE journals a `plan-binding` row
+fallback, which binds only a row whose text carries the `## Decomposition`
+marker (the same decomposed-only rule the Claude Code fallback applies),
+so a verdict can never bind a non-plan row; a fallback-bound or unbound
+APPROVE journals a `plan-binding` row
 naming the reason. The approval-time spec key rides the row
 (`planKey`) and replays with it, so the plan gate detects a re-plan the
 same way the OpenCode reconcile does: a bound approval whose plan's

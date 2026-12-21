@@ -416,10 +416,39 @@ test("ingestPlanEcho: an unfenced marker text records nothing (fenced-only echo)
   assert.equal(planText(port, dir, "prose-plan.md"), null)
 })
 
-test("ingestPlanEcho: the first viable candidate names the row", () => {
+test("ingestPlanEcho: an agreeing candidate names the row; a disagreeing one never does", () => {
   const { port, dir } = openedPort()
-  assert.equal(ingestPlanEcho(port, dir, ["named.md", "other.md"], fenced(PLAN_TEXT)), true)
-  assert.equal(planText(port, dir, "named.md"), `${PLAN_TEXT}\n`)
+  // The plan's heading owns the name: a candidate that agrees with it names
+  // the row (the same name either way), and a disagreeing candidate is
+  // ignored in favor of the heading.
+  assert.equal(
+    ingestPlanEcho(port, dir, ["presence-gate-plan.md", "other.md"], fenced(PLAN_TEXT)),
+    true,
+  )
+  assert.equal(planText(port, dir, "presence-gate-plan.md"), `${PLAN_TEXT}\n`)
+})
+
+test("ingestPlanEcho: a disagreeing candidate never names the row (heading wins)", () => {
+  const { port, dir } = openedPort()
+  // A prose doc mention ("other.md") in the prompt must not name the row:
+  // the heading-derived name stands.
+  assert.equal(ingestPlanEcho(port, dir, ["other.md"], fenced(PLAN_TEXT)), true)
+  assert.equal(planText(port, dir, "other.md"), null)
+  assert.equal(planText(port, dir, "presence-gate-plan.md"), `${PLAN_TEXT}\n`)
+})
+
+test("ingestPlanEcho: a candidate naming an existing row supersedes it in place", () => {
+  const { port, dir } = openedPort()
+  // A re-plan whose new heading derives a different name still replaces the
+  // existing row the prompt names, instead of forking a second row.
+  assert.equal(recordDraftPlan(port, dir, "named.md", PLAN_TEXT), true)
+  const replan = fenced("# A New Title\n\n## Decomposition\n\n- chunk-1\n")
+  assert.equal(ingestPlanEcho(port, dir, ["named.md"], replan), true)
+  assert.equal(
+    planText(port, dir, "named.md"),
+    "# A New Title\n\n## Decomposition\n\n- chunk-1\n\n",
+  )
+  assert.equal(planText(port, dir, "a-new-title.md"), null)
 })
 
 test("ingestPlanEcho: a heading derives the row name without candidates", () => {

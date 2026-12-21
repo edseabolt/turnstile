@@ -813,7 +813,13 @@ test("plan gate: stale verdict for one child does not attribute to another child
  * `changed` flag left the second session's stale approval ungated.
  */
 test("plan gate: plan-file change invalidates every approved session", async () => {
-  const { h, restore, project, metricsDir } = await bootWithPlan()
+  // The seeded row carries a `## Decomposition` block (so the sole-row
+  // fallback, the binding route for these prompt-less approvals, binds
+  // them), and the executor prompts cite chunk-1 (a decomposed plan's
+  // dispatches must cite a chunk).
+  const { h, restore, project, metricsDir } = await bootWithPlan(
+    "# P\n\n## Decomposition\n\n- chunk-1: do it\n",
+  )
   try {
     // Two independent sessions each approve and run a green dispatch. Each
     // approval is delivered on a child of its parent:
@@ -832,7 +838,7 @@ test("plan gate: plan-file change invalidates every approved session", async () 
     await callTool(h, "execute.before", {
       tool: "task",
       sessionID: "p1",
-      input: { agent: "executor", prompt: "do the work" },
+      input: { agent: "executor", prompt: "do the work chunk-1" },
     })
     await callTool(h, "execute.after", {
       tool: "task",
@@ -843,7 +849,7 @@ test("plan gate: plan-file change invalidates every approved session", async () 
     await callTool(h, "execute.before", {
       tool: "task",
       sessionID: "p2",
-      input: { agent: "executor", prompt: "do the work" },
+      input: { agent: "executor", prompt: "do the work chunk-1" },
     })
     // Re-plan invalidates BOTH sessions (future mtime bumps past timer tick).
     // Re-plan: re-record the draft under a new body (the row key is the
@@ -854,7 +860,7 @@ test("plan gate: plan-file change invalidates every approved session", async () 
         callTool(h, "execute.before", {
           tool: "task",
           sessionID: "p1",
-          input: { agent: "executor", prompt: "do the work" },
+          input: { agent: "executor", prompt: "do the work chunk-1" },
         }),
       /durable plan approval for "plan\.md" no longer covers/,
     )
@@ -863,7 +869,7 @@ test("plan gate: plan-file change invalidates every approved session", async () 
         callTool(h, "execute.before", {
           tool: "task",
           sessionID: "p2",
-          input: { agent: "executor", prompt: "do the work" },
+          input: { agent: "executor", prompt: "do the work chunk-1" },
         }),
       /durable plan approval for "plan\.md" no longer covers/,
     )
@@ -883,12 +889,12 @@ test("plan gate: plan-file change invalidates every approved session", async () 
     await callTool(h, "execute.before", {
       tool: "task",
       sessionID: "p1",
-      input: { agent: "executor", prompt: "do the work" },
+      input: { agent: "executor", prompt: "do the work chunk-1" },
     })
     await callTool(h, "execute.before", {
       tool: "task",
       sessionID: "p2",
-      input: { agent: "executor", prompt: "do the work" },
+      input: { agent: "executor", prompt: "do the work chunk-1" },
     })
   } finally {
     restore()
@@ -901,7 +907,10 @@ test("plan gate: plan-file change invalidates every approved session", async () 
  * scan exists to (on the old code) suppress invalidation on the first scan.
  */
 test("plan gate: approve then edit blocks the first dispatch", async () => {
-  const { h, restore, project, metricsDir } = await bootWithPlan()
+  // The seeded row carries a `## Decomposition` marker: the sole-row
+  // fallback (the binding route for this prompt-less approval) binds only a
+  // decomposed row.
+  const { h, restore, project, metricsDir } = await bootWithPlan("# P\n\n## Decomposition\n")
   try {
     // A plan-reviewer delivery attributed to the parent must arrive on the
     // child session id: register the child→parent edge first, so
@@ -1486,7 +1495,13 @@ test("plan gate: re-recording identical plan content keeps approval green", asyn
  * because the content key (sha256) differs — row size plays no role.
  */
 test("plan gate: a same-length content rewrite invalidates the approval", async () => {
-  const { h, restore, metricsDir, project } = await bootWithPlan("# P\n")
+  // The seeded row carries a `## Decomposition` block (so the sole-row
+  // fallback, the binding route for this prompt-less approval, binds it),
+  // and the executor prompts cite chunk-1 (a decomposed plan's dispatches
+  // must cite a chunk).
+  const { h, restore, metricsDir, project } = await bootWithPlan(
+    "# P\n\n## Decomposition\n\n- chunk-1: do it\n",
+  )
   try {
     // A plan-reviewer delivery attributed to the parent must arrive on the
     // child session id: register the child→parent edge first, so
@@ -1504,7 +1519,7 @@ test("plan gate: a same-length content rewrite invalidates the approval", async 
     await callTool(h, "execute.before", {
       tool: "task",
       sessionID: "p1",
-      input: { agent: "executor", prompt: "do the work" },
+      input: { agent: "executor", prompt: "do the work chunk-1" },
     })
     // Same-length rewrite (both 4 bytes), a different content key. The
     // sole-plan-row fallback bound the approval to plan.md, so the rewrite
@@ -1515,7 +1530,7 @@ test("plan gate: a same-length content rewrite invalidates the approval", async 
         callTool(h, "execute.before", {
           tool: "task",
           sessionID: "p1",
-          input: { agent: "executor", prompt: "do the work" },
+          input: { agent: "executor", prompt: "do the work chunk-1" },
         }),
       /durable plan approval for "plan\.md" no longer covers/,
     )
@@ -1791,8 +1806,11 @@ test("plan gate: approval survives a same-content move between directories", asy
  * journal carrying only it restores nothing).
  */
 test("plan gate: a content change after a move invalidates loudly with STALE", async () => {
+  // The seeded row carries a `## Decomposition` marker: the sole-row
+  // fallback (the binding route for this prompt-less approval) binds only a
+  // decomposed row.
   const { h, metricsDir, restore, projectB, sessionRecords } = await bootWithMove(
-    "# P\n",
+    "# P\n\n## Decomposition\n",
     "# P revised\n",
   )
   try {

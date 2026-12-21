@@ -63,7 +63,7 @@ async function boot(
 /** Boots in a temp project dir with a draft plan row in the boot's journal
  *  database, so an executor dispatch is gated. */
 async function bootWithPlan(
-  planBody = "# P\n",
+  planBody = "# P\n\n## Decomposition\n\n- chunk-1: do it\n",
 ): Promise<{ h: FakeHost; metricsDir: string; project: string; restore: () => void }> {
   const project = tmpDir()
   const metricsDir = tmpDir()
@@ -230,7 +230,7 @@ test("a registered parents plan approval survives >64 noisy children and protect
     await callTool(h, "execute.before", {
       tool: "task",
       sessionID: "p1",
-      input: { agent: "executor", prompt: "do the work" },
+      input: { agent: "executor", prompt: "do the work chunk-1" },
     })
     const blocked = journalEntries(metricsDir).filter(
       (l) => l.type === "blocked" && l.sessionID === "p1" && l.reason === "no-plan-verdict",
@@ -261,7 +261,7 @@ test("a registered parents plan approval survives >64 noisy children and protect
     await callTool(h, "execute.before", {
       tool: "task",
       sessionID: "n1",
-      input: { agent: "executor", prompt: "do the work" },
+      input: { agent: "executor", prompt: "do the work chunk-1" },
     })
   } finally {
     restore()

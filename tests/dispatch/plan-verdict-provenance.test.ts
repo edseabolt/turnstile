@@ -88,7 +88,10 @@ function stateOver(opts: {
   return { st, s, writes, journaled }
 }
 
-/** A draft plan row with the identity fields filled in. */
+/** A draft plan row with the identity fields filled in. The text carries a
+ * `## Decomposition` marker: the sole-row fallback binds only a decomposed
+ * row, so a marker-less fixture would be refused and change what these
+ * tests assert. */
 function planRow(name: string, key: string): ApprovalRow {
   return {
     harness: "test",
@@ -98,7 +101,7 @@ function planRow(name: string, key: string): ApprovalRow {
     scheme: "draft",
     updatedAt: "2026-01-01T00:00:00.000Z",
     createdAt: "2026-01-01T00:00:00.000Z",
-    plan: "# plan",
+    plan: "# plan\n\n## Decomposition\n\n- step one\n",
     provenance: null,
   }
 }
@@ -139,6 +142,61 @@ test("an unbound reviewer APPROVE with multiple plan rows records nothing", asyn
   const surfaces = createPlanVerdict(st)
   await surfaces.journalPlanApproval("p1", "c1", "APPROVE", "VERDICT: APPROVE", "reviewer", "m")
   assert.deepEqual(writes, [])
+})
+
+test("a mixed store binds the approval to the sole decomposed plan row", async () => {
+  // A marker-less garbage row does not make the store ambiguous: the
+  // fallback filters it out, so one decomposed row plus any number of
+  // garbage rows binds the approval to the decomposed plan.
+  const { st, writes, journaled } = stateOver({
+    binding: null,
+    rows: [
+      { ...planRow("garbage.md", "k-garbage"), plan: "# plan, no decomposition" },
+      planRow("real.md", "k-real"),
+    ],
+  })
+  const surfaces = createPlanVerdict(st)
+  await surfaces.journalPlanApproval("p1", "c1", "APPROVE", "VERDICT: APPROVE", "reviewer", "m")
+  assert.deepEqual(writes, [
+    { name: "real.md", key: "k-real", projectDir: "/p", provenance: "reviewer" },
+  ])
+  assert.deepEqual(
+    journaled.filter((r) => r.type === "plan-binding"),
+    [
+      {
+        type: "plan-binding",
+        sessionID: "p1",
+        reason: "sole-row-fallback",
+        candidates: ["plan-a.md"],
+        plan: "real.md",
+      },
+    ],
+  )
+})
+
+test("a marker-less sole plan row is refused by the fallback and stays unbound", async () => {
+  // The sole-row fallback binds only a decomposed row: a lone garbage row
+  // (no `## Decomposition` marker) must leave the approval unbound, journal
+  // the `unbound` reason, and record no durable approval.
+  const { st, writes, journaled } = stateOver({
+    binding: null,
+    rows: [{ ...planRow("solo.md", "k-solo"), plan: "# plan, no decomposition" }],
+  })
+  const surfaces = createPlanVerdict(st)
+  await surfaces.journalPlanApproval("p1", "c1", "APPROVE", "VERDICT: APPROVE", "reviewer", "m")
+  assert.deepEqual(writes, [])
+  assert.deepEqual(
+    journaled.filter((r) => r.type === "plan-binding"),
+    [
+      {
+        type: "plan-binding",
+        sessionID: "p1",
+        reason: "unbound",
+        candidates: ["plan-a.md"],
+        plan: "",
+      },
+    ],
+  )
 })
 
 test("the human arm records the durable approval with human provenance", () => {

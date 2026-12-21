@@ -123,14 +123,17 @@ test("plans-store.ts exposes the store helpers and scan-cache factory", async ()
   assert.deepEqual(Object.keys(mod).sort(), [
     "DRAFT_SCHEME",
     "activePlan",
+    "carriesDecomposition",
     "createPlansScanCache",
     "ingestMissingDraftPlan",
     "ingestPlanEcho",
+    "ingestStrictDraftPlan",
     "journalPlansUnreadable",
     "planNameFromHeading",
     "planText",
     "plansSignature",
     "recordDraftPlan",
+    "resolvePlanRowName",
     "scanFromRows",
   ])
 })

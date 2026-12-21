@@ -14,7 +14,7 @@ import type { GateState } from "../util/types.ts"
 import type { Gates } from "../gates/gates.ts"
 import { approvalResetsScope } from "../state/task-scope.ts"
 import { projectScope, sanitizePlanName } from "../state/ledger.ts"
-import { ingestMissingDraftPlan } from "../gates/plans-store.ts"
+import { carriesDecomposition, ingestStrictDraftPlan } from "../gates/plans-store.ts"
 
 /**
  * The state the plan-verdict concern reads and mutates: the shared deps and
@@ -50,8 +50,12 @@ export interface PlanVerdictState {
  * dispatch names no resolvable plan), the approval binds to the project's
  * sole plan row so it still lands durably. Zero plan rows no-ops (the
  * approval stays unbound, fail-open as before); multiple rows stay unbound
- * (the store is ambiguous); exactly one row binds to that row's name and
- * content key. Fail-open: an unreadable store reads as no fallback.
+ * (the store is ambiguous); a sole row whose text carries no
+ * `## Decomposition` marker is refused too (matching the Claude Code
+ * adapter's `soleDecomposedPlan` rule), so the approval stays unbound and
+ * journals `unbound`/`unbound-no-candidates`; exactly one decomposed row
+ * binds to that row's name and content key. Fail-open: an unreadable store
+ * reads as no fallback.
  * @param st The plan-verdict state.
  * @param projectDir The current project directory (the scope key).
  * @returns The fallback identity, or null when no sole row resolves.
@@ -63,7 +67,9 @@ function solePlanRowFallback(
   try {
     const rows = st.journaler.store
       .approvalsForProject(st.journaler.harness, projectScope(projectDir))
-      .filter((r) => r.plan !== null && sanitizePlanName(r.name) !== "")
+      .filter(
+        (r) => r.plan !== null && sanitizePlanName(r.name) !== "" && carriesDecomposition(r.plan),
+      )
     if (rows.length !== 1) return null
     return { name: rows[0]!.name, key: rows[0]!.key }
   } catch {
@@ -132,9 +138,12 @@ function journalPlanBindingBody(
  * @param candidates The plan names extracted from the dispatch prompt
  *     (the round's binding candidates).
  * @param ingestText The raw text the candidates were extracted from (the
- *     dispatch or approval prompt): the body each not-yet-recorded
- *     candidate is ingested from before the binding resolves, so a plan
- *     supplied outside the planner is in the store by the time it binds.
+ *     dispatch or approval prompt): each not-yet-recorded candidate is
+ *     ingested from it under the strict plan shape (a fenced
+ *     `## Decomposition` block or a whole text carrying the marker) before
+ *     the binding resolves, so a plan supplied outside the planner is in the
+ *     store by the time it binds; a dispatch prompt with no plan-shaped body
+ *     ingests nothing.
  * @param human True when the approval came from the human release channel
  *     (the human arm never takes the sole-row fallback).
  * @returns The binding reason, or "" for a BLOCK.
@@ -150,14 +159,13 @@ function stampPlanApprovalBody(
 ): PlanBindingReason | "" {
   if (result === "APPROVE") {
     // Pre-bind ingestion from the RAW candidate names (unfiltered by the
-    // scan): each not-yet-recorded candidate lands as a draft row first, so
-    // the binding below resolves against a scan that already holds it.
+    // scan), under the strict plan shape: a plan-shaped body lands as a
+    // draft row first, so the binding below resolves against a scan that
+    // already holds it. A prompt with no plan-shaped body ingests nothing.
     // Skipped when no ingestion body is threaded (the human-binding arm:
     // its capture site already ingested the prompt).
     if (ingestText !== "") {
-      for (const name of [...new Set(candidates)]) {
-        ingestMissingDraftPlan(st.journaler, projectDir, name, ingestText)
-      }
+      ingestStrictDraftPlan(st.journaler, projectDir, [...new Set(candidates)], ingestText)
     }
     s.plansSignature = st.gates.plansSignature(projectDir) ?? ""
     const primary = st.gates.planApprovalBinding(projectDir, candidates, ingestText)

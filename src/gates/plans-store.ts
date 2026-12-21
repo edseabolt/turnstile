@@ -96,9 +96,7 @@ function wholeKeyOf(text: string): string {
 export function scanFromRows(rows: ApprovalRow[]): PlansScan {
   const withText = rows.filter((r) => r.plan !== null && sanitizePlanName(r.name) !== "")
   const names = withText.map((r) => r.name).sort()
-  const decomp = new Set(
-    withText.filter((r) => r.plan!.includes("## Decomposition")).map((r) => r.name),
-  )
+  const decomp = new Set(withText.filter((r) => carriesDecomposition(r.plan!)).map((r) => r.name))
   return {
     key:
       names.length === 0
@@ -318,9 +316,9 @@ function echoBody(text: string): string | null {
  * re-record of a stale same-named row refreshes its `updatedAt` (a plan
  * deliberately pasted into the dispatch prompt is this round's plan). The
  * body is the fenced `## Decomposition` block the prompt carries
- * ({@link echoBody}); it is recorded as a draft under the first candidate
- * name that survives the row-name alphabet, else the plan heading's derived
- * name. A prompt with no fenced plan block ingests nothing and reports
+ * ({@link echoBody}); it is recorded as a draft under the shared row-name
+ * rule ({@link resolvePlanRowName}). A prompt with no fenced plan block
+ * ingests nothing and reports
  * false, so a planless dispatch prompt can never pollute the store through
  * this path. Fail-open (see {@link recordDraftPlan}).
  * @param journaler The telemetry writer.
@@ -337,18 +335,145 @@ export function ingestPlanEcho(
 ): boolean {
   const body = echoBody(text)
   if (body === null) return false
-  const name = candidates.find((c) => normalizePlanName(c) !== "") ?? planNameFromHeading(body)
+  const name = resolvePlanRowName(journaler, projectDir, candidates, body)
   if (name === "") return false
+  return recordDraftPlan(journaler, projectDir, name, body)
+}
+
+/**
+ * The plan rows already recorded for the project, keyed by lowercase name.
+ * The row-name resolver's existing-row probe: the key is the lowercase
+ * name so a candidate can match a stored row regardless of case, and the
+ * value is the stored row's own name so a case-variant re-plan supersedes
+ * the row under its recorded spelling. Fail-open: a database error
+ * journals (see {@link journalPlansUnreadable}) and reads as no rows, so a
+ * hostile store can never block a recording.
+ * @param journaler The telemetry writer (its storage port reads the rows).
+ * @param projectDir The current project directory (the scope key).
+ * @returns The lowercase-name map of existing rows, empty when the store is
+ *     unreadable.
+ */
+function existingPlanRowsByName(
+  journaler: PlansStorePort,
+  projectDir: string,
+): Map<string, string> {
+  try {
+    return new Map(
+      journaler.store
+        .approvalsForProject(journaler.harness, projectScope(projectDir))
+        .filter((r) => r.plan !== null)
+        .map((r) => [r.name.toLowerCase(), r.name]),
+    )
+  } catch (e) {
+    journalPlansUnreadable(journaler, e)
+    return new Map()
+  }
+}
+
+/**
+ * Resolves the row name a delivered plan records under: the plan's own
+ * first-heading name ({@link planNameFromHeading}) owns the row. A dispatch
+ * prompt's `*.md` candidate is trusted only when its {@link normalizePlanName}
+ * form equals that heading name (case-insensitive) or already names an
+ * existing row for the project, matched case-insensitively against the
+ * stored names (a re-plan supersedes in place under the stored row's own
+ * spelling, so the re-record replaces the old row instead of forking a
+ * second one); otherwise
+ * the heading name stands and a prose doc citation ("follow AGENTS.md")
+ * never names a plan row. When the body derives no heading and exactly one
+ * valid candidate exists, that candidate names the row (drop avoidance: a
+ * heading-less plan with a single target should not be discarded). No
+ * heading and zero or multiple valid candidates resolve to `""` (the caller
+ * drops the delivery). Fail-open: the existing-row read journals and reads
+ * as no rows on a database error.
+ * @param journaler The telemetry writer (its storage port reads the rows).
+ * @param projectDir The current project directory (the scope key).
+ * @param candidates The plan names the dispatch prompt names (may be empty).
+ * @param body The plan-shaped body the name is derived from.
+ * @returns The resolved row name, or "" when none resolves.
+ */
+export function resolvePlanRowName(
+  journaler: PlansStorePort,
+  projectDir: string,
+  candidates: string[],
+  body: string,
+): string {
+  const heading = planNameFromHeading(body)
+  if (heading !== "") {
+    const existing = existingPlanRowsByName(journaler, projectDir)
+    for (const c of candidates) {
+      const n = normalizePlanName(c)
+      if (n === "") continue
+      if (n.toLowerCase() === heading.toLowerCase()) return heading
+      const stored = existing.get(n.toLowerCase())
+      if (stored !== undefined) return stored
+    }
+    return heading
+  }
+  const valid = [...new Set(candidates)].filter((c) => normalizePlanName(c) !== "")
+  return valid.length === 1 ? normalizePlanName(valid[0]!) : ""
+}
+
+/**
+ * The plan body the strict verdict-path ingestion accepts: a fenced code
+ * block carrying `## Decomposition` ({@link echoBody}), else the whole text
+ * when it carries the marker. The fence-free heading arm of
+ * {@link ingestionBody} is deliberately unreachable here: a plan-reviewer
+ * dispatch prompt that merely carries an ATX heading is prose, not a plan,
+ * and must never be recorded as the plan's content.
+ * @param text The verdict-path ingestion text.
+ * @returns The body to record, or null when nothing is plan-shaped.
+ */
+function strictIngestionBody(text: string): string | null {
+  const fenced = echoBody(text)
+  if (fenced !== null) return fenced
+  return carriesDecomposition(text) ? text : null
+}
+
+/**
+ * Ingests a plan at the plan-reviewer verdict path under the strict plan
+ * shape: when the resolved row name has no row yet, the plan-shaped body
+ * ({@link strictIngestionBody}) is recorded as a draft, so a plan supplied
+ * only in the reviewer's dispatch prompt is in the store by the time the
+ * approval binds. A row that already exists for the resolved name is left
+ * untouched (and reports true). A text with no plan-shaped body ingests
+ * nothing, so a dispatch prompt is never recorded as the plan's content.
+ * Fail-open (see {@link recordDraftPlan} and {@link planText}).
+ * @param journaler The telemetry writer.
+ * @param projectDir The current project directory (the scope key).
+ * @param candidates The plan names the dispatch prompt names (may be empty).
+ * @param text The dispatch prompt text the plan is carried in.
+ * @returns True when a row exists for the resolved name after the call.
+ */
+export function ingestStrictDraftPlan(
+  journaler: PlansStorePort,
+  projectDir: string,
+  candidates: string[],
+  text: string,
+): boolean {
+  const body = strictIngestionBody(text)
+  if (body === null) return false
+  const name = resolvePlanRowName(journaler, projectDir, candidates, body)
+  if (name === "") return false
+  if (planText(journaler, projectDir, name) !== null) return true
   return recordDraftPlan(journaler, projectDir, name, body)
 }
 /** A fenced code block: an info string line, then the body captured whole. */
 const FENCED_BLOCK_RE = /```[^\n]*\n([\s\S]*?)```/g
 /**
  * Whether a body carries the plan-structure marker (`## Decomposition`).
+ * This is a substring containment check, not a heading parse: the marker
+ * string anywhere in the text counts, including inside a fence or a
+ * sentence. The marker check resolves through here for the row scan
+ * ({@link scanFromRows}), the row-name rule ({@link resolvePlanRowName}),
+ * the strict verdict-path ingestion ({@link ingestStrictDraftPlan}), and
+ * the sole-row approval fallback (`solePlanRowFallback` in
+ * `src/dispatch/plan-verdict.ts`). The spec-region split in
+ * `src/gates/plan-scope.ts` keeps its own marker literal.
  * @param body The candidate plan text.
  * @returns True when the body carries the marker.
  */
-function carriesDecomposition(body: string): boolean {
+export function carriesDecomposition(body: string): boolean {
   return body.includes("## Decomposition")
 }
 /**
