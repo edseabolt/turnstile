@@ -142,7 +142,8 @@ function surfaceConfigFallback(message: string): void {
  * empty.
  * @returns The resolution: the config to enforce against, the load-error
  *     message (null when the layered load succeeded), and one warning string
- *     per skipped/invalid key or file problem (empty on a load failure).
+ *     per skipped/invalid key or file problem (the store-open warning rides
+ *     along even on a load failure).
  */
 export function resolveCcConfigDetailed(): {
   config: TurnstileConfig
