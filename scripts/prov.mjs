@@ -61,14 +61,15 @@ or for
 every session when no sessionID is given. Read-only: nothing is written.
 
 With --verify, instead checks the journal hash chain: every journal
-family's rows in the database fold in timestamp order, each committed
+family's rows in the database fold oldest-first, each committed
 epoch's Merkle root is re-derived, and the epoch refs are verified against
 the configured anchor sinks. Exit 0 when the chain is intact and anchored;
 exit 1 on the first broken link or any unanchored/mismatched ref; exit 2 on
 usage errors.
 
 With --verify --session <id>, the check is scoped: only that session's rows
-in the journal database fold, each prov:* row reports its inclusion proof
+and every harness's shared family in the journal database fold, each
+prov:* row reports its inclusion proof
 (row hash, Merkle path, anchored status, weakest vouching trust domain),
 and a mutated prov:* row is localized to the row and its epoch. --json is
 honored in scoped mode only.
@@ -81,7 +82,8 @@ Options:
   --verify          Verify the journal hash chain and anchors instead of
                     rendering
   --session <id>    With --verify: scope the check to that session's rows
-                    in the journal database, with per-row inclusion proofs
+                    and every harness's shared family in the journal
+                    database, with per-row inclusion proofs
   --help            Show this help`
 
 /** Render bound for `prov:stated` text so one long prompt cannot blow out a row. */
