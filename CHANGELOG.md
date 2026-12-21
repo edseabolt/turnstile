@@ -30,6 +30,10 @@ version section.
   converted (recorded paths only; the config file only when its conversion
   preserved every key; exit 4 on per-path deletion errors).
 
+- New vendored skill `turnstile-migrate` guiding legacy JSONL journal
+  migration through `opencode-turnstile migrate` (dry-run first, convert on
+  user OK, `--prune` only on explicit confirmation).
+
 - Claude Code adapter prompt admission and policy injection: a
   `UserPromptSubmit` hook surface runs the same prompt-admission captures as
   OpenCode (`PLAN APPROVED:` human approval binding against the plans dir,

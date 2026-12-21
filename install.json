@@ -74,6 +74,10 @@
       "dest": "~/.config/opencode/skills/turnstile-log/SKILL.md"
     },
     {
+      "src": "skills/turnstile-migrate/SKILL.md",
+      "dest": "~/.config/opencode/skills/turnstile-migrate/SKILL.md"
+    },
+    {
       "src": "skills/turnstile-prov/SKILL.md",
       "dest": "~/.config/opencode/skills/turnstile-prov/SKILL.md"
     },
