@@ -86,13 +86,13 @@ carry an `updatedAt` at or after the anchor (the mechanical delivery
 write; a row stamped exactly at the anchor admits). On a freshness miss
 the dispatch prompt's plan echo is ingested as the side-effect write
 (`ingestPlanEcho` in `src/gates/plans-store.ts`: only a fenced code block
-carrying a `## Decomposition` heading ingests, so a planless prompt
+carrying the `## Decomposition` marker ingests, so a planless prompt
 records nothing) and the scan is re-read, so a just-written echo row
 admits and a stale same-named row the prompt merely names never does.
 The mechanical delivery write is shape-admitted too
 (`recordPlannerPlanDelivery` in `src/hooks/tool-hooks-after.ts`): a
-planner result is recorded only when its text carries a `## Decomposition`
-heading, so a background-dispatch notification or other planless delivery
+planner result is recorded only when its text carries the `## Decomposition`
+marker, so a background-dispatch notification or other planless delivery
 journals a drop row and records nothing. Row names resolve through one
 rule (`resolvePlanRowName` in `src/gates/plans-store.ts`): the plan's
 first heading owns the name; a dispatch prompt's `*.md` mention names the
@@ -106,7 +106,7 @@ dispatch (an accepted trade-off: per-project freshness over per-plan
 bookkeeping).
 The block message names both recoveries (re-dispatch the planner, or
 paste the plan text into the dispatch prompt inside a fenced code block
-that carries a `## Decomposition` heading) and carries no waiver escape
+that carries the `## Decomposition` marker) and carries no waiver escape
 tail: a waiver cannot conjure a plan to review. The gate is wrapped
 fail-open for an unreadable plan store: reads fail, a `plan store
 unreadable` row is journaled, and the dispatch proceeds. A store that

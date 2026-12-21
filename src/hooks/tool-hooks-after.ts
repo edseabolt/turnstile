@@ -169,7 +169,8 @@ async function attributePlanDelivery(
 /**
  * Records a delivered planner result as a plan-store draft row (the
  * production write path for planner-produced plans). The delivery is
- * shape-admitted: only a text carrying a `## Decomposition` heading records,
+ * shape-admitted: only a text carrying the `## Decomposition` marker
+ * records,
  * so a background-dispatch notification or other planless delivery journals
  * a one-line drop row and records nothing. The row name resolves through the
  * shared rule ({@link resolvePlanRowName}): the plan's first `# ` heading

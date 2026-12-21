@@ -676,6 +676,22 @@ test("plans-store: resolvePlanRowName supersedes an existing row the candidate n
   }
 })
 
+test("plans-store: resolvePlanRowName matches an existing row regardless of case", () => {
+  const { port, opened } = openedStore()
+  try {
+    recordDraftPlan(port, "/p", "Plan-Store.md", PLAN)
+    // The existing-row probe is case-insensitive (name normalization is
+    // case-preserving), and a match resolves to the stored row's own
+    // spelling, so a re-plan that spells the name with different case
+    // supersedes in place instead of forking a second row. The body's
+    // heading disagrees with both spellings, so only the probe can resolve.
+    const other = "# Other Plan\n\n## Decomposition\n- step\n"
+    assert.equal(resolvePlanRowName(port, "/p", ["plan-store.md"], other), "Plan-Store.md")
+  } finally {
+    closeDatabase(opened)
+  }
+})
+
 test("plans-store: resolvePlanRowName keeps one valid candidate for a heading-less body", () => {
   const { port, opened } = openedStore()
   try {

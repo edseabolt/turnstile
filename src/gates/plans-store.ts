@@ -341,25 +341,32 @@ export function ingestPlanEcho(
 }
 
 /**
- * The plan names already holding a row for the project, as a set. The
- * row-name resolver's existing-row probe. Fail-open: a database error
+ * The plan rows already recorded for the project, keyed by lowercase name.
+ * The row-name resolver's existing-row probe: the key is the lowercase
+ * name so a candidate can match a stored row regardless of case, and the
+ * value is the stored row's own name so a case-variant re-plan supersedes
+ * the row under its recorded spelling. Fail-open: a database error
  * journals (see {@link journalPlansUnreadable}) and reads as no rows, so a
  * hostile store can never block a recording.
  * @param journaler The telemetry writer (its storage port reads the rows).
  * @param projectDir The current project directory (the scope key).
- * @returns The set of existing row names, empty when the store is unreadable.
+ * @returns The lowercase-name map of existing rows, empty when the store is
+ *     unreadable.
  */
-function existingPlanRowNames(journaler: PlansStorePort, projectDir: string): Set<string> {
+function existingPlanRowsByName(
+  journaler: PlansStorePort,
+  projectDir: string,
+): Map<string, string> {
   try {
-    return new Set(
+    return new Map(
       journaler.store
         .approvalsForProject(journaler.harness, projectScope(projectDir))
         .filter((r) => r.plan !== null)
-        .map((r) => r.name),
+        .map((r) => [r.name.toLowerCase(), r.name]),
     )
   } catch (e) {
     journalPlansUnreadable(journaler, e)
-    return new Set()
+    return new Map()
   }
 }
 
@@ -368,8 +375,10 @@ function existingPlanRowNames(journaler: PlansStorePort, projectDir: string): Se
  * first-heading name ({@link planNameFromHeading}) owns the row. A dispatch
  * prompt's `*.md` candidate is trusted only when its {@link normalizePlanName}
  * form equals that heading name (case-insensitive) or already names an
- * existing row for the project (a re-plan supersedes in place, so the
- * re-record replaces the old row instead of forking a second one); otherwise
+ * existing row for the project, matched case-insensitively against the
+ * stored names (a re-plan supersedes in place under the stored row's own
+ * spelling, so the re-record replaces the old row instead of forking a
+ * second one); otherwise
  * the heading name stands and a prose doc citation ("follow AGENTS.md")
  * never names a plan row. When the body derives no heading and exactly one
  * valid candidate exists, that candidate names the row (drop avoidance: a
@@ -391,12 +400,13 @@ export function resolvePlanRowName(
 ): string {
   const heading = planNameFromHeading(body)
   if (heading !== "") {
-    const existing = existingPlanRowNames(journaler, projectDir)
+    const existing = existingPlanRowsByName(journaler, projectDir)
     for (const c of candidates) {
       const n = normalizePlanName(c)
       if (n === "") continue
       if (n.toLowerCase() === heading.toLowerCase()) return heading
-      if (existing.has(n)) return n
+      const stored = existing.get(n.toLowerCase())
+      if (stored !== undefined) return stored
     }
     return heading
   }
@@ -452,8 +462,14 @@ export function ingestStrictDraftPlan(
 const FENCED_BLOCK_RE = /```[^\n]*\n([\s\S]*?)```/g
 /**
  * Whether a body carries the plan-structure marker (`## Decomposition`).
- * The single home of the marker literal: every shape check, the scan's
- * decomposition set, and the fallback filters resolve through here.
+ * This is a substring containment check, not a heading parse: the marker
+ * string anywhere in the text counts, including inside a fence or a
+ * sentence. The marker check resolves through here for the row scan
+ * ({@link scanFromRows}), the row-name rule ({@link resolvePlanRowName}),
+ * the strict verdict-path ingestion ({@link ingestStrictDraftPlan}), and
+ * the sole-row approval fallback (`solePlanRowFallback` in
+ * `src/dispatch/plan-verdict.ts`). The spec-region split in
+ * `src/gates/plan-scope.ts` keeps its own marker literal.
  * @param body The candidate plan text.
  * @returns True when the body carries the marker.
  */
