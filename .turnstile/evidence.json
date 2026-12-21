@@ -1,22 +1,22 @@
 {
   "schema": "turnstile-evidence/v1",
-  "generatedAt": "2026-12-21T01:41:59.055Z",
+  "generatedAt": "2026-12-21T01:44:36.925Z",
   "noJournal": false,
   "noTask": false,
-  "task": "t-83399d4b",
-  "green": false,
-  "emittedAt": "2026-12-21T01:41:59.052Z",
+  "task": "t-b327d44c",
+  "green": true,
+  "emittedAt": "2026-12-21T01:44:36.922Z",
   "plan": {
-    "verdict": "BLOCK",
-    "marker": "VERDICT: BLOCK crit=0 high=1 med=2 low=1",
-    "at": "2026-12-21T01:34:09.328Z",
+    "verdict": "APPROVE",
+    "marker": "VERDICT: APPROVE crit=0 high=0 med=0 low=3",
+    "at": "2026-12-21T00:28:03.052Z",
     "source": null,
     "stale": false
   },
   "tests": {
     "result": "PASS",
     "marker": "GATE: PASS tests=3378 passed=3378 failed=0",
-    "at": "2026-12-21T01:09:28.755Z",
+    "at": "2026-12-21T00:05:33.668Z",
     "verified": null,
     "mode": null,
     "exitZeroRuns": 0
@@ -30,7 +30,7 @@
   "dispatches": 0,
   "nearMisses": 0,
   "journal": {
-    "lines": 61,
-    "head": "sha256:4eb08f2d6547"
+    "lines": 81,
+    "head": "sha256:3f949c9db3b8"
   }
 }
