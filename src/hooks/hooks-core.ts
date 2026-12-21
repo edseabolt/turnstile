@@ -11,13 +11,11 @@
 
 import { evictTo } from "../util/bounded.ts"
 import * as os from "node:os"
-import { loadConfig, defaultConfig } from "../config/config.ts"
-import { openConfigStore } from "../journal/config-store.ts"
-import type { OpenedDatabase } from "../journal/db.ts"
+import { loadConfig } from "../config/config.ts"
+import { openRuntimeConfigStore } from "../journal/config-store.ts"
 import { sha256Hex16 } from "../journal/chain.ts"
 import { createJournalerForConfig, type Journaler } from "../journal/journal.ts"
 import { runStartupGuards } from "../journal/startup-guards.ts"
-import { thrownReason } from "../journal/migrate-prune.ts"
 import {
   compileMarkerRegex,
   deltaWindowFloorChars,
@@ -1946,37 +1944,11 @@ function nextTaskDeliverySeq(st: CoreState): number {
   return ++st.taskDeliverySeq.current
 }
 
-/**
- * Opens the config-table store for the runtime config build: the store for
- * the resolved home (defaults ⊕ env, per the bootstrap-circularity pin, so
- * this is safe before the journaler exists), or null when the home has no
- * database yet. Fail-open: an open failure (a corrupt or unreadable
- * database file) surfaces as a warning the load journals through the
- * journaler (the database the error is about cannot hold it) and resolves
- * null, so the DB config layer resolves empty and the load proceeds.
- * @param env Environment the config resolves against.
- * @returns The opened read-only store (null when absent or failed) plus the
- *     open-failure warning, when one fired.
- */
-function runtimeConfigStore(env: Record<string, string | undefined>): {
-  store: OpenedDatabase | null
-  warning: string | undefined
-} {
-  try {
-    return { store: openConfigStore(defaultConfig(env).home), warning: undefined }
-  } catch (e) {
-    return {
-      store: null,
-      warning: `config table open failed: ${thrownReason(e)}; the DB config layer resolves empty`,
-    }
-  }
-}
-
 function buildCoreConfig(opts: TurnstileOptions, st: CoreState): void {
   const env = opts.env ?? process.env
   // One store per config build (never per key): opened read-only, handed to
   // the loader, and closed once the synchronous load finishes.
-  const { store, warning: storeWarning } = runtimeConfigStore(env)
+  const { store, warning: storeWarning } = openRuntimeConfigStore(env)
   try {
     const { config, warnings: configWarnings } = loadConfig(
       env,
