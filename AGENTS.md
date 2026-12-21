@@ -34,9 +34,9 @@ The plugin and pipeline subagent definitions are installed by
 `npm run init` (symlinks by default, `--copy` for real copies; manifest:
 `install.json`), making this repo the source of truth for
 `~/.config/opencode/plugin(s)`, `~/.config/opencode/agents`, and
-`~/.config/opencode/skills` (the eleven vendored skills `turnstile-init`,
+`~/.config/opencode/skills` (the twelve vendored skills `turnstile-init`,
 `turnstile-on`, `turnstile-off`, `turnstile-evidence`, `turnstile-config`,
-`turnstile-status`, `turnstile-log`, `turnstile-prov`,
+`turnstile-status`, `turnstile-log`, `turnstile-migrate`, `turnstile-prov`,
 `turnstile-prov-views`, `turnstile-review`, and `turnstile-stats`).
 The subagent definitions the pipeline dispatches (planner, plan-reviewer,
 executor, test-runner, reviewer, debugger) ship as examples in

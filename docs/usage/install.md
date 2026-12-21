@@ -314,7 +314,7 @@ Shared caveats:
 
 ### Vendored skills
 
-The full install ships eleven skills into `~/.config/opencode/skills/`:
+The full install ships twelve skills into `~/.config/opencode/skills/`:
 
 | Skill                  | What it does                                                                                                                                                                                       |
 | ---------------------- | -------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
@@ -326,6 +326,7 @@ The full install ships eleven skills into `~/.config/opencode/skills/`:
 | `turnstile-status`     | Run `status` and present the result readably; forwards options the user names (e.g. `--json`).                                                                                                     |
 | `turnstile-stats`      | Run `stats` and present the rollups readably (near-miss rate, waiver frequency, block reasons, token/cost per task); forwards options the user names (e.g. `--json`).                              |
 | `turnstile-log`        | Tail the JSONL journal via `log` (default `--tail 50`); forwards options the user names.                                                                                                           |
+| `turnstile-migrate`    | Guide a legacy JSONL journal migration via `migrate` (`--dry-run` first, convert on your OK, `--prune` only on explicit confirmation); read-only except for the migration itself.                  |
 | `turnstile-prov`       | Report the decision ledger via `prov` (`prov:stated` prompts, `prov:denied` denials, `prov:waiver` waivers, plus the `gate`/`verdict` credit rows with their producer identity); forwards options. |
 | `turnstile-prov-views` | Show derived views over the decision ledger via `prov-views` (origin labels, chatter noise rate, taste-drift, per-model producer aggregation); forwards options.                                   |
 | `turnstile-review`     | Render a per-task review bundle via `review` (plan verdicts, decomposition evidence, gate history, reviewer verdicts); read-only; forwards options.                                                |
@@ -358,7 +359,7 @@ copy-ready prompt: "Send this yourself (do not let the agent send it):
 (the kill switch), the skill says so and stops; it does not compose a
 prompt that would be refused. A renamed marker (`suspendMarker` in the [configuration](configuration.md)
 table) is picked up automatically because the value always comes from the
-CLI, never from the skill text. All eleven skills forward
+CLI, never from the skill text. All twelve skills forward
 any options you name to the CLI verbatim and surface usage errors instead
 of retrying.
 
@@ -390,10 +391,10 @@ Verify the load:
 claude --plugin-dir <checkout>/claude-code plugin details turnstile
 ```
 
-Expect `Agents (8), Skills (11), Hooks (5)`. That output was measured on
-CLI 2.1.x (the full line the skills amendment in
-[ADR 0001](../adr/0001-cc-plugin-distribution.md) records); a different
-CLI version may format it differently.
+Expect `Agents (8), Skills (12), Hooks (5)` (the skills amendment in
+[ADR 0001](../adr/0001-cc-plugin-distribution.md) records the original
+11-skill measurement; the twelfth skill raises the count). That output was
+measured on CLI 2.1.x; a different CLI version may format it differently.
 
 Note for Windows clones with `core.symlinks=false`: the `claude-code/agents`
 and `claude-code/skills` symlinks materialize as plain text files and Claude

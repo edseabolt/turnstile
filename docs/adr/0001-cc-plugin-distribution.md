@@ -75,6 +75,10 @@ skills in `claude --plugin-dir … plugin details turnstile`. The full
 observed line, re-checked live on pinned CLI 2.1.337, reads
 `Agents (8), Skills (11), Hooks (5)`.
 
+Update (2026-12-20): the twelfth vendored skill (`turnstile-migrate`)
+raises the count the pinned CLI reports to `Skills (12)`. The observation
+above stands as recorded for its date.
+
 Decision: `claude-code/skills` is a committed relative symlink to
 `../skills`. There is one copy of each skill body; no render or copy step
 exists. The `core.symlinks=false` Windows caveat from the agents amendment

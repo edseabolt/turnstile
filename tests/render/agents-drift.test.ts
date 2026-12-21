@@ -73,7 +73,7 @@ test("claude-code/skills is a symlink to ../skills", () => {
   const skillBodies = readdirSync(skillsDir).filter((d) =>
     existsSync(join(skillsDir, d, "SKILL.md")),
   )
-  assert.equal(skillBodies.length, 11, "skills/ must carry exactly 11 skill bodies one level deep")
+  assert.equal(skillBodies.length, 12, "skills/ must carry exactly 12 skill bodies one level deep")
 })
 
 test("every installer agent name has a template in agents/", () => {
