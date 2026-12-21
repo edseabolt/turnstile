@@ -18,13 +18,16 @@ import type { ApprovalRow, JournalStore } from "../../src/journal/store.ts"
 import {
   DRAFT_SCHEME,
   activePlan,
+  carriesDecomposition,
   createPlansScanCache,
   ingestMissingDraftPlan,
+  ingestStrictDraftPlan,
   journalPlansUnreadable,
   planNameFromHeading,
   planText,
   plansSignature,
   recordDraftPlan,
+  resolvePlanRowName,
   scanFromRows,
   type PlansStorePort,
 } from "../../src/gates/plans-store.ts"
@@ -626,6 +629,146 @@ test("plans-store: ingestMissingDraftPlan recognizes an existing row by its .md 
     const rows = port.store.approvalsForProject("test", projectScope("/p"))
     assert.equal(rows.length, 1)
     assert.equal(rows[0]!.plan, PLAN)
+  } finally {
+    closeDatabase(opened)
+  }
+})
+
+test("plans-store: carriesDecomposition detects the marker", () => {
+  assert.equal(carriesDecomposition("## Decomposition\n- step"), true)
+  assert.equal(carriesDecomposition("no marker here"), false)
+})
+
+test("plans-store: resolvePlanRowName lets the heading own the row", () => {
+  const { port, opened } = openedStore()
+  try {
+    // A prose doc citation in the prompt ("follow AGENTS.md") never names a
+    // plan row: the plan's own heading wins. An invalid candidate (a hostile
+    // name) is skipped, not fatal.
+    assert.equal(resolvePlanRowName(port, "/p", ["AGENTS.md"], PLAN), "progress.md")
+    assert.equal(resolvePlanRowName(port, "/p", ["../escape", "AGENTS.md"], PLAN), "progress.md")
+    assert.equal(resolvePlanRowName(port, "/p", [], PLAN), "progress.md")
+  } finally {
+    closeDatabase(opened)
+  }
+})
+
+test("plans-store: resolvePlanRowName trusts a candidate that agrees with the heading", () => {
+  const { port, opened } = openedStore()
+  try {
+    // A candidate whose normalized form equals the heading (case-insensitively)
+    // is trusted, and the heading name stands.
+    assert.equal(resolvePlanRowName(port, "/p", ["Progress.MD", "other.md"], PLAN), "progress.md")
+  } finally {
+    closeDatabase(opened)
+  }
+})
+
+test("plans-store: resolvePlanRowName supersedes an existing row the candidate names", () => {
+  const { port, opened } = openedStore()
+  try {
+    recordDraftPlan(port, "/p", "stored.md", PLAN)
+    // A re-plan whose new heading derives a different name still resolves to
+    // the existing row the prompt names, so the re-record replaces it in place.
+    assert.equal(resolvePlanRowName(port, "/p", ["stored.md"], PLAN), "stored.md")
+  } finally {
+    closeDatabase(opened)
+  }
+})
+
+test("plans-store: resolvePlanRowName keeps one valid candidate for a heading-less body", () => {
+  const { port, opened } = openedStore()
+  try {
+    const headless = "body text\n## Decomposition\n- step"
+    assert.equal(resolvePlanRowName(port, "/p", ["target.md"], headless), "target.md")
+    assert.equal(resolvePlanRowName(port, "/p", ["a.md", "b.md"], headless), "")
+    assert.equal(resolvePlanRowName(port, "/p", [], headless), "")
+    assert.equal(resolvePlanRowName(port, "/p", ["../escape"], headless), "")
+  } finally {
+    closeDatabase(opened)
+  }
+})
+
+test("plans-store: resolvePlanRowName fails open on a hostile store", () => {
+  const journal: unknown[] = []
+  const port: PlansStorePort = {
+    harness: "test",
+    store: {
+      approvalsForProject: (): never => {
+        throw new Error("db down")
+      },
+    } as unknown as PlansStorePort["store"],
+    journal: (e) => journal.push(e),
+  }
+  // The existing-row read fails open to no rows (journaled), so the heading
+  // name stands instead of the candidate.
+  assert.equal(resolvePlanRowName(port, "/p", ["stored.md"], PLAN), "progress.md")
+  assert.ok(
+    journal.some((e) => String((e as Record<string, unknown>).error).includes("plan store")),
+    "the store error is journaled",
+  )
+})
+
+test("plans-store: ingestStrictDraftPlan records a fenced body under the resolved name", () => {
+  const { port, opened } = openedStore()
+  try {
+    // The candidate agrees with the fenced body's heading, so the heading
+    // name stands and the row records under it.
+    const prompt = "Review objective.md:\n\n```\n# Objective\n\n## Decomposition\n- step\n```\n"
+    assert.equal(ingestStrictDraftPlan(port, "/p", ["objective.md"], prompt), true)
+    assert.equal(planText(port, "/p", "objective.md"), "# Objective\n\n## Decomposition\n- step\n")
+  } finally {
+    closeDatabase(opened)
+  }
+})
+
+test("plans-store: ingestStrictDraftPlan accepts an unfenced whole text carrying the marker", () => {
+  const { port, opened } = openedStore()
+  try {
+    // The strict shape's whole-text arm: an unfenced delivery that carries
+    // `## Decomposition` is plan-shaped enough for the verdict path.
+    const text = "# Whole Plan\n\n## Decomposition\n\n- step one\n"
+    assert.equal(ingestStrictDraftPlan(port, "/p", [], text), true)
+    assert.equal(planText(port, "/p", "whole-plan.md"), text)
+  } finally {
+    closeDatabase(opened)
+  }
+})
+
+test("plans-store: ingestStrictDraftPlan never takes the fence-free heading arm", () => {
+  const { port, opened } = openedStore()
+  try {
+    // A heading-only prompt is prose, not a plan: the loose ingestion arm
+    // is deliberately unreachable from the verdict path.
+    assert.equal(
+      ingestStrictDraftPlan(port, "/p", ["supplied.md"], "Review supplied.md:\n\n# Supplied\n"),
+      false,
+    )
+    assert.equal(planText(port, "/p", "supplied.md"), null)
+  } finally {
+    closeDatabase(opened)
+  }
+})
+
+test("plans-store: ingestStrictDraftPlan leaves an existing row untouched", () => {
+  const { port, opened } = openedStore()
+  try {
+    recordDraftPlan(port, "/p", "plan.md", PLAN)
+    const prompt = "Review plan.md:\n\n```\n# Other\n\n## Decomposition\n- step\n```\n"
+    assert.equal(ingestStrictDraftPlan(port, "/p", ["plan.md"], prompt), true)
+    assert.equal(planText(port, "/p", "plan.md"), PLAN, "the row text is untouched")
+  } finally {
+    closeDatabase(opened)
+  }
+})
+
+test("plans-store: ingestStrictDraftPlan ingests nothing without a resolvable name", () => {
+  const { port, opened } = openedStore()
+  try {
+    // A marker-bearing body with no heading and no candidates resolves no
+    // row name, so nothing records.
+    assert.equal(ingestStrictDraftPlan(port, "/p", [], "body\n## Decomposition\n- step"), false)
+    assert.equal(planText(port, "/p", "body.md"), null)
   } finally {
     closeDatabase(opened)
   }

@@ -76,7 +76,12 @@ async function inProject(body: () => Promise<void>): Promise<void> {
  * @param seed Whether to seed the `plan.md` row the prompt names.
  */
 async function deliverBoundApprove(ctx: TurnstileContext, seed: boolean): Promise<void> {
-  if (seed) seedPlanRow(ctx, "p1", "# Plan\n\nSome plan body text.\n", "plan.md")
+  // The seeded row carries a `## Decomposition` marker: the sole-row
+  // fallback (the binding route when the prompt's candidates resolve
+  // nothing) binds only a decomposed row.
+  if (seed) {
+    seedPlanRow(ctx, "p1", "# Plan\n\n## Decomposition\n\nSome plan body text.\n", "plan.md")
+  }
   ctx.ledger.setParent("c1", "p1")
   await ctx.guardedTaskDispatch("p1", "plan-reviewer", "review plan.md", "")
   await ctx.attributePlanVerdict("c1", APPROVE)

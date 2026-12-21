@@ -153,13 +153,40 @@ test("a planner delivery with no unique dispatch candidate derives the row name 
   }
 })
 
-test("a planner delivery with no candidate and no heading records nothing", async () => {
+test("a planner delivery with no dispatch candidates derives the row name from the heading", async () => {
   const { h, metricsDir, project, restore } = await boot()
   try {
     await h.pushEvent({
       type: "session.created",
       data: { sessionID: "c1", parentID: "p1", agent: "planner" },
     })
+    // No execute.before dispatch ran, so the plannerPlanTarget map holds no
+    // candidates for the parent: the delivery still records under the plan
+    // heading's derived name.
+    await callTool(h, "execute.after", {
+      tool: "task",
+      sessionID: "c1",
+      input: { agent: "planner" },
+      result: { output: PLAN_TEXT },
+    })
+    const rows = planRows(metricsDir, project)
+    assert.equal(rows.length, 1)
+    assert.equal(rows[0]!.name, "feature-x.md")
+    assert.equal(rows[0]!.plan, PLAN_TEXT)
+  } finally {
+    restore()
+  }
+})
+
+test("a planless planner delivery records nothing and journals one shape drop", async () => {
+  const { h, metricsDir, project, restore } = await boot()
+  try {
+    await h.pushEvent({
+      type: "session.created",
+      data: { sessionID: "c1", parentID: "p1", agent: "planner" },
+    })
+    // A prose delivery with no `## Decomposition` marker is dropped by the
+    // shape gate before any naming runs.
     await callTool(h, "execute.before", {
       tool: "task",
       sessionID: "p1",
@@ -177,7 +204,39 @@ test("a planner delivery with no candidate and no heading records nothing", asyn
       (l) => l.type === "error" && String(l.error).includes("planner plan delivery dropped"),
     )
     assert.equal(drops.length, 1)
-    assert.match(String(drops[0]!.error), /c1/)
+    assert.match(String(drops[0]!.error), /no plan-shaped body/)
+  } finally {
+    restore()
+  }
+})
+
+test("a marker-bearing planner delivery with no resolvable name records nothing", async () => {
+  const { h, metricsDir, project, restore } = await boot()
+  try {
+    await h.pushEvent({
+      type: "session.created",
+      data: { sessionID: "c1", parentID: "p1", agent: "planner" },
+    })
+    // The body carries the marker but derives no heading and the dispatch
+    // names no candidate: the naming rule resolves "" and the delivery is
+    // dropped with the no-name journal row.
+    await callTool(h, "execute.before", {
+      tool: "task",
+      sessionID: "p1",
+      input: { agent: "planner", prompt: "Write the plan." },
+    })
+    await callTool(h, "execute.after", {
+      tool: "task",
+      sessionID: "c1",
+      input: { agent: "planner" },
+      result: { output: "Body text, no heading.\n\n## Decomposition\n\n- step one\n" },
+    })
+    assert.deepEqual(planRows(metricsDir, project), [])
+    const drops = journalEntries(metricsDir).filter(
+      (l) => l.type === "error" && String(l.error).includes("planner plan delivery dropped"),
+    )
+    assert.equal(drops.length, 1)
+    assert.match(String(drops[0]!.error), /no plan name/)
   } finally {
     restore()
   }
@@ -207,7 +266,17 @@ test("a plan-reviewer APPROVE ingests a plan supplied only in its dispatch promp
       type: "session.created",
       data: { sessionID: "c1", parentID: "p1", agent: "plan-reviewer" },
     })
-    const prompt = "Review supplied-plan.md:\n\n# Supplied Plan\n\nDo the thing.\n"
+    const prompt = [
+      "Review supplied-plan.md:",
+      "",
+      "```",
+      "# Supplied Plan",
+      "",
+      "## Decomposition",
+      "",
+      "- step one",
+      "```",
+    ].join("\n")
     await callTool(h, "execute.before", {
       tool: "task",
       sessionID: "p1",
@@ -226,6 +295,72 @@ test("a plan-reviewer APPROVE ingests a plan supplied only in its dispatch promp
     assert.equal(rows[0]!.scheme, "spec")
     const approval = planEntries(metricsDir).at(-1)!
     assert.equal(approval.plan, "supplied-plan.md")
+  } finally {
+    restore()
+  }
+})
+
+test("a plan-reviewer APPROVE whose prompt carries no plan-shaped body ingests nothing", async () => {
+  const { h, metricsDir, project, restore } = await boot()
+  try {
+    await h.pushEvent({
+      type: "session.created",
+      data: { sessionID: "c1", parentID: "p1", agent: "plan-reviewer" },
+    })
+    // A heading-only prompt is prose, not a plan: the strict verdict-path
+    // ingestion records nothing and the approval stays unbound.
+    const prompt = "Review supplied-plan.md:\n\n# Supplied Plan\n\nDo the thing.\n"
+    await callTool(h, "execute.before", {
+      tool: "task",
+      sessionID: "p1",
+      input: { agent: "plan-reviewer", prompt },
+    })
+    await callTool(h, "execute.after", {
+      tool: "task",
+      sessionID: "c1",
+      input: { agent: "plan-reviewer" },
+      result: { output: "\nVERDICT: APPROVE crit=0 high=0 med=0 low=0\n" },
+    })
+    await waitUntil(() => planEntries(metricsDir).some((l) => l.result === "APPROVE"))
+    assert.deepEqual(planRows(metricsDir, project), [])
+    const bindings = journalEntries(metricsDir).filter((l) => l.type === "plan-binding")
+    assert.equal(bindings.length, 1)
+    assert.equal(bindings[0]!.reason, "unbound")
+    assert.equal(bindings[0]!.plan, "")
+  } finally {
+    restore()
+  }
+})
+
+test("a boilerplate planner delivery with a heading but no marker records nothing", async () => {
+  const { h, metricsDir, project, restore } = await boot()
+  try {
+    await h.pushEvent({
+      type: "session.created",
+      data: { sessionID: "c1", parentID: "p1", agent: "planner" },
+    })
+    // Background-dispatch boilerplate: prose with a doc mention but no
+    // `## Decomposition` marker. It must not record a plan row even though
+    // it carries an ATX heading and a `*.md` mention.
+    await callTool(h, "execute.before", {
+      tool: "task",
+      sessionID: "p1",
+      input: { agent: "planner", prompt: "Produce the plan for feature-x.md." },
+    })
+    await callTool(h, "execute.after", {
+      tool: "task",
+      sessionID: "c1",
+      input: { agent: "planner" },
+      result: { output: "# Dispatch Notice\n\nFollow AGENTS.md and report back.\n" },
+    })
+    assert.deepEqual(planRows(metricsDir, project), [])
+    const drops = journalEntries(metricsDir).filter(
+      (l) =>
+        l.type === "error" &&
+        String(l.error).includes("planner plan delivery dropped: no plan-shaped body"),
+    )
+    assert.equal(drops.length, 1)
+    assert.match(String(drops[0]!.error), /c1/)
   } finally {
     restore()
   }
