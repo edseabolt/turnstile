@@ -593,7 +593,7 @@ function renderPlanSection(b) {
 }
 
 /** Renders the Decomposition section (per-item evidence, or the honest
- * unavailability line when the plan file could not be read). */
+ * unavailability line when the plan store has no row for the plan). */
 function renderDecomposition(b) {
   const d = b.decomposition
   if (!d.found) {
