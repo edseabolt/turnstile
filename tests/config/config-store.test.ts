@@ -19,6 +19,7 @@ import { createHooksCore } from "../../src/hooks/hooks-core.ts"
 import {
   configStoreKeyError,
   openConfigStore,
+  openRuntimeConfigStore,
   openWritableConfigStore,
   readUserConfigLayer,
   writeUserConfigRow,
@@ -566,4 +567,29 @@ test("a directory at the config path does not trip the stale-file notice", () =>
   } finally {
     closeDatabase(reader!)
   }
+})
+/** The runtime store-open helper resolves the env home's store directly: a
+ *  fresh home (no database) opens null without a warning, a home with a
+ *  database opens a live store, and a corrupt database file fails open with
+ *  the `config table open failed` warning. */
+test("openRuntimeConfigStore resolves the env home; a corrupt file warns", () => {
+  const root = makeRoot()
+  const env = isolatedEnv(root)
+  const fresh = openRuntimeConfigStore(env)
+  assert.equal(fresh.store, null, "a fresh home has no store")
+  assert.equal(fresh.warning, undefined, "a fresh home opens without a warning")
+  fs.mkdirSync(env[ENV_KEYS.home]!, { recursive: true })
+  const opened = openWritableConfigStore(env[ENV_KEYS.home]!)
+  opened.close()
+  const live = openRuntimeConfigStore(env)
+  try {
+    assert.notEqual(live.store, null, "a home with a database opens a store")
+    assert.equal(live.warning, undefined, "a healthy open carries no warning")
+  } finally {
+    live.store?.close()
+  }
+  fs.writeFileSync(path.join(env[ENV_KEYS.home]!, "turnstile.db"), "not a database")
+  const corrupt = openRuntimeConfigStore(env)
+  assert.equal(corrupt.store, null, "a corrupt file opens no store")
+  assert.match(corrupt.warning ?? "", /config table open failed/)
 })

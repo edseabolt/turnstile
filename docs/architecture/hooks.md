@@ -376,7 +376,11 @@ internal error fails open (allow, exit 0); only a deliberate
 
 The shim (`src/adapter/claude-code/shim.ts`) translates the payload into the
 same host-free `HarnessEvent` envelope the OpenCode adapter uses, so the
-enforcement behavior is adapter-independent. An `agent_type` outside the
+enforcement behavior is adapter-independent. Config resolves through the
+same layered loader the OpenCode plugin uses, including the database config
+table (`resolveCcConfigDetailed` in `claude-code/bin/turnstile-hook.ts`); a
+config-table open failure warns, and the warning is journaled when the
+shim's journaler can open. An `agent_type` outside the
 configured pipeline names journals an `unmatched-agent-type` telemetry row
 and allows before any state load. The match is namespace-aware: a
 type of the form `turnstile:<stage>` (the plugin's own namespace, the

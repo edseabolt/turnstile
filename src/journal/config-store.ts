@@ -16,6 +16,7 @@ import { openDatabase, type OpenedDatabase } from "./db.ts"
 import { now } from "./journal-fs.ts"
 import { DATABASE_FILE_NAME } from "./journal.ts"
 import { defaultConfig } from "../config/config.ts"
+import { thrownReason } from "./migrate-prune.ts"
 import { homeLayerWarning } from "../config/config-validate.ts"
 import type { ConfigRow, JournalStore } from "./store.ts"
 
@@ -150,4 +151,31 @@ export function writeUserConfigRow(
     layer: "db",
     updatedAt: now(),
   })
+}
+
+/**
+ * Opens the config-table store for a runtime config build: the store for
+ * the resolved home (defaults ⊕ env, per the bootstrap-circularity pin, so
+ * this is safe before the journaler exists), or null when the home has no
+ * database yet. Fail-open: an open failure (a corrupt or unreadable
+ * database file) surfaces as a warning the caller journals and resolves
+ * null, so the DB config layer resolves empty and the load proceeds.
+ * Shared by both hosts' config builds (the OpenCode plugin core and the
+ * Claude Code shim's config resolution).
+ * @param env Environment the config resolves against.
+ * @returns The opened read-only store (null when absent or failed) plus the
+ *     open-failure warning, when one fired.
+ */
+export function openRuntimeConfigStore(env: Record<string, string | undefined>): {
+  store: OpenedDatabase | null
+  warning: string | undefined
+} {
+  try {
+    return { store: openConfigStore(defaultConfig(env).home), warning: undefined }
+  } catch (e) {
+    return {
+      store: null,
+      warning: `config table open failed: ${thrownReason(e)}; the DB config layer resolves empty`,
+    }
+  }
 }

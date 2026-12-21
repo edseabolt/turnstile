@@ -9,7 +9,7 @@
  */
 
 import assert from "node:assert/strict"
-import { mkdtempSync, rmSync, writeFileSync } from "node:fs"
+import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from "node:fs"
 import { tmpdir } from "node:os"
 import { join } from "node:path"
 import { PassThrough, Writable } from "node:stream"
@@ -38,8 +38,14 @@ import { stageNamesOf } from "../../../src/adapter/claude-code/shim.ts"
 import type { ShimTelemetryRow } from "../../../src/adapter/claude-code/shim.ts"
 import type { EnforceDeps } from "../../../src/adapter/claude-code/enforce.ts"
 import { defaultConfig } from "../../../src/config/config.ts"
+import { migrationMetaKey } from "../../../src/journal/migrate-prune.ts"
 import { closeDatabase, openDatabase } from "../../../src/journal/db.ts"
-import { resolveCcConfig, runCliLive } from "../../../claude-code/bin/turnstile-hook.ts"
+import { openWritableConfigStore, writeUserConfigRow } from "../../../src/journal/config-store.ts"
+import {
+  resolveCcConfig,
+  resolveCcConfigDetailed,
+  runCliLive,
+} from "../../../claude-code/bin/turnstile-hook.ts"
 
 const tempDirs: string[] = []
 const openDbs: OpenedDatabase[] = []
@@ -1056,6 +1062,88 @@ describe("Claude Code config resolution", () => {
         writable: true,
         configurable: true,
       })
+      restoreEnv("TURNSTILE_CONFIG", prevConfig)
+      restoreEnv("TURNSTILE_HOME", prevMetrics)
+    }
+  })
+
+  test("a database config row layers over the file layer on the Claude Code path", () => {
+    const dir = makeTempDir()
+    const file = join(dir, "turnstile.json")
+    const home = join(dir, "home")
+    // The file layer carries a key the db row does not: a populated config
+    // table replaces the file layer wholesale, so the file value must lose
+    // to the default, pinning db-over-file supersession on this path.
+    writeFileSync(file, JSON.stringify({ trace: true, planUserReview: true }))
+    const prevConfig = process.env.TURNSTILE_CONFIG
+    const prevMetrics = process.env.TURNSTILE_HOME
+    process.env.TURNSTILE_CONFIG = file
+    process.env.TURNSTILE_HOME = home
+    mkdirSync(home, { recursive: true })
+    const opened = openWritableConfigStore(home)
+    try {
+      writeUserConfigRow(opened.store, "tamperEvidence", {
+        enabled: true,
+        anchor: "session-state",
+        epochEntries: 512,
+        verifyOnSessionEnd: true,
+      })
+      opened.store.setMeta(migrationMetaKey(file), "1")
+    } finally {
+      opened.close()
+    }
+    try {
+      const config = resolveCcConfig()
+      assert.equal(config.tamperEvidence.enabled, true)
+      // The file layer was replaced, not merged: the file-only key fell back
+      // to its default.
+      assert.equal(config.planUserReview, false)
+    } finally {
+      restoreEnv("TURNSTILE_CONFIG", prevConfig)
+      restoreEnv("TURNSTILE_HOME", prevMetrics)
+    }
+  })
+
+  test("a config-table open failure rides the warnings and the load proceeds", () => {
+    const dir = makeTempDir()
+    const file = join(dir, "turnstile.json")
+    const home = join(dir, "home")
+    writeFileSync(file, JSON.stringify({ planUserReview: true }))
+    mkdirSync(home, { recursive: true })
+    writeFileSync(join(home, "turnstile.db"), "not a database")
+    const prevConfig = process.env.TURNSTILE_CONFIG
+    const prevMetrics = process.env.TURNSTILE_HOME
+    process.env.TURNSTILE_CONFIG = file
+    process.env.TURNSTILE_HOME = home
+    try {
+      const { config, loadError, warnings } = resolveCcConfigDetailed()
+      assert.equal(loadError, null, "the layered load succeeded")
+      assert.equal(config.planUserReview, true, "the file layer resolved")
+      assert.equal(warnings.length, 1)
+      assert.match(warnings[0]!, /config table open failed/)
+    } finally {
+      restoreEnv("TURNSTILE_CONFIG", prevConfig)
+      restoreEnv("TURNSTILE_HOME", prevMetrics)
+    }
+  })
+
+  test("a corrupt database does not mask the config load failure path", () => {
+    const dir = makeTempDir()
+    const file = join(dir, "turnstile.json")
+    const home = join(dir, "home")
+    writeFileSync(file, JSON.stringify({ notARealKey: 1 }))
+    mkdirSync(home, { recursive: true })
+    writeFileSync(join(home, "turnstile.db"), "not a database")
+    const prevConfig = process.env.TURNSTILE_CONFIG
+    const prevMetrics = process.env.TURNSTILE_HOME
+    process.env.TURNSTILE_CONFIG = file
+    process.env.TURNSTILE_HOME = home
+    try {
+      const { config, loadError, warnings } = resolveCcConfigDetailed()
+      assert.equal(config.planUserReview, false, "the defaults held")
+      assert.match(loadError ?? "", /notARealKey/)
+      assert.match(warnings[0]!, /config table open failed/)
+    } finally {
       restoreEnv("TURNSTILE_CONFIG", prevConfig)
       restoreEnv("TURNSTILE_HOME", prevMetrics)
     }

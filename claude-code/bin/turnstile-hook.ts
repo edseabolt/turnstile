@@ -15,6 +15,8 @@ import { ALLOW } from "../../src/adapter/core.ts"
 import { BlockError } from "../../src/gates/gates.ts"
 import { defaultConfig, loadConfig } from "../../src/config/config.ts"
 import type { TurnstileConfig } from "../../src/util/types.ts"
+import { openRuntimeConfigStore } from "../../src/journal/config-store.ts"
+import type { OpenedDatabase } from "../../src/journal/db.ts"
 import { createJournalerForConfig } from "../../src/journal/journal.ts"
 import { runStartupGuards } from "../../src/journal/startup-guards.ts"
 import { resolveAnchorSinks } from "../../src/journal/anchor.ts"
@@ -132,26 +134,66 @@ function surfaceConfigFallback(message: string): void {
  * so a broken config never blocks a hook; the caller journals the error row
  * once the journaler exists. Non-fatal warnings (skipped keys, wrongly-typed
  * values, file problems) ride along for the caller to journal the same way.
+ * The database config layer resolves here too: the same read-only
+ * config-table store the OpenCode config build opens is handed to the
+ * loader, so a key set through the config table applies on this host. An
+ * open failure is non-fatal: the warning rides the returned warnings (the
+ * caller journals it once the journaler exists) and the DB layer resolves
+ * empty.
  * @returns The resolution: the config to enforce against, the load-error
  *     message (null when the layered load succeeded), and one warning string
- *     per skipped/invalid key or file problem (empty on a load failure).
+ *     per skipped/invalid key or file problem (the store-open warning rides
+ *     along even on a load failure).
  */
 export function resolveCcConfigDetailed(): {
   config: TurnstileConfig
   loadError: string | null
   warnings: string[]
 } {
+  // The same read-only config-table store the OpenCode config build opens,
+  // so db-set keys apply on this host too; closed once the load finishes.
+  const { store, warning } = openRuntimeConfigStore(process.env)
+  try {
+    return loadCcConfigWithStore(store, warning)
+  } finally {
+    store?.close()
+  }
+}
+
+/**
+ * Loads the layered config through an opened config-table store: the store
+ * (null when the home has no database) rides into the loader, so a key set
+ * through the config table applies, and a load failure still falls back to
+ * the code defaults with the store-open warning threaded through.
+ * @param store The opened read-only store, or null when the home has none.
+ * @param warning The store-open warning, when one fired.
+ * @returns The resolution: the config to enforce against, the load-error
+ *     message (null when the layered load succeeded), and the warnings.
+ */
+function loadCcConfigWithStore(
+  store: OpenedDatabase | null,
+  warning: string | undefined,
+): { config: TurnstileConfig; loadError: string | null; warnings: string[] } {
   try {
     const { config, warnings } = loadConfig(
       process.env,
       undefined,
       process.env.CLAUDE_PROJECT_DIR ?? process.cwd(),
+      store?.store ?? null,
     )
-    return { config, warnings, loadError: null }
+    return {
+      config,
+      warnings: warning === undefined ? warnings : [...warnings, warning],
+      loadError: null,
+    }
   } catch (e) {
     const message = String(e)
     surfaceConfigFallback(message)
-    return { config: defaultConfig(process.env), loadError: message, warnings: [] }
+    return {
+      config: defaultConfig(process.env),
+      loadError: message,
+      warnings: warning === undefined ? [] : [warning],
+    }
   }
 }
 

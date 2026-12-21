@@ -14,6 +14,16 @@ the launch directory, like every layer. `TURNSTILE_PROJECT_CONFIG` names the
 project file directly (absolute paths only; a relative value is ignored with a
 warning).
 
+Both hosts read the same layers. The Claude Code shim resolves the database
+config table too: its config resolution opens the same read-only
+config-table store for the resolved home (`openRuntimeConfigStore` in
+`src/journal/config-store.ts`), hands it to the loader, and closes it after
+the synchronous load. Fail-open: when the store cannot open (a corrupt or
+unreadable database file), the resolution proceeds with an empty database
+layer, and the warning rides the returned warnings for the caller to
+journal when the journaler can open (a corrupt home database fails the
+startup writability probe first).
+
 Invalid values are warned into
 the journal (never thrown) and summarized once into the session context at
 startup (a `[turnstile] config:` block).
