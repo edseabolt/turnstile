@@ -32,6 +32,7 @@ import {
   callSession,
   type FakeHost,
 } from "../support/helpers.ts"
+import { closeDatabase, openDatabase } from "../../src/journal/db.ts"
 
 const GATE_PASS = "GATE: PASS tests=5 passed=5 failed=0"
 const GATE_FAIL = "GATE: FAIL tests=1 passed=0 failed=1"
@@ -513,6 +514,38 @@ test("wiring: a streamed fenced gate marker from the test-runner credits the gat
       journalEntries(metricsDir).some((l) => l.type === "gate" && l.result === "PASS"),
     )
     assert.equal(journalEntries(metricsDir).filter((l) => l.type === "suppressed").length, 0)
+  } finally {
+    dispose()
+  }
+})
+
+/** A streamed fenced gate marker journals the canonical (decoration-free)
+ *  marker text in both the `gate` entry and the `test-runner`/`gate` trace
+ *  detail: capture-time normalization, not a decorated echo. */
+test("wiring: a streamed fenced gate marker journals canonical marker text", async () => {
+  const { h, metricsDir, dispose } = await boot()
+  try {
+    h.pushEvent({
+      type: "session.created",
+      data: { sessionID: "c1", parentID: "p1", agent: "test-runner" },
+    })
+    await h.pushEvent({
+      type: "session.text.ended",
+      data: { sessionID: "c1", text: GATE_PASS_FENCED },
+    })
+    await waitUntil(() =>
+      journalEntries(metricsDir).some((l) => l.type === "gate" && l.result === "PASS"),
+    )
+    const gate = journalEntries(metricsDir).find((l) => l.type === "gate")!
+    assert.equal(gate.marker, GATE_PASS)
+    const db = openDatabase(path.join(metricsDir, "turnstile.db"), { readOnly: true })
+    try {
+      const trace = db.store.readTrace({}).find((r) => r.event === "gate")!
+      assert.equal(trace.agent, "test-runner")
+      assert.equal(trace.detail, GATE_PASS)
+    } finally {
+      closeDatabase(db)
+    }
   } finally {
     dispose()
   }

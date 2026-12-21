@@ -391,3 +391,56 @@ test("a human approval prompt carrying the plan text lands the row and binds the
     restore()
   }
 })
+
+test("a decorated streamed plan-reviewer verdict journals canonical marker text", async () => {
+  const { h, metricsDir, restore } = await boot()
+  try {
+    await h.pushEvent({
+      type: "session.created",
+      data: { sessionID: "c1", parentID: "p1", agent: "planner" },
+    })
+    await callTool(h, "execute.before", {
+      tool: "task",
+      sessionID: "p1",
+      input: { agent: "planner", prompt: "Produce the plan for feature-x.md." },
+    })
+    await callTool(h, "execute.after", {
+      tool: "task",
+      sessionID: "c1",
+      input: { agent: "planner" },
+      result: { output: PLAN_TEXT },
+    })
+    await h.pushEvent({
+      type: "session.created",
+      data: { sessionID: "c2", parentID: "p1", agent: "plan-reviewer" },
+    })
+    await callTool(h, "execute.before", {
+      tool: "task",
+      sessionID: "p1",
+      input: { agent: "plan-reviewer", prompt: "Review feature-x.md for scope." },
+    })
+    // The verdict arrives fenced: the capture layer normalizes it, so both
+    // the `plan` entry's marker and the trace detail are canonical.
+    await callTool(h, "execute.after", {
+      tool: "task",
+      sessionID: "c2",
+      input: { agent: "plan-reviewer" },
+      result: { output: "```\nVERDICT: APPROVE crit=0 high=0 med=0 low=0\n```" },
+    })
+    await waitUntil(() => planEntries(metricsDir).some((l) => l.result === "APPROVE"))
+    const approval = planEntries(metricsDir).at(-1)!
+    assert.equal(approval.marker, "VERDICT: APPROVE crit=0 high=0 med=0 low=0")
+    const db = openDatabase(path.join(metricsDir, "turnstile.db"), { readOnly: true })
+    try {
+      const trace = db.store
+        .readTrace({})
+        .find((r) => r.event === "verdict" && r.agent === "plan-reviewer")!
+      assert.equal(trace.agent, "plan-reviewer")
+      assert.equal(trace.detail, "VERDICT: APPROVE crit=0 high=0 med=0 low=0")
+    } finally {
+      closeDatabase(db)
+    }
+  } finally {
+    restore()
+  }
+})

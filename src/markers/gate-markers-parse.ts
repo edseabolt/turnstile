@@ -12,7 +12,7 @@ import type {
   MarkerEvent,
   TestOverlapEvidence,
 } from "../util/types.ts"
-import { GATE_RE, QUESTION_RE, VERDICT_RE, gateResultOf } from "./markers.ts"
+import { GATE_RE, QUESTION_RE, VERDICT_RE, gateResultOf, normalizeMarker } from "./markers.ts"
 
 /**
  * Records first-sight provenance for a dedup key and accounts for a
@@ -329,12 +329,14 @@ export function parseGateMarkers(
  * observation wins; the count feeds the dedup/journal stamps).
  * @param text The text scanned for markers.
  * @param re The marker regex.
- * @returns The last match (null when the text carries none) and the total
+ * @returns The last match without its leading decoration (canonical, see
+ *     `normalizeMarker`; null when the text carries none) and the total raw
  *     match count.
  */
 function lastMarkerMatches(text: string, re: RegExp): { match: string | null; count: number } {
   const matches = text.match(re) ?? []
-  return { match: matches[matches.length - 1] ?? null, count: matches.length }
+  const last = matches[matches.length - 1] ?? null
+  return { match: last === null ? null : normalizeMarker(last), count: matches.length }
 }
 
 /**
