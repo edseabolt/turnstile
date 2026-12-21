@@ -6,7 +6,9 @@
  * the templates are re-defaulted. Also guards the single-copy layout:
  * `claude-code/agents` and `claude-code/skills` must stay symlinks to
  * `../agents` and `../skills` (no generated copies), and every installer
- * agent name must have a template in `agents/`.
+ * agent name must have a template in `agents/`. The vendored skills are
+ * bound to the install manifest: every vendored `SKILL.md` body has a
+ * matching `skills/` link entry in `install.json`, and vice versa.
  */
 
 import { test } from "node:test"
@@ -40,6 +42,11 @@ function agentStems(dir: string): string[] {
     .map((f) => f.replace(/\.md$/, ""))
 }
 
+/** Lists the vendored skill names that carry a SKILL.md body one level deep. */
+function skillBodyNames(): string[] {
+  return readdirSync(skillsDir).filter((d) => existsSync(join(skillsDir, d, "SKILL.md")))
+}
+
 test("inline template defaults match defaultConfig()", () => {
   const defaults = defaultConfig() as unknown as Record<string, unknown>
   for (const [name, text] of Object.entries(readTemplates())) {
@@ -70,10 +77,31 @@ test("claude-code/skills is a symlink to ../skills", () => {
     existsSync(join(ccSkillsPath, "turnstile-init", "SKILL.md")),
     "claude-code/skills target must resolve to the vendored skills",
   )
-  const skillBodies = readdirSync(skillsDir).filter((d) =>
-    existsSync(join(skillsDir, d, "SKILL.md")),
-  )
+  const skillBodies = skillBodyNames()
   assert.equal(skillBodies.length, 12, "skills/ must carry exactly 12 skill bodies one level deep")
+})
+
+test("every skills/ body has an install.json link entry and vice versa", () => {
+  // A skill directory without a manifest entry would never install, and a
+  // manifest entry without a body would fail the install at copy time, so
+  // both directions must hold or the drift fails here.
+  const install = JSON.parse(readFileSync(join(root, "install.json"), "utf8")) as {
+    links: { src: string }[]
+  }
+  const manifestSkills = new Set(
+    install.links
+      .filter((e) => e.src.startsWith("skills/") && e.src.endsWith("/SKILL.md"))
+      .map((e) => e.src.split("/")[1] ?? ""),
+  )
+  for (const name of skillBodyNames()) {
+    assert.ok(manifestSkills.has(name), `skills/${name}/SKILL.md has no install.json link entry`)
+  }
+  for (const name of manifestSkills) {
+    assert.ok(
+      existsSync(join(skillsDir, name, "SKILL.md")),
+      `install.json links skills/${name}/SKILL.md, which does not exist`,
+    )
+  }
 })
 
 test("every installer agent name has a template in agents/", () => {

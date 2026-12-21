@@ -37,7 +37,12 @@ the usage error verbatim; never retry blind.
 3. Offer `--prune` as a separate, explicitly confirmed step. It deletes the
    legacy files the `meta` rows record as converted, and only after the
    same run's verify folds clean. Never pass `--prune` without the user's
-   explicit confirmation that deletion is wanted.
+   explicit confirmation that deletion is wanted. Show the user
+   `opencode-turnstile migrate --dry-run --prune` first; it lists exactly
+   what would be deleted. If the config file changed since its conversion,
+   or the home was stamped by an older engine, re-run `migrate` first: the
+   live prune backfills generation paths and may delete more than an
+   earlier listing showed.
 
 ## Flags and refusals
 
