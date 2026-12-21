@@ -11,9 +11,9 @@ never modify config or journals from this skill.
 ## Steps
 
 1. Detect context: inside the turnstile repo use `node bin/cli.mjs prov`;
-   elsewhere `npx opencode-turnstile prov`. It walks the shared journal and
-   the session sinks and prints `prov:*` rows oldest-first; it handles
-   missing/rotated files and exits 0 with no output on an empty ledger. The
+   elsewhere `npx opencode-turnstile prov`. It reads the journal database
+   and prints `prov:*` rows oldest-first; it exits 0 with no output when
+   the ledger has no rows. The
    CLI has two modes: rendering (`prov [sessionID] [--json] [--tail <n>]`)
    and verification (`prov --verify`, or `prov --verify --session <id>` for
    a scoped check with per-row inclusion proofs).
