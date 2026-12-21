@@ -160,8 +160,8 @@ is a correlated claim, not proof; say so in the comment you post.
 
 `opencode-turnstile review` answers "what did this task claim, and what does
 the journal back it with?" for one task. It renders the plan-delta evidence
-chain from the journal database alone: the plan verdict history, the bound plan
-file's `## Decomposition` items with their per-item journal evidence
+chain from the journal database alone: the plan verdict history, the bound plan's
+`## Decomposition` items with their per-item journal evidence
 (dispatches citing the item, writes to paths the item names, plan-impact
 classifications), the files touched (writes not matched to a plan item are
 grouped explicitly), the gate history with test evidence, waivers, and
@@ -183,6 +183,7 @@ opencode-turnstile review                 # most recent session
 opencode-turnstile review <sessionID>     # a specific session
 opencode-turnstile review --json          # machine-readable output
 opencode-turnstile review --tail <n>      # bound the shared-file side
+opencode-turnstile review --help          # usage text
 ```
 
 An explicit session ID that names no session is an input error (exit 2); the

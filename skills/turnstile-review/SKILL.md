@@ -6,7 +6,7 @@ description: Render a per-task review bundle (plan verdicts, decomposition evide
 # Turnstile review
 
 Render the per-task review bundle via the CLI. Read-only over the journal
-sinks: it writes nothing (no journal row, unlike `evidence --out`) and never
+database: it writes nothing (no journal row, unlike `evidence --out`) and never
 touches the trace file, so it works with `trace: false`.
 
 ## When to use
@@ -26,20 +26,19 @@ touches the trace file, so it works with `trace: false`.
 2. The bundle renders as Markdown; empty sections show an explicit "none"
    line rather than disappearing. If the user asks for machine-readable
    output, add `--json`.
-3. If the user names any other options (e.g. `--tail 100`, `--plans-dir
-<path>`), forward them verbatim to the invocation; if the CLI rejects
-   one, surface the usage error verbatim; never retry blind, never drop
-   the flag.
+3. The CLI accepts one session ID (step 1), `--json` (step 2),
+   `--tail <n>`, and `--help`.
+   If the user names one of these, forward it verbatim to the
+   invocation; if the CLI rejects a flag, surface the usage error
+   verbatim; never retry blind, never drop the flag.
 
 ## Reading the bundle
 
-- The header names the task, the journal window, and the sink files read.
-- The Decomposition section reads the bound plan file from `.opencode/plans/`
-  under the cwd (the review CLI does not read the `plansDir` config key).
-  When the session's config or the dispatch prompt names a different plans
-  path, pass it as `--plans-dir <path>` (step 3). When the file is
-  absent or the plan row is unbound, the section says so honestly and the
-  rest still renders.
+- The header names the task, the journal window, and the journal row count.
+- The Decomposition section reads the bound plan from the turnstile plan
+  store (the journal database's `approvals` rows for the project). When no
+  row carries the plan, or the plan row is unbound, the section says so
+  honestly and the rest still renders.
 - Files touched that match no plan item are grouped explicitly.
 - Reviewer verdicts carry a credited/uncredited label and a final credit
   state; a refusal stamp keeps the credit red until a human-grant clear.

@@ -127,21 +127,49 @@ function metricsDir(): string {
  *     walk runs there).
  * @returns The spawn result with stdout coerced to string.
  */
+/**
+ * Builds the env patch that removes the emitter identity variables: spread
+ * it after `...process.env` to strip an inherited emitter id. Deletion, not
+ * an empty value: the emitter resolution reads `CLAUDE_CODE_SESSION_ID` as a
+ * fallback, so an empty `OPENCODE_SESSION_ID` no longer guarantees the
+ * emitter-scoped path stays out of a spawn's `latest` selection.
+ * @returns The patch object carrying only deleted keys.
+ */
+function withoutEmitterIds(): {
+  OPENCODE_SESSION_ID: undefined
+  CLAUDE_CODE_SESSION_ID: undefined
+} {
+  return { OPENCODE_SESSION_ID: undefined, CLAUDE_CODE_SESSION_ID: undefined }
+}
+
+/**
+ * Runs evidence.mjs against a temp metrics dir with a guaranteed-absent config
+ * file, so a developer's real config (e.g. `maxReviewerRounds` or
+ * `replayTailLines`) can never leak into an assertion on the reviewer bar or
+ * the folded window.
+ * @param dir The temp metrics directory.
+ * @param args Arguments after the subcommand (e.g. `["--format", "json"]`).
+ * @param opts Optional spawn overrides; `session` sets `OPENCODE_SESSION_ID`
+ *     for the child (emitter-scoped `latest` resolution), `ccSession` sets
+ *     `CLAUDE_CODE_SESSION_ID` (the Claude Code adapter's emitter identity),
+ *     and `cwd` sets the child's working directory (the `--emit-if-stale` git
+ *     walk runs there).
+ * @returns The spawn result with stdout coerced to string.
+ */
 function runEvidence(
   dir: string,
   args: string[] = [],
   opts: { session?: string; ccSession?: string; cwd?: string } = {},
 ) {
+  // Strip any inherited emitter id so existing latest-selection tests always
+  // exercise the global scan, never this suite's own session.
+  const env: NodeJS.ProcessEnv = { ...process.env, ...withoutEmitterIds() }
+  if (opts.session !== undefined) env.OPENCODE_SESSION_ID = opts.session
+  if (opts.ccSession !== undefined) env.CLAUDE_CODE_SESSION_ID = opts.ccSession
   return spawnSync(process.execPath, [evidenceScript, ...args], {
     ...(opts.cwd !== undefined ? { cwd: opts.cwd } : {}),
     env: {
-      ...process.env,
-      // Strip any inherited emitter id so existing latest-selection tests
-      // always exercise the global scan, never this suite's own session.
-      OPENCODE_SESSION_ID: "",
-      ...(opts.session !== undefined ? { OPENCODE_SESSION_ID: opts.session } : {}),
-      CLAUDE_CODE_SESSION_ID: "",
-      ...(opts.ccSession !== undefined ? { CLAUDE_CODE_SESSION_ID: opts.ccSession } : {}),
+      ...env,
       TURNSTILE_HOME: dir,
       TURNSTILE_CONFIG: join(dir, "absent-config.json"),
     },
@@ -856,7 +884,7 @@ test("evidence: the reviewer bar is the ensemble size, not the dispatch cap", ()
     const res = spawnSync(process.execPath, [evidenceScript, "--format", "json"], {
       env: {
         ...process.env,
-        OPENCODE_SESSION_ID: "",
+        ...withoutEmitterIds(),
         TURNSTILE_HOME: dir,
         TURNSTILE_CONFIG: cfgPath,
       },
@@ -896,7 +924,7 @@ test("evidence: advise mode sets the bar at one reviewer APPROVE", () => {
     const res = spawnSync(process.execPath, [evidenceScript, "--format", "json"], {
       env: {
         ...process.env,
-        OPENCODE_SESSION_ID: "",
+        ...withoutEmitterIds(),
         TURNSTILE_HOME: dir,
         TURNSTILE_CONFIG: cfgPath,
       },
@@ -1395,7 +1423,7 @@ test("evidence: a configured replay tail bounds the selection scan, not the task
     const res = spawnSync(process.execPath, [evidenceScript, "--format", "json"], {
       env: {
         ...process.env,
-        OPENCODE_SESSION_ID: "",
+        ...withoutEmitterIds(),
         TURNSTILE_HOME: dir,
         TURNSTILE_CONFIG: cfgPath,
       },
@@ -1619,8 +1647,13 @@ test("evidence: the evidence subcommand is routed from the CLI router", () => {
       [join(repoRoot, "bin", "cli.mjs"), "evidence", "--format", "json"],
       {
         env: {
+          // Both emitter variables are deleted, not emptied: the emitter
+          // resolution reads `CLAUDE_CODE_SESSION_ID` too, so an
+          // empty `OPENCODE_SESSION_ID` leaves a well-shaped inherited CC
+          // id in place and the emitter-scoped path shadows the empty-dir
+          // noJournal behavior this router test asserts on.
           ...process.env,
-          OPENCODE_SESSION_ID: "",
+          ...withoutEmitterIds(),
           TURNSTILE_HOME: dir,
         },
         encoding: "utf8",
@@ -2027,7 +2060,7 @@ test("evidence: the chained emit row leaves the journal verifiable", () => {
     const v = spawnSync(process.execPath, [join(repoRoot, "scripts", "prov.mjs"), "--verify"], {
       env: {
         ...process.env,
-        OPENCODE_SESSION_ID: "",
+        ...withoutEmitterIds(),
         TURNSTILE_HOME: dir,
       },
       encoding: "utf8",
@@ -2085,7 +2118,7 @@ test("evidence: a quiet session's rows are not evicted by a hot shared tail", ()
       {
         env: {
           ...process.env,
-          OPENCODE_SESSION_ID: "",
+          ...withoutEmitterIds(),
           TURNSTILE_HOME: dir,
           TURNSTILE_CONFIG: cfgPath,
         },
