@@ -11,7 +11,7 @@
 import type { Journaler } from "../journal/journal.ts"
 import type { GateLedger } from "../state/ledger.ts"
 import type { GateState, MarkerEvent, TestOverlapEvidence, TurnstileConfig } from "../util/types.ts"
-import { deTokenizeMarker, parseGateMarkers } from "../markers/markers.ts"
+import { deTokenizeMarker, normalizeMarker, parseGateMarkers } from "../markers/markers.ts"
 import { stripEchoedMarkerLines } from "../markers/gate-markers-parse.ts"
 import { computeTestOverlap } from "../policy/overlap.ts"
 import {
@@ -156,10 +156,11 @@ function isZeroOverlapViolation(overlap: TestOverlapEvidence | undefined): boole
  * of `String.match`'s global-regex lastIndex state because `.match` resets it.
  * @param text The text to scan.
  * @param re The compiled verdict regex.
- * @returns The last match text, or "" when `text` has no verdict match.
+ * @returns The last match text without its leading decoration (see
+ *     `normalizeMarker`), or "" when `text` has no verdict match.
  */
 function lastMatchBody(text: string, re: RegExp): string {
-  return text.match(re)?.at(-1) ?? ""
+  return normalizeMarker(text.match(re)?.at(-1) ?? "")
 }
 
 /**
