@@ -92,6 +92,10 @@ row is the approval record), so a garbage row stops claiming a human or
 reviewer approval of a non-plan. The full-text index stays consistent
 through the table's delete trigger. `--project <dir>` narrows the
 selection to one project scope; `--json` prints the machine-readable
-report. The journal's `GATE`/`VERDICT` history is untouched: the entries
+report. A `--key` names a content hash, not a scope-local id: it matches
+rows in every harness and project scope, and `--apply` deletes them all.
+Before a delete-capable run whose selection spans more than one
+`(harness, project)` scope, the CLI prints a warning naming the scope
+count. The journal's `GATE`/`VERDICT` history is untouched: the entries
 table keeps its record of what happened; only the plan store's claim is
 removed.

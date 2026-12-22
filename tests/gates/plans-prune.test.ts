@@ -209,7 +209,7 @@ test("an empty project scope set selects nothing", () => {
   }
 })
 
-test("a failing delete rolls the whole unit back", () => {
+test("a failing delete is attempted for every selected row and the error propagates", () => {
   const victim = makeRow({ key: "victim", name: "garbage.md" })
   const survivor = makeRow({ key: "survivor", name: "other.md" })
   const deleted: string[] = []
@@ -229,7 +229,8 @@ test("a failing delete rolls the whole unit back", () => {
     { row: survivor, reason: "key" },
   ]
   assert.throws(() => prunePlanRows(store, candidates), /boom/)
-  // The unit rolled back: the earlier delete in the same unit is undone.
+  // The mock store attempts every delete before failing; the rollback
+  // itself is pinned end-to-end by the real-database failing-apply test.
   assert.deepEqual(deleted, ["victim", "survivor"])
 })
 
@@ -410,6 +411,25 @@ test("a write failure during --apply exits 1 with the failure named", () => {
   const res = runPrune(home, ["--apply"])
   assert.equal(code(res), 1)
   assert.match(res.stderr, /plans-prune: /)
+  // The write unit rolled back: the seeded row survives and the full-text
+  // index still matches the table row for row.
+  assert.deepEqual(
+    readRows(home).map((r) => r.key),
+    ["garbage"],
+  )
+  const check = new DatabaseSync(dbPath)
+  try {
+    const counts = check
+      .prepare(
+        "SELECT (SELECT count(*) FROM approvals) AS rows," +
+          " (SELECT count(*) FROM approvals_fts) AS fts",
+      )
+      .get() as { rows: number; fts: number }
+    assert.equal(counts.rows, 1)
+    assert.equal(counts.fts, counts.rows)
+  } finally {
+    check.close()
+  }
   const json = runPrune(home, ["--apply", "--json"])
   assert.equal(code(json), 1)
   const envelope = JSON.parse(json.stdout) as { error: { code: string } }
@@ -440,7 +460,12 @@ test("a missing journal database exits 0 with a note", () => {
   assert.match(res.stdout, /no journal database at .*; nothing to prune/)
   const json = runPrune(tmpDir(), ["--json"])
   assert.equal(code(json), 0)
-  assert.equal(json.stdout, "")
+  const envelope = JSON.parse(json.stdout) as {
+    command: string
+    data: { applied: boolean; scanned: number; deleted: number; selected: unknown[] }
+  }
+  assert.equal(envelope.command, "plans-prune")
+  assert.deepEqual(envelope.data, { applied: false, scanned: 0, deleted: 0, selected: [] })
   assert.match(json.stderr, /no journal database at/)
 })
 
@@ -450,6 +475,50 @@ test("zero selected rows exits 0 with an empty selection", () => {
   const res = runPrune(home)
   assert.equal(code(res), 0)
   assert.match(res.stdout, /plans-prune: 1 rows scanned, 0 selected/)
+})
+
+test("pruneUnshapedPlans deletes the selected rows when apply is set", () => {
+  const home = tmpDir()
+  seedRows(home, [
+    makeRow({ key: "victim", name: "garbage.md" }),
+    makeRow({ key: "plan", name: "plan.md", plan: SHAPED }),
+  ])
+  const db = openDatabase(join(home, "turnstile.db"))
+  try {
+    const report = pruneUnshapedPlans(db.store, { apply: true, keys: new Set() })
+    assert.equal(report.applied, true)
+    assert.equal(report.deleted, 1)
+  } finally {
+    closeDatabase(db)
+  }
+  assert.deepEqual(
+    readRows(home).map((r) => r.key),
+    ["plan"],
+  )
+})
+
+test("--apply warns when the selection spans more than one harness/project scope", () => {
+  const home = tmpDir()
+  seedRows(home, [
+    makeRow({ key: "in-a", name: "a.md", project: projectScope("/tmp/prune-scope-a") }),
+    makeRow({ key: "in-b", name: "b.md", project: projectScope("/tmp/prune-scope-b") }),
+  ])
+  const dry = runPrune(home)
+  assert.equal(code(dry), 0)
+  assert.equal(dry.stderr, "")
+  const apply = runPrune(home, ["--apply"])
+  assert.equal(code(apply), 0)
+  assert.match(apply.stderr, /warning: the selection spans 2 harness\/project scopes/)
+  assert.deepEqual(readRows(home), [])
+})
+
+test("a --project scope matching no rows prints the no-match hint and exits 0", () => {
+  const home = tmpDir()
+  seedRows(home, [makeRow({ key: "in-a", name: "a.md" })])
+  const res = runPrune(home, ["--project", "/tmp/prune-no-such-dir"])
+  assert.equal(code(res), 0)
+  assert.match(res.stderr, /the --project scope matched no rows; check the path for a typo/)
+  assert.match(res.stdout, /plans-prune: 0 rows scanned, 0 selected/)
 })
 
 test("an unusable journal database exits 1 with the refusal named", () => {

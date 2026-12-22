@@ -34,7 +34,8 @@ export interface PlansPruneReport {
   applied: boolean
   /** How many approval rows the selection scanned. */
   scanned: number
-  /** How many rows were deleted (0 on a dry run). */
+  /** How many rows were selected for deletion; a row already gone counts
+   * (0 on a dry run). */
   deleted: number
   /** The rows picked for deletion, in scan order. */
   selected: PruneCandidate[]
@@ -233,7 +234,9 @@ function emitPlansPruneReport(report: PlansPruneReport, json: boolean): void {
  * Opens the journal database, runs one plans-prune pass, and emits the
  * report. The database opens read-only for a dry run and read-write for
  * `--apply`; a missing database exits 0 with a note and any open or write
- * failure exits 1.
+ * failure exits 1. The existence check and the open are not atomic: a
+ * database removed in between is recreated empty by the read-write
+ * `--apply` open, and the run then reports zero rows.
  * @param args The parsed CLI arguments.
  * @returns The process exit code.
  */
@@ -241,8 +244,10 @@ function runPlansPrunePass(args: PlansPruneArgs): number {
   const dbPath = join(resolveHome(process.env), DATABASE_FILE_NAME)
   if (!fs.existsSync(dbPath)) {
     const note = `no journal database at ${dbPath}; nothing to prune`
-    if (args.json) process.stderr.write(`plans-prune: ${note}\n`)
-    else process.stdout.write(`plans-prune: ${note}\n`)
+    if (args.json) {
+      process.stderr.write(`plans-prune: ${note}\n`)
+      emitJson("plans-prune", { applied: false, scanned: 0, deleted: 0, selected: [] })
+    } else process.stdout.write(`plans-prune: ${note}\n`)
     return 0
   }
   try {
@@ -253,8 +258,26 @@ function runPlansPrunePass(args: PlansPruneArgs): number {
 }
 
 /**
+ * Warns when one delete-capable selection reaches more than one
+ * `(harness, project)` scope: keys are content hashes, so a `--key` pick
+ * matches rows in every scope and `--apply` deletes them all.
+ * @param selected The rows picked for deletion.
+ */
+function warnWhenSelectionSpansScopes(selected: readonly PruneCandidate[]): void {
+  const scopes = new Set(selected.map((c) => `${c.row.harness}/${c.row.project}`))
+  if (scopes.size > 1)
+    process.stderr.write(
+      `plans-prune: warning: the selection spans ${scopes.size} harness/project scopes;` +
+        ` --apply deletes in every one of them\n`,
+    )
+}
+
+/**
  * Opens the database and runs one pass over it, closing the database when
  * the pass ends either way. The open's read-only flag follows `--apply`.
+ * The selection runs first so a cross-scope warning precedes the delete;
+ * with `--project`, a scan that matched no rows prints a hint (a possible
+ * path typo).
  * @param dbPath The journal database path.
  * @param args The parsed CLI arguments.
  * @returns The process exit code (0).
@@ -262,11 +285,19 @@ function runPlansPrunePass(args: PlansPruneArgs): number {
 function runPlansPruneOver(dbPath: string, args: PlansPruneArgs): number {
   const opened = openDatabase(dbPath, { readOnly: !args.apply })
   try {
-    const report = pruneUnshapedPlans(opened.store, {
-      apply: args.apply,
+    const selection = pruneUnshapedPlans(opened.store, {
+      apply: false,
       keys: new Set(args.keys),
       projects: args.project === null ? undefined : new Set([projectScope(args.project)]),
     })
+    if (args.apply) warnWhenSelectionSpansScopes(selection.selected)
+    const report: PlansPruneReport = args.apply
+      ? { ...selection, applied: true, deleted: prunePlanRows(opened.store, selection.selected) }
+      : selection
+    if (args.project !== null && report.scanned === 0)
+      process.stderr.write(
+        "plans-prune: the --project scope matched no rows; check the path for a typo\n",
+      )
     emitPlansPruneReport(report, args.json)
     return 0
   } finally {

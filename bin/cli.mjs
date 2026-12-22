@@ -111,7 +111,9 @@ Commands:
              Select and delete plan-store rows whose text carries no
              \`## Decomposition\` marker (plus any --key-named rows), so
              pre-shape-admission garbage rows and the approvals bound to
-             them stop presenting as plan history
+             them stop presenting as plan history. A --key names a
+             content hash, so it matches rows in every harness and
+             project scope, and --apply deletes them all
              (plans-prune [--apply] [--project <dir>] [--key <key>]...;
              the default run is a dry-run listing; --apply deletes the
              selected rows in one write unit; --json prints
