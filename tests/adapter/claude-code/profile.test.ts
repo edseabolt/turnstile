@@ -90,6 +90,19 @@ function makeMultiDecompStore(...names: string[]): PlansFixture {
   for (const name of names) recordDraftPlan(port, dir, name, `## Decomposition\n\n- ${name}\n`)
   return { port, projectDir: dir, db }
 }
+/**
+ * A fixture holding one marker-less garbage row (e.g. a doc mention ingested
+ * as a plan row) plus one decomposed plan.
+ */
+function makeGarbagePlusOneStore(garbage: string, plan: string): PlansFixture {
+  const dir = makeTempDir()
+  const db = openDatabase(join(dir, "turnstile.db"), { busyTimeoutMs: 50 })
+  const port: PlansStorePort = { harness: "test", store: db.store, journal: () => {} }
+  recordDraftPlan(port, dir, garbage, "Follow the repo conventions and keep PRs small.\n")
+  recordDraftPlan(port, dir, plan, `## Decomposition\n\n- ${plan}\n`)
+  return { port, projectDir: dir, db }
+}
+
 /** A fixture whose plan-store reads always fail (the unreadable-store arm). */
 function makeBrokenStore(): PlansFixture {
   const dir = makeTempDir()
@@ -372,6 +385,20 @@ describe("plan gate", () => {
     assert.deepEqual(boundVerdictApproval([], oneScan)?.name, "plan-a.md")
     assert.equal(boundVerdictApproval([], twoScan), null)
     assert.equal(boundVerdictApproval([], scanFromRows([])), null)
+  })
+
+  test("boundVerdictApproval's candidates rule skips a marker-less row and falls to sole-decomposed", () => {
+    // Store: garbage "notes.md" (no marker) + decomposed "plan-a.md".
+    const fx = track(makeGarbagePlusOneStore("notes.md", "plan-a.md"))
+    const scan = createPlansScanCache(fx.port).get(fx.projectDir)
+    // The candidates arm cannot bind the marker-less row, so the sole
+    // decomposed plan binds instead.
+    assert.deepEqual(boundVerdictApproval(["notes.md"], scan), {
+      name: "plan-a.md",
+      key: scan.fileKeys.get("plan-a.md"),
+      provenance: "reviewer",
+      rule: "sole-decomposed",
+    })
   })
 
   test("soleDecomposedPlan yields the empty name for an empty scan", () => {

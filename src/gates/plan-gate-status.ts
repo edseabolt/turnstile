@@ -611,7 +611,9 @@ function planEchoTextOf(st: PlanGateStatusState, projectDir: string, names: stri
 /**
  * Resolves the plan identity to bind an approval to, from candidates already
  * resolved against a scan: the candidates deduped and filtered to the scan's
- * names, and exactly one distinct survivor binds. Zero candidates, an
+ * names and to the scan's decomposed rows (a legacy marker-less row, e.g. a
+ * pre-shape garbage row named after a doc mention, never binds), and exactly
+ * one distinct survivor binds. Zero candidates, an
  * ambiguous set, or no survivor yield undefined (the approval stays
  * unbound). Pure: no fs, no caching; the dir-resolution and fail-open
  * handling live with the callers.
@@ -625,7 +627,7 @@ export function bindingForScan(
   candidates: string[],
 ): { name: string; key: string } | undefined {
   // Dedupe mentions: a prompt that names one plan twice is still unique.
-  const hits = [...new Set(candidates)].filter((c) => scan.names.includes(c))
+  const hits = [...new Set(candidates)].filter((c) => scan.names.includes(c) && scan.decomp.has(c))
   if (hits.length !== 1) return undefined
   const name = hits[0]!
   // The name is a scan member, so its key exists.
@@ -639,8 +641,8 @@ export function bindingForScan(
  * Code human arm's candidates-first order, because the observed mis-bind
  * was a unique-but-wrong candidate, a prose citation of an unrelated plan);
  * otherwise the dispatch prompt's plan candidates intersected with the
- * project's plan rows. Exactly one distinct candidate that exists in the
- * store binds (`{ name, key }`, the key being that plan's spec-region sha256
+ * project's plan rows. Exactly one distinct decomposed candidate that exists
+ * in the store binds (`{ name, key }`, the key being that plan's spec-region sha256
  * hex); zero candidates, an ambiguous set, or an unreadable store fail open
  * to undefined (the approval stays unbound and keeps the store-signature
  * rule). The candidate intersection itself is the exported

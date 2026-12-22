@@ -112,7 +112,8 @@ async function bootMaint(opts: {
   const planName = "plan.md"
   const metricsDir = tmpDir()
   seedDraftPlans(metricsDir, project, {
-    [planName]: opts.planBody ?? "# Progress\n\n# Objective\n\nSpec.\n",
+    [planName]:
+      opts.planBody ?? "# Progress\n\n# Objective\n\nSpec.\n\n## Decomposition\n\n- chunk-1\n",
   })
   fs.mkdirSync(path.join(project, "docs"), { recursive: true })
   if (opts.git !== false) {
@@ -180,7 +181,7 @@ test("maintenance flow: an eligible maintenance dispatch skips the plan gate and
     await approvePlan(h, "plan.md")
     // Progress-only plan re-seed + docs edit on an otherwise clean tree.
     seedDraftPlans(metricsDir, process.cwd(), {
-      "plan.md": "# Progress\n\n- DONE\n\n# Objective\n\nSpec.\n",
+      "plan.md": "# Progress\n\n- DONE\n\n# Objective\n\nSpec.\n\n## Decomposition\n\n- chunk-1\n",
     })
     fs.writeFileSync(path.join(process.cwd(), "docs", "note.md"), "new\n")
     await callTool(h, "execute.before", {
@@ -217,7 +218,7 @@ test("maintenance flow: a maintenance dispatch does not consume the plan-gate on
     // The plan-reviewer approval lands while the grant is still pending.
     await approvePlan(h, "plan.md")
     seedDraftPlans(metricsDir, process.cwd(), {
-      "plan.md": "# Progress\n\n- DONE\n\n# Objective\n\nSpec.\n",
+      "plan.md": "# Progress\n\n- DONE\n\n# Objective\n\nSpec.\n\n## Decomposition\n\n- chunk-1\n",
     })
     // Both maintenance dispatches must ride the maintenance path: the grant
     // stays pending (pre-fix, the first dispatch was admitted by the grant
@@ -268,7 +269,7 @@ test("maintenance flow: a diff touching src/ escalates to the ordinary gate", as
     // Re-seed with a spec-region edit: reconcile then treats the
     // dispatch as ordinary regardless of the maintenance declaration.
     seedDraftPlans(metricsDir, process.cwd(), {
-      "plan.md": "# Progress\n\n# Objective\n\nSpec 2.\n",
+      "plan.md": "# Progress\n\n# Objective\n\nSpec 2.\n\n## Decomposition\n\n- chunk-1\n",
     })
     fs.mkdirSync(path.join(process.cwd(), "src"), { recursive: true })
     fs.writeFileSync(path.join(process.cwd(), "src", "new.ts"), "export {}\n")
@@ -276,7 +277,7 @@ test("maintenance flow: a diff touching src/ escalates to the ordinary gate", as
       callTool(h, "execute.before", {
         sessionID: "p1",
         tool: "task",
-        input: { agent: "executor", prompt: "plan.md maintenance: ship it" },
+        input: { agent: "executor", prompt: "plan.md maintenance: ship it chunk-1" },
       }),
       /BLOCKED by turnstile/,
     )
@@ -331,7 +332,7 @@ test("maintenance flow: a spec edit invalidates even before reconcile (clean tre
     // Spec-region re-seed only; gitignored plans, so the working-tree diff
     // stays clean.
     seedDraftPlans(metricsDir, process.cwd(), {
-      "plan.md": "# Progress\n\n# Objective\n\nSpec 2.\n",
+      "plan.md": "# Progress\n\n# Objective\n\nSpec 2.\n\n## Decomposition\n\n- chunk-1\n",
     })
     await assert.rejects(
       callTool(h, "execute.before", {
@@ -360,7 +361,7 @@ test("maintenance flow: an ineligible diff under a live approval rides the ordin
     await callTool(h, "execute.before", {
       sessionID: "p1",
       tool: "task",
-      input: { agent: "executor", prompt: "plan.md maintenance: ship it" },
+      input: { agent: "executor", prompt: "plan.md maintenance: ship it chunk-1" },
     })
     const rows = journalEntries(metricsDir).filter((r) => r.type === "maintenance")
     assert.equal(rows.length, 0)
@@ -381,7 +382,7 @@ test("maintenance flow: a README edit qualifies only when the marker guard passe
       await callTool(h, "execute.before", {
         sessionID: "p1",
         tool: "task",
-        input: { agent: "executor", prompt: "plan.md maintenance: docs touch-up" },
+        input: { agent: "executor", prompt: "plan.md maintenance: docs touch-up chunk-1" },
       })
       const rows = journalEntries(metricsDir).filter((r) => r.type === "maintenance")
       assert.equal(rows.length, 1)
@@ -401,7 +402,7 @@ test("maintenance flow: a README edit qualifies only when the marker guard passe
       await callTool(h, "execute.before", {
         sessionID: "p1",
         tool: "task",
-        input: { agent: "executor", prompt: "plan.md maintenance: docs touch-up" },
+        input: { agent: "executor", prompt: "plan.md maintenance: docs touch-up chunk-1" },
       })
       const rows = journalEntries(metricsDir).filter((r) => r.type === "maintenance")
       assert.equal(rows.length, 0)
@@ -418,7 +419,7 @@ test("maintenance flow: a README edit qualifies only when the marker guard passe
       await callTool(h, "execute.before", {
         sessionID: "p1",
         tool: "task",
-        input: { agent: "executor", prompt: "plan.md maintenance: docs touch-up" },
+        input: { agent: "executor", prompt: "plan.md maintenance: docs touch-up chunk-1" },
       })
       const rows = journalEntries(metricsDir).filter((r) => r.type === "maintenance")
       assert.equal(rows.length, 0)
@@ -437,7 +438,7 @@ test("maintenance flow: a failed git probe fails closed to the ordinary path", a
     await callTool(h, "execute.before", {
       sessionID: "p1",
       tool: "task",
-      input: { agent: "executor", prompt: "plan.md maintenance: refresh bullets" },
+      input: { agent: "executor", prompt: "plan.md maintenance: refresh bullets chunk-1" },
     })
     const rows = journalEntries(metricsDir).filter((r) => r.type === "maintenance")
     assert.equal(rows.length, 0)
@@ -450,7 +451,7 @@ test("maintenance flow: a classification failure fails open to the ordinary path
   const project = tmpDir()
   const metricsDir = tmpDir()
   seedDraftPlans(metricsDir, project, {
-    "plan.md": "# Progress\n\n# Objective\n\nSpec.\n",
+    "plan.md": "# Progress\n\n# Objective\n\nSpec.\n\n## Decomposition\n\n- chunk-1\n",
   })
   const sessionRecords = new Map<string, unknown>()
   const h = makeFakeHost({ sessionRecords })
@@ -490,7 +491,7 @@ test("maintenance flow: a classification failure fails open to the ordinary path
 test("plan keying: a spec-region edit invalidates the bound approval (plan-edited)", async () => {
   const { defaultConfig } = await import("../../src/config/config.ts")
   const project = tmpDir()
-  const body = "# Progress\n\n- x\n\n# Objective\n\nSpec.\n"
+  const body = "# Progress\n\n- x\n\n# Objective\n\nSpec.\n\n## Decomposition\n\n- chunk-1\n"
   const metricsDir = tmpDir()
   seedDraftPlans(metricsDir, project, { "plan.md": body })
   const gates = createGates(defaultConfig(), testJournaler(metricsDir))

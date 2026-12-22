@@ -44,7 +44,7 @@ async function boot(
 ): Promise<{ h: FakeHost; dispose: () => void; metricsDir: string; restore: () => void }> {
   const project = tmpDir()
   const metricsDir = tmpDir()
-  seedDraftPlans(metricsDir, project, { "plan.md": "# P\n" })
+  seedDraftPlans(metricsDir, project, { "plan.md": "# P\n\n## Decomposition\n\n- chunk-1\n" })
   const h = makeFakeHost()
   const prev = process.cwd()
   process.chdir(project)
@@ -223,7 +223,7 @@ test("a dormant-arm post-retire dispatch also re-arms", async () => {
 test("interrupted-review recovery is untouched when no post-retire dispatch fires", async () => {
   const project = tmpDir()
   const metricsDir = tmpDir()
-  seedDraftPlans(metricsDir, project, { "plan.md": "# P\n" })
+  seedDraftPlans(metricsDir, project, { "plan.md": "# P\n\n## Decomposition\n\n- chunk-1\n" })
   const prev = process.cwd()
   process.chdir(project)
   try {

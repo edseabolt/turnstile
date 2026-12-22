@@ -126,7 +126,7 @@ function ageOutReplay(metricsDir: string, sessionID: string): void {
  *     `approvalLedgerPath` key is lifted to the factory's top-level option.
  */
 async function bootWithPlan(
-  planBody = "# P\n",
+  planBody = "# P\n\n## Decomposition\n\n- chunk-1\n",
   planName = "plan.md",
   extra: Record<string, any> = {},
 ): Promise<{
@@ -174,8 +174,8 @@ async function bootWithPlan(
  * so a test can retarget a session from A to B to simulate a same-project move.
  */
 async function bootWithMove(
-  bodyA = "# P\n",
-  bodyB = "# P\n",
+  bodyA = "# P\n\n## Decomposition\n\n- chunk-1\n",
+  bodyB = "# P\n\n## Decomposition\n\n- chunk-1\n",
 ): Promise<{
   h: FakeHost
   metricsDir: string
@@ -220,7 +220,7 @@ test("plan gate: executor blocked until a plan-reviewer APPROVE verdict", async 
         callTool(h, "execute.before", {
           tool: "task",
           sessionID: "p1",
-          input: { agent: "executor", prompt: "do the work" },
+          input: { agent: "executor", prompt: "do the work chunk-1" },
         }),
       (e: Error) =>
         e.message ===
@@ -243,7 +243,7 @@ test("plan gate: executor blocked until a plan-reviewer APPROVE verdict", async 
     await callTool(h, "execute.before", {
       tool: "task",
       sessionID: "p1",
-      input: { agent: "executor", prompt: "do the work" },
+      input: { agent: "executor", prompt: "do the work chunk-1" },
     })
   } finally {
     restore()
@@ -252,9 +252,13 @@ test("plan gate: executor blocked until a plan-reviewer APPROVE verdict", async 
 
 /** A BLOCK verdict (or marker-less output) leaves the plan gate red. */
 test("plan gate: BLOCK verdict and marker-less output do not approve", async () => {
-  const { h, metricsDir, restore } = await bootWithPlan("# P\n", "plan.md", {
-    agentMarkerRetry: 0,
-  })
+  const { h, metricsDir, restore } = await bootWithPlan(
+    "# P\n\n## Decomposition\n\n- chunk-1\n",
+    "plan.md",
+    {
+      agentMarkerRetry: 0,
+    },
+  )
   try {
     await callTool(h, "execute.after", {
       tool: "task",
@@ -266,7 +270,7 @@ test("plan gate: BLOCK verdict and marker-less output do not approve", async () 
       callTool(h, "execute.before", {
         tool: "task",
         sessionID: "p1",
-        input: { agent: "executor", prompt: "do the work" },
+        input: { agent: "executor", prompt: "do the work chunk-1" },
       }),
     )
     // Latest-wins: a later bare output (no verdict) also keeps it red.
@@ -282,7 +286,7 @@ test("plan gate: BLOCK verdict and marker-less output do not approve", async () 
       callTool(h, "execute.before", {
         tool: "task",
         sessionID: "p1",
-        input: { agent: "executor", prompt: "do the work" },
+        input: { agent: "executor", prompt: "do the work chunk-1" },
       }),
     )
   } finally {
@@ -305,7 +309,7 @@ test("plan gate: prompt-channel USER WAIVER: waives the plan gate for the task, 
     await callTool(h, "execute.before", {
       tool: "task",
       sessionID: "p1",
-      input: { agent: "executor", prompt: "do the work" },
+      input: { agent: "executor", prompt: "do the work chunk-1" },
     })
     const waived = journalEntries(metricsDir).find(
       (l) => l.type === "plan" && l.result === "WAIVED" && l.channel === "prompt",
@@ -315,7 +319,7 @@ test("plan gate: prompt-channel USER WAIVER: waives the plan gate for the task, 
     await callTool(h, "execute.before", {
       tool: "task",
       sessionID: "p1",
-      input: { agent: "executor", prompt: "do the work again" },
+      input: { agent: "executor", prompt: "do the work again chunk-1" },
     })
     // A fresh prompt without the marker resets the task; the next dispatch blocks.
     await callSession(h, "prompt", { sessionID: "p1", text: "start a new task" })
@@ -323,7 +327,7 @@ test("plan gate: prompt-channel USER WAIVER: waives the plan gate for the task, 
       callTool(h, "execute.before", {
         tool: "task",
         sessionID: "p1",
-        input: { agent: "executor", prompt: "do the work" },
+        input: { agent: "executor", prompt: "do the work chunk-1" },
       }),
     )
   } finally {
@@ -351,7 +355,7 @@ test("plan gate: plan-file change invalidates a prior approval", async () => {
     await callTool(h, "execute.before", {
       tool: "task",
       sessionID: "p1",
-      input: { agent: "executor", prompt: "do the work" },
+      input: { agent: "executor", prompt: "do the work chunk-1" },
     })
     // Re-plan: rewrite the file and bump mtime beyond timer granularity so
     // the change-detection key is guaranteed to differ.
@@ -362,7 +366,7 @@ test("plan gate: plan-file change invalidates a prior approval", async () => {
       callTool(h, "execute.before", {
         tool: "task",
         sessionID: "p1",
-        input: { agent: "executor", prompt: "do the work" },
+        input: { agent: "executor", prompt: "do the work chunk-1" },
       }),
     )
   } finally {
@@ -386,7 +390,7 @@ test("plan gate: no plan store or empty dir leaves executor free", async () => {
     await callTool(h, "execute.before", {
       tool: "task",
       sessionID: "p1",
-      input: { agent: "executor", prompt: "do the work" },
+      input: { agent: "executor", prompt: "do the work chunk-1" },
     })
     dispose()
   } finally {
@@ -398,7 +402,7 @@ test("plan gate: no plan store or empty dir leaves executor free", async () => {
 test("plan gate: journal replay restores plan approval", async () => {
   const project = tmpDir()
   const metricsDir = tmpDir()
-  seedDraftPlans(metricsDir, project, { "plan.md": "# P\n" })
+  seedDraftPlans(metricsDir, project, { "plan.md": "# P\n\n## Decomposition\n\n- chunk-1\n" })
   seedJournal(
     metricsDir,
     JSON.stringify({ ts: "t", type: "plan", sessionID: "p1", result: "APPROVE", marker: APPROVE }) +
@@ -416,7 +420,7 @@ test("plan gate: journal replay restores plan approval", async () => {
     await callTool(h, "execute.before", {
       tool: "task",
       sessionID: "p1",
-      input: { agent: "executor", prompt: "do the work" },
+      input: { agent: "executor", prompt: "do the work chunk-1" },
     })
     dispose()
   } finally {
@@ -459,7 +463,7 @@ test("plan gate: child plan-reviewer result greens the parent's gate", async () 
     await callTool(h, "execute.before", {
       tool: "task",
       sessionID: "p1",
-      input: { agent: "executor", prompt: "do the work" },
+      input: { agent: "executor", prompt: "do the work chunk-1" },
     })
   } finally {
     restore()
@@ -493,7 +497,7 @@ test("plan gate: preamble before APPROVE attributes with source task-result", as
     await callTool(h, "execute.before", {
       tool: "task",
       sessionID: "p1",
-      input: { agent: "executor", prompt: "do the work" },
+      input: { agent: "executor", prompt: "do the work chunk-1" },
     })
   } finally {
     restore()
@@ -533,7 +537,7 @@ test("plan gate: child-text verdict attributes through a marker-less delivery", 
     await callTool(h, "execute.before", {
       tool: "task",
       sessionID: "p1",
-      input: { agent: "executor", prompt: "do the work" },
+      input: { agent: "executor", prompt: "do the work chunk-1" },
     })
   } finally {
     restore()
@@ -574,7 +578,7 @@ test("plan gate: child-text-delta verdict attributes through a marker-less deliv
     await callTool(h, "execute.before", {
       tool: "task",
       sessionID: "p1",
-      input: { agent: "executor", prompt: "do the work" },
+      input: { agent: "executor", prompt: "do the work chunk-1" },
     })
   } finally {
     restore()
@@ -583,9 +587,13 @@ test("plan gate: child-text-delta verdict attributes through a marker-less deliv
 
 /** a task-result marker never enters the child store; a later marker-less delivery still blocks. */
 test("plan gate: task-result marker is not stored; later marker-less still blocks", async () => {
-  const { h, metricsDir, restore } = await bootWithPlan("# P\n", "plan.md", {
-    agentMarkerRetry: 0,
-  })
+  const { h, metricsDir, restore } = await bootWithPlan(
+    "# P\n\n## Decomposition\n\n- chunk-1\n",
+    "plan.md",
+    {
+      agentMarkerRetry: 0,
+    },
+  )
   try {
     // Deliver on the child: the edge makes the delivery attributable.
     await h.pushEvent({
@@ -648,7 +656,7 @@ test("plan gate: latest child-text wins and delivery text overrides stored marke
       await callTool(h, "execute.before", {
         tool: "task",
         sessionID: "p1",
-        input: { agent: "executor", prompt: "do the work" },
+        input: { agent: "executor", prompt: "do the work chunk-1" },
       })
     } finally {
       restore()
@@ -684,7 +692,7 @@ test("plan gate: latest child-text wins and delivery text overrides stored marke
         callTool(h, "execute.before", {
           tool: "task",
           sessionID: "p1",
-          input: { agent: "executor", prompt: "do the work" },
+          input: { agent: "executor", prompt: "do the work chunk-1" },
         }),
       )
     } finally {
@@ -754,7 +762,7 @@ test("plan gate: identical marker for a sibling child still attributes per child
     await callTool(h, "execute.before", {
       tool: "task",
       sessionID: "p1",
-      input: { agent: "executor", prompt: "do the work" },
+      input: { agent: "executor", prompt: "do the work chunk-1" },
     })
   } finally {
     restore()
@@ -763,9 +771,13 @@ test("plan gate: identical marker for a sibling child still attributes per child
 
 /** a stale verdict for one child does not attribute to an unrelated child. */
 test("plan gate: stale verdict for one child does not attribute to another child", async () => {
-  const { h, metricsDir, restore } = await bootWithPlan("# P\n", "plan.md", {
-    agentMarkerRetry: 0,
-  })
+  const { h, metricsDir, restore } = await bootWithPlan(
+    "# P\n\n## Decomposition\n\n- chunk-1\n",
+    "plan.md",
+    {
+      agentMarkerRetry: 0,
+    },
+  )
   try {
     h.pushEvent({
       type: "session.created",
@@ -799,7 +811,7 @@ test("plan gate: stale verdict for one child does not attribute to another child
       callTool(h, "execute.before", {
         tool: "task",
         sessionID: "p1",
-        input: { agent: "executor", prompt: "do the work" },
+        input: { agent: "executor", prompt: "do the work chunk-1" },
       }),
     )
   } finally {
@@ -937,7 +949,7 @@ test("plan gate: approve then edit blocks the first dispatch", async () => {
         callTool(h, "execute.before", {
           tool: "task",
           sessionID: "p1",
-          input: { agent: "executor", prompt: "do the work" },
+          input: { agent: "executor", prompt: "do the work chunk-1" },
         }),
       /durable plan approval for "plan\.md" no longer covers/,
     )
@@ -954,7 +966,7 @@ test("plan gate: approve then edit blocks the first dispatch", async () => {
 test("plan gate: replayed approval stamps then invalidates on edit", async () => {
   const project = tmpDir()
   const metricsDir = tmpDir()
-  seedDraftPlans(metricsDir, project, { "plan.md": "# P\n" })
+  seedDraftPlans(metricsDir, project, { "plan.md": "# P\n\n## Decomposition\n\n- chunk-1\n" })
   seedJournal(
     metricsDir,
     JSON.stringify({ ts: "t", type: "plan", sessionID: "p1", result: "APPROVE", marker: APPROVE }) +
@@ -973,7 +985,7 @@ test("plan gate: replayed approval stamps then invalidates on edit", async () =>
     await callTool(h, "execute.before", {
       tool: "task",
       sessionID: "p1",
-      input: { agent: "executor", prompt: "do the work" },
+      input: { agent: "executor", prompt: "do the work chunk-1" },
     })
     // An edit after restart invalidates the previously-approved plan.
     // Re-plan: re-record the draft under a new body (the row key is the
@@ -984,7 +996,7 @@ test("plan gate: replayed approval stamps then invalidates on edit", async () =>
         callTool(h, "execute.before", {
           tool: "task",
           sessionID: "p1",
-          input: { agent: "executor", prompt: "do the work" },
+          input: { agent: "executor", prompt: "do the work chunk-1" },
         }),
       /no plan approval for "plan\.md"/,
     )
@@ -1003,7 +1015,7 @@ test("plan gate: replayed approval stamps then invalidates on edit", async () =>
     await callTool(h, "execute.before", {
       tool: "task",
       sessionID: "p1",
-      input: { agent: "executor", prompt: "do the work" },
+      input: { agent: "executor", prompt: "do the work chunk-1" },
     })
     dispose()
   } finally {
@@ -1044,17 +1056,17 @@ test("plan gate: empty plan store at APPROVE stamps the sentinel; accept-once th
     await callTool(h, "execute.before", {
       tool: "task",
       sessionID: "p1",
-      input: { agent: "executor", prompt: "do the work" },
+      input: { agent: "executor", prompt: "do the work chunk-1" },
     })
     // A plan row appears; the empty-sentinel stamp mismatches the new
     // non-empty key: the dispatch blocks and the drop journals STALE.
-    seedDraftPlans(metricsDir, project, { "plan.md": "# P\n" })
+    seedDraftPlans(metricsDir, project, { "plan.md": "# P\n\n## Decomposition\n\n- chunk-1\n" })
     await assert.rejects(
       () =>
         callTool(h, "execute.before", {
           tool: "task",
           sessionID: "p1",
-          input: { agent: "executor", prompt: "do the work" },
+          input: { agent: "executor", prompt: "do the work chunk-1" },
         }),
       /no plan approval for "plan\.md"/,
     )
@@ -1127,7 +1139,7 @@ test("plan gate: an unbound APPROVE journals the stamped plan-store signature", 
 test("plan gate: an offline plan edit invalidates the replayed approval", async () => {
   const project = tmpDir()
   const metricsDir = tmpDir()
-  seedDraftPlans(metricsDir, project, { "plan.md": "# P\n" })
+  seedDraftPlans(metricsDir, project, { "plan.md": "# P\n\n## Decomposition\n\n- chunk-1\n" })
   const preSig = dirSignature(metricsDir, project)
   assert.notEqual(preSig, "", "the pre-edit signature is a real dir key")
   seedJournal(
@@ -1174,7 +1186,7 @@ test("plan gate: an offline plan edit invalidates the replayed approval", async 
 test("plan gate: a matching replayed signature passes and re-stamps idempotently", async () => {
   const project = tmpDir()
   const metricsDir = tmpDir()
-  seedDraftPlans(metricsDir, project, { "plan.md": "# P\n" })
+  seedDraftPlans(metricsDir, project, { "plan.md": "# P\n\n## Decomposition\n\n- chunk-1\n" })
   const sig = dirSignature(metricsDir, project)
   assert.notEqual(sig, "", "the signature is a real dir key")
   seedJournal(
@@ -1197,8 +1209,8 @@ test("plan gate: a matching replayed signature passes and re-stamps idempotently
       config: { home: metricsDir, alwaysEnforce: true },
     })
     const dispose = (await setup(h.host)) as () => void
-    await execDispatch(h, "p1", "do the work")
-    await execDispatch(h, "p1", "do the work")
+    await execDispatch(h, "p1", "do the work chunk-1")
+    await execDispatch(h, "p1", "do the work chunk-1")
     assert.equal(
       journalEntries(metricsDir).filter((l) => l.result === "STALE").length,
       0,
@@ -1235,7 +1247,7 @@ test("plan gate: a replayed stamp mismatches when the dir changes shape", async 
       plansSig: "empty",
     }) + "\n",
   )
-  seedDraftPlans(metricsDir, project, { "plan.md": "# P\n" })
+  seedDraftPlans(metricsDir, project, { "plan.md": "# P\n\n## Decomposition\n\n- chunk-1\n" })
   const h = makeFakeHost()
   const prev = process.cwd()
   process.chdir(project)
@@ -1246,7 +1258,7 @@ test("plan gate: a replayed stamp mismatches when the dir changes shape", async 
     })
     const dispose = (await setup(h.host)) as () => void
     await assert.rejects(
-      () => execDispatch(h, "p1", "do the work"),
+      () => execDispatch(h, "p1", "do the work chunk-1"),
       /no plan approval for "plan\.md"/,
     )
     dispose()
@@ -1256,7 +1268,7 @@ test("plan gate: a replayed stamp mismatches when the dir changes shape", async 
   // Stamped on a plan.md-only store; an added plan moves the key.
   const project2 = tmpDir()
   const metricsDir2 = tmpDir()
-  seedDraftPlans(metricsDir2, project2, { "plan.md": "# P\n" })
+  seedDraftPlans(metricsDir2, project2, { "plan.md": "# P\n\n## Decomposition\n\n- chunk-1\n" })
   const sig = dirSignature(metricsDir2, project2)
   seedJournal(
     metricsDir2,
@@ -1278,7 +1290,10 @@ test("plan gate: a replayed stamp mismatches when the dir changes shape", async 
       config: { home: metricsDir2, alwaysEnforce: true },
     })
     const dispose2 = (await setup2(h2.host)) as () => void
-    await assert.rejects(() => execDispatch(h2, "p1", "do the work"), /no plan approval for/)
+    await assert.rejects(
+      () => execDispatch(h2, "p1", "do the work chunk-1"),
+      /no plan approval for/,
+    )
     dispose2()
   } finally {
     process.chdir(prev)
@@ -1308,7 +1323,7 @@ test("plan gate: a human PLAN APPROVED prompt journals the stamped dir signature
       "the journaled stamp is the dir signature",
     )
     assert.equal(entry?.plan, undefined, "a prompt approval journals no plan identity")
-    await execDispatch(h, "p1", "do the work")
+    await execDispatch(h, "p1", "do the work chunk-1")
     assert.equal(
       journalEntries(metricsDir).filter((l) => l.result === "STALE").length,
       0,
@@ -1348,7 +1363,7 @@ test("plan gate: an offline plan edit invalidates the replayed prompt approval",
     })
     const dispose = (await setup(h2.host)) as () => void
     await assert.rejects(
-      () => execDispatch(h2, "p1", "do the work"),
+      () => execDispatch(h2, "p1", "do the work chunk-1"),
       /no plan approval for "plan\.md"/,
     )
     const stale = journalEntries(metricsDir).filter((l) => l.result === "STALE")
@@ -1369,7 +1384,7 @@ test("plan gate: an offline plan edit invalidates the replayed prompt approval",
 test("plan gate: a field-less replayed prompt approval stays accept-once after an offline edit", async () => {
   const project = tmpDir()
   const metricsDir = tmpDir()
-  seedDraftPlans(metricsDir, project, { "plan.md": "# P\n" })
+  seedDraftPlans(metricsDir, project, { "plan.md": "# P\n\n## Decomposition\n\n- chunk-1\n" })
   seedJournal(
     metricsDir,
     JSON.stringify({
@@ -1393,8 +1408,8 @@ test("plan gate: a field-less replayed prompt approval stays accept-once after a
       config: { home: metricsDir, alwaysEnforce: true },
     })
     const dispose = (await setup(h.host)) as () => void
-    await execDispatch(h, "p1", "do the work")
-    await execDispatch(h, "p1", "do the work")
+    await execDispatch(h, "p1", "do the work chunk-1")
+    await execDispatch(h, "p1", "do the work chunk-1")
     assert.equal(
       journalEntries(metricsDir).filter((l) => l.result === "STALE").length,
       0,
@@ -1453,7 +1468,9 @@ test("plan gate: a prompt approval over an empty plan store stamps the empty sen
  * executor dispatch stays green and no extra no-plan-verdict is journaled.
  */
 test("plan gate: re-recording identical plan content keeps approval green", async () => {
-  const { h, metricsDir, restore, project } = await bootWithPlan("# P\n")
+  const { h, metricsDir, restore, project } = await bootWithPlan(
+    "# P\n\n## Decomposition\n\n- chunk-1\n",
+  )
   try {
     // A plan-reviewer delivery attributed to the parent must arrive on the
     // child session id: register the child→parent edge first, so
@@ -1471,16 +1488,16 @@ test("plan gate: re-recording identical plan content keeps approval green", asyn
     await callTool(h, "execute.before", {
       tool: "task",
       sessionID: "p1",
-      input: { agent: "executor", prompt: "do the work" },
+      input: { agent: "executor", prompt: "do the work chunk-1" },
     })
     // Content-preserving re-record: the same bytes, the same row key.
-    seedDraftPlans(metricsDir, project, { "plan.md": "# P\n" })
+    seedDraftPlans(metricsDir, project, { "plan.md": "# P\n\n## Decomposition\n\n- chunk-1\n" })
     const blockedBefore = journalEntries(metricsDir).filter((l) => l.reason === "no-plan-verdict")
     // Still green — a touch with no content change does not demand re-review.
     await callTool(h, "execute.before", {
       tool: "task",
       sessionID: "p1",
-      input: { agent: "executor", prompt: "do the work" },
+      input: { agent: "executor", prompt: "do the work chunk-1" },
     })
     // The touch did not inject a fresh no-plan-verdict block.
     const blockedAfter = journalEntries(metricsDir).filter((l) => l.reason === "no-plan-verdict")
@@ -1562,7 +1579,7 @@ test("plan gate: plansSignature is a content signature (name:sha256hex)", async 
   const s = ledger.state("p1")
   s.hasPlanVerdict = true
   s.plansSignature = "empty"
-  seedDraftPlans(metricsDir, project, { "plan.md": "# P\n" })
+  seedDraftPlans(metricsDir, project, { "plan.md": "# P\n\n## Decomposition\n\n- chunk-1\n" })
   const red = gates.planGateStatus(project, ledger, "p1")
   assert.equal(red.red, true)
   const stale = journalEntries(metricsDir).filter((l) => l.result === "STALE")
@@ -1573,7 +1590,7 @@ test("plan gate: plansSignature is a content signature (name:sha256hex)", async 
   assert.match(sig, /^plan\.md:[0-9a-f]{64}$/)
   assert.doesNotMatch(sig, /mtime/)
   // Name-only re-record (bytes identical) changes only the name ⇒ the key changes.
-  seedDraftPlans(metricsDir, project, { "renamed.md": "# P\n" })
+  seedDraftPlans(metricsDir, project, { "renamed.md": "# P\n\n## Decomposition\n\n- chunk-1\n" })
   const renamed = gates.plansSignature(project)
   assert.ok(renamed, "plansSignature returned null for a renamed plan")
   assert.match(renamed, /^renamed\.md:[0-9a-f]{64}$/)
@@ -1588,10 +1605,12 @@ test("plan gate: plansSignature is a content signature (name:sha256hex)", async 
  * never moved — the approval must invalidate (and still name the survivor).
  */
 test("plan gate: deleting a plan invalidates via the name set", async () => {
-  const { h, restore, metricsDir, project } = await bootWithPlan("# P\n")
+  const { h, restore, metricsDir, project } = await bootWithPlan(
+    "# P\n\n## Decomposition\n\n- chunk-1\n",
+  )
   try {
     // A second plan joins the store before approval so the key carries both.
-    seedDraftPlans(metricsDir, project, { "extra.md": "# E\n" })
+    seedDraftPlans(metricsDir, project, { "extra.md": "# E\n\n## Decomposition\n\n- chunk-2\n" })
     // Deliver the approval on the child so the plan entry is keyed raw=c1.
     await h.pushEvent({
       type: "session.created",
@@ -1606,7 +1625,7 @@ test("plan gate: deleting a plan invalidates via the name set", async () => {
     await callTool(h, "execute.before", {
       tool: "task",
       sessionID: "p1",
-      input: { agent: "executor", prompt: "do the work" },
+      input: { agent: "executor", prompt: "do the work chunk-1" },
     })
     // Remove the sibling: the name set shrinks, the key changes, survivor is
     // the same bytes → approval invalidates and names "plan.md".
@@ -1616,7 +1635,7 @@ test("plan gate: deleting a plan invalidates via the name set", async () => {
         callTool(h, "execute.before", {
           tool: "task",
           sessionID: "p1",
-          input: { agent: "executor", prompt: "do the work" },
+          input: { agent: "executor", prompt: "do the work chunk-1" },
         }),
       /no plan approval for "plan\.md"/,
     )
@@ -1633,7 +1652,7 @@ test("plan gate: deleting a plan invalidates via the name set", async () => {
  */
 test("plan gate: unreadable plan file mid-scan fails open (executor allowed)", async () => {
   if (process.getuid?.() === 0) return
-  const { h, restore, metricsDir } = await bootWithPlan("# P\n")
+  const { h, restore, metricsDir } = await bootWithPlan("# P\n\n## Decomposition\n\n- chunk-1\n")
   try {
     // A plan-reviewer delivery attributed to the parent must arrive on the
     // child session id: register the child→parent edge first, so
@@ -1651,7 +1670,7 @@ test("plan gate: unreadable plan file mid-scan fails open (executor allowed)", a
     await callTool(h, "execute.before", {
       tool: "task",
       sessionID: "p1",
-      input: { agent: "executor", prompt: "do the work" },
+      input: { agent: "executor", prompt: "do the work chunk-1" },
     })
     // Make the plan store unreadable: dropping the approvals table makes the
     // scan throw on the live handle; the gate fails open.
@@ -1660,7 +1679,7 @@ test("plan gate: unreadable plan file mid-scan fails open (executor allowed)", a
     await callTool(h, "execute.before", {
       tool: "task",
       sessionID: "p1",
-      input: { agent: "executor", prompt: "do the work" },
+      input: { agent: "executor", prompt: "do the work chunk-1" },
     })
     raw.exec(`CREATE TABLE IF NOT EXISTS approvals (
       harness TEXT NOT NULL, project TEXT NOT NULL, key TEXT NOT NULL,
@@ -1720,7 +1739,7 @@ test("plan gate: a re-review APPROVE after a prior BLOCK clears the gate", async
         callTool(h, "execute.before", {
           tool: "task",
           sessionID: "p1",
-          input: { agent: "executor", prompt: "do the work" },
+          input: { agent: "executor", prompt: "do the work chunk-1" },
         }),
       /no plan approval for "plan\.md"/,
     )
@@ -1757,7 +1776,7 @@ test("plan gate: a re-review APPROVE after a prior BLOCK clears the gate", async
     await callTool(h, "execute.before", {
       tool: "task",
       sessionID: "p1",
-      input: { agent: "executor", prompt: "do the work" },
+      input: { agent: "executor", prompt: "do the work chunk-1" },
     })
   } finally {
     restore()
@@ -1770,7 +1789,10 @@ test("plan gate: a re-review APPROVE after a prior BLOCK clears the gate", async
  * next dispatch stays green and no STALE entry is journaled.
  */
 test("plan gate: approval survives a same-content move between directories", async () => {
-  const { h, metricsDir, restore, projectB, sessionRecords } = await bootWithMove("# P\n", "# P\n")
+  const { h, metricsDir, restore, projectB, sessionRecords } = await bootWithMove(
+    "# P\n\n## Decomposition\n\n- chunk-1\n",
+    "# P\n\n## Decomposition\n\n- chunk-1\n",
+  )
   try {
     // Approve while resolving to the seed (A): the path-free signature is
     // stamped from A's content.
@@ -1790,7 +1812,7 @@ test("plan gate: approval survives a same-content move between directories", asy
     await callTool(h, "execute.before", {
       tool: "task",
       sessionID: "p1",
-      input: { agent: "executor", prompt: "do the work" },
+      input: { agent: "executor", prompt: "do the work chunk-1" },
     })
     assert.equal(journalEntries(metricsDir).filter((l) => l.result === "STALE").length, 0)
   } finally {
@@ -1833,7 +1855,7 @@ test("plan gate: a content change after a move invalidates loudly with STALE", a
         callTool(h, "execute.before", {
           tool: "task",
           sessionID: "p1",
-          input: { agent: "executor", prompt: "do the work" },
+          input: { agent: "executor", prompt: "do the work chunk-1" },
         }),
       /no plan approval for "plan\.md"/,
     )
@@ -1937,6 +1959,22 @@ test("promptPlanNames and planApprovalBinding resolve the dispatch's plan candid
 })
 
 /**
+ * The candidates arm never binds a legacy marker-less row (e.g. a pre-shape
+ * garbage row named after a doc mention): a row present in the scan but not
+ * decomposed is inert, while a decomposed co-candidate still binds.
+ */
+test("planApprovalBinding never binds a legacy marker-less garbage row", () => {
+  const { project, gates } = bootUnitPlans({
+    "AGENTS.md": "Follow the repo conventions and keep PRs small.\n",
+    "z-work.md": WORK_BODY,
+  })
+  // The garbage row exists in the scan but is not decomposed: unbound.
+  assert.equal(gates.planApprovalBinding(project, ["AGENTS.md"]), undefined)
+  // The decomposed co-candidate binds; the garbage mention is inert.
+  assert.equal(gates.planApprovalBinding(project, ["AGENTS.md", "z-work.md"])?.name, "z-work.md")
+})
+
+/**
  * The verdict paths' binding precedence: when the dispatch text names issue
  * numbers, a unique decomposed plan whose filename carries one binds first —
  * over an explicit `.md` mention of an unrelated plan (the observed mis-bind
@@ -2030,7 +2068,7 @@ test("plan preview names the bound or named plan, falling back to first sorted",
 test("bound approval staleness is per-plan (plan-edited / plan-missing)", () => {
   const { project, gates, ledger, metricsDir } = bootUnitPlans({
     "a-decoy.md": "# A\n",
-    "z-work.md": "# Z\n",
+    "z-work.md": "# Z\n\n## Decomposition\n\n- chunk-1\n",
   })
   const keyOf = (name: string): string => gates.planApprovalBinding(project, [name])!.key
   const staleCount = (): number =>
@@ -2047,7 +2085,9 @@ test("bound approval staleness is per-plan (plan-edited / plan-missing)", () => 
   assert.equal(g1.red, false)
   assert.equal(staleCount(), 0)
   // Editing the bound plan goes stale (plan-edited); the red preview names it.
-  seedDraftPlans(metricsDir, project, { "z-work.md": "# Z\nedit\n" })
+  seedDraftPlans(metricsDir, project, {
+    "z-work.md": "# Z\nedit\n\n## Decomposition\n\n- chunk-1\n",
+  })
   const g2 = gates.planGateStatus(project, ledger, "b1")
   assert.equal(g2.red, true)
   assert.equal(g2.summary?.file, "z-work.md")
@@ -2056,11 +2096,14 @@ test("bound approval staleness is per-plan (plan-edited / plan-missing)", () => 
     journalEntries(metricsDir).filter((l) => l.result === "STALE")[0]!.reason,
     "plan-edited",
   )
-  // Removing the bound plan goes stale (plan-missing).
+  // Removing the bound plan goes stale (plan-missing). The key is captured
+  // before the removal: a removed row keeps a tombstone the candidates arm
+  // no longer binds.
+  const zKey = keyOf("z-work.md")
   const s3 = ledger.state("b3")
   s3.hasPlanVerdict = true
   s3.approvedPlan = "z-work.md"
-  s3.approvedPlanKey = keyOf("z-work.md")
+  s3.approvedPlanKey = zKey
   removeDraftPlan(metricsDir, project, "z-work.md")
   const g3 = gates.planGateStatus(project, ledger, "b3")
   assert.equal(g3.red, true)
@@ -2070,7 +2113,9 @@ test("bound approval staleness is per-plan (plan-edited / plan-missing)", () => 
     "plan-missing",
   )
   // A still-matching bound plan re-stamps idempotently (green, no STALE).
-  seedDraftPlans(metricsDir, project, { "z-work.md": "# Z restored\n" })
+  seedDraftPlans(metricsDir, project, {
+    "z-work.md": "# Z restored\n\n## Decomposition\n\n- chunk-1\n",
+  })
   const s4 = ledger.state("b4")
   s4.hasPlanVerdict = true
   s4.approvedPlan = "z-work.md"
@@ -2103,7 +2148,7 @@ test("bound approval staleness is per-plan (plan-edited / plan-missing)", () => 
 test("plan gate: naming a durably-approved plan is exempt from an unrelated stale plan", () => {
   const { project, gates, ledger } = bootUnitPlans({
     "aaa-stale.md": "# A\n",
-    "zzz-current.md": "# Z\n",
+    "zzz-current.md": "# Z\n\n## Decomposition\n\n- chunk-1\n",
   })
   ledger.recordPlanApprovalDurable(
     "zzz-current.md",
@@ -2150,7 +2195,7 @@ test("plan gate: nothing resolvable lists every pending plan and journals the fi
 test("plan gate: the session-bound plan resolves the gate when the prompt names nothing", () => {
   const { project, gates, ledger } = bootUnitPlans({
     "aaa-stale.md": "# A\n",
-    "zzz-current.md": "# Z\n",
+    "zzz-current.md": "# Z\n\n## Decomposition\n\n- chunk-1\n",
   })
   // Bound to a pending plan (no durable record): the bound plan is the blocker.
   ledger.state("p-bound").approvedPlan = "zzz-current.md"
@@ -2174,7 +2219,7 @@ test("plan gate: the session-bound plan resolves the gate when the prompt names 
 test("plan gate: a mixed reference blocks only the pending referenced plan", () => {
   const { project, gates, ledger } = bootUnitPlans({
     "aaa-stale.md": "# A\n",
-    "zzz-current.md": "# Z\n",
+    "zzz-current.md": "# Z\n\n## Decomposition\n\n- chunk-1\n",
   })
   ledger.recordPlanApprovalDurable(
     "zzz-current.md",
@@ -2495,24 +2540,26 @@ test("decomposition block message omits the waiver-state note without a ledger",
 test("multi-plan: other-plan changes never invalidate a bound approval; the bound plan's own edit or rename does", async () => {
   const { h, restore, project, metricsDir } = await bootWithPlans({
     "a-decoy.md": "# A\n## Decomposition\n\n- chunk-1\n",
-    "z-work.md": "# Z\nplain plan body\n",
+    "z-work.md": "# Z\nplain plan body\n\n## Decomposition\n\n- chunk-1\n",
   })
   try {
     await reviewRound(h, "p1", "c1", "review z-work.md", APPROVE)
-    // Baseline: the dispatch is allowed (the bound plan is non-decomposed).
-    await execDispatch(h, "p1", "do the work")
+    // Baseline: the dispatch is allowed.
+    await execDispatch(h, "p1", "do the work chunk-1")
     // Add a plan, edit the decoy, delete the decoy → stays allowed, no STALE.
     seedDraftPlans(metricsDir, project, { "m-extra.md": "# M\n" })
     seedDraftPlans(metricsDir, project, { "a-decoy.md": "# A\ndecoy edit\n" })
     removeDraftPlan(metricsDir, project, "a-decoy.md")
-    await execDispatch(h, "p1", "do the work")
+    await execDispatch(h, "p1", "do the work chunk-1")
     assert.equal(journalEntries(metricsDir).filter((l) => l.result === "STALE").length, 0)
     // Edit the bound plan → the next dispatch blocks + journals plan-edited.
     // The durable record now matches neither key scheme, so the block names
     // the durable-key-stale recovery instead of the never-approved ask.
-    seedDraftPlans(metricsDir, project, { "z-work.md": "# Z\nplain plan body\nedit\n" })
+    seedDraftPlans(metricsDir, project, {
+      "z-work.md": "# Z\nplain plan body\nedit\n\n## Decomposition\n\n- chunk-1\n",
+    })
     await assert.rejects(
-      () => execDispatch(h, "p1", "do the work"),
+      () => execDispatch(h, "p1", "do the work chunk-1"),
       /durable plan approval for "z-work\.md" no longer covers the plan's current content/,
     )
     let stale = journalEntries(metricsDir).filter((l) => l.result === "STALE")
@@ -2522,8 +2569,10 @@ test("multi-plan: other-plan changes never invalidate a bound approval; the boun
     // next dispatch journals plan-missing.
     await reviewRound(h, "p1", "c2", "review z-work.md", APPROVE)
     removeDraftPlan(metricsDir, project, "z-work.md")
-    seedDraftPlans(metricsDir, project, { "z-renamed.md": "# Z\nplain plan body\nedit\n" })
-    await assert.rejects(() => execDispatch(h, "p1", "do the work"), /no plan approval for/)
+    seedDraftPlans(metricsDir, project, {
+      "z-renamed.md": "# Z\nplain plan body\nedit\n\n## Decomposition\n\n- chunk-1\n",
+    })
+    await assert.rejects(() => execDispatch(h, "p1", "do the work chunk-1"), /no plan approval for/)
     stale = journalEntries(metricsDir).filter((l) => l.result === "STALE")
     assert.equal(stale.length, 2)
     assert.equal(stale[1]!.reason, "plan-missing")
@@ -2536,12 +2585,12 @@ test("multi-plan: other-plan changes never invalidate a bound approval; the boun
  * A later review round whose dispatch names a-decoy.md re-binds the session:
  * the z-work.md approval is gone, so the same unnamed dispatch that was
  * blocked on z-work.md's decomposition is now allowed (a-decoy.md is the
- * non-decomposed bound plan), and the two journaled APPROVE entries carry the
+ * newly bound plan), and the two journaled APPROVE entries carry the
  * distinct plan identities.
  */
 test("multi-plan: a later review round naming another plan rebinds the session", async () => {
   const { h, restore, metricsDir } = await bootWithPlans({
-    "a-decoy.md": "# A\nplain decoy body\n",
+    "a-decoy.md": "# A\nplain decoy body\n\n## Decomposition\n\n- chunk-1\n",
     "z-work.md": "# Z\n## Decomposition\n\n- chunk-1\n",
   })
   try {
@@ -2554,7 +2603,7 @@ test("multi-plan: a later review round naming another plan rebinds the session",
     // Round 2: a re-review naming a-decoy.md re-binds the session → the same
     // dispatch is now allowed.
     await reviewRound(h, "p1", "c2", "review a-decoy.md", APPROVE)
-    await execDispatch(h, "p1", "do the work")
+    await execDispatch(h, "p1", "do the work chunk-1")
     // The journal shows the rebind: the APPROVE entries carry distinct plans.
     const plans = journalEntries(metricsDir)
       .filter((l) => l.type === "plan" && l.result === "APPROVE")
@@ -2574,7 +2623,7 @@ test("multi-plan: the plan-gate ask names the session's bound plan, not the firs
   const { h, restore, project, metricsDir } = await bootWithPlans(
     {
       "a-decoy.md": "# A\ndecoy body line.\n",
-      "z-work.md": "# Z\nwork body line.\n",
+      "z-work.md": "# Z\nwork body line.\n\n## Decomposition\n\n- chunk-1\n",
     },
     // Ask mode: the test asserts the evaluate ask's message, which only
     // fires under `escalation: "ask"`.
@@ -2583,7 +2632,9 @@ test("multi-plan: the plan-gate ask names the session's bound plan, not the firs
   try {
     await reviewRound(h, "p1", "c1", "review z-work.md", APPROVE)
     // Edit the bound plan: the approval goes stale and the gate is red.
-    seedDraftPlans(metricsDir, project, { "z-work.md": "# Z\nwork body line.\nedit\n" })
+    seedDraftPlans(metricsDir, project, {
+      "z-work.md": "# Z\nwork body line.\nedit\n\n## Decomposition\n\n- chunk-1\n",
+    })
     const event: Record<string, any> = { sessionID: "p1", action: "task" }
     await callPermission(h, "evaluate", event)
     // The ask names z-work.md and its body, never a-decoy.md.
@@ -2661,10 +2712,13 @@ test("multi-plan: journal replay restores the bound identity; a legacy line rest
     })
     const dispose2 = (await setup2(h2.host)) as () => void
     // The replayed unbound approval is accepted once and stamped…
-    await execDispatch(h2, "p1", "do the work")
+    await execDispatch(h2, "p1", "do the work chunk-1")
     // …and adding a plan (the store signature changes) invalidates it.
     seedDraftPlans(metricsDir2, project2, { "m-extra.md": "# M\n" })
-    await assert.rejects(() => execDispatch(h2, "p1", "do the work"), /no plan approval for/)
+    await assert.rejects(
+      () => execDispatch(h2, "p1", "do the work chunk-1"),
+      /no plan approval for/,
+    )
     dispose2()
   } finally {
     process.chdir(prev)
@@ -2716,7 +2770,8 @@ test("multi-plan: a self-keyed round APPROVE binds the plan identity from the di
     assert.ok(entry, "the self-keyed delivery journaled an APPROVE for the edge child")
     assert.equal(entry?.plan, "z-work.md")
     assert.match(String(entry?.planKey ?? ""), /^[0-9a-f]{64}$/)
-    // The session is bound: the unnamed dispatch enforces z-work.md.
+    // The session is bound: the unnamed dispatch without a chunk cite
+    // enforces z-work.md.
     await assert.rejects(
       () => execDispatch(h, "p1", "do the work"),
       /plan "z-work\.md" has a ## Decomposition block/,
@@ -2735,17 +2790,21 @@ test("multi-plan: a self-keyed round APPROVE binds the plan identity from the di
  * dispatch, and leaves a fourth dispatch entry.
  */
 test("plan-gate-blocked executor dispatches draw down no budget; the grant-released dispatch still passes", async () => {
-  const { h, metricsDir, restore } = await bootWithPlan("# P\n", "plan.md", {
-    maxTotalDispatches: 2,
-    // Ask mode: the once-grant release rides the plan-gate evaluate ask,
-    // which only fires under `escalation: "ask"`; the blocked-dispatch
-    // assertions above are guard-level and mode-independent.
-    escalation: "ask",
-  })
+  const { h, metricsDir, restore } = await bootWithPlan(
+    "# P\n\n## Decomposition\n\n- chunk-1\n",
+    "plan.md",
+    {
+      maxTotalDispatches: 2,
+      // Ask mode: the once-grant release rides the plan-gate evaluate ask,
+      // which only fires under `escalation: "ask"`; the blocked-dispatch
+      // assertions above are guard-level and mode-independent.
+      escalation: "ask",
+    },
+  )
   try {
     for (let i = 0; i < 3; i++) {
       await assert.rejects(
-        () => execDispatch(h, "p1", "do the work"),
+        () => execDispatch(h, "p1", "do the work chunk-1"),
         /no plan approval for "plan\.md"/,
       )
     }
@@ -2772,7 +2831,7 @@ test("plan-gate-blocked executor dispatches draw down no budget; the grant-relea
       journalEntries(metricsDir).some((l) => l.type === "permission" && l.decision === "once"),
     )
     // The grant-released dispatch is admitted — and metered — like any other.
-    await execDispatch(h, "p1", "do the work")
+    await execDispatch(h, "p1", "do the work chunk-1")
     const after = journalEntries(metricsDir).filter(
       (l) => l.type === "dispatch" && l.agent === "executor",
     )
@@ -2823,7 +2882,7 @@ async function restartOver(
  */
 test("plan gate: a durable approval survives replay aging with an aged-out journal", async () => {
   const metricsDir = tmpDir()
-  const body = "# P\n"
+  const body = "# P\n\n## Decomposition\n\n- chunk-1\n"
   const { h, restore, project } = await bootWithPlan(body, "plan.md", { metricsDir })
   try {
     await reviewRound(h, "p1", "c1", `review plan.md`, APPROVE)
@@ -2840,7 +2899,7 @@ test("plan gate: a durable approval survives replay aging with an aged-out journ
   // nothing (the durable record is outside the replay entirely).
   ageOutReplay(metricsDir, "p1")
   await restartOver(metricsDir, project, "", async (h2) => {
-    await execDispatch(h2, "p1", "implement plan.md")
+    await execDispatch(h2, "p1", "implement plan.md chunk-1")
   })
 })
 
@@ -2853,7 +2912,7 @@ test("plan gate: a durable approval survives replay aging with an aged-out journ
  */
 test("plan gate: a restart classifies an edited approved plan as never-approved", async () => {
   const metricsDir = tmpDir()
-  const body = "# P\n"
+  const body = "# P\n\n## Decomposition\n\n- chunk-1\n"
   const { h, restore, project } = await bootWithPlan(body, "plan.md", { metricsDir })
   try {
     await reviewRound(h, "p1", "c1", `review plan.md`, APPROVE)
@@ -2870,7 +2929,7 @@ test("plan gate: a restart classifies an edited approved plan as never-approved"
   seedDraftPlans(metricsDir, project, { "plan.md": "# P\nedit\n" })
   await restartOver(metricsDir, project, "", async (h2) => {
     await assert.rejects(
-      () => execDispatch(h2, "p1", "implement plan.md"),
+      () => execDispatch(h2, "p1", "implement plan.md chunk-1"),
       /no plan approval for "plan\.md"/,
     )
   })
@@ -2890,14 +2949,14 @@ test("plan gate: a restart classifies an edited approved plan as never-approved"
  */
 test("plan gate: a durable approval survives a new-prompt reset", async () => {
   const metricsDir = tmpDir()
-  const body = "# P\n"
+  const body = "# P\n\n## Decomposition\n\n- chunk-1\n"
   const { h, restore, project } = await bootWithPlan(body, "plan.md", { metricsDir })
   try {
     await reviewRound(h, "p1", "c1", `review plan.md`, APPROVE)
     // The fresh prompt wipes the bucket (verdict, binding, stamp).
     await callSession(h, "prompt", { sessionID: "p1", text: "start a new task" })
     // The dispatch names the unchanged plan: the durable record still covers it.
-    await execDispatch(h, "p1", "implement plan.md")
+    await execDispatch(h, "p1", "implement plan.md chunk-1")
     const { specKey } = planKeys(body)
     // The durable record lands asynchronously behind the verdict delivery.
     await waitUntil(() => storedRecord(metricsDir, scopeOf(project), specKey) !== null)
@@ -2921,7 +2980,7 @@ test("plan gate: a dispatch naming its durably-approved plan is exempt from unre
   const metricsDir = tmpDir()
   const sidecar = path.join(tmpDir(), "approved-plans.jsonl")
   const { h, restore } = await bootWithPlans(
-    { "aaa-stale.md": "# A\n", "zzz-current.md": "# Z\n" },
+    { "aaa-stale.md": "# A\n", "zzz-current.md": "# Z\n\n## Decomposition\n\n- chunk-1\n" },
     { metricsDir, approvalLedgerPath: sidecar },
   )
   try {
@@ -2932,7 +2991,7 @@ test("plan gate: a dispatch naming its durably-approved plan is exempt from unre
     await callSession(h, "prompt", { sessionID: "p1", text: "TASK DONE: zzz-current landed" })
     await callSession(h, "prompt", { sessionID: "p1", text: "start a new task" })
     // Naming the approved plan: admitted even though aaa-stale stays pending.
-    await execDispatch(h, "p1", "implement zzz-current.md")
+    await execDispatch(h, "p1", "implement zzz-current.md chunk-1")
     // Naming the stale plan: blocked, naming the referenced plan (never the
     // other plan in the dir).
     await assert.rejects(
@@ -2974,7 +3033,11 @@ test("plan gate: a dispatch naming its durably-approved plan is exempt from unre
  */
 test("plan gate: an edited plan is pending despite its durable record", async () => {
   const metricsDir = tmpDir()
-  const { h, restore, project } = await bootWithPlan("# P\n", "plan.md", { metricsDir })
+  const { h, restore, project } = await bootWithPlan(
+    "# P\n\n## Decomposition\n\n- chunk-1\n",
+    "plan.md",
+    { metricsDir },
+  )
   try {
     await reviewRound(h, "p1", "c1", `review plan.md`, APPROVE)
   } finally {
@@ -2985,7 +3048,7 @@ test("plan gate: an edited plan is pending despite its durable record", async ()
   ageOutReplay(metricsDir, "p1")
   await restartOver(metricsDir, project, "", async (h2) => {
     await assert.rejects(
-      () => execDispatch(h2, "p1", "implement plan.md"),
+      () => execDispatch(h2, "p1", "implement plan.md chunk-1"),
       (e: Error) =>
         /no plan approval for "plan\.md"/.test(e.message) &&
         e.message.includes("Dispatch the plan-reviewer subagent first"),
@@ -3006,9 +3069,10 @@ test("plan gate: an edited plan is pending despite its durable record", async ()
  */
 test("plan gate: a legacy whole-file-keyed record covers an unchanged plan and is re-keyed", () => {
   const { project, gates, metricsDir } = bootUnitPlans({
-    "plan.md": "# Progress\n\n- done\n\n# Objective\n\nSpec.\n",
+    "plan.md": "# Progress\n\n- done\n\n# Objective\n\nSpec.\n\n## Decomposition\n\n- chunk-1\n",
   })
-  const wholeBody = "# Progress\n\n- done\n\n# Objective\n\nSpec.\n"
+  const wholeBody =
+    "# Progress\n\n- done\n\n# Objective\n\nSpec.\n\n## Decomposition\n\n- chunk-1\n"
   const wholeKey = createHash("sha256").update(wholeBody).digest("hex")
   const specKey = gates.planApprovalBinding(project, ["plan.md"])!.key
   assert.notEqual(specKey, wholeKey, "the plan's Progress section separates the two schemes")
@@ -3089,7 +3153,7 @@ test("plan gate: a legacy durable record admits an unchanged plan after a restar
   ageOutReplay(metricsDir, "p1")
   await restartOver(metricsDir, project, "", async (h2) => {
     // No review round: the legacy record's whole-file match admits the dispatch.
-    await execDispatch(h2, "p1", "implement plan.md")
+    await execDispatch(h2, "p1", "implement plan.md chunk-1")
   })
   console.log(
     "DBG rows:",
@@ -3126,7 +3190,7 @@ test("plan gate: a legacy durable record admits an unchanged plan after a restar
 test("plan gate: the block path distinguishes never-approved from durable-key-stale", () => {
   const { project, gates, ledger, metricsDir } = bootUnitPlans({
     "a-fresh.md": "# A\n",
-    "z-edited.md": "# Z\n",
+    "z-edited.md": "# Z\n\n## Decomposition\n\n- chunk-1\n",
   })
   // z-edited.md holds a durable record from before an offline edit: the
   // record matches neither key scheme. a-fresh.md was never approved.
@@ -3173,7 +3237,7 @@ test("plan gate: an all-landed plan store is green; a new plan blocks naming its
   const metricsDir = tmpDir()
   const sidecar = path.join(tmpDir(), "approved-plans.jsonl")
   const { h, restore, project } = await bootWithPlans(
-    { "a-landed.md": "# L\n" },
+    { "a-landed.md": "# L\n\n## Decomposition\n\n- chunk-1\n" },
     {
       metricsDir,
       approvalLedgerPath: sidecar,
@@ -3187,11 +3251,11 @@ test("plan gate: an all-landed plan store is green; a new plan blocks naming its
     await callSession(h, "prompt", { sessionID: "p1", text: "TASK DONE: a-landed landed" })
     await callSession(h, "prompt", { sessionID: "p1", text: "start a new task" })
     // All plans landed: the unnamed dispatch is admitted.
-    await execDispatch(h, "p1", "do the work")
+    await execDispatch(h, "p1", "do the work chunk-1")
     // A genuinely unapproved plan joins: the unnamed dispatch blocks naming it…
     seedDraftPlans(metricsDir, project, { "z-fresh.md": "# F\n" })
     await assert.rejects(
-      () => execDispatch(h, "p1", "do the work"),
+      () => execDispatch(h, "p1", "do the work chunk-1"),
       /no plan approval for "z-fresh\.md"/,
     )
     // …and a dispatch naming the fresh plan blocks naming it…
@@ -3200,7 +3264,7 @@ test("plan gate: an all-landed plan store is green; a new plan blocks naming its
       /no plan approval for "z-fresh\.md"/,
     )
     // …while naming the landed plan admits the dispatch (its approval is live).
-    await execDispatch(h, "p1", "implement a-landed.md")
+    await execDispatch(h, "p1", "implement a-landed.md chunk-1")
   } finally {
     restore()
   }
@@ -3216,10 +3280,14 @@ test("plan gate: an all-landed plan store is green; a new plan blocks naming its
 test("plan gate: a deleted-and-replaced plan is pending under its replacement", async () => {
   const metricsDir = tmpDir()
   const sidecar = path.join(tmpDir(), "approved-plans.jsonl")
-  const { h, restore, project } = await bootWithPlan("# P\n", "plan.md", {
-    metricsDir,
-    approvalLedgerPath: sidecar,
-  })
+  const { h, restore, project } = await bootWithPlan(
+    "# P\n\n## Decomposition\n\n- chunk-1\n",
+    "plan.md",
+    {
+      metricsDir,
+      approvalLedgerPath: sidecar,
+    },
+  )
   try {
     await reviewRound(h, "p1", "c1", `review plan.md`, APPROVE)
   } finally {
@@ -3231,7 +3299,7 @@ test("plan gate: a deleted-and-replaced plan is pending under its replacement", 
   ageOutReplay(metricsDir, "p1")
   await restartOver(metricsDir, project, sidecar, async (h2) => {
     await assert.rejects(
-      () => execDispatch(h2, "p1", "do the work"),
+      () => execDispatch(h2, "p1", "do the work chunk-1"),
       /no plan approval for "new-plan\.md"/,
     )
   })
@@ -3246,14 +3314,18 @@ test("plan gate: a deleted-and-replaced plan is pending under its replacement", 
 test("plan gate: a human PLAN APPROVED approval is not durable across an aged-out restart", async () => {
   const metricsDir = tmpDir()
   const sidecar = path.join(tmpDir(), "approved-plans.jsonl")
-  const { h, restore, project } = await bootWithPlan("# P\n", "plan.md", {
-    metricsDir,
-    approvalLedgerPath: sidecar,
-  })
+  const { h, restore, project } = await bootWithPlan(
+    "# P\n\n## Decomposition\n\n- chunk-1\n",
+    "plan.md",
+    {
+      metricsDir,
+      approvalLedgerPath: sidecar,
+    },
+  )
   try {
     await callSession(h, "prompt", { sessionID: "p1", text: "PLAN APPROVED: looks good" })
     // Admitted via the live stamped bucket (the sidecar plays no part).
-    await execDispatch(h, "p1", "do the work")
+    await execDispatch(h, "p1", "do the work chunk-1")
     assert.ok(!fs.existsSync(sidecar), "the unbound human approval records nothing durable")
   } finally {
     restore()
@@ -3262,7 +3334,7 @@ test("plan gate: a human PLAN APPROVED approval is not durable across an aged-ou
   ageOutReplay(metricsDir, "p1")
   await restartOver(metricsDir, project, sidecar, async (h2) => {
     await assert.rejects(
-      () => execDispatch(h2, "p1", "implement plan.md"),
+      () => execDispatch(h2, "p1", "implement plan.md chunk-1"),
       /no plan approval for "plan\.md"/,
     )
   })

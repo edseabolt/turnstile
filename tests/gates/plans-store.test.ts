@@ -339,6 +339,19 @@ test("plans-store: ingestMissingDraftPlan ignores a long prompt that only mentio
   }
 })
 
+test("plans-store: ingestMissingDraftPlan records a fence-free heading text without a marker", () => {
+  const { port, opened } = openedStore()
+  try {
+    // A planner-style bare plan prompt: no fences, no `## Decomposition`
+    // marker, but an ATX heading makes it plan-shaped enough to land.
+    const carried = "# Supplied Plan\n\nDo the thing.\n"
+    assert.equal(ingestMissingDraftPlan(port, "/p", "notes.md", carried), true)
+    assert.equal(planText(port, "/p", "notes.md"), carried)
+  } finally {
+    closeDatabase(opened)
+  }
+})
+
 test("plans-store: ingestMissingDraftPlan ignores a short fenced block with no heading", () => {
   const { port, opened } = openedStore()
   try {
