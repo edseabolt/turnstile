@@ -476,18 +476,23 @@ test("plans-store: planNameFromHeading ignores a heading inside a fenced block",
 })
 
 test("plans-store: a task-specific first heading resolves to a unique row name and agrees with a named candidate", () => {
-  const titled = "# Plan: issue-625 plan-row identity\n\nClose the row-identity gap.\n"
+  const titled = "# Plan: fix login redirect loop\n\nClose the row-identity gap.\n"
   const other = "# Plan: another task entirely\n\nOther work.\n"
-  assert.equal(planNameFromHeading(titled), "plan-issue-625-plan-row-identity.md")
+  assert.equal(planNameFromHeading(titled), "plan-fix-login-redirect-loop.md")
   const { port, opened } = openedStore()
   try {
-    assert.equal(resolvePlanRowName(port, "/p", [], titled), "plan-issue-625-plan-row-identity.md")
-    recordDraftPlan(port, "/p", "plan-issue-625-plan-row-identity.md", titled)
+    assert.equal(resolvePlanRowName(port, "/p", [], titled), "plan-fix-login-redirect-loop.md")
+    recordDraftPlan(port, "/p", "plan-fix-login-redirect-loop.md", titled)
     recordDraftPlan(port, "/p", "plan-another-task-entirely.md", other)
     assert.equal(
-      resolvePlanRowName(port, "/p", ["plan-issue-625-plan-row-identity.md"], titled),
-      "plan-issue-625-plan-row-identity.md",
+      resolvePlanRowName(port, "/p", ["plan-fix-login-redirect-loop.md"], titled),
+      "plan-fix-login-redirect-loop.md",
       "the prompt's candidate agrees with the heading, so the heading name stands",
+    )
+    assert.equal(
+      resolvePlanRowName(port, "/p", ["Plan-Fix-Login-Redirect-Loop.md"], titled),
+      "plan-fix-login-redirect-loop.md",
+      "the agreement with the heading is case-insensitive",
     )
   } finally {
     closeDatabase(opened)

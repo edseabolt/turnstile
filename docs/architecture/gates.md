@@ -101,12 +101,12 @@ row (a re-plan supersedes in place), so a prose doc citation ("follow
 AGENTS.md") never names a plan row.
 The planner template mandates a task-specific first heading
 (`# Plan: <short task slug>`, see `agents/planner.md`), so
-template-compliant plans name uniquely: two tasks never collapse onto one
-shared row name (`objective.md` under the earlier template), and a new
-task's delivery never supersedes an earlier task's row. A delivery that
-ignores the mandate still resolves to its first heading's name; the
-sole-row binding fallback, the journaled drop, and the presence gate stay
-the fail-safe backstops for that shape.
+template-compliant plans name uniquely: tasks whose slugs differ never
+collapse onto one shared row name (`objective.md` under the earlier
+template), and a delivery never supersedes an earlier task's row unless
+the two share a slug. A delivery that ignores the mandate still resolves
+to its first heading's name; the sole-row binding fallback, the journaled
+drop, and the presence gate stay the fail-safe backstops for that shape.
 The admit signal is the project's newest plan row stamp regardless of
 name, so a concurrent session's plan write in the same project after
 this parent's planner dispatch can admit this parent's reviewer
