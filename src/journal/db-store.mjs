@@ -745,6 +745,32 @@ function draftApprovals(prepare) {
 }
 
 /**
+ * Reads every approval row across all harnesses and project scopes,
+ * `updated_at` order. Serves the plan store's maintenance surface
+ * (`plans-prune`), which selects across projects.
+ * @param {Prepare} prepare The prepare-once cache.
+ * @returns {Array<Record<string, unknown>>} Every approval row.
+ */
+function allApprovals(prepare) {
+  return prepare(
+    "SELECT harness, project, key, name, scheme, updated_at, created_at, plan, provenance FROM approvals" +
+      " ORDER BY updated_at, key",
+  )
+    .all()
+    .map((row) => ({
+      harness: row.harness,
+      project: row.project,
+      key: row.key,
+      name: row.name,
+      scheme: row.scheme,
+      updatedAt: row.updated_at,
+      createdAt: row.created_at,
+      plan: row.plan,
+      provenance: row.provenance,
+    }))
+}
+
+/**
  * Upserts one user-level config row.
  * @param {Prepare} prepare The prepare-once cache.
  * @param {Record<string, unknown>} row The config row (port shape).
@@ -999,6 +1025,7 @@ function readMembers(prepare, fullTextSearch) {
     searchApprovals: (query) => searchApprovals(prepare, query),
     approvalsForProject: (harness, project) => approvalsForProject(prepare, harness, project),
     draftApprovals: () => draftApprovals(prepare),
+    allApprovals: () => allApprovals(prepare),
     configRows: (scope) => configRows(prepare, scope),
     getMeta: (key) => getMeta(prepare, key),
     getFollowCursor: (name, harness) => getFollowCursor(prepare, name, harness),

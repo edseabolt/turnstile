@@ -308,6 +308,13 @@ export interface JournalStore {
    * @returns The project's rows (empty when none).
    */
   approvalsForProject(harness: string, project: string): ApprovalRow[]
+  /**
+   * Reads every approval row across all harnesses and project scopes,
+   * `updated_at` order. Serves the plan store's maintenance surface
+   * (`plans-prune`), which selects across projects.
+   * @returns Every approval row (empty when none).
+   */
+  allApprovals(): ApprovalRow[]
   putConfigRow(row: ConfigRow): void
   setMeta(key: string, value: string): void
   saveFollowCursor(name: string, harness: string, cursor: string, updatedAt: string): void
