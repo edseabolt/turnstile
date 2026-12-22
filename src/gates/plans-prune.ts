@@ -322,7 +322,9 @@ export function runPlansPruneCli(argv: readonly string[]): number {
         `Select and delete plan-store rows whose text carries no \`## Decomposition\`\n` +
         `marker (plus any --key-named rows); the default run is a dry-run listing and\n` +
         `--apply deletes the selected rows in one write unit. --json prints the\n` +
-        `machine-readable report.\n`,
+        `machine-readable report. A --key names a content hash, so it matches rows\n` +
+        `in every harness and project scope; --apply deletes them all (a multi-scope\n` +
+        `selection warns).\n`,
     )
     return 0
   }
