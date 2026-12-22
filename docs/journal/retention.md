@@ -70,3 +70,28 @@ conservative under-delete relative to the raw bound (never an over-delete).
 and clamp position without deleting. The run prints a per-family summary
 (`--json` for the machine-readable envelope). See the README's command
 reference for the flags.
+
+## The approvals table's pruning surface
+
+Retention bounds the `entries` table only. The plan store (the `approvals`
+table) prunes through a separate surface:
+`opencode-turnstile plans-prune`. A row is selected when its text carries
+no `## Decomposition` marker (the same shape check the plan store's
+admission paths enforce, `carriesDecomposition` in
+`src/gates/plans-store.ts`), or when its content key is named with
+`--key <key>` (the escape hatch for a shaped row that is not a plan, such
+as a dispatch prompt recorded under a doc-file name). Rows whose `plan`
+is null (pre-plan-store rows) are never selected by the marker criterion;
+only an explicit `--key` selects one.
+
+The default run is a dry-run: it lists the selected rows (name, harness,
+project, scheme, provenance, content key, and the selection reason) and
+deletes nothing. `--apply` deletes the selected rows in one write unit,
+which also deletes the durable approvals bound to them (a `spec`-scheme
+row is the approval record), so a garbage row stops claiming a human or
+reviewer approval of a non-plan. The full-text index stays consistent
+through the table's delete trigger. `--project <dir>` narrows the
+selection to one project scope; `--json` prints the machine-readable
+report. The journal's `GATE`/`VERDICT` history is untouched: the entries
+table keeps its record of what happened; only the plan store's claim is
+removed.

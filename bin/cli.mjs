@@ -53,6 +53,7 @@ const provScript = join(repoRoot, "scripts/prov.mjs")
 const provViewsScript = join(repoRoot, "scripts/prov-views.mjs")
 const reviewScript = join(repoRoot, "scripts/review.mjs")
 const plansSearchScript = join(repoRoot, "scripts/plans-search.mjs")
+const plansPruneScript = join(repoRoot, "scripts/plans-prune-main.ts")
 const migrateScript = join(repoRoot, "scripts/migrate.mjs")
 const configScript = join(repoRoot, "scripts/config.mjs")
 
@@ -106,6 +107,15 @@ Commands:
              (plans --drafts [--project <dir>]) (read-only;
              plans <query> [--project <dir>]; --json prints machine-readable
              output)
+  plans-prune
+             Select and delete plan-store rows whose text carries no
+             \`## Decomposition\` marker (plus any --key-named rows), so
+             pre-shape-admission garbage rows and the approvals bound to
+             them stop presenting as plan history
+             (plans-prune [--apply] [--project <dir>] [--key <key>]...;
+             the default run is a dry-run listing; --apply deletes the
+             selected rows in one write unit; --json prints
+             machine-readable output)
   migrate    Convert the legacy file journals into the journal database
              (migrate [--dry-run] [--prune] [--home <dir>]; --dry-run lists
              what would convert and writes nothing; --prune deletes the
@@ -158,7 +168,12 @@ A git checkout installs by linking (live edits); a package install copies.`
  */
 function spawnInstaller(script, passthrough) {
   return new Promise((resolveChild) => {
-    const child = spawn(process.execPath, [script, ...passthrough], { stdio: "inherit" })
+    // TypeScript entries (the spawn-TS engine shims) need the type-stripping
+    // flag; plain-JS scripts spawn unchanged.
+    const nodeArgs = script.endsWith(".ts")
+      ? ["--experimental-strip-types", script, ...passthrough]
+      : [script, ...passthrough]
+    const child = spawn(process.execPath, nodeArgs, { stdio: "inherit" })
     child.on("error", () => resolveChild(1))
     child.on("exit", (code, signal) => {
       if (signal) process.kill(process.pid, signal)
@@ -788,10 +803,11 @@ async function runUninstall() {
   return process.exit(byInstall ? 1 : 0)
 }
 
-// The spawn-per-surface commands: read-only surfaces over the journal
-// database (no journal rows are written; the read-write open creates or
-// repairs the database file on first use, and status --check-updates writes
-// its 24h cache file), each spawning its script with forwarded args.
+// The spawn-per-surface commands: surfaces over the journal database, each
+// spawning its script with forwarded args. Most are read-only (no journal
+// rows are written; the read-write open creates or repairs the database file
+// on first use, and status --check-updates writes its 24h cache file);
+// migrate, config, and plans-prune write through the storage port.
 const SPAWN_COMMANDS = new Map([
   ["status", statusScript],
   ["stats", statsScript],
@@ -809,6 +825,10 @@ const SPAWN_COMMANDS = new Map([
   ["review", reviewScript],
   // Read-only plan-store search surface (writes nothing).
   ["plans", plansSearchScript],
+  // The plan-store maintenance surface: selects and deletes unshaped plan
+  // rows (and --key-named rows) through the storage port (scripts/
+  // plans-prune-main.ts, the spawn-TS shim to src/gates/plans-prune.ts).
+  ["plans-prune", plansPruneScript],
   // The migration cutover surface: converts the legacy file journals into
   // the journal database through the storage port (scripts/migrate.mjs, the
   // thin bridge to the TS engine).

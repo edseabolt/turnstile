@@ -332,6 +332,7 @@ export function stubStore(): JournalStore {
     markEvidenceRecorded: unreachable,
     upsertApproval: unreachable,
     deleteApproval: unreachable,
+    allApprovals: unreachable,
     putConfigRow: unreachable,
     setMeta: unreachable,
     saveFollowCursor: unreachable,
