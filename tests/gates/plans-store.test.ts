@@ -475,6 +475,58 @@ test("plans-store: planNameFromHeading ignores a heading inside a fenced block",
   assert.equal(planNameFromHeading(carried), "real-title.md")
 })
 
+test("plans-store: a task-specific first heading resolves to a unique row name and agrees with a named candidate", () => {
+  const titled = "# Plan: issue-625 plan-row identity\n\nClose the row-identity gap.\n"
+  const other = "# Plan: another task entirely\n\nOther work.\n"
+  assert.equal(planNameFromHeading(titled), "plan-issue-625-plan-row-identity.md")
+  const { port, opened } = openedStore()
+  try {
+    assert.equal(resolvePlanRowName(port, "/p", [], titled), "plan-issue-625-plan-row-identity.md")
+    recordDraftPlan(port, "/p", "plan-issue-625-plan-row-identity.md", titled)
+    recordDraftPlan(port, "/p", "plan-another-task-entirely.md", other)
+    assert.equal(
+      resolvePlanRowName(port, "/p", ["plan-issue-625-plan-row-identity.md"], titled),
+      "plan-issue-625-plan-row-identity.md",
+      "the prompt's candidate agrees with the heading, so the heading name stands",
+    )
+  } finally {
+    closeDatabase(opened)
+  }
+})
+
+test("plans-store: a title-less template plan still resolves to its first heading's name", () => {
+  const legacy = "# Objective\n\nClose the gates.\n"
+  assert.equal(planNameFromHeading(legacy), "objective.md")
+  const { port, opened } = openedStore()
+  try {
+    assert.equal(resolvePlanRowName(port, "/p", [], legacy), "objective.md")
+  } finally {
+    closeDatabase(opened)
+  }
+})
+
+test("plans-store: two plans with distinct title headings record as two coexisting rows", () => {
+  const first = "# Plan: first task\n\nFirst work.\n"
+  const second = "# Plan: second task\n\nSecond work.\n"
+  const { port, opened } = openedStore()
+  try {
+    assert.equal(recordDraftPlan(port, "/p", "plan-first-task.md", first), true)
+    assert.equal(recordDraftPlan(port, "/p", "plan-second-task.md", second), true)
+    const rows = port.store
+      .approvalsForProject("test", projectScope("/p"))
+      .filter((r) => r.plan !== null)
+    assert.deepEqual(
+      rows.map((r) => r.name).sort(),
+      ["plan-first-task.md", "plan-second-task.md"],
+      "neither delivery supersedes the other",
+    )
+    assert.equal(planText(port, "/p", "plan-first-task.md"), first)
+    assert.equal(planText(port, "/p", "plan-second-task.md"), second)
+  } finally {
+    closeDatabase(opened)
+  }
+})
+
 test("plans-store: activePlan returns the most recently updated plan", () => {
   const { port, opened } = openedStore()
   try {

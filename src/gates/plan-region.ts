@@ -3,7 +3,8 @@
  * keying hashes. The `# Progress` section is pipeline-maintained by design
  * (DONE bullets, chunk status), so it is excluded from the hashed bytes: a
  * progress-only edit keeps a bound plan approval live, while any edit to the
- * spec region (`# Objective` onward) invalidates it. One function, consumed
+ * spec region (the first top-level heading after the Progress section and
+ * onward) invalidates it. One function, consumed
  * by the plan-gate's per-file hashing so capture, reconcile, and the durable
  * approval store all compare the same key.
  */
@@ -15,7 +16,8 @@ export const PROGRESS_HEADER = "# Progress"
  * Extracts the spec region of a plan file: everything from the first
  * top-level heading after the leading `# Progress` section to EOF. The
  * `# Progress` section is the leading block starting at line 1 and ending
- * just before the next `# `-heading (the `# Objective` section and onward).
+ * just before the next `# `-heading (the plan's first content section and
+ * onward).
  * Fail-closed fallbacks: each returns the whole file unchanged so an
  * unrecognized structure never silently shrinks the hashed region:
  * - the file does not start with the exact `# Progress` header at line 1
