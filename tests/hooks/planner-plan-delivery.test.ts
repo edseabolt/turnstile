@@ -372,7 +372,7 @@ test("a human approval prompt carrying the plan text lands the row and binds the
     await callSession(h, "prompt", {
       sessionID: "p1",
       messageID: "msg_1",
-      text: "PLAN APPROVED: feature-y.md\n\n# Feature Y\n\nDo it.\n",
+      text: "PLAN APPROVED: feature-y.md\n\n# Feature Y\n\nDo it.\n\n## Decomposition\n\n- chunk-1\n",
     })
     await waitUntil(() =>
       planEntries(metricsDir).some((l) => l.result === "APPROVE" && l.source === "session-prompt"),
@@ -382,7 +382,10 @@ test("a human approval prompt carrying the plan text lands the row and binds the
     assert.equal(rows[0]!.name, "feature-y.md")
     // The raw approval prompt is the ingestion body: the row carries it
     // verbatim (the spec-region key derivation handles the marker line).
-    assert.equal(rows[0]!.plan, "PLAN APPROVED: feature-y.md\n\n# Feature Y\n\nDo it.\n")
+    assert.equal(
+      rows[0]!.plan,
+      "PLAN APPROVED: feature-y.md\n\n# Feature Y\n\nDo it.\n\n## Decomposition\n\n- chunk-1\n",
+    )
     const approval = planEntries(metricsDir).find(
       (l) => l.result === "APPROVE" && l.source === "session-prompt",
     )!

@@ -162,7 +162,9 @@ test("approvalResetsScope: a different binding resets; unbound is a no-op", () =
 })
 
 test("same-scope prompts keep gate flags, waiver, counters, and plan approval", async () => {
-  const { h, metricsDir, restore } = await bootWithPlans({ "plan.md": "# P\n" })
+  const { h, metricsDir, restore } = await bootWithPlans({
+    "plan.md": "# P\n\n## Decomposition\n\n- chunk-1\n",
+  })
   try {
     await reviewRound(h, "p1", "c1", "review plan.md", APPROVE)
     await execDispatch(h, "p1", "work chunk-1")
@@ -217,7 +219,7 @@ test("isInterruptedReview: green gate plus counted reviewer activity, no credite
 
 test("a GATE: PASS on a plan-bound task retires it; the next prompt resets", async () => {
   const { h, metricsDir, restore } = await bootWithPlans(
-    { "plan.md": "# P\n" },
+    { "plan.md": "# P\n\n## Decomposition\n\n- chunk-1\n" },
     { gateEvidence: "flag" },
   )
   try {
@@ -256,7 +258,7 @@ async function reviewerDispatch(h: FakeHost, parent: string): Promise<void> {
 
 test("an interrupted post-PASS review is recovered by the next prompt", async () => {
   const { h, metricsDir, restore } = await bootWithPlans(
-    { "plan.md": "# P\n" },
+    { "plan.md": "# P\n\n## Decomposition\n\n- chunk-1\n" },
     { gateEvidence: "flag" },
   )
   try {
@@ -299,7 +301,7 @@ test("an interrupted post-PASS review is recovered by the next prompt", async ()
 
 test("a new-task prompt after a credited post-PASS review still resets", async () => {
   const { h, metricsDir, restore } = await bootWithPlans(
-    { "plan.md": "# P\n" },
+    { "plan.md": "# P\n\n## Decomposition\n\n- chunk-1\n" },
     { gateEvidence: "flag" },
   )
   try {
@@ -372,7 +374,7 @@ test("a restart-replayed interrupted review recovers on the first prompt", async
 test("a restart-replayed interrupted review recovers through a real prompt", async () => {
   const project = tmpDir()
   const metricsDir = tmpDir()
-  seedDraftPlans(metricsDir, project, { "plan.md": "# P\n" })
+  seedDraftPlans(metricsDir, project, { "plan.md": "# P\n\n## Decomposition\n\n- chunk-1\n" })
   const prev = process.cwd()
   process.chdir(project)
   try {
@@ -431,7 +433,7 @@ test("a restart-replayed interrupted review recovers through a real prompt", asy
 test("a fully-live interrupted review recovers across a restart", async () => {
   const project = tmpDir()
   const metricsDir = tmpDir()
-  seedDraftPlans(metricsDir, project, { "plan.md": "# P\n" })
+  seedDraftPlans(metricsDir, project, { "plan.md": "# P\n\n## Decomposition\n\n- chunk-1\n" })
   const prev = process.cwd()
   process.chdir(project)
   try {
@@ -530,7 +532,9 @@ test("an evidence-promoted gate row carries the prompt-stamped fingerprint", asy
 })
 
 test("a taskDoneMarker prompt retires the active task for the next prompt", async () => {
-  const { h, metricsDir, restore } = await bootWithPlans({ "plan.md": "# P\n" })
+  const { h, metricsDir, restore } = await bootWithPlans({
+    "plan.md": "# P\n\n## Decomposition\n\n- chunk-1\n",
+  })
   try {
     await reviewRound(h, "p1", "c1", "review plan.md", APPROVE)
     await execDispatch(h, "p1", "work chunk-1")
@@ -543,7 +547,7 @@ test("a taskDoneMarker prompt retires the active task for the next prompt", asyn
     const snapshot = snapshotOf(await compact(h, "p1"))
     assert.match(snapshot, /plan: APPROVED/, "the retiring prompt kept the bucket")
     // A dispatch prompt never retires.
-    await execDispatch(h, "p1", "TASK DONE: fake retire")
+    await execDispatch(h, "p1", "TASK DONE: fake retire chunk-1")
     assert.equal(
       journalEntries(metricsDir).filter((l) => l.type === "task-complete").length,
       1,
@@ -559,8 +563,8 @@ test("a taskDoneMarker prompt retires the active task for the next prompt", asyn
 
 test("a plan approval binding a different plan resets scope at capture", async () => {
   const { h, restore } = await bootWithPlans({
-    "plan-a.md": "# A\n",
-    "plan-b.md": "# B\n",
+    "plan-a.md": "# A\n\n## Decomposition\n\n- chunk-1\n",
+    "plan-b.md": "# B\n\n## Decomposition\n\n- chunk-2\n",
   })
   try {
     await reviewRound(h, "p1", "c1", "review plan-a.md", APPROVE)
@@ -584,7 +588,9 @@ test("a plan approval binding a different plan resets scope at capture", async (
 })
 
 test("an unbound approval over an existing activePlan is a no-op for scope", async () => {
-  const { h, metricsDir, restore } = await bootWithPlans({ "plan.md": "# P\n" })
+  const { h, metricsDir, restore } = await bootWithPlans({
+    "plan.md": "# P\n\n## Decomposition\n\n- chunk-1\n",
+  })
   try {
     await reviewRound(h, "p1", "c1", "review plan.md", APPROVE)
     await execDispatch(h, "p1", "work chunk-1")
@@ -615,7 +621,7 @@ test("an unbound approval over an existing activePlan is a no-op for scope", asy
 
 test("a reset-at-capture plan approval releases a cap-blocked child's counters", async () => {
   const { h, metricsDir, restore } = await bootWithPlans(
-    { "plan.md": "# P\n" },
+    { "plan.md": "# P\n\n## Decomposition\n\n- chunk-1\n" },
     { gateEvidence: "flag" },
   )
   try {
@@ -662,7 +668,10 @@ test("a reset-at-capture plan approval releases a cap-blocked child's counters",
 })
 
 test("continuationCarry:false resets per prompt even within the same plan scope", async () => {
-  const { h, restore } = await bootWithPlans({ "plan.md": "# P\n" }, { continuationCarry: false })
+  const { h, restore } = await bootWithPlans(
+    { "plan.md": "# P\n\n## Decomposition\n\n- chunk-1\n" },
+    { continuationCarry: false },
+  )
   try {
     await reviewRound(h, "p1", "c1", "review plan.md", APPROVE)
     await execDispatch(h, "p1", "work chunk-1")
@@ -796,7 +805,9 @@ test("a planless task stays on the per-prompt fingerprint fallback", async () =>
 })
 
 test("an enforce claim cannot be verified by evidence predating the prompt", async () => {
-  const { h, metricsDir, restore } = await bootWithPlans({ "plan.md": "# P\n" })
+  const { h, metricsDir, restore } = await bootWithPlans({
+    "plan.md": "# P\n\n## Decomposition\n\n- chunk-1\n",
+  })
   try {
     await reviewRound(h, "p1", "c1", "review plan.md", APPROVE)
     // An exit-0 test execution lands inside the task (prompt 1's window).
@@ -848,7 +859,10 @@ test("an enforce claim cannot be verified by evidence predating the prompt", asy
 test("a verdict binding a different plan over an armed grace rebuilds clean", async () => {
   const project = tmpDir()
   const metricsDir = tmpDir()
-  seedDraftPlans(metricsDir, project, { "plan-a.md": "# A\n", "plan-b.md": "# B\n" })
+  seedDraftPlans(metricsDir, project, {
+    "plan-a.md": "# A\n\n## Decomposition\n\n- chunk-1\n",
+    "plan-b.md": "# B\n\n## Decomposition\n\n- chunk-2\n",
+  })
   const prev = process.cwd()
   process.chdir(project)
   try {
@@ -892,7 +906,9 @@ test("a verdict binding a different plan over an armed grace rebuilds clean", as
 })
 
 test("a human approval naming the plan binds the active plan; same scope keeps state", async () => {
-  const { h, metricsDir, restore } = await bootWithPlans({ "plan.md": "# P\n" })
+  const { h, metricsDir, restore } = await bootWithPlans({
+    "plan.md": "# P\n\n## Decomposition\n\n- chunk-1\n",
+  })
   try {
     // The human release channel binds exactly like a reviewer verdict when
     // the prompt names one existing plan (approval capture runs before the
@@ -925,7 +941,9 @@ test("a human approval naming the plan binds the active plan; same scope keeps s
 })
 
 test("a task retire clears the intent-nudge latch; the successor re-nudges", async () => {
-  const { h, metricsDir, restore } = await bootWithPlans({ "plan.md": "# P\n" })
+  const { h, metricsDir, restore } = await bootWithPlans({
+    "plan.md": "# P\n\n## Decomposition\n\n- chunk-1\n",
+  })
   try {
     // First task: the intent nudges once (read-delivery prefix) and latches.
     await callSession(h, "prompt", { sessionID: "p1", text: "fix the bug #123" })
@@ -954,7 +972,7 @@ test("a task retire clears the intent-nudge latch; the successor re-nudges", asy
 test("a restart mid-task keeps the plan-bound scope's state across a same-scope prompt", async () => {
   const project = tmpDir()
   const metricsDir = tmpDir()
-  seedDraftPlans(metricsDir, project, { "plan.md": "# P\n" })
+  seedDraftPlans(metricsDir, project, { "plan.md": "# P\n\n## Decomposition\n\n- chunk-1\n" })
   const prev = process.cwd()
   process.chdir(project)
   try {
@@ -993,7 +1011,7 @@ test("a restart mid-task keeps the plan-bound scope's state across a same-scope 
 
 test("a long-lived plan-bound parent survives LRU churn under the session cap", async () => {
   const { h, restore } = await bootWithPlans(
-    { "plan.md": "# P\n" },
+    { "plan.md": "# P\n\n## Decomposition\n\n- chunk-1\n" },
     { maxSessions: 4, gateEvidence: "flag" },
   )
   try {

@@ -177,7 +177,7 @@ export function soleDecomposedPlan(scan: PlansScan): string {
  * Resolves the plan identity a verdict approval binds, by the first rule
  * that resolves: a unique decomposed plan whose filename carries one of the
  * dispatch prompt's issue numbers (when issues are given), else the
- * journaled dispatch candidates intersected with the current scan
+ * journaled dispatch candidates intersected with the current scan's decomposed rows
  * (`bindingForScan`, the OpenCode `planApprovalBinding` rule), else the sole
  * decomposed plan (the pre-existing CC fallback), else nothing. The rule
  * that resolved rides the return so a fallback-bound approval is

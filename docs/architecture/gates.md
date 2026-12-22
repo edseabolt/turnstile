@@ -553,7 +553,10 @@ unique decomposed plan whose filename carries the dispatch prompt's issue
 numbers binds first (a deliberate divergence from the Claude Code human
 arm's candidates-first order, because the observed mis-bind was a
 unique-but-wrong candidate: a prose citation of an unrelated plan), then
-the prompt-candidates intersection, then the reviewer-only sole-plan-row
+the prompt-candidates intersection, which like the fallback binds only a row
+whose text carries the `## Decomposition` marker (a legacy marker-less row,
+e.g. a garbage row named after a doc mention, never binds), then the
+reviewer-only sole-plan-row
 fallback, which binds only a row whose text carries the `## Decomposition`
 marker (the same decomposed-only rule the Claude Code fallback applies),
 so a verdict can never bind a non-plan row; a fallback-bound or unbound

@@ -55,7 +55,7 @@ async function bootWithPlan(
 ): Promise<{ h: FakeHost; dispose: () => void; metricsDir: string; restore: () => void }> {
   const project = tmpDir()
   const metricsDir = tmpDir()
-  seedDraftPlans(metricsDir, project, { "plan.md": "# P\n" })
+  seedDraftPlans(metricsDir, project, { "plan.md": "# P\n\n## Decomposition\n\n- chunk-1\n" })
   const h = makeFakeHost()
   const prev = process.cwd()
   process.chdir(project)
@@ -331,7 +331,9 @@ test("a dormant planner dispatch arms enforcement and is itself governed", async
   try {
     // The dispatch resolves the process cwd as its project scope; a draft
     // plan row there makes the executor dispatch hit the plan gate.
-    seedDraftPlans(metricsDir, process.cwd(), { "plan.md": "# P\n" })
+    seedDraftPlans(metricsDir, process.cwd(), {
+      "plan.md": "# P\n\n## Decomposition\n\n- chunk-1\n",
+    })
     // No engaging prompt: the planner dispatch itself engages.
     await callTool(h, "execute.before", {
       tool: "task",
