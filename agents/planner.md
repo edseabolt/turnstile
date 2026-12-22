@@ -115,6 +115,13 @@ scope needs reassessment instead of producing the plan.
 
 Your final plan MUST use this format:
 
+# Plan: <short task slug>
+
+The first heading names the plan-store row that the pipeline binds plan
+approvals to. Make the slug task-specific (for example
+`# Plan: fix login redirect loop`), so two tasks never record under one
+shared row name and a new task never supersedes an earlier task's row.
+
 # Objective
 
 # Requirements
