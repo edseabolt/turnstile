@@ -70,7 +70,15 @@ function makeRow(overrides: Partial<ApprovalRow> & Pick<ApprovalRow, "key" | "na
  */
 function runPrune(dir: string, args: string[] = []) {
   return spawnSync(process.execPath, ["--experimental-strip-types", pruneShim, ...args], {
-    env: { ...process.env, TURNSTILE_HOME: dir },
+    env: {
+      ...process.env,
+      TURNSTILE_HOME: dir,
+      // Process warnings (the experimental-SQLite notice on Node 22) ride
+      // stderr; assertions that hold stderr to real output stay version-safe.
+      NODE_OPTIONS: [process.env.NODE_OPTIONS, "--no-warnings"]
+        .filter((v) => v !== undefined && v !== "")
+        .join(" "),
+    },
     encoding: "utf8",
   })
 }
@@ -83,7 +91,13 @@ function runPrune(dir: string, args: string[] = []) {
  */
 function runRouter(dir: string, args: string[] = []) {
   return spawnSync(process.execPath, [cliRouter, "plans-prune", ...args], {
-    env: { ...process.env, TURNSTILE_HOME: dir },
+    env: {
+      ...process.env,
+      TURNSTILE_HOME: dir,
+      NODE_OPTIONS: [process.env.NODE_OPTIONS, "--no-warnings"]
+        .filter((v) => v !== undefined && v !== "")
+        .join(" "),
+    },
     encoding: "utf8",
   })
 }
