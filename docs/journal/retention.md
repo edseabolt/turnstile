@@ -18,8 +18,14 @@ host prunes in the session-end maintenance step, so the stale key's
 "removed" config warning stops after the session ends. The Claude Code
 adapter prunes when it builds its enforcement deps (`defaultDeps` in
 `claude-code/bin/turnstile-hook.ts`), once per hook invocation: the first
-invocation after the row appears journals the warning one last time and
-deletes the row, and later invocations are silent. On both hosts the
+invocation after the row appears normally journals the warning one last
+time and deletes the row, and later invocations are silent. The "one last
+time" is the normal path, not a guarantee: when the config load fails or
+the read-only config read throws, the load-time warnings are discarded or
+never computed, yet the prune still deletes the row with no warning
+journaled; and under concurrency, two overlapping hook invocations can
+both observe the row before either prunes it, so each journals the warning
+once per observing invocation. On both hosts the
 prune is silent on success, a failure journals one `config-prune:` error
 row and never blocks the hook, and keys with a replacement are not
 pruned: their rows keep warning until the user acts.

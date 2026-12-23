@@ -2304,6 +2304,22 @@ describe("production deps factory", () => {
         ["maxReviewerRounds"],
         "the retired-key row is pruned and the live row survives",
       )
+      // The ordering contract on the real CC path: the load's stale-row
+      // warning is journaled before the prune deletes the row, and a
+      // successful prune journals no config-prune error row.
+      const errorRows = reader.store
+        .readEntries({ harness: "claude-code", type: "error" })
+        .map((row) => JSON.parse(row.payload) as { error?: string })
+      assert.equal(
+        errorRows.filter((row) => /journalPerSession.*removed/.test(row.error ?? "")).length,
+        1,
+        "the stale row's removed warning is journaled exactly once",
+      )
+      assert.equal(
+        errorRows.filter((row) => /^config-prune:/.test(row.error ?? "")).length,
+        0,
+        "a successful prune journals no config-prune error row",
+      )
     } finally {
       restoreHome(prev)
     }
