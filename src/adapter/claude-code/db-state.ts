@@ -17,13 +17,13 @@ import type { EntryRow, JournalStore, WriteTx } from "../../journal/store.ts"
 /** The harness data key every Claude Code journal row carries. */
 export const CC_HARNESS = CLAUDE_CODE_HARNESS
 
-/** Rotation threshold per Claude Code sink file, in bytes (5 MB). */
+/** Per-sink byte threshold (5 MB); carried in the bounds shape, not applied. */
 const CC_MAX_BYTES = 5 * 1024 * 1024
 
-/** Number of rotated generations kept per Claude Code sink file. */
+/** Per-sink generation count; carried in the bounds shape, not applied. */
 const CC_MAX_GENERATIONS = 5
 
-/** Number of gzip-archived generations kept per Claude Code sink family. */
+/** Per-family archived-generation count; carried in the bounds shape, not applied. */
 const CC_ARCHIVE_GENERATIONS = 5
 
 /**
@@ -33,9 +33,9 @@ const CC_ARCHIVE_GENERATIONS = 5
  * not applied.
  */
 export interface CcSinkBounds {
-  /** Rotation threshold in bytes. */
+  /** Per-sink byte threshold. */
   maxBytes: number
-  /** Rotated generations kept. */
+  /** Per-sink generation count. */
   maxGenerations: number
   /** Archived generations kept in the sibling `archive/` directory. */
   archiveGenerations: number

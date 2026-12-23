@@ -272,9 +272,10 @@ export type ChainVerdict = ChainOk | ChainBroken
 
 /** Options for the chain fold. */
 export interface FoldOptions {
-  /** When true, the first chained row folds as a trust root: the generation
-   *  it continued from was pruned by rotation (or the row is a stamped
-   *  provenance boundary whose `prevHash` carries out-of-store provenance).
+  /** When true, the first chained row folds as a trust root: the rows
+   *  before it were pruned (legacy-file rotation, or database retention's
+   *  trust-root re-stamp; or the row is a stamped provenance boundary whose
+   *  `prevHash` carries out-of-store provenance).
    *  The prevHash continuity check and the expected-seq match are waived for
    *  that row only (its own hash is still verified and its `seq` must be a
    *  non-negative integer), and the epoch window in progress at that row is

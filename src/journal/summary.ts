@@ -48,10 +48,10 @@ export function isInactive(counts: SessionSummaryCounts): boolean {
  * test-claims with the `event:"promoted"` entries excluded: the
  * promote-on-evidence path journals a second PASS for the same claim after
  * the marker first-sight entry, so counting them would double-count a
- * promoted session (a standalone promoted entry without its marker entry in
- * the window is reachable only when the journal rotated mid-session and is
- * still excluded by the same filter (the rotation undercount is documented
- * on the journal reader, not compensated here); dispatch entries stamped
+ * promoted session (a standalone promoted entry without its marker entry
+ * among the read entries is reachable when retention pruned the older
+ * marker row; it is still excluded by the same filter, and the resulting
+ * undercount is accepted, not compensated here); dispatch entries stamped
  * `blocked:true` count premature dispatches blocked; gate `WAIVED` entries
  * count waivers; `loop-suspended` entries count loop suspensions. Pure;
  * throws nothing.
