@@ -37,7 +37,7 @@ export interface CcSinkBounds {
   maxBytes: number
   /** Per-sink generation count. */
   maxGenerations: number
-  /** Archived generations kept in the sibling `archive/` directory. */
+  /** Per-family archived-generation count; carried in the bounds shape, not applied. */
   archiveGenerations: number
 }
 
