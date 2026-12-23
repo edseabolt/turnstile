@@ -22,9 +22,11 @@ import { join } from "node:path"
 import { after, describe, test } from "node:test"
 
 import { openDatabase, type OpenedDatabase } from "../../../src/journal/db.ts"
+import type { ApprovalRow } from "../../../src/journal/store.ts"
 import { appendChainedRowsInTx } from "../../../src/journal/db-journaler.ts"
 import type { JournalStore } from "../../../src/journal/store.ts"
 import {
+  resolveStopAgent,
   runHookWithState,
   statTranscript,
   type EnforceDeps,
@@ -351,6 +353,7 @@ describe("enforcement wiring: plan gate", () => {
     // The credit row persisted with the sole decomposed plan's name and its
     // approval-time content key.
     assert.deepEqual(stateRows(store, "sess-1"), [
+      { type: "stop", agent: "executor" },
       {
         type: "verdict",
         marker: "VERDICT: APPROVE crit=0 high=0 med=0 low=0",
@@ -369,7 +372,7 @@ describe("enforcement wiring: plan gate", () => {
     runHookWithState(childStopPayload("VERDICT: APPROVE crit=0 high=0 med=0 low=0"), multi.deps)
     const planOf = (d: typeof none): string => {
       const rows = stateRows(d.store, "sess-1")
-      const row = rows[0] as { plan?: string } | undefined
+      const row = rows.find((r) => r.type === "verdict") as { plan?: string } | undefined
       return row?.plan ?? "missing"
     }
     assert.equal(planOf(none), "")
@@ -775,19 +778,20 @@ describe("enforcement wiring: review gate", () => {
     const verdict = runHookWithState(childStopPayload("GATE: PASS tests=3 passed=3 failed=0"), deps)
     assert.deepEqual(verdict, { action: "allow" })
     assert.deepEqual(stateRows(store, "sess-1"), [
+      { type: "stop", agent: "executor" },
       { type: "gate-credit", marker: "GATE: PASS tests=3 passed=3 failed=0" },
     ])
   })
 
-  test("a marker-less child result allows with no rows", () => {
+  test("a marker-less child result allows with only its stop row", () => {
     const { deps, store } = makeDeps()
     assert.deepEqual(runHookWithState(childStopPayload("no marker here"), deps), {
       action: "allow",
     })
-    assert.deepEqual(stateRows(store, "sess-1"), [])
+    assert.deepEqual(stateRows(store, "sess-1"), [{ type: "stop", agent: "executor" }])
   })
 
-  test("a namespaced marker-less child result journals nothing", () => {
+  test("a namespaced marker-less child result journals only its stop row", () => {
     const { deps, store } = makeDeps()
     const payload = {
       hook_event_name: "SubagentStop",
@@ -796,7 +800,7 @@ describe("enforcement wiring: review gate", () => {
       tool_response: "no marker",
     }
     assert.deepEqual(runHookWithState(payload, deps), { action: "allow" })
-    assert.deepEqual(stateRows(store, "sess-1"), [])
+    assert.deepEqual(stateRows(store, "sess-1"), [{ type: "stop", agent: "requirements" }])
   })
 
   test("a marker-less parent stop allows after a bare child result and a blocked dispatch", () => {
@@ -804,7 +808,9 @@ describe("enforcement wiring: review gate", () => {
     runHookWithState(childStopPayload("bare result", "test-runner"), deps)
     assert.equal(runHookWithState(taskPayload(), deps).action, "block") // plan gate, unchanged
     assert.deepEqual(runHookWithState(stopPayload(), deps), { action: "allow" })
-    assert.deepEqual(stateRows(store, "sess-1"), [])
+    // The blocked dispatch journals no dispatch row: a dispatch the gate
+    // blocked never ran a child, so it leaves no attribution entry.
+    assert.deepEqual(stateRows(store, "sess-1"), [{ type: "stop", agent: "test-runner" }])
   })
 
   test("a stop relaying VERDICT: BLOCK journals a no-credit verdict row and allows", () => {
@@ -827,6 +833,7 @@ describe("enforcement wiring: review gate", () => {
     })
     assert.deepEqual(runHookWithState(payload, deps), { action: "allow" })
     assert.deepEqual(stateRows(store, "sess-1"), [
+      { type: "stop", agent: "plan-reviewer", leg: "/tmp/child.jsonl" },
       {
         type: "verdict",
         marker: "VERDICT: BLOCK crit=1 high=0 med=0 low=0",
@@ -847,6 +854,7 @@ describe("enforcement wiring: review gate", () => {
       action: "allow",
     })
     assert.deepEqual(stateRows(store, "sess-1"), [
+      { type: "stop", agent: "test-runner", leg: "/tmp/c.jsonl" },
       { type: "gate-credit", marker: GATE_PASS, leg: "/tmp/c.jsonl" },
     ])
     assert.deepEqual(telemetry, [{ type: "stop-credit-relay", kind: "gate", outcome: "relayed" }])
@@ -863,7 +871,10 @@ describe("enforcement wiring: review gate", () => {
     assert.deepEqual(runHookWithState(stopPayload({ output: GATE_PASS }), deps), {
       action: "allow",
     })
-    assert.deepEqual(stateRows(store, "sess-1"), [{ type: "policy", injected: true }])
+    assert.deepEqual(stateRows(store, "sess-1"), [
+      { type: "stop", agent: "test-runner" },
+      { type: "policy", injected: true },
+    ])
     assert.deepEqual(telemetry.at(-1), {
       type: "stop-credit-relay",
       kind: "gate",
@@ -928,7 +939,7 @@ describe("enforcement wiring: review gate", () => {
     if (child.action === "block") assert.match(child.message, /neither the payload output/)
   })
 
-  test("a bare result of any marker-less leg journals nothing and the stop allows", () => {
+  test("a bare result of any marker-less leg earns no credit and the stop allows", () => {
     const { deps, store } = makeDeps()
     for (const stage of ["requirements", "planner", "executor", "debugger"]) {
       assert.deepEqual(runHookWithState(childStopPayload("no marker", stage), deps), {
@@ -936,7 +947,12 @@ describe("enforcement wiring: review gate", () => {
       })
     }
     assert.deepEqual(runHookWithState(stopPayload(), deps), { action: "allow" })
-    assert.deepEqual(stateRows(store, "sess-1"), [])
+    assert.deepEqual(stateRows(store, "sess-1"), [
+      { type: "stop", agent: "requirements" },
+      { type: "stop", agent: "planner" },
+      { type: "stop", agent: "executor" },
+      { type: "stop", agent: "debugger" },
+    ])
   })
 
   test("a re-fired SubagentStop for an already-credited leg allows without a duplicate credit row", () => {
@@ -951,7 +967,9 @@ describe("enforcement wiring: review gate", () => {
     assert.deepEqual(refire, { action: "allow" })
     assert.deepEqual(telemetry, [{ type: "leg-already-credited", leg: "/tmp/child.jsonl" }])
     assert.deepEqual(stateRows(store, "sess-1"), [
+      { type: "stop", agent: "test-runner", leg: "/tmp/child.jsonl" },
       { type: "gate-credit", marker: GATE_PASS, leg: "/tmp/child.jsonl" },
+      { type: "stop", agent: "test-runner", leg: "/tmp/child.jsonl" },
     ])
   })
 
@@ -983,11 +1001,15 @@ describe("enforcement wiring: review gate", () => {
     assert.deepEqual(runHookWithState(childStopPayload(GATE_PASS, "test-runner", leg), deps), {
       action: "allow",
     })
-    assert.equal(stateRows(store, "sess-1").length, 1)
+    assert.deepEqual(stateRows(store, "sess-1"), [
+      { type: "stop", agent: "test-runner", leg: "/tmp/child.jsonl" },
+      { type: "gate-credit", marker: GATE_PASS, leg: "/tmp/child.jsonl" },
+      { type: "stop", agent: "test-runner", leg: "/tmp/child.jsonl" },
+    ])
     assert.deepEqual(telemetry, [{ type: "leg-already-credited", leg: "/tmp/child.jsonl" }])
   })
 
-  test("a fresh leg of the same stage journals no row after another leg was credited", () => {
+  test("a fresh leg of the same stage earns no credit row after another leg was credited", () => {
     const { deps, store } = makeDeps()
     runHookWithState(
       childStopPayload(GATE_PASS, "test-runner", { agent_transcript_path: "/tmp/a.jsonl" }),
@@ -1001,7 +1023,9 @@ describe("enforcement wiring: review gate", () => {
       { action: "allow" },
     )
     assert.deepEqual(stateRows(store, "sess-1"), [
+      { type: "stop", agent: "test-runner", leg: "/tmp/a.jsonl" },
       { type: "gate-credit", marker: GATE_PASS, leg: "/tmp/a.jsonl" },
+      { type: "stop", agent: "test-runner", leg: "/tmp/b.jsonl" },
     ])
   })
 
@@ -1027,7 +1051,10 @@ describe("enforcement wiring: review gate", () => {
     )
     assert.deepEqual(runHookWithState(stopPayload(), deps), { action: "allow" })
     assert.deepEqual(stateRows(store, "sess-1"), [
+      { type: "stop", agent: "test-runner", leg: "/tmp/a.jsonl" },
       { type: "gate-credit", marker: GATE_PASS, leg: "/tmp/a.jsonl" },
+      { type: "stop", agent: "test-runner", leg: "/tmp/b.jsonl" },
+      { type: "stop", agent: "test-runner", leg: "/tmp/a.jsonl" },
     ])
   })
 
@@ -1041,7 +1068,11 @@ describe("enforcement wiring: review gate", () => {
       deps,
     )
     runHookWithState(childStopPayload("bare result", "test-runner"), deps)
-    assert.deepEqual(stateRows(store, "sess-1"), [{ type: "gate-credit", marker: GATE_PASS }])
+    assert.deepEqual(stateRows(store, "sess-1"), [
+      { type: "stop", agent: "test-runner" },
+      { type: "gate-credit", marker: GATE_PASS },
+      { type: "stop", agent: "test-runner" },
+    ])
   })
 
   test("a re-fired plan-reviewer verdict leg is recognized across a restart", () => {
@@ -1070,13 +1101,242 @@ describe("enforcement wiring: review gate", () => {
       { type: "leg-already-credited", leg: "/tmp/child.jsonl" },
     ])
     assert.deepEqual(stateRows(store, "sess-1"), [
+      { type: "stop", agent: "plan-reviewer", leg: "/tmp/child.jsonl" },
       {
         type: "verdict",
         marker: "VERDICT: APPROVE crit=0 high=0 med=0 low=0",
         plan: "",
         leg: "/tmp/child.jsonl",
       },
+      { type: "stop", agent: "plan-reviewer", leg: "/tmp/child.jsonl" },
     ])
+  })
+})
+
+describe("enforcement wiring: planner plan capture", () => {
+  /** A planner delivery whose body carries the H1 form of the Decomposition heading. */
+  const PLAN_H1 = "# Decomposition\n- chunk-1: rewrite src/a.ts\n"
+  /** The plan rows the deps' store holds for the deps' project scope. */
+  const planRows = (deps: EnforceDeps, store: JournalStore): ApprovalRow[] =>
+    store.approvalsForProject("claude-code", projectScope(deps.projectDir))
+  test("a planner SubagentStop with an empty agent_type records the delivered plan as a draft", () => {
+    const { deps, store } = makeDeps()
+    assert.deepEqual(runHookWithState(dispatchPayload("planner"), deps), { action: "allow" })
+    assert.deepEqual(runHookWithState(childStopPayload(PLAN_H1, ""), deps), { action: "allow" })
+    const rows = planRows(deps, store)
+    assert.equal(rows.length, 1)
+    assert.equal(rows[0]!.name, "decomposition.md")
+    assert.equal(rows[0]!.plan, PLAN_H1)
+    assert.deepEqual(
+      stateRows(store, "sess-1").filter((r) => r.type === "dispatch" || r.type === "stop"),
+      [
+        { type: "dispatch", agent: "planner", candidates: [] },
+        { type: "stop", agent: "planner" },
+      ],
+    )
+  })
+  test("a planner stop whose leg is already credited still records the draft once", () => {
+    const { deps, store, telemetry } = makeDeps()
+    const leg = { agent_transcript_path: "/tmp/child.jsonl" }
+    const output = `GATE: PASS tests=1 passed=1 failed=0\n\n${PLAN_H1}`
+    runHookWithState(childStopPayload(output, "planner", leg), deps)
+    assert.deepEqual(runHookWithState(childStopPayload(output, "planner", leg), deps), {
+      action: "allow",
+    })
+    // The capture arm runs before the re-fire recognition, so the credited
+    // leg's stop still records the draft; the store keeps one row.
+    assert.equal(planRows(deps, store).length, 1)
+    assert.equal(stateRows(store, "sess-1").filter((r) => r.type === "gate-credit").length, 1)
+    assert.deepEqual(telemetry, [{ type: "leg-already-credited", leg: "/tmp/child.jsonl" }])
+  })
+  test("a dropped planner delivery journals a visible drop row", () => {
+    const { deps, store, telemetry } = makeDeps()
+    runHookWithState(dispatchPayload("planner"), deps)
+    // An empty-string output drops with the empty-output reason.
+    assert.deepEqual(runHookWithState(childStopPayload("", ""), deps), { action: "allow" })
+    // An unreadable capture (no output channel, no transcript) drops too:
+    // the payload names the planner, so the capture runs without a queue
+    // entry. The capture itself never blocks; the review gate's re-prompt
+    // for an unreadable child result is its own unchanged verdict.
+    const unreadable = runHookWithState(childStopPayload(undefined, "planner"), deps)
+    assert.equal(unreadable.action, "block")
+    assert.equal(planRows(deps, store).length, 0)
+    assert.deepEqual(telemetry, [
+      { type: "error", error: "planner plan delivery dropped: empty output" },
+      { type: "error", error: "planner plan delivery dropped: unreadable output" },
+    ])
+  })
+  test("a planless planner delivery journals the shape drop row", () => {
+    const { deps, store, telemetry } = makeDeps()
+    runHookWithState(dispatchPayload("planner"), deps)
+    assert.deepEqual(runHookWithState(childStopPayload("prose only, no heading", ""), deps), {
+      action: "allow",
+    })
+    assert.equal(planRows(deps, store).length, 0)
+    assert.deepEqual(telemetry, [
+      { type: "error", error: "planner plan delivery dropped: no plan-shaped body" },
+    ])
+  })
+  test("a plan-shaped planner delivery with no resolvable name journals the name drop", () => {
+    const { deps, store, telemetry } = makeDeps()
+    runHookWithState(dispatchPayload("planner"), deps)
+    // The H2 marker admits the body, but no `# ` heading derives a name and
+    // the dispatch prompt named no candidate: the delivery drops.
+    assert.deepEqual(runHookWithState(childStopPayload("## Decomposition\n- chunk\n", ""), deps), {
+      action: "allow",
+    })
+    assert.equal(planRows(deps, store).length, 0)
+    assert.deepEqual(telemetry, [
+      { type: "error", error: "planner plan delivery dropped: no plan name" },
+    ])
+  })
+  test("a re-fired planner SubagentStop records no second draft", () => {
+    const { deps, store } = makeDeps()
+    runHookWithState(dispatchPayload("planner"), deps)
+    runHookWithState(childStopPayload(PLAN_H1, ""), deps)
+    assert.deepEqual(runHookWithState(childStopPayload(PLAN_H1, ""), deps), { action: "allow" })
+    assert.equal(planRows(deps, store).length, 1)
+    // The first stop consumed the planner dispatch entry; the re-fired stop
+    // resolves "" and journals its consumed-nothing stop row.
+    assert.deepEqual(
+      stateRows(store, "sess-1").filter((r) => r.type === "stop"),
+      [
+        { type: "stop", agent: "planner" },
+        { type: "stop", agent: "" },
+      ],
+    )
+  })
+  test("replay consumes a named-agent stop row by agent, not by head", () => {
+    const { deps, store } = makeDeps()
+    runHookWithState(dispatchPayload("executor"), deps)
+    runHookWithState(dispatchPayload("planner"), deps)
+    // The planner stop names its agent: replay must remove the planner
+    // entry, leaving the older executor entry queued.
+    runHookWithState(childStopPayload("no marker", "planner"), deps)
+    // An unattributed stop consumes the head: the executor entry survives.
+    assert.deepEqual(runHookWithState(childStopPayload("bare", ""), deps), { action: "allow" })
+    assert.deepEqual(
+      stateRows(store, "sess-1").filter((r) => r.type === "stop"),
+      [
+        { type: "stop", agent: "planner" },
+        { type: "stop", agent: "executor" },
+      ],
+    )
+  })
+  test("a planner plan flush failure journals and never escapes", () => {
+    const real = makeStore()
+    const hostile: JournalStore = {
+      ...real,
+      approvalsForProject: () => {
+        throw new Error("boom")
+      },
+    }
+    const { deps, telemetry } = makeDeps({ store: hostile })
+    // The capture-time row read fails open (its own error row), and the
+    // flush's guarded write journals the flush failure through a seam that
+    // only the unreadable-store row trips.
+    deps.journalTelemetry = (row) => {
+      const error = (row as { error?: unknown }).error
+      if (typeof error === "string" && error.includes("plan store unreadable")) {
+        throw new Error("seam down")
+      }
+      telemetry.push(row)
+    }
+    runHookWithState(dispatchPayload("planner"), deps)
+    assert.deepEqual(runHookWithState(childStopPayload(PLAN_H1, ""), deps), { action: "allow" })
+    const flushRows = telemetry.filter((r) =>
+      String((r as { error?: unknown }).error).includes("planner plan flush"),
+    )
+    assert.equal(flushRows.length, 1)
+  })
+  test("a dispatch whose gate verdict is a block journals no dispatch row", () => {
+    const { deps, store } = makeDeps({ plans: makePlansDir("## Decomposition\n") })
+    assert.equal(runHookWithState(taskPayload(), deps).action, "block")
+    // A dispatch the gate blocked never ran a child, so it leaves no
+    // attribution entry for a later stop to consume.
+    assert.deepEqual(stateRows(store, "sess-1"), [])
+  })
+  test("a re-fired stop with an intervening dispatch neither consumes nor captures again", () => {
+    const { deps, store, telemetry } = makeDeps()
+    runHookWithState(dispatchPayload("planner"), deps)
+    const leg = { agent_transcript_path: "/tmp/a.jsonl" }
+    runHookWithState(childStopPayload(PLAN_H1, "", leg), deps)
+    // A second planner dispatch queues a fresh entry; the re-fired stop's
+    // leg is already seen, so it must not consume or capture from it.
+    runHookWithState(dispatchPayload("planner"), deps)
+    assert.deepEqual(runHookWithState(childStopPayload(PLAN_H1, "", leg), deps), {
+      action: "allow",
+    })
+    assert.equal(planRows(deps, store).length, 1)
+    // A different leg consumes the head: the intervening entry survived.
+    assert.deepEqual(
+      runHookWithState(
+        childStopPayload("bare", "", { agent_transcript_path: "/tmp/b.jsonl" }),
+        deps,
+      ),
+      {
+        action: "allow",
+      },
+    )
+    assert.deepEqual(
+      stateRows(store, "sess-1").filter((r) => r.type === "stop"),
+      [
+        { type: "stop", agent: "planner", leg: "/tmp/a.jsonl" },
+        { type: "stop", agent: "", leg: "/tmp/a.jsonl" },
+        { type: "stop", agent: "planner", leg: "/tmp/b.jsonl" },
+      ],
+    )
+    assert.deepEqual(telemetry, [
+      { type: "error", error: "planner plan delivery dropped: no plan-shaped body" },
+    ])
+  })
+  test("an unattributed stop with an unreadable capture allows without re-prompting", () => {
+    const { deps } = makeDeps()
+    // Before attribution existed this shape short-circuited to allow; the
+    // empty-type rule must not turn it into a re-prompt block.
+    const verdict = runHookWithState(
+      { hook_event_name: "SubagentStop", session_id: "sess-1", agent_type: "" },
+      deps,
+    )
+    assert.deepEqual(verdict, { action: "allow" })
+  })
+  test("resolveStopAgent: a named non-stage agent consumes nothing", () => {
+    const { deps } = makeDeps()
+    const queue = [{ agent: "planner", candidates: ["p.md"] }]
+    const resolved = resolveStopAgent(
+      { hook_event_name: "SubagentStop", session_id: "sess-1", agent_type: "nobody" },
+      deps,
+      { dispatchQueue: queue, consumedStopLegs: new Set<string>() } as Parameters<
+        typeof resolveStopAgent
+      >[2],
+    )
+    assert.deepEqual(resolved, { agent: "nobody", candidates: [], seen: false })
+    // The queue is untouched: the non-stage name is not a pipeline child.
+    assert.deepEqual(queue, [{ agent: "planner", candidates: ["p.md"] }])
+  })
+  test("a custom-agent dispatch journals no dispatch row", () => {
+    const { deps, store, telemetry } = makeDeps()
+    const payload = {
+      hook_event_name: "PreToolUse",
+      session_id: "sess-1",
+      tool_name: "Task",
+      tool_input: { subagent_type: "Explore", prompt: "p" },
+    }
+    assert.deepEqual(runHookWithState(payload, deps), { action: "allow" })
+    assert.deepEqual(stateRows(store, "sess-1"), [])
+    assert.deepEqual(telemetry, [{ type: "unmatched-agent-type", agentType: "Explore" }])
+  })
+  test("a Task dispatch with an empty subagent_type allows and journals no dispatch row", () => {
+    const { deps, store, telemetry } = makeDeps()
+    const payload = {
+      hook_event_name: "PreToolUse",
+      session_id: "sess-1",
+      tool_name: "Task",
+      tool_input: { subagent_type: "", prompt: "p" },
+    }
+    assert.deepEqual(runHookWithState(payload, deps), { action: "allow" })
+    assert.deepEqual(stateRows(store, "sess-1"), [])
+    assert.deepEqual(telemetry, [])
   })
 })
 
@@ -1256,6 +1516,7 @@ describe("enforcement wiring: fail-open paths", () => {
     // duplicate verdict row is appended (the child's row carries the state).
     assert.deepEqual(runHookWithState(stopPayload({ output: marker }), deps), { action: "allow" })
     assert.deepEqual(stateRows(store, "sess-1"), [
+      { type: "stop", agent: "plan-reviewer", leg: "/tmp/c.jsonl" },
       {
         type: "verdict",
         marker,
@@ -1304,6 +1565,7 @@ describe("enforcement wiring: fail-open paths", () => {
       { action: "allow" },
     )
     assert.deepEqual(stateRows(store, "sess-1"), [
+      { type: "stop", agent: "test-runner", leg: "/tmp/c.jsonl" },
       { type: "gate-credit", marker: GATE_PASS, leg: "/tmp/c.jsonl" },
     ])
     assert.deepEqual(telemetry.at(-1), {
@@ -1349,7 +1611,9 @@ describe("enforcement wiring: fail-open paths", () => {
       outcome: "marker-mismatch",
     })
     assert.deepEqual(stateRows(store, "sess-1"), [
+      { type: "stop", agent: "test-runner", leg: "/tmp/a.jsonl" },
       { type: "gate-credit", marker: "GATE: PASS tests=3 passed=3 failed=0", leg: "/tmp/a.jsonl" },
+      { type: "stop", agent: "test-runner", leg: "/tmp/b.jsonl" },
       { type: "gate-credit", marker: "GATE: PASS tests=5 passed=5 failed=0", leg: "/tmp/b.jsonl" },
     ])
   })
@@ -1363,7 +1627,10 @@ describe("enforcement wiring: fail-open paths", () => {
     assert.deepEqual(runHookWithState(stopPayload({ output: GATE_PASS }), deps), {
       action: "allow",
     })
-    assert.deepEqual(stateRows(store, "sess-1"), [{ type: "gate-credit", marker: GATE_PASS }])
+    assert.deepEqual(stateRows(store, "sess-1"), [
+      { type: "stop", agent: "test-runner" },
+      { type: "gate-credit", marker: GATE_PASS },
+    ])
     assert.deepEqual(telemetry, [{ type: "stop-credit-relay", kind: "gate", outcome: "relayed" }])
   })
 
@@ -1413,7 +1680,7 @@ describe("enforcement wiring: fail-open paths", () => {
     ])
   })
 
-  test("a child result with no agent_type allows with no rows", () => {
+  test("a child result with no agent_type allows with only its unattributed stop row", () => {
     const { deps, store } = makeDeps()
     assert.deepEqual(
       runHookWithState(
@@ -1422,7 +1689,7 @@ describe("enforcement wiring: fail-open paths", () => {
       ),
       { action: "allow" },
     )
-    assert.deepEqual(stateRows(store, "sess-1"), [])
+    assert.deepEqual(stateRows(store, "sess-1"), [{ type: "stop", agent: "" }])
   })
 })
 
@@ -1523,7 +1790,10 @@ describe("enforcement wiring: user plan review", () => {
   test("a planner dispatch arms the pause while planUserReview is on", () => {
     const { deps, store } = makeDeps({ config: { planUserReview: true } })
     assert.deepEqual(runHookWithState(dispatchPayload("planner"), deps), { action: "allow" })
-    assert.deepEqual(stateRows(store, "sess-1"), [{ type: "plan-review", action: "pause" }])
+    assert.deepEqual(stateRows(store, "sess-1"), [
+      { type: "plan-review", action: "pause" },
+      { type: "dispatch", agent: "planner", candidates: [] },
+    ])
   })
 
   test("a namespaced planner dispatch arms the pause identically", () => {
@@ -1531,17 +1801,26 @@ describe("enforcement wiring: user plan review", () => {
     assert.deepEqual(runHookWithState(dispatchPayload("turnstile:planner"), deps), {
       action: "allow",
     })
-    assert.deepEqual(stateRows(store, "sess-1"), [{ type: "plan-review", action: "pause" }])
+    assert.deepEqual(stateRows(store, "sess-1"), [
+      { type: "plan-review", action: "pause" },
+      { type: "dispatch", agent: "planner", candidates: [] },
+    ])
   })
 
   test("the pause arming is inert while planUserReview is off or already pending", () => {
     const { deps, store } = makeDeps({ config: { planUserReview: false } })
     runHookWithState(dispatchPayload("planner"), deps)
-    assert.deepEqual(stateRows(store, "sess-1"), [])
+    assert.deepEqual(stateRows(store, "sess-1"), [
+      { type: "dispatch", agent: "planner", candidates: [] },
+    ])
     const on = makeDeps({ config: { planUserReview: true } })
     runHookWithState(dispatchPayload("planner"), on.deps)
     runHookWithState(dispatchPayload("planner"), on.deps)
-    assert.deepEqual(stateRows(on.store, "sess-1"), [{ type: "plan-review", action: "pause" }])
+    assert.deepEqual(stateRows(on.store, "sess-1"), [
+      { type: "plan-review", action: "pause" },
+      { type: "dispatch", agent: "planner", candidates: [] },
+      { type: "dispatch", agent: "planner", candidates: [] },
+    ])
   })
 
   test("a replayed pause row blocks a plan-reviewer dispatch in a fresh invocation", () => {
@@ -1837,6 +2116,30 @@ describe("enforcement wiring: replay leniency", () => {
     )
   })
 
+  test("a seeded dispatch row with hostile fields replays leniently", () => {
+    // The attribution queue restores "" for a non-string agent and keeps
+    // only the string entries of a hostile candidates array, so a corrupted
+    // row cannot poison the stop-side attribution.
+    const { deps, store } = makeDeps()
+    seedRows(store, "sess-1", [
+      { type: "dispatch", agent: 42, candidates: "nope" },
+      { type: "dispatch", agent: "planner", candidates: ["a.md", 7] },
+      // A hostile stop row consumes by its restored "" agent (the head).
+      { type: "stop", agent: 42 },
+    ])
+    assert.deepEqual(runHookWithState(childStopPayload("bare", ""), deps), { action: "allow" })
+    // The hostile stop row consumed the head (its agent restored as ""),
+    // so the live unattributed stop consumed the planner entry next.
+    assert.deepEqual(
+      stateRows(store, "sess-1").filter((r) => r.type === "stop"),
+      // The seeded hostile row stays on the audit trail as written; the
+      // live unattributed stop consumed the planner entry.
+      [
+        { type: "stop", agent: 42 },
+        { type: "stop", agent: "planner" },
+      ],
+    )
+  })
   test("a seeded credit row with an empty leg restores no credited leg", () => {
     // The empty leg is unattributable (no capture could have earned it), so
     // the replayed set stays empty and a later bare result of the same stage
@@ -1846,6 +2149,7 @@ describe("enforcement wiring: replay leniency", () => {
     runHookWithState(childStopPayload("bare result", "test-runner"), deps)
     assert.deepEqual(stateRows(store, "sess-1"), [
       { type: "gate-credit", marker: GATE_PASS, leg: "" },
+      { type: "stop", agent: "test-runner" },
     ])
   })
 })

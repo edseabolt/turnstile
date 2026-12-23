@@ -2,7 +2,7 @@
  * @fileoverview Plan-scope extraction and impact classification (pure): given
  * a plan file's spec region, extract the repo-relative file paths the plan
  * names: split into the advisory set (Objective/steps prose) and the
- * structural set (everything after the `## Decomposition` heading), and
+ * structural set (everything after the Decomposition heading), and
  * classify a parent tool call's target against those sets. Pure text
  * functions, never throw, no fs: the plan-gate boundary (gates-plan.ts) owns
  * reading the plan bytes and failing open.
@@ -12,12 +12,13 @@
  * definition of a structural change). The caller passes the resolved plan
  * path for this check: see `classifyPlanImpact`.
  */
+import { decompositionHeadingIndex } from "./plans-store.ts"
 
 /**
  * The impact classification of one parent tool call against the active
  * plan's scope: `none` (no overlap: proceed silently), `advisory` (the
  * target is named in the plan's steps: the steps may go stale),
- * `structural` (the target is named in the plan's `## Decomposition` block,
+ * `structural` (the target is named in the plan's Decomposition block,
  * or the target is the plan file itself: a replan is required), or
  * `uninspectable` (an equality-mode target the classifier cannot place
  * inside the project dir: produced only by the plan-gate boundary's
@@ -28,9 +29,9 @@ export type PlanImpact = "none" | "advisory" | "structural" | "uninspectable"
 
 /** The two scope sets extracted from one plan's spec region. */
 export interface PlanScope {
-  /** Paths named before the `## Decomposition` heading (Objective/steps). */
+  /** Paths named before the Decomposition heading (Objective/steps). */
   advisoryFiles: Set<string>
-  /** Paths named after the `## Decomposition` heading. */
+  /** Paths named after the Decomposition heading. */
   structuralFiles: Set<string>
 }
 
@@ -69,17 +70,17 @@ function extractPaths(text: string): Set<string> {
 }
 
 /**
- * Splits a plan's spec region at the `## Decomposition` heading and extracts
- * each half's path tokens: tokens AFTER the heading land in
+ * Splits a plan's spec region at the Decomposition heading (either level)
+ * and extracts each half's path tokens: tokens AFTER the heading land in
  * `structuralFiles` (touching them means the plan's decomposition is stale),
  * tokens before it land in `advisoryFiles` (the steps go stale). A plan
- * without a `## Decomposition` heading puts every path in `advisoryFiles`.
+ * without a Decomposition heading puts every path in `advisoryFiles`.
  * @param specRegion The plan's spec-region text (see `planSpecRegion`).
  * @returns The advisory and structural path sets.
  */
 export function planScopeFiles(specRegion: string | Buffer): PlanScope {
   const text = typeof specRegion === "string" ? specRegion : specRegion.toString("utf8")
-  const idx = text.indexOf("## Decomposition")
+  const idx = decompositionHeadingIndex(text)
   const before = idx === -1 ? text : text.slice(0, idx)
   const after = idx === -1 ? "" : text.slice(idx)
   return { advisoryFiles: extractPaths(before), structuralFiles: extractPaths(after) }

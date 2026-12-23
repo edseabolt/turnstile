@@ -17,6 +17,7 @@ import { after, describe, test } from "node:test"
 import { BlockError } from "../../../src/gates/gates.ts"
 import {
   CONFIGURED_AGENT_NAMES,
+  agentTypeOf,
   resolveStage,
   runHook,
   stageNamesOf,
@@ -133,6 +134,23 @@ describe("agent_type short-circuit", () => {
     const verdict = await runHook({ hook_event_name: "PreToolUse", agent_type: 42 }, deps)
     assert.deepEqual(verdict, { action: "allow" })
     assert.deepEqual(deps.rows, [])
+  })
+  test("an empty agent_type is absent: the payload reaches enforcement unmatched-free", async () => {
+    // The live host sends `agent_type: ""` on the stop surfaces; treating it
+    // as absent lets the payload reach the state cycle, where the
+    // dispatch-queue attribution runs, instead of short-circuiting it.
+    const deps = makeFakeDeps()
+    const verdict = await runHook(
+      { hook_event_name: "SubagentStop", session_id: "s", agent_type: "", tool_response: "x" },
+      deps,
+    )
+    assert.deepEqual(verdict, { action: "allow" })
+    assert.deepEqual(deps.rows, [])
+    assert.equal(agentTypeOf({ hook_event_name: "SubagentStop", agent_type: "" }), undefined)
+    assert.equal(
+      agentTypeOf({ hook_event_name: "PreToolUse", tool_input: { subagent_type: "" } }),
+      undefined,
+    )
   })
 
   test("PreToolUse reads the dispatch target from tool_input.subagent_type", async () => {

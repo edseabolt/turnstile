@@ -12,7 +12,12 @@
 import { isMarkerContracted, isReviewerAgent } from "../config/reviewers.ts"
 import { agentFromDeliveryEvent } from "../dispatch/child-registration.ts"
 import { dispatchStampKey } from "../dispatch/dispatch-guard.ts"
-import { carriesDecomposition, recordDraftPlan, resolvePlanRowName } from "../gates/plans-store.ts"
+import {
+  carriesDecomposition,
+  PLANNER_DELIVERY_DROPPED,
+  recordDraftPlan,
+  resolvePlanRowName,
+} from "../gates/plans-store.ts"
 import { asSessionID, classifyDelivery } from "./delivery.ts"
 import { isBashTool, isTaskTool, isWriteEditTool, writeEditTargets } from "./tool-normalize.ts"
 import { observeToolEvent } from "./surface-selfcheck.ts"
@@ -191,11 +196,17 @@ export function recordPlannerPlanDelivery(
   output: string,
 ): void {
   try {
-    if (output === "") return
+    if (output === "") {
+      ctx.journaler.journal({
+        type: "error",
+        error: `${PLANNER_DELIVERY_DROPPED} empty output for child ${child}`,
+      })
+      return
+    }
     if (!carriesDecomposition(output)) {
       ctx.journaler.journal({
         type: "error",
-        error: `planner plan delivery dropped: no plan-shaped body for child ${child}`,
+        error: `${PLANNER_DELIVERY_DROPPED} no plan-shaped body for child ${child}`,
       })
       return
     }
@@ -210,7 +221,7 @@ export function recordPlannerPlanDelivery(
     if (name === "") {
       ctx.journaler.journal({
         type: "error",
-        error: `planner plan delivery dropped: no plan name for child ${child}`,
+        error: `${PLANNER_DELIVERY_DROPPED} no plan name for child ${child}`,
       })
       return
     }

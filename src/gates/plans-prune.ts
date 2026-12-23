@@ -23,7 +23,7 @@ import { emitJson, emitJsonError } from "../../scripts/envelope.mjs"
 export interface PruneCandidate {
   /** The approval row as read from the store. */
   row: ApprovalRow
-  /** `unshaped` when the row's text carries no `## Decomposition` marker;
+  /** `unshaped` when the row's text carries no Decomposition heading (either level);
    * `key` when only an explicit `--key` named it. */
   reason: "unshaped" | "key"
 }
@@ -57,8 +57,8 @@ const PLANS_PRUNE_USAGE =
   "usage: opencode-turnstile plans-prune [--apply] [--project <dir>] [--key <key>]... [--json] [--help]"
 
 /**
- * Picks the rows to delete: a row whose text carries no `## Decomposition`
- * marker is selected as `unshaped`; a textless row (`plan` null, out of the
+ * Picks the rows to delete: a row whose text carries no Decomposition
+ * heading (either level) is selected as `unshaped`; a textless row (`plan` null, out of the
  * marker criterion's scope) or a shaped row is selected as `key` only when
  * `keys` names its content key. A row matching both reports `unshaped`.
  * @param rows The approval rows to judge.
@@ -319,8 +319,8 @@ export function runPlansPruneCli(argv: readonly string[]): number {
   if (parsed.help) {
     process.stdout.write(
       `Usage: opencode-turnstile plans-prune [--apply] [--project <dir>] [--key <key>]... [--json] [--help]\n\n` +
-        `Select and delete plan-store rows whose text carries no \`## Decomposition\`\n` +
-        `marker (plus any --key-named rows); the default run is a dry-run listing and\n` +
+        `Select and delete plan-store rows whose text carries no Decomposition\n` +
+        `heading, either level (plus any --key-named rows); the default run is a dry-run listing and\n` +
         `--apply deletes the selected rows in one write unit. --json prints the\n` +
         `machine-readable report. A --key names a content hash, so it matches rows\n` +
         `in every harness and project scope; --apply deletes them all (a multi-scope\n` +

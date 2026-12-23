@@ -122,9 +122,11 @@ test("plans-store.ts exposes the store helpers and scan-cache factory", async ()
   const mod = await import("../../src/gates/plans-store.ts")
   assert.deepEqual(Object.keys(mod).sort(), [
     "DRAFT_SCHEME",
+    "PLANNER_DELIVERY_DROPPED",
     "activePlan",
     "carriesDecomposition",
     "createPlansScanCache",
+    "decompositionHeadingIndex",
     "ingestMissingDraftPlan",
     "ingestPlanEcho",
     "ingestStrictDraftPlan",

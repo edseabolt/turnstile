@@ -178,6 +178,36 @@ test("a planner delivery with no dispatch candidates derives the row name from t
   }
 })
 
+test("an empty planner delivery records nothing and journals the empty-output drop", async () => {
+  const { h, metricsDir, project, restore } = await boot()
+  try {
+    await h.pushEvent({
+      type: "session.created",
+      data: { sessionID: "c1", parentID: "p1", agent: "planner" },
+    })
+    // An empty delivery is dropped before the shape gate: the silent return
+    // of the empty-output path is journaled like every other drop reason.
+    await callTool(h, "execute.before", {
+      tool: "task",
+      sessionID: "p1",
+      input: { agent: "planner", prompt: "Write the plan." },
+    })
+    await callTool(h, "execute.after", {
+      tool: "task",
+      sessionID: "c1",
+      input: { agent: "planner" },
+      result: { output: "" },
+    })
+    assert.deepEqual(planRows(metricsDir, project), [])
+    const drops = journalEntries(metricsDir).filter(
+      (l) => l.type === "error" && String(l.error).includes("planner plan delivery dropped"),
+    )
+    assert.equal(drops.length, 1)
+    assert.match(String(drops[0]!.error), /empty output/)
+  } finally {
+    restore()
+  }
+})
 test("a planless planner delivery records nothing and journals one shape drop", async () => {
   const { h, metricsDir, project, restore } = await boot()
   try {
