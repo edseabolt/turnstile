@@ -13,7 +13,7 @@
  */
 
 import { canonicalJson, sha256Hex16 } from "./chain.ts"
-import { now } from "./journal-fs.ts"
+import { now } from "../util/time.ts"
 import type { EvidenceRow, JournalStore } from "./store.ts"
 
 /**

@@ -13,7 +13,7 @@ import * as fs from "node:fs"
 import * as path from "node:path"
 
 import { openDatabase, type OpenedDatabase } from "./db.ts"
-import { now } from "./journal-fs.ts"
+import { now } from "../util/time.ts"
 import { DATABASE_FILE_NAME } from "./journal.ts"
 import { defaultConfig } from "../config/config.ts"
 import { thrownReason } from "./migrate-prune.ts"
