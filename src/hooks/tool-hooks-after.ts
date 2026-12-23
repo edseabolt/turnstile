@@ -191,7 +191,13 @@ export function recordPlannerPlanDelivery(
   output: string,
 ): void {
   try {
-    if (output === "") return
+    if (output === "") {
+      ctx.journaler.journal({
+        type: "error",
+        error: `planner plan delivery dropped: empty output for child ${child}`,
+      })
+      return
+    }
     if (!carriesDecomposition(output)) {
       ctx.journaler.journal({
         type: "error",
