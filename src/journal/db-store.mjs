@@ -785,6 +785,18 @@ function putConfigRow(prepare, row) {
 }
 
 /**
+ * Deletes one config row in a scope; a no-op when the row does not exist.
+ * Serves the session-end maintenance step's stale-row prune.
+ * @param {Prepare} prepare The prepare-once cache.
+ * @param {string} scope The config scope ('user').
+ * @param {string} key The row key.
+ * @returns {void}
+ */
+function deleteConfigRow(prepare, scope, key) {
+  prepare("DELETE FROM config WHERE scope = ? AND key = ?").run(scope, key)
+}
+
+/**
  * Reads every config row in one scope, key order.
  * @param {Prepare} prepare The prepare-once cache.
  * @param {string} scope The config scope ('user').
@@ -998,6 +1010,7 @@ function writeMembers(prepare) {
     upsertApproval: (row) => upsertApproval(prepare, row),
     deleteApproval: (harness, project, key) => deleteApproval(prepare, harness, project, key),
     putConfigRow: (row) => putConfigRow(prepare, row),
+    deleteConfigRow: (scope, key) => deleteConfigRow(prepare, scope, key),
     setMeta: (key, value) => setMeta(prepare, key, value),
     saveFollowCursor: (name, harness, cursor, updatedAt) =>
       saveFollowCursor(prepare, name, harness, cursor, updatedAt),

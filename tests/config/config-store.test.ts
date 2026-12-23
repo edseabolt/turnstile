@@ -21,6 +21,7 @@ import {
   openConfigStore,
   openRuntimeConfigStore,
   openWritableConfigStore,
+  pruneStaleConfigRows,
   readUserConfigLayer,
   writeUserConfigRow,
   CONFIG_SCOPE,
@@ -592,4 +593,61 @@ test("openRuntimeConfigStore resolves the env home; a corrupt file warns", () =>
   const corrupt = openRuntimeConfigStore(env)
   assert.equal(corrupt.store, null, "a corrupt file opens no store")
   assert.match(corrupt.warning ?? "", /config table open failed/)
+})
+
+/**
+ * Builds a mutable prune-target store over in-memory rows: `configRows`
+ * serves the live list and `deleteConfigRow` removes from it, so the prune's
+ * deletes are observable.
+ * @param rows The rows the store holds (mutated by deletes).
+ * @returns The port slice `pruneStaleConfigRows` consumes.
+ */
+function pruneStore(rows: ConfigRow[]): {
+  configRows(scope: string): ConfigRow[]
+  deleteConfigRow(scope: string, key: string): void
+} {
+  return {
+    configRows: (scope: string) => rows.filter((r) => r.scope === scope),
+    deleteConfigRow: (scope: string, key: string) => {
+      const i = rows.findIndex((r) => r.scope === scope && r.key === key)
+      if (i >= 0) rows.splice(i, 1)
+    },
+  }
+}
+
+/** The session-end stale-row prune deletes every retired file-journal key's
+ *  user-scope row and leaves rows with live keys (including replacement-key
+ *  rows like `metricsDir`) untouched. */
+test("pruneStaleConfigRows deletes the retired journal keys and keeps the rest", () => {
+  const rows = [
+    configRow("journalPerSession", "false", "migrated"),
+    configRow("journalMaxBytes", "5242880", "migrated"),
+    configRow("journalMaxGenerations", "5", "migrated"),
+    configRow("journalArchiveGenerations", "5", "migrated"),
+    configRow("journalRotateEveryEntries", "512", "migrated"),
+    configRow("metricsDir", '"/tmp/old-home"', "migrated"),
+    configRow("maxReviewerRounds", "2", "db"),
+  ]
+  const store = pruneStore(rows)
+  const pruned = pruneStaleConfigRows(store)
+  assert.deepEqual(pruned.sort(), [
+    "journalArchiveGenerations",
+    "journalMaxBytes",
+    "journalMaxGenerations",
+    "journalPerSession",
+    "journalRotateEveryEntries",
+  ])
+  assert.deepEqual(
+    rows.map((r) => r.key).sort(),
+    ["maxReviewerRounds", "metricsDir"],
+    "rows with a replacement or a live key survive",
+  )
+})
+
+/** An empty config table is a no-op: the prune returns without deletes. */
+test("pruneStaleConfigRows on an empty table returns [] and deletes nothing", () => {
+  const rows: ConfigRow[] = []
+  const store = pruneStore(rows)
+  assert.deepEqual(pruneStaleConfigRows(store), [])
+  assert.deepEqual(rows, [])
 })

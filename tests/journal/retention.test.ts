@@ -27,6 +27,7 @@ import { closeEpochInTx, createDbJournaler } from "../../src/journal/db-journale
 import { sessionStateSink } from "../../src/journal/anchor.ts"
 import { verifyJournalChain } from "../../src/journal/verify.ts"
 import { applyRetention, planRetention, rowIsReferenced } from "../../src/journal/retention.mjs"
+import { loadConfig } from "../../src/config/config.ts"
 import { createHooksCore, type TurnstileContext } from "../../src/hooks/hooks-core.ts"
 import { createEventHandlers } from "../../src/hooks/event-stream-handlers.ts"
 import type { EntryRow, JournalStore, WriteTx } from "../../src/journal/store.ts"
@@ -963,6 +964,106 @@ test("a retention failure at session end journals and never throws", async () =>
     .map((r) => JSON.parse(r.payload) as Record<string, unknown>)
     .filter((e) => e.type === "error")
   assert.ok(errors.some((e) => String(e.error).startsWith("retention:")))
+  fs.rmSync(home, { recursive: true, force: true })
+})
+
+/** The session-end config-row prune deletes user-scope rows carrying a
+ *  retired file-journal key, silently: no error row, other rows survive. */
+test("session-end prune deletes stale config rows and journals nothing on success", async () => {
+  const home = tmpDir()
+  const ctx = coreWith(home, { maxRows: 0, maxAgeDays: 0 })
+  const store = ctx.journaler.store
+  store.putConfigRow({
+    scope: "user",
+    key: "journalPerSession",
+    value: "false",
+    layer: "migrated",
+    updatedAt: "t1",
+  })
+  store.putConfigRow({
+    scope: "user",
+    key: "journalRotateEveryEntries",
+    value: "512",
+    layer: "migrated",
+    updatedAt: "t2",
+  })
+  store.putConfigRow({
+    scope: "user",
+    key: "maxReviewerRounds",
+    value: "2",
+    layer: "db",
+    updatedAt: "t3",
+  })
+  const handlers = createEventHandlers(ctx)
+  await handlers["session.idle"]!({ sessionID: "p1" })
+  assert.deepEqual(
+    store.configRows("user").map((r) => r.key),
+    ["maxReviewerRounds"],
+    "only the retired keys' rows are gone",
+  )
+  const errors = store
+    .readEntries({})
+    .map((r) => JSON.parse(r.payload) as Record<string, unknown>)
+    .filter((e) => e.type === "error")
+  assert.deepEqual(errors, [], "a successful prune journals nothing")
+  fs.rmSync(home, { recursive: true, force: true })
+})
+
+/** A prune port failure at session end journals exactly one `config-prune:`
+ *  error row and never blocks the sequence: the retention step still runs. */
+test("a config-prune failure at session end journals once and never throws", async () => {
+  const home = tmpDir()
+  const ctx = coreWith(home, { maxRows: 3, maxAgeDays: 0 })
+  // A store whose configRows throws simulates a port failure mid-prune; the
+  // wiring journals one error row and the retention step still completes.
+  ctx.journaler.store.configRows = () => {
+    throw new Error("prune boom")
+  }
+  for (let i = 0; i < 5; i++) ctx.journaler.journal({ type: "dispatch", n: i })
+  const handlers = createEventHandlers(ctx)
+  await handlers["session.idle"]!({ sessionID: "p1" })
+  const errors = ctx.journaler.store
+    .readEntries({})
+    .map((r) => JSON.parse(r.payload) as Record<string, unknown>)
+    .filter((e) => e.type === "error")
+  const pruneErrors = errors.filter((e) => String(e.error).startsWith("config-prune:"))
+  assert.equal(pruneErrors.length, 1, "exactly one config-prune error row")
+  assert.match(String(pruneErrors[0]!.error), /prune boom/)
+  // The retention step still ran after the failed prune: five shared-family
+  // rows with maxRows 3 leave at most four survivors after the cut.
+  const kept = ctx.journaler.store.readEntries({ harness: "opencode", family: "shared" })
+  assert.ok(kept.length <= 4, `retention cut the family (kept ${kept.length})`)
+  fs.rmSync(home, { recursive: true, force: true })
+})
+
+/** The session-end config-row prune silences the removed-key warning end to
+ *  end: a config build over a database holding a stale `journalPerSession`
+ *  row warns, the session end prunes the row, and a second build is clean. */
+test("session-end prune stops the removed-key warning for a stale config row", async () => {
+  const home = tmpDir()
+  const ctx = coreWith(home, { maxRows: 0, maxAgeDays: 0 })
+  const store = ctx.journaler.store
+  store.putConfigRow({
+    scope: "user",
+    key: "journalPerSession",
+    value: "false",
+    layer: "migrated",
+    updatedAt: "t1",
+  })
+  const env = isolatedEnv(home)
+  const first = loadConfig(env, undefined, home, store)
+  assert.ok(
+    first.warnings.some((w) => w.includes('"journalPerSession" removed')),
+    "the first build warns about the removed key",
+  )
+  const handlers = createEventHandlers(ctx)
+  await handlers["session.idle"]!({ sessionID: "p1" })
+  const second = loadConfig(env, undefined, home, store)
+  assert.equal(
+    second.warnings.filter((w) => w.includes("removed")).length,
+    0,
+    "the pruned row no longer warns",
+  )
   fs.rmSync(home, { recursive: true, force: true })
 })
 

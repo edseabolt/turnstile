@@ -25,6 +25,7 @@ import { isReviewerAgent } from "../config/reviewers.ts"
 import { entriesForSession } from "../journal/db-read.ts"
 import { closeEpochInTx } from "../journal/db-journaler.ts"
 import { applyRetention } from "../journal/retention.mjs"
+import { pruneStaleConfigRows } from "../journal/config-store.ts"
 import { verifyJournalChain } from "../journal/verify.ts"
 import { SESSION_STATE_SINK_ID, sessionStateSink, type AnchorSink } from "../journal/anchor.ts"
 import { CC_HARNESS } from "../adapter/claude-code/db-state.ts"
@@ -945,10 +946,27 @@ function runSessionEndRetention(ctx: TurnstileContext): void {
 }
 
 /**
+ * Runs the session-end config-row prune: deletes user-scope config rows
+ * carrying a retired file-journal key so the key's "removed" config warning
+ * stops repeating once the row is gone. Silent on success, matching the
+ * retention step's contract; a failure journals one `config-prune:` error
+ * row and never throws from the session-end path.
+ * @param ctx The shared per-setup context.
+ */
+function runSessionEndConfigPrune(ctx: TurnstileContext): void {
+  try {
+    pruneStaleConfigRows(ctx.journaler.store)
+  } catch (e) {
+    ctx.journaler.journal({ type: "error", error: `config-prune: ${String(e)}` })
+  }
+}
+
+/**
  * Runs the shared session-end sequence once per session: the dedup add
  * (bounded), the synchronous journal writes (the token-usage rollup flush
  * when `tokenUsage` is not "off", then the session-summary proof row per
- * the `sessionSummary` config), the journal-retention step, the session-end
+ * the `sessionSummary` config), the config-row prune and the
+ * journal-retention step, the session-end
  * anchor, the chain verify, and the best-effort summary toast. The
  * synchronous writes precede the first await so both rows survive headless
  * hosts that exit the process during the anchor/verify window; the anchor
@@ -976,7 +994,9 @@ async function runSessionEnd(ctx: TurnstileContext, sid: string): Promise<void> 
   const summaryLine = ctx.config.sessionSummary === "off" ? null : composeSessionSummary(ctx, sid)
   // Retention precedes the anchor: a cut's epoch-close ref queues into the
   // fan-out this anchor publishes (running it after would leave the cut's
-  // epoch committed but never anchored, a permanent verify finding).
+  // epoch committed but never anchored, a permanent verify finding). The
+  // config-row prune runs beside retention in the same synchronous window.
+  runSessionEndConfigPrune(ctx)
   runSessionEndRetention(ctx)
   // The session-end anchor trigger runs after those rows are published and its
   // publish is awaited, so refs closed/published for this session (including

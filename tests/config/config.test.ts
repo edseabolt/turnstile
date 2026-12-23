@@ -11,6 +11,7 @@
 import { test } from "node:test"
 import assert from "node:assert/strict"
 import { DEFAULT_TEST_FILE_PATTERNS } from "../../src/policy/overlap.ts"
+import type { TurnstileConfig } from "../../src/util/types.ts"
 import * as fs from "node:fs"
 import * as os from "node:os"
 import * as path from "node:path"
@@ -65,9 +66,6 @@ test("defaultConfig reproduces the historical constants", () => {
   assert.equal(cfg.waiverMarker, "USER WAIVER:")
   assert.equal(cfg.approvalMarker, "PLAN APPROVED:")
   assert.equal(cfg.trace, true)
-  assert.equal(cfg.journalMaxBytes, 5 * 1024 * 1024)
-  assert.equal(cfg.journalMaxGenerations, 5)
-  assert.equal(cfg.journalRotateEveryEntries, 512)
   assert.equal(cfg.replayTailLines, 2000)
   assert.equal(cfg.gateEvidence, "enforce")
   assert.equal(cfg.reviewEnsemble, "enforce")
@@ -168,7 +166,6 @@ test("mergeConfig rejects numeric values for boolean keys and keeps the default"
   const base = defaultConfig({})
   const booleanKeys = [
     "trace",
-    "journalPerSession",
     "continuationCarry",
     "allowSuspend",
     "intentNudge",
@@ -190,17 +187,34 @@ test("mergeConfig rejects numeric values for boolean keys and keeps the default"
 })
 
 /** The removed journal rotation cadence key is dropped with the
- *  replacement-guidance warning, and the internal default survives. */
+ *  replacement-guidance warning, and no field survives in the resolved
+ *  config (the key is gone from the schema). */
 test("mergeConfig rejects journalRotateEveryEntries with replacement guidance", () => {
   const base = defaultConfig({})
   for (const value of [0, -3, "x" as unknown, 256]) {
-    const { config, warnings } = mergeConfig(base, { journalRotateEveryEntries: value })
-    assert.equal(config.journalRotateEveryEntries, 512)
+    const { config, warnings } = mergeConfig(base, { journalRotateEveryEntries: value } as never)
+    assert.equal(
+      (config as unknown as Record<string, unknown>).journalRotateEveryEntries,
+      undefined,
+    )
     assert.deepEqual(warnings, [
       'config: unknown key "journalRotateEveryEntries" removed: the journal is partitioned ' +
         "per family; configure retention with journal.retention.maxRows and " +
         "journal.retention.maxAgeDays",
     ])
+  }
+})
+
+/** The removed per-session sink key is dropped with the file-sink guidance. */
+test("mergeConfig rejects journalPerSession with replacement guidance", () => {
+  const base = defaultConfig({})
+  for (const value of [true, false, 1, "x" as unknown]) {
+    const { config, warnings } = mergeConfig(base, { journalPerSession: value } as never)
+    assert.deepEqual(warnings, [
+      'config: unknown key "journalPerSession" removed: the file sinks are deleted; ' +
+        "the journal is the one SQLite database per home",
+    ])
+    assert.equal((config as unknown as Record<string, unknown>).journalPerSession, undefined)
   }
 })
 
@@ -436,7 +450,7 @@ test("mergeConfig rejects the rotation keys with replacement guidance", () => {
       `config: unknown key "${key}" removed: the journal is partitioned per family; ` +
         "configure retention with journal.retention.maxRows and journal.retention.maxAgeDays",
     ])
-    assert.equal(config[key], base[key])
+    assert.equal(config[key as keyof TurnstileConfig], undefined)
   }
 })
 

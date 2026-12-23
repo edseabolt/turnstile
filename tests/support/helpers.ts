@@ -334,6 +334,7 @@ export function stubStore(): JournalStore {
     deleteApproval: unreachable,
     allApprovals: unreachable,
     putConfigRow: unreachable,
+    deleteConfigRow: unreachable,
     setMeta: unreachable,
     saveFollowCursor: unreachable,
     readEntries: unreachable,
@@ -601,10 +602,7 @@ export function crippleEntriesTable(dbPath: string): void {
  */
 export function isolatedEnv(dir: string): Record<string, string> {
   const configPath = path.join(dir, "empty-config.json")
-  // journalPerSession:false keeps the legacy single-file layout for the
-  // shared fixtures; the segmented layout is covered by
-  // tests/journal-segmentation.test.ts.
-  fs.writeFileSync(configPath, JSON.stringify({ journalPerSession: false }))
+  fs.writeFileSync(configPath, JSON.stringify({}))
   return {
     TURNSTILE_CONFIG: configPath,
     TURNSTILE_HOME: dir,

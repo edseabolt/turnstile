@@ -361,10 +361,9 @@ document describe, update them in the same change set, not as a follow-up.
 - **`examples/turnstile.example.json` mirrors `defaultConfig()`**: the
   example carries every user-facing key from the defaults in
   `src/config/config.ts` verbatim. Omitted: `home` (computed at load
-  time) and the internal journal scalars (`journalPerSession` plus the
-  per-file rotation keys) that the file-backend machinery still consumes;
-  those are tracked by `NON_USER_FACING_KEYS` in
-  `tests/config/schema.test.ts` until the file sinks are deleted. When a
+  time); the removed internal journal scalars (`journalPerSession` plus
+  the per-file rotation keys) are gone from `defaultConfig()` entirely,
+  and the example never carried them. When a
   default value, key, or sub-block (`agents`, `toolPolicy`,
   `gitGates`) changes in `defaultConfig()`, update the example in the same
   change set, including the marker regex sources when `GATE_RE` /

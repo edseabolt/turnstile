@@ -16,7 +16,6 @@ import type { TurnstileConfig } from "../../src/util/types.ts"
 /** The boolean-family keys (a non-boolean value is always rejected). */
 const BOOLEAN_KEYS = [
   "trace",
-  "journalPerSession",
   "continuationCarry",
   "allowSuspend",
   "intentNudge",
@@ -87,6 +86,9 @@ const NUMERIC_KEYS = [
 /** The removed keys with their exact replacement-guidance warning. */
 const REMOVED_KEYS: Record<string, string> = {
   metricsDir: 'config: unknown key "metricsDir" removed: set "home" instead',
+  journalPerSession:
+    'config: unknown key "journalPerSession" removed: the file sinks are deleted; ' +
+    "the journal is the one SQLite database per home",
   journalMaxBytes:
     'config: unknown key "journalMaxBytes" removed: the journal is partitioned per family; ' +
     "configure retention with journal.retention.maxRows and journal.retention.maxAgeDays",

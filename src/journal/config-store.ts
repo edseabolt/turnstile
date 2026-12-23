@@ -24,6 +24,21 @@ import type { ConfigRow, JournalStore } from "./store.ts"
 export const CONFIG_SCOPE = "user"
 
 /**
+ * The retired file-journal config keys a stale user-scope database row
+ * carries: the session-end maintenance step deletes such rows so the key's
+ * "removed" config warning stops repeating once the row is gone. Keys with
+ * a replacement (like `metricsDir`) are deliberately absent: their rows
+ * keep warning until the user acts on the named replacement.
+ */
+export const PRUNED_CONFIG_KEYS: readonly string[] = [
+  "journalPerSession",
+  "journalMaxBytes",
+  "journalMaxGenerations",
+  "journalArchiveGenerations",
+  "journalRotateEveryEntries",
+]
+
+/**
  * The read side of the config table: the structural slice of the storage
  * port `loadConfig`'s DB layer needs. A full `JournalStore` satisfies it;
  * tests can pass a bare object.
@@ -106,6 +121,29 @@ export function readUserConfigLayer(store: ConfigStoreReader): {
  */
 export function isKnownConfigKey(key: string): boolean {
   return key in defaultConfig({})
+}
+
+/**
+ * Deletes every user-scope config row whose key is a retired file-journal
+ * key ({@link PRUNED_CONFIG_KEYS}). Serves the session-end maintenance step:
+ * without the prune, a stale row re-warns on every config build forever.
+ * Fail-open is the caller's contract: this function propagates store
+ * errors, and the session-end wrapper journals them without blocking.
+ * @param store The storage port slice the prune needs.
+ * @returns The keys actually deleted (a stale row absent from the table is
+ *     never listed).
+ */
+export function pruneStaleConfigRows(
+  store: Pick<JournalStore, "configRows" | "deleteConfigRow">,
+): string[] {
+  const pruned: string[] = []
+  for (const row of store.configRows(CONFIG_SCOPE)) {
+    if (PRUNED_CONFIG_KEYS.includes(row.key)) {
+      store.deleteConfigRow(CONFIG_SCOPE, row.key)
+      pruned.push(row.key)
+    }
+  }
+  return pruned
 }
 
 /**
