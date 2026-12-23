@@ -20,6 +20,8 @@ flow: {
   profile -> profile: "prompt admission: policy head once\nper session, PLAN APPROVED: / USER\nWAIVER: / plan-review captures\n(fail-open, never blocks)"
   profile -> profile: "planner dispatch arms the pause;\nunwaived reviewer dispatch journals\nthe ensemble count (max-wins replay)"
   profile -> profile: "plan-reviewer dispatch journals the\nplan-target candidates row; a bound\nAPPROVE journals its approval-time key\nand queues the durable approvals row\n(flushed post-commit; read-only probe\nin the gate: live greens a prompt-named\nplan, a stale bound key blocks)"
+  enforce -> sinks: "every configured-stage Task dispatch\njournals a dispatch row (the planner's\ncarries the dispatch prompt's plan-name\ncandidates); each SubagentStop journals\na stop row that consumes the oldest\nunconsumed dispatch entry for the\nresolved agent (empty agent_type is\nabsent, so the stop reaches the cycle)"
+  profile -> profile: "planner plan capture on SubagentStop:\nthe capture text (payload output, else\nthe child transcript's final assistant\nmessage) is shape-admitted on the\nDecomposition heading (either level),\nthe row name resolves through\nresolvePlanRowName, and the draft write\nqueues for the post-commit flush; every\ndrop (empty output, no plan-shaped\nbody, no name) journals a\nplanner plan delivery dropped row"
   profile -> enforce: "GateVerdict out (allow may carry\nthe policy head as context)"
   enforce -> sinks: "earned rows persist\nbefore the verdict returns"
   enforce -> sinks: "in-cycle telemetry rows (capture-fallback,\nleg-already-credited, error) queue during\nthe unit and journal after it commits"

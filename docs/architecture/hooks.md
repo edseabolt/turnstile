@@ -382,7 +382,8 @@ table (`resolveCcConfigDetailed` in `claude-code/bin/turnstile-hook.ts`); a
 config-table open failure warns, and the warning is journaled when the
 shim's journaler can open. An `agent_type` outside the
 configured pipeline names journals an `unmatched-agent-type` telemetry row
-and allows before any state load. The match is namespace-aware: a
+and allows before any state load; a present-but-empty type is absent, so
+the payload reaches the state cycle. The match is namespace-aware: a
 type of the form `turnstile:<stage>` (the plugin's own namespace, the
 `name` in `claude-code/.claude-plugin/plugin.json`) resolves to `<stage>`
 when `<stage>` is a configured pipeline name, so a namespaced dispatch
@@ -397,7 +398,8 @@ plus prompt admission and policy injection,
 Agent/Task dispatches, the review gate on child results and stops (the
 review gate never blocks a stop: the Stop hook fires for the parent
 session, which has no marker of its own, and a captured `VERDICT: BLOCK`
-journals a no-credit `verdict` row), and the
+journals a no-credit `verdict` row), the planner plan-store capture on
+SubagentStop, and the
 prompt-admission captures on `UserPromptSubmit`; all are described in
 [gates](gates.md#claude-code-minimal-profile). The wall-clock ceiling for
 the shim's state cycle is the shim budget (`TURNSTILE_SHIM_BUDGET_MS`,
