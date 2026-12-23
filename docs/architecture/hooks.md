@@ -384,7 +384,12 @@ enforcement behavior is adapter-independent. Config resolves through the
 same layered loader the OpenCode plugin uses, including the database config
 table (`resolveCcConfigDetailed` in `claude-code/bin/turnstile-hook.ts`); a
 config-table open failure warns, and the warning is journaled when the
-shim's journaler can open. An `agent_type` outside the
+shim's journaler can open. After the journaler opens, the shim prunes
+user-scope config rows carrying a retired file-journal key (the same
+fail-open prune the OpenCode session end runs), so a stale row's warning
+normally journals once and then stops: a config-load or read failure can
+delete the row with no last warning journaled, and overlapping invocations
+can each journal the warning once. An `agent_type` outside the
 configured pipeline names journals an `unmatched-agent-type` telemetry row
 and allows before any state load; a present-but-empty type is absent, so
 the payload reaches the state cycle. That rule also arms the review

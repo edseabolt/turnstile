@@ -147,6 +147,27 @@ export function pruneStaleConfigRows(
 }
 
 /**
+ * Runs the stale-row prune under the maintenance fail-open contract: a store
+ * failure journals one `config-prune:` error row through the injected
+ * journaler and never throws, so the caller's hook or session-end path
+ * always completes. Both hosts' maintenance call sites delegate here.
+ * @param store The storage port slice the prune needs.
+ * @param journaler The journal append seam carrying the error row on
+ *     failure (a full journaler satisfies it; tests can pass a bare
+ *     object).
+ */
+export function pruneStaleConfigRowsFailOpen(
+  store: Pick<JournalStore, "configRows" | "deleteConfigRow">,
+  journaler: { journal(entry: Record<string, unknown>): void },
+): void {
+  try {
+    pruneStaleConfigRows(store)
+  } catch (e) {
+    journaler.journal({ type: "error", error: `config-prune: ${String(e)}` })
+  }
+}
+
+/**
  * Validates a config-store write key: the pinned `home` key is rejected
  * (the bootstrap-circularity pin keeps home resolvable from the defaults
  * and `TURNSTILE_HOME` only), and an unknown key is rejected (the
