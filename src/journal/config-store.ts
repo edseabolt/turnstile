@@ -149,19 +149,21 @@ export function pruneStaleConfigRows(
 /**
  * Runs the stale-row prune under the maintenance fail-open contract: a store
  * failure journals one `config-prune:` error row through the injected
- * journal callback and never throws, so the caller's hook or session-end
- * path always completes. Both hosts' maintenance call sites delegate here.
+ * journaler and never throws, so the caller's hook or session-end path
+ * always completes. Both hosts' maintenance call sites delegate here.
  * @param store The storage port slice the prune needs.
- * @param journal The callback appending one error row on failure.
+ * @param journaler The journal append seam carrying the error row on
+ *     failure (a full journaler satisfies it; tests can pass a bare
+ *     object).
  */
 export function pruneStaleConfigRowsFailOpen(
   store: Pick<JournalStore, "configRows" | "deleteConfigRow">,
-  journal: (entry: Record<string, unknown>) => void,
+  journaler: { journal(entry: Record<string, unknown>): void },
 ): void {
   try {
     pruneStaleConfigRows(store)
   } catch (e) {
-    journal({ type: "error", error: `config-prune: ${String(e)}` })
+    journaler.journal({ type: "error", error: `config-prune: ${String(e)}` })
   }
 }
 

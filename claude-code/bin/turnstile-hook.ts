@@ -251,7 +251,7 @@ export function defaultDeps(): EnforceDeps {
   // prune rides deps construction: the first invocation after a stale row
   // appears journals that row's warning once (the load preceded the prune),
   // deletes the row, and later invocations read an empty prune set.
-  pruneStaleConfigRowsFailOpen(journaler.store, (entry) => journaler.journal(entry))
+  pruneStaleConfigRowsFailOpen(journaler.store, journaler)
   return {
     journalTelemetry: (row) => journaler.journal(row as unknown as Record<string, unknown>),
     store: journaler.store,

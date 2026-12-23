@@ -954,7 +954,7 @@ function runSessionEndRetention(ctx: TurnstileContext): void {
  * @param ctx The shared per-setup context.
  */
 function runSessionEndConfigPrune(ctx: TurnstileContext): void {
-  pruneStaleConfigRowsFailOpen(ctx.journaler.store, (entry) => ctx.journaler.journal(entry))
+  pruneStaleConfigRowsFailOpen(ctx.journaler.store, ctx.journaler)
 }
 
 /**

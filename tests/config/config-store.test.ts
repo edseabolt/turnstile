@@ -663,7 +663,7 @@ test("pruneStaleConfigRowsFailOpen journals one config-prune row on store failur
   }
   const journaled: Record<string, unknown>[] = []
   assert.doesNotThrow(() =>
-    pruneStaleConfigRowsFailOpen(store, (entry) => journaled.push(entry)),
+    pruneStaleConfigRowsFailOpen(store, { journal: (entry) => journaled.push(entry) }),
   )
   assert.equal(journaled.length, 1, "exactly one error row")
   assert.match(String(journaled[0]!.error), /^config-prune: .*prune boom/)
@@ -678,7 +678,11 @@ test("pruneStaleConfigRowsFailOpen deletes the stale row and journals nothing on
   ]
   const store = pruneStore(rows)
   const journaled: Record<string, unknown>[] = []
-  pruneStaleConfigRowsFailOpen(store, (entry) => journaled.push(entry))
-  assert.deepEqual(rows.map((r) => r.key), ["maxReviewerRounds"], "only the stale row is gone")
+  pruneStaleConfigRowsFailOpen(store, { journal: (entry) => journaled.push(entry) })
+  assert.deepEqual(
+    rows.map((r) => r.key),
+    ["maxReviewerRounds"],
+    "only the stale row is gone",
+  )
   assert.deepEqual(journaled, [], "a successful prune journals nothing")
 })
