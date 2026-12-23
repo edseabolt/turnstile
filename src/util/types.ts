@@ -1109,9 +1109,8 @@ export interface TurnstileConfig {
    */
   home: string
   /**
-   * Replay tail window in lines: the most recent this-many journal lines,
-   * walked newest-first across all retained generations (current file plus
-   * rotated generations), are replayed at boot; older lines are dropped.
+   * Replay tail window: the most recent this-many journal rows per family
+   * are read from the journal database at boot; older rows are dropped.
    */
   replayTailLines: number
   /**
