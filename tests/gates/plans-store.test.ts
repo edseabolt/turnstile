@@ -20,6 +20,7 @@ import {
   activePlan,
   carriesDecomposition,
   createPlansScanCache,
+  decompositionHeadingIndex,
   ingestMissingDraftPlan,
   ingestStrictDraftPlan,
   journalPlansUnreadable,
@@ -707,6 +708,32 @@ test("plans-store: ingestMissingDraftPlan recognizes an existing row by its .md 
 test("plans-store: carriesDecomposition detects the marker", () => {
   assert.equal(carriesDecomposition("## Decomposition\n- step"), true)
   assert.equal(carriesDecomposition("no marker here"), false)
+})
+test("plans-store: carriesDecomposition admits the line-start H1 heading", () => {
+  assert.equal(carriesDecomposition("# Decomposition\n- chunk"), true)
+  assert.equal(carriesDecomposition("intro\n\n# Decomposition\t\n- chunk"), true)
+  assert.equal(carriesDecomposition("prose ## Decomposition mention"), true)
+  // A mid-line H1 form, or a longer heading word, admits nothing. An H3
+  // heading still admits through the historical H2 substring rule (the
+  // literal `## Decomposition` occurs inside it).
+  assert.equal(carriesDecomposition("text # Decomposition"), false)
+  assert.equal(carriesDecomposition("### Decomposition\n- chunk"), true)
+  assert.equal(carriesDecomposition("# Decompositionism\n- chunk"), false)
+})
+test("plans-store: decompositionHeadingIndex returns the earliest heading position", () => {
+  assert.equal(decompositionHeadingIndex("## Decomposition\n- a"), 0)
+  assert.equal(decompositionHeadingIndex("# Decomposition\n- a"), 0)
+  // Both present: the earliest wins, whichever level it is.
+  assert.equal(
+    decompositionHeadingIndex("intro\n# Decomposition\nmid\n\n## Decomposition\n- a"),
+    "intro\n".length,
+  )
+  assert.equal(
+    decompositionHeadingIndex("intro\n## Decomposition\nmid\n\n# Decomposition\n- a"),
+    "intro\n".length,
+  )
+  assert.equal(decompositionHeadingIndex("neither here nor there"), -1)
+  assert.equal(decompositionHeadingIndex("text # Decomposition"), -1)
 })
 
 test("plans-store: resolvePlanRowName lets the heading own the row", () => {

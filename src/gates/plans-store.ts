@@ -460,21 +460,40 @@ export function ingestStrictDraftPlan(
 }
 /** A fenced code block: an info string line, then the body captured whole. */
 const FENCED_BLOCK_RE = /```[^\n]*\n([\s\S]*?)```/g
+/** Line-start H1 form of the plan-structure heading. */
+const H1_DECOMPOSITION_RE = /^# Decomposition(?:\s|$)/m
 /**
- * Whether a body carries the plan-structure marker (`## Decomposition`).
- * This is a substring containment check, not a heading parse: the marker
- * string anywhere in the text counts, including inside a fence or a
- * sentence. The marker check resolves through here for the row scan
+ * Returns the earliest position of the plan-structure heading (the literal
+ * `## Decomposition`, or a line-start `# Decomposition`), or -1 when neither
+ * is present. The one locator for the admission check and the spec-region
+ * split, so both read the same heading.
+ * @param text The text to search.
+ * @returns The heading's index, or -1.
+ */
+export function decompositionHeadingIndex(text: string): number {
+  const h2 = text.indexOf("## Decomposition")
+  const h1 = H1_DECOMPOSITION_RE.exec(text)?.index ?? -1
+  if (h1 === -1) return h2
+  if (h2 === -1) return h1
+  return Math.min(h1, h2)
+}
+/**
+ * Whether a body carries the plan-structure marker. Admits either heading
+ * level: the literal `## Decomposition` anywhere in the text (the historical
+ * substring rule, including inside a fence or a sentence), or a line-start
+ * `# Decomposition` heading (the level a planner delivery may use). A
+ * deeper heading (H3+) admits only when the H2 literal occurs inside it,
+ * as the substring rule already admits. The
+ * marker check resolves through here for the row scan
  * ({@link scanFromRows}), the row-name rule ({@link resolvePlanRowName}),
  * the strict verdict-path ingestion ({@link ingestStrictDraftPlan}), and
  * the sole-row approval fallback (`solePlanRowFallback` in
- * `src/dispatch/plan-verdict.ts`). The spec-region split in
- * `src/gates/plan-scope.ts` keeps its own marker literal.
+ * `src/dispatch/plan-verdict.ts`).
  * @param body The candidate plan text.
  * @returns True when the body carries the marker.
  */
 export function carriesDecomposition(body: string): boolean {
-  return body.includes("## Decomposition")
+  return decompositionHeadingIndex(body) !== -1
 }
 /**
  * Picks the strongest plan shape in a text: a fenced block carrying

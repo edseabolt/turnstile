@@ -44,6 +44,14 @@ test("planScopeFiles: a plan without ## Decomposition is all advisory", () => {
   assert.ok(scope.advisoryFiles.has("src/gates.ts"))
   assert.equal(scope.structuralFiles.size, 0)
 })
+/** An H1 Decomposition heading splits the spec region the same way. */
+test("planScopeFiles: an H1 Decomposition heading splits the spec region", () => {
+  const scope = planScopeFiles(
+    "# Objective\nEdit `src/gates.ts`.\n\n# Decomposition\n\n- chunk: rewrite src/policy.ts\n",
+  )
+  assert.deepEqual([...scope.advisoryFiles].sort(), ["src/gates.ts"])
+  assert.deepEqual([...scope.structuralFiles].sort(), ["src/policy.ts"])
+})
 
 /** Accepts a Buffer (the planSpecRegion output shape) as well as a string. */
 test("planScopeFiles: accepts a Buffer spec region", () => {
