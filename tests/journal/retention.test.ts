@@ -27,6 +27,7 @@ import { closeEpochInTx, createDbJournaler } from "../../src/journal/db-journale
 import { sessionStateSink } from "../../src/journal/anchor.ts"
 import { verifyJournalChain } from "../../src/journal/verify.ts"
 import { applyRetention, planRetention, rowIsReferenced } from "../../src/journal/retention.mjs"
+import { loadConfig } from "../../src/config/config.ts"
 import { createHooksCore, type TurnstileContext } from "../../src/hooks/hooks-core.ts"
 import { createEventHandlers } from "../../src/hooks/event-stream-handlers.ts"
 import type { EntryRow, JournalStore, WriteTx } from "../../src/journal/store.ts"
@@ -1032,6 +1033,37 @@ test("a config-prune failure at session end journals once and never throws", asy
   // rows with maxRows 3 leave at most four survivors after the cut.
   const kept = ctx.journaler.store.readEntries({ harness: "opencode", family: "shared" })
   assert.ok(kept.length <= 4, `retention cut the family (kept ${kept.length})`)
+  fs.rmSync(home, { recursive: true, force: true })
+})
+
+/** The session-end config-row prune silences the removed-key warning end to
+ *  end: a config build over a database holding a stale `journalPerSession`
+ *  row warns, the session end prunes the row, and a second build is clean. */
+test("session-end prune stops the removed-key warning for a stale config row", async () => {
+  const home = tmpDir()
+  const ctx = coreWith(home, { maxRows: 0, maxAgeDays: 0 })
+  const store = ctx.journaler.store
+  store.putConfigRow({
+    scope: "user",
+    key: "journalPerSession",
+    value: "false",
+    layer: "migrated",
+    updatedAt: "t1",
+  })
+  const env = isolatedEnv(home)
+  const first = loadConfig(env, undefined, home, store)
+  assert.ok(
+    first.warnings.some((w) => w.includes('"journalPerSession" removed')),
+    "the first build warns about the removed key",
+  )
+  const handlers = createEventHandlers(ctx)
+  await handlers["session.idle"]!({ sessionID: "p1" })
+  const second = loadConfig(env, undefined, home, store)
+  assert.equal(
+    second.warnings.filter((w) => w.includes("removed")).length,
+    0,
+    "the pruned row no longer warns",
+  )
   fs.rmSync(home, { recursive: true, force: true })
 })
 

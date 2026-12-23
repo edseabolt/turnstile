@@ -45,10 +45,12 @@ startup (a `[turnstile] config:` block).
 > The warning fires once per merge layer carrying the key (a key set in
 > both the file and the project layer warns twice). `journalPerSession`
 > is removed the same way: a config carrying it gets the "removed"
-> warning and the key is never honored. A stale database config row
-> carrying one of the five retired file-journal keys is pruned at the
-> next session end (see [persistence](persistence.md)), so the warning
-> stops once the row is gone.
+> warning and the key is never honored. In the OpenCode host, a stale
+> database config row carrying one of the five retired file-journal keys
+> is pruned at the next session end (see
+> [journal retention](../journal/retention.md)), so the warning stops
+> once the row is gone. The Claude Code adapter shares the config table
+> and does not prune; closing that gap is tracked upstream.
 > Invalid
 > _values_ for known keys and unreadable config files also stay soft
 > warnings; the hard failure is about unknown keys only.
