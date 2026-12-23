@@ -22,6 +22,7 @@ import { join } from "node:path"
 import { after, describe, test } from "node:test"
 
 import { openDatabase, type OpenedDatabase } from "../../../src/journal/db.ts"
+import { openConfigStore, openWritableConfigStore } from "../../../src/journal/config-store.ts"
 import type { ApprovalRow } from "../../../src/journal/store.ts"
 import { appendChainedRowsInTx } from "../../../src/journal/db-journaler.ts"
 import type { JournalStore } from "../../../src/journal/store.ts"
@@ -2269,6 +2270,42 @@ describe("production deps factory", () => {
       restoreHome(prev)
       if (prevProject === undefined) delete process.env.CLAUDE_PROJECT_DIR
       else process.env.CLAUDE_PROJECT_DIR = prevProject
+    }
+  })
+
+  test("defaultDeps prunes a stale retired-key config row and keeps live rows", () => {
+    const prev = withIsolatedHome()
+    try {
+      const home = process.env.TURNSTILE_HOME!
+      // Seed the rows directly through the writable store: writeUserConfigRow
+      // rejects retired keys by design, so the stale row is put as the
+      // migration would have left it (layer "migrated").
+      const writable = openWritableConfigStore(home)
+      writable.store.putConfigRow({
+        scope: "user",
+        key: "journalPerSession",
+        value: "false",
+        layer: "migrated",
+        updatedAt: "2026-01-01T00:00:00.000Z",
+      })
+      writable.store.putConfigRow({
+        scope: "user",
+        key: "maxReviewerRounds",
+        value: "2",
+        layer: "db",
+        updatedAt: "2026-01-01T00:00:00.000Z",
+      })
+      writable.close()
+      defaultDeps()
+      const reader = openConfigStore(home)!
+      opened.push(reader)
+      assert.deepEqual(
+        reader.store.configRows("user").map((r) => r.key),
+        ["maxReviewerRounds"],
+        "the retired-key row is pruned and the live row survives",
+      )
+    } finally {
+      restoreHome(prev)
     }
   })
 })

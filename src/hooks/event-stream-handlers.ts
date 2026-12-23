@@ -25,7 +25,7 @@ import { isReviewerAgent } from "../config/reviewers.ts"
 import { entriesForSession } from "../journal/db-read.ts"
 import { closeEpochInTx } from "../journal/db-journaler.ts"
 import { applyRetention } from "../journal/retention.mjs"
-import { pruneStaleConfigRows } from "../journal/config-store.ts"
+import { pruneStaleConfigRowsFailOpen } from "../journal/config-store.ts"
 import { verifyJournalChain } from "../journal/verify.ts"
 import { SESSION_STATE_SINK_ID, sessionStateSink, type AnchorSink } from "../journal/anchor.ts"
 import { CC_HARNESS } from "../adapter/claude-code/db-state.ts"
@@ -954,11 +954,7 @@ function runSessionEndRetention(ctx: TurnstileContext): void {
  * @param ctx The shared per-setup context.
  */
 function runSessionEndConfigPrune(ctx: TurnstileContext): void {
-  try {
-    pruneStaleConfigRows(ctx.journaler.store)
-  } catch (e) {
-    ctx.journaler.journal({ type: "error", error: `config-prune: ${String(e)}` })
-  }
+  pruneStaleConfigRowsFailOpen(ctx.journaler.store, (entry) => ctx.journaler.journal(entry))
 }
 
 /**

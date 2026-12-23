@@ -15,7 +15,10 @@ import { ALLOW } from "../../src/adapter/core.ts"
 import { BlockError } from "../../src/gates/gates.ts"
 import { defaultConfig, loadConfig } from "../../src/config/config.ts"
 import type { TurnstileConfig } from "../../src/util/types.ts"
-import { openRuntimeConfigStore } from "../../src/journal/config-store.ts"
+import {
+  openRuntimeConfigStore,
+  pruneStaleConfigRowsFailOpen,
+} from "../../src/journal/config-store.ts"
 import type { OpenedDatabase } from "../../src/journal/db.ts"
 import { createJournalerForConfig } from "../../src/journal/journal.ts"
 import { runStartupGuards } from "../../src/journal/startup-guards.ts"
@@ -215,7 +218,8 @@ export function resolveCcConfig(): TurnstileConfig {
  * dir, the environment's cap and budget, and the layered config. A config
  * load failure journals its error row, and a successful load journals its
  * config warnings, through the journaler built on the resolved config's home
- * (the same once-at-construction pattern as buildCoreJournaler).
+ * (the same once-at-construction pattern as buildCoreJournaler); the stale
+ * config-row prune then runs under the same fail-open contract.
  * @returns The enforcement deps backed by the journal database.
  * @throws {Error} The deliberate startup-guard message when the home is
  *     unmigrated or the database cannot take writes.
@@ -243,6 +247,11 @@ export function defaultDeps(): EnforceDeps {
     journaler.journal({ type: "error", error: warning })
   }
   if (notice !== null) journaler.journal({ type: "error", error: notice })
+  // No session-end sequence exists on this host, so the stale config-row
+  // prune rides deps construction: the first invocation after a stale row
+  // appears journals that row's warning once (the load preceded the prune),
+  // deletes the row, and later invocations read an empty prune set.
+  pruneStaleConfigRowsFailOpen(journaler.store, (entry) => journaler.journal(entry))
   return {
     journalTelemetry: (row) => journaler.journal(row as unknown as Record<string, unknown>),
     store: journaler.store,
