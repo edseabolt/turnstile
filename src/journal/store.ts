@@ -316,6 +316,13 @@ export interface JournalStore {
    */
   allApprovals(): ApprovalRow[]
   putConfigRow(row: ConfigRow): void
+  /**
+   * Deletes one config row in a scope. Serves the session-end maintenance
+   * step's stale-row prune; a no-op when the row does not exist.
+   * @param scope The config scope.
+   * @param key The row key.
+   */
+  deleteConfigRow(scope: string, key: string): void
   setMeta(key: string, value: string): void
   saveFollowCursor(name: string, harness: string, cursor: string, updatedAt: string): void
 

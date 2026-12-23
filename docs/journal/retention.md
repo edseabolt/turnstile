@@ -11,6 +11,15 @@ The bounds apply to the `entries` table only. The `evidence` bundles,
 `trace_events`, and `anchors` tables have no pruning surface yet and grow
 unbounded; bounding them is a separate decision, not part of this step.
 
+The session-end maintenance step also prunes user-scope `config` rows
+whose key is a retired file-journal knob (`journalPerSession` plus the
+four per-file rotation keys; `PRUNED_CONFIG_KEYS` in
+`src/journal/config-store.ts`). The prune is silent on success: the stale
+key's "removed" config warning simply stops after the session ends. A
+prune failure journals one `config-prune:` error row and never blocks the
+session end. Keys with a replacement are not pruned: their rows keep
+warning until the user acts.
+
 ## The cut
 
 A cut is a prefix delete. Per family the step computes the boundary cursor

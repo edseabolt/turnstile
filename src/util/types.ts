@@ -1108,30 +1108,6 @@ export interface TurnstileConfig {
    * absolute path.
    */
   home: string
-  /** Rotate a journal file when it exceeds this many bytes. */
-  journalMaxBytes: number
-  /** Number of rotated journal generations to keep. */
-  journalMaxGenerations: number
-  /**
-   * Archived generations kept per journal file family in the sibling
-   * archive/ directory; 0 disables archiving. Default 5, matching
-   * journalMaxGenerations.
-   */
-  journalArchiveGenerations: number
-  /**
-   * Size-check/rotation cadence: the journal append hot path only stats and
-   * rotates once per this many appends; entries between the check and the
-   * rename are the bounded overshoot.
-   */
-  journalRotateEveryEntries: number
-  /**
-   * Segment the JSONL journal per parent session: entries carrying a
-   * resolvable parent sessionID append to `sessions/<parentID>.jsonl` under
-   * the metrics dir (same rotation bounds per file); entries without a
-   * sessionID land in the shared `turnstile.jsonl`. False restores the
-   * single-file layout.
-   */
-  journalPerSession: boolean
   /**
    * Replay tail window in lines: the most recent this-many journal lines,
    * walked newest-first across all retained generations (current file plus

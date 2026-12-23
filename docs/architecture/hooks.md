@@ -328,9 +328,13 @@ token-usage rows for it).
 The rollup row and the `session-summary` proof row
 are journaled synchronously before the session-end anchor and verify awaits,
 so both survive headless hosts that exit the process right after
-`session.execution.succeeded`. The retention step
-(`src/journal/retention.mjs`) also runs in that synchronous window, before
-the anchor: a cut's epoch-close ref joins the pending-ref fan-out the
+`session.execution.succeeded`. The config-row prune
+(`src/journal/config-store.ts`) and the retention step
+(`src/journal/retention.mjs`) also run in that synchronous window, the
+prune before the retention step and both before
+the anchor: the prune deletes user-scope config rows carrying a retired
+file-journal key so the key's "removed" config warning stops repeating,
+and a cut's epoch-close ref joins the pending-ref fan-out the
 session-end anchor publishes (see
 [the retention doc](../journal/retention.md)).
 

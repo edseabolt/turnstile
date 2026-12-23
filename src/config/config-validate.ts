@@ -36,7 +36,6 @@ export const BARE_OUTPUT_UNSET: string[] = []
 /** Config keys whose only valid value is a boolean. */
 const BOOLEAN_KEYS: readonly (keyof TurnstileConfig)[] = [
   "trace",
-  "journalPerSession",
   "continuationCarry",
   "allowSuspend",
   "intentNudge",

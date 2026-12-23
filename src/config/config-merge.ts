@@ -191,7 +191,6 @@ export function defaultGitGates(): TurnstileGitGates {
 function assignScalar(config: TurnstileConfig, key: keyof TurnstileConfig, value: unknown): void {
   if (key === "trace") config.trace = value as boolean
   else if (key === "home") config.home = value as string
-  else if (key === "journalPerSession") config.journalPerSession = value as boolean
   else if (key === "sessionSummary") config.sessionSummary = value as "on" | "quiet" | "off"
   else if (key === "tokenUsage") config.tokenUsage = value as "off" | "summary" | "per-message"
   else if (key === "waiverMarker") config.waiverMarker = value as string
@@ -1012,6 +1011,9 @@ const ROTATION_KEY_REMOVED =
  */
 const REMOVED_KEY_WARNINGS: Record<string, string> = {
   metricsDir: 'config: unknown key "metricsDir" removed: set "home" instead',
+  journalPerSession:
+    'config: unknown key "journalPerSession" removed: the file sinks are deleted; ' +
+    "the journal is the one SQLite database per home",
   journalMaxBytes: ROTATION_KEY_REMOVED.replace("KEY", "journalMaxBytes"),
   journalMaxGenerations: ROTATION_KEY_REMOVED.replace("KEY", "journalMaxGenerations"),
   journalArchiveGenerations: ROTATION_KEY_REMOVED.replace("KEY", "journalArchiveGenerations"),

@@ -725,6 +725,44 @@ test("config rows upsert per (scope, key) and read back per scope", () => {
   }
 })
 
+test("deleteConfigRow removes one scoped row and no-ops on a missing key", () => {
+  const { opened, dir } = openedStore()
+  try {
+    opened.store.putConfigRow({
+      scope: "user",
+      key: "journalPerSession",
+      value: "false",
+      layer: "migrated",
+      updatedAt: "t1",
+    })
+    opened.store.putConfigRow({
+      scope: "user",
+      key: "trace",
+      value: "true",
+      layer: "db",
+      updatedAt: "t2",
+    })
+    opened.store.putConfigRow({
+      scope: "project",
+      key: "journalPerSession",
+      value: "false",
+      layer: "migrated",
+      updatedAt: "t3",
+    })
+    opened.store.deleteConfigRow("user", "journalPerSession")
+    assert.deepEqual(
+      opened.store.configRows("user").map((r) => r.key),
+      ["trace"],
+      "only the targeted user row is gone",
+    )
+    assert.equal(opened.store.configRows("project").length, 1, "other scopes survive")
+    opened.store.deleteConfigRow("user", "absent")
+    assert.equal(opened.store.configRows("user").length, 1, "a missing key is a no-op")
+  } finally {
+    cleanup(opened, dir)
+  }
+})
+
 test("meta set and get, with null before the first set", () => {
   const { opened, dir } = openedStore()
   try {

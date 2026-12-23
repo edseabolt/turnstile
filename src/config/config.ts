@@ -111,31 +111,12 @@ export { CANONICAL_REVIEWER_AGENT, DEFAULT_COMMIT_FORMAT } from "./config-merge.
 export { validateResolved } from "./config-validate.ts"
 
 /**
- * Builds the journal/trace defaults: the per-file rotation bounds and tail
- * window the journal machinery still consumes (the keys are not
- * user-configurable anymore; validation rejects them naming the
- * replacements), plus the trace switch.
- * @returns The journal-shaped default fields.
+ * Builds the journal tail-window and trace defaults: the replay tail the
+ * boot replay walks, plus the trace switch.
+ * @returns The journal tail-shaped default fields.
  */
-function defaultJournalScalars(): Pick<
-  TurnstileConfig,
-  | "journalMaxBytes"
-  | "journalMaxGenerations"
-  | "journalArchiveGenerations"
-  | "journalRotateEveryEntries"
-  | "journalPerSession"
-  | "replayTailLines"
-  | "trace"
-> {
+function defaultJournalTailScalars(): Pick<TurnstileConfig, "replayTailLines" | "trace"> {
   return {
-    journalMaxBytes: 5 * 1024 * 1024,
-    journalMaxGenerations: 5,
-    // Archive-on-rotate is on by default at the same depth as the live
-    // window: pruned generations are gzip-archived instead of destroyed;
-    // 0 restores prune-only.
-    journalArchiveGenerations: 5,
-    journalRotateEveryEntries: 512,
-    journalPerSession: true,
     replayTailLines: 2000,
     trace: true,
   }
@@ -451,8 +432,6 @@ function defaultTamperEvidence(): Pick<TurnstileConfig, "tamperEvidence"> {
     tamperEvidence: {
       enabled: false,
       anchor: SESSION_STATE_SINK_ID,
-      // Matches journalRotateEveryEntries so epoch and rotation cadence
-      // align by default without coupling the keys.
       epochEntries: DEFAULT_EPOCH_ENTRIES,
       verifyOnSessionEnd: false,
     },
@@ -471,7 +450,7 @@ export function defaultConfig(
 ): TurnstileConfig {
   return {
     home: defaultTurnstileHome(env),
-    ...defaultJournalScalars(),
+    ...defaultJournalTailScalars(),
     ...defaultLoopCaps(),
     ...defaultReadScalars(),
     ...defaultMarkerScalars(),
