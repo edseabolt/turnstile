@@ -20,7 +20,7 @@ import { after, describe, test } from "node:test"
 
 import { openDatabase, type OpenedDatabase } from "../../../src/journal/db.ts"
 import { appendChainedRowsInTx } from "../../../src/journal/db-journaler.ts"
-import { REPLAY_SESSION_RE } from "../../../src/journal/journal-fs.ts"
+import { REPLAY_SESSION_RE } from "../../../src/journal/db-journaler.ts"
 import type { JournalEntry } from "../../../src/journal/journal.ts"
 import type { JournalStore } from "../../../src/journal/store.ts"
 import { sessionTokenTotals } from "../../../src/journal/summary.ts"

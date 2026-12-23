@@ -23,7 +23,7 @@
 
 import { publishRefs } from "./anchor.ts"
 import { merkleRoot, recordHash, canonicalJson } from "./chain.ts"
-import { now, REPLAY_SESSION_RE } from "./journal-fs.ts"
+import { now } from "../util/time.ts"
 import { TRACE_DETAIL_BOUND } from "./schema.mjs"
 import type { AnchorRef, AnchorSink } from "../util/types.ts"
 import type { AnchorDrainJournaler, Journaler } from "./journal.ts"
@@ -98,6 +98,15 @@ export function isTransientBusy(e: unknown): boolean {
   if (err?.code === "ERR_SQLITE_ERROR") return err.errcode === 5 || err.errcode === 6
   return typeof err?.message === "string" && /busy|locked/i.test(err.message)
 }
+
+/**
+ * Host session-ID alphabet, length-capped: the only shapes that may name a
+ * per-session journal family (and the only shapes replay accepts as bucket
+ * keys). Anything else is hostile bytes, not a session. Canonical export:
+ * both the journaler's family routing and the ledger replay validate against
+ * this one rule.
+ */
+export const REPLAY_SESSION_RE = /^[A-Za-z0-9._-]{1,64}$/
 
 /**
  * Resolves the family key one journal entry routes to: the entry's session

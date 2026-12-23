@@ -25,7 +25,8 @@ import * as zlib from "node:zlib"
 
 import { openDatabase } from "./db.ts"
 import { canonicalJson, merkleRoot, recordHash, sha256Hex16 } from "./chain.ts"
-import { now, REPLAY_SESSION_RE, DEFAULT_STALE_MS } from "./journal-fs.ts"
+import { now } from "../util/time.ts"
+import { REPLAY_SESSION_RE } from "./db-journaler.ts"
 import { DATABASE_FILE_NAME } from "./journal.ts"
 import { defaultConfigPath } from "../config/config.ts"
 import { absentAnchoredRefs, familyLabel, foldAllFamilies } from "./verify.ts"
@@ -499,6 +500,13 @@ function findLiveBlockers(sources: readonly DiscoveredSource[]): string[] {
 }
 
 /**
+ * Staleness bound for the legacy `.lock` mkdir mutex: a mutex older than
+ * this marks a crashed holder the legacy protocol steals by, so it never
+ * blocks a migration.
+ */
+const LEGACY_LOCK_STALE_MS = 10_000
+
+/**
  * Whether a `.lock` mutex is inside the staleness bound the legacy lock
  * protocol steals by: a fresher mutex may be a live holder, an older one is
  * a crashed holder's leftover (the removal remedy the protocol itself uses).
@@ -507,7 +515,7 @@ function findLiveBlockers(sources: readonly DiscoveredSource[]): string[] {
  */
 function isFreshLock(lock: string): boolean {
   try {
-    return Date.now() - fs.statSync(lock).mtimeMs < DEFAULT_STALE_MS
+    return Date.now() - fs.statSync(lock).mtimeMs < LEGACY_LOCK_STALE_MS
   } catch {
     return false
   }

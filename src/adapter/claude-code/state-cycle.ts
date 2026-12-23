@@ -11,7 +11,7 @@
  * up) yields `null` instead of throwing or blocking.
  */
 
-import { now } from "../../journal/journal-fs.ts"
+import { now } from "../../util/time.ts"
 import type { EntryRow, JournalStore, WriteTx } from "../../journal/store.ts"
 import type { AnchorRef } from "../../util/types.ts"
 import { DEFAULT_EPOCH_ENTRIES } from "../../util/types.ts"

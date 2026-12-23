@@ -54,6 +54,7 @@ core: "src/ — one concern per boundary" {
   loopguard: "loop-guard.ts\nloop-guard boundary: per-kind cycle\ncounting (tool/test/review) over hashed\ntargets, snapshot semantics, LRU bound"
   fingerprint: "fingerprint.ts\nworktree fingerprint, continuation-carry predicate"
   bounded: "bounded.ts\nbounded-map FIFO eviction"
+  time: "time.ts\nshared ISO-8601 clock read (now)"
   journal: "journal.ts\nJournaler seam + createJournalerForConfig\n(home resolvers, DB open)"
   summary: "summary.ts\nsession-end summary counting + one-line\nformatting over parsed entries (pure)"
   dbread: "db-read.ts\nread surface over the storage port:\nentriesForSession shapes stored rows\ninto the parsed entries consumers\nread (fail-open)"
@@ -84,7 +85,6 @@ core: "src/ — one concern per boundary" {
   ledgerregistry: "ledger-registry.ts\nchild→parent edge maps, live-parent\nregistry, credit-bearing APPROVE trace"
   gatemarkersparse: "gate-markers-parse.ts\nGATE/VERDICT parse arms (pure; caller\njournals the events)"
   evidencehits: "evidence-hits.ts\nhits-map ops behind the evidence tracker\n(record, correlate, snapshot, clear)"
-  journalfs: "journal-fs.ts\nJSONL-era helpers outliving the file\njournaler: timestamp, session-key rule,\nlegacy lock staleness bound (append and\ntorn-tail repair died with the config sink)"
   toolpolicyguards: "tool-policy-guards.ts\ndenylist guards, commit lint, landing +\nhands-on gates, secret write guard,\ntelemetry observers"
   dispatchbudget: "dispatch-budget.ts\nper-leg loop caps, total-dispatch budget,\nread horizon"
   dispatchreviewgate: "dispatch-review-gate.ts\nreviewer round-cap + gate-evidence gate,\nwaiver consumption, ensemble credit"
@@ -219,11 +219,12 @@ core.evidence -> core.evidencehits
 core.hookscore -> core.loopguard
 core.journal -> core.dbjournaler: "builds over the port"
 core.dbjournaler -> core.storeport: "implements"
-core.dbjournaler -> core.journalfs: "now, session-key rule"
+core.dbjournaler -> core.time: "now"
 core.retention -> core.storeport: "cut through the port"
 core.eventstreamhandlers -> core.retention: "session-end step,\nrefs queue into the fan-out"
 core.follow -> core.storeport: "cursor batches"
-core.ledger -> core.journalfs: "now, REPLAY_SESSION_RE"
+core.ledger -> core.dbjournaler: "session-key rule"
+core.ledger -> core.time: "now"
 core.toolpolicy -> core.toolpolicyguards
 core.toolpolicyguards -> core.commitargs
 core.bashwrite -> core.shellparse
