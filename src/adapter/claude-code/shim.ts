@@ -381,7 +381,10 @@ export function translatePayload(payload: ClaudeCodePayload): HarnessEvent | nul
  * Resolves the payload's agent type: on PreToolUse the dispatch target is
  * `tool_input.subagent_type` (the Task tool's input field); the stop and
  * start surfaces carry it at the top level as `agent_type`, which stays the
- * fallback for any surface. A non-string value is absent.
+ * fallback for any surface. A non-string value is absent, and so is an
+ * empty string: the stop surfaces carry `agent_type: ""` on the live host,
+ * and the payload must reach the state cycle for the dispatch-queue
+ * attribution to run.
  * @param payload The host payload (lenient at the wire).
  * @returns The agent type, or undefined when the payload carries none.
  */
@@ -390,10 +393,11 @@ export function agentTypeOf(payload: ClaudeCodePayload): string | undefined {
     const input = payload.tool_input
     if (typeof input === "object" && input !== null) {
       const target = (input as { subagent_type?: unknown }).subagent_type
-      if (typeof target === "string") return target
+      if (typeof target === "string" && target !== "") return target
     }
   }
-  return typeof payload.agent_type === "string" ? payload.agent_type : undefined
+  const top = typeof payload.agent_type === "string" ? payload.agent_type : undefined
+  return top === "" ? undefined : top
 }
 
 /**

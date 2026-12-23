@@ -37,6 +37,8 @@ import {
   applyVerdictRow,
   boundVerdictApproval,
   plansCacheFor,
+  plansPort,
+  capturePlannerPlan,
   planGate,
   reviewGate,
   type CcApprovalStore,
@@ -44,6 +46,7 @@ import {
   type ReviewCapture,
   type ReviewGateDeps,
 } from "./profile.ts"
+import { recordDraftPlan } from "../../gates/plans-store.ts"
 import {
   loadCcState,
   type CcRow,
@@ -124,6 +127,16 @@ interface CcSessionState extends CcAdmissionState {
    * match to earn credit; null when the family holds no child credit.
    */
   lastChildCredit: { kind: "gate" | "verdict"; marker: string } | null
+  /**
+   * The attribution queue: one entry per journaled `dispatch` row, oldest
+   * first, each carrying the dispatched stage and (for a planner dispatch)
+   * the dispatch prompt's plan-name candidates. A stop consumes one entry
+   * (the same consumption live and replay run), so a stop payload that
+   * names no agent resolves its stage from the dispatch that produced it.
+   */
+  dispatchQueue: { agent: string; candidates: string[] }[]
+  /** The planner draft plans captured this cycle, flushed after the cycle commits. */
+  pendingDraftPlans: { name: string; body: string }[]
   /** The rows this cycle's gate earned. */
   newRows: CcRow[]
   /**
@@ -215,6 +228,53 @@ function replayRow(row: CcRow, deps: EnforceDeps, state: CcSessionState): void {
   else if (row.type === "waiver") replayWaiverRow(row, state)
   else if (row.type === "ensemble") replayEnsembleRow(row, state)
   else if (row.type === "policy") replayPolicyRow(row, state)
+  else if (row.type === "dispatch") replayDispatchRow(row, state)
+  else if (row.type === "stop") replayStopRow(row, state)
+}
+/**
+ * Replays one `dispatch` row into the attribution queue: the dispatched
+ * stage and, when the row carries one, its plan-name candidates. Lenient at
+ * the wire: a non-string agent restores as "" and a non-array candidates
+ * field restores as [].
+ * @param row The replayed row (lenient at the wire).
+ * @param state The session state being rebuilt.
+ */
+function replayDispatchRow(row: CcRow, state: CcSessionState): void {
+  state.dispatchQueue.push({
+    agent: typeof row.agent === "string" ? row.agent : "",
+    candidates: Array.isArray(row.candidates)
+      ? row.candidates.filter((c): c is string => typeof c === "string")
+      : [],
+  })
+}
+/**
+ * Replays one `stop` row: the stop consumed one attribution-queue entry
+ * live, so replay consumes the same entry the same way (the shared
+ * consumption helper), keeping the queue's remaining entries identical to
+ * what the live session held at this point.
+ * @param row The replayed row (lenient at the wire).
+ * @param state The session state being rebuilt.
+ */
+function replayStopRow(row: CcRow, state: CcSessionState): void {
+  consumeDispatchEntry(state.dispatchQueue, typeof row.agent === "string" ? row.agent : "")
+}
+/**
+ * Removes and returns the queue entry a stop consumes: the oldest entry
+ * carrying `agent` when it names one, else the head when `agent` is ""
+ * (an unattributed stop consumes whatever is outstanding). An empty
+ * queue, or a named agent with no matching entry, consumes nothing and
+ * returns the empty entry.
+ * @param queue The attribution queue (mutated: the consumed entry is removed).
+ * @param agent The stop's resolved agent name ("" when the payload names none).
+ * @returns The consumed entry, or the empty entry when nothing matched.
+ */
+function consumeDispatchEntry(
+  queue: { agent: string; candidates: string[] }[],
+  agent: string,
+): { agent: string; candidates: string[] } {
+  const idx = agent === "" ? 0 : queue.findIndex((e) => e.agent === agent)
+  if (idx === -1 || queue[idx] === undefined) return { agent: "", candidates: [] }
+  return queue.splice(idx, 1)[0]!
 }
 
 /**
@@ -439,6 +499,7 @@ function enforceEvent(
     return admitEvent(payload, deps, state)
   }
   if (event.kind === "tool" && event.phase === "before") {
+    journalDispatchRow(payload, deps, state)
     armPlanReview(payload, deps, state)
     capturePlanTargets(payload, deps, state)
     countEnsemble(payload, deps, state)
@@ -464,10 +525,64 @@ function reviewEvent(
   state: CcSessionState,
 ): GateVerdict {
   const capture = captureOf(payload)
+  if (payload.hook_event_name === "SubagentStop") {
+    capturePlannerDelivery(capture, payload, deps, state)
+  }
   const leg = childKeyOf(payload)
   const recognized = refireVerdict(capture, leg, deps, state)
   if (recognized !== null) return recognized
   return reviewGate(capture, reviewGateSeams(capture, leg, deps, state))
+}
+/**
+ * The SubagentStop capture arm: attributes the stop's child stage (the
+ * payload's `agent_type` when it names a configured stage, else the
+ * dispatch-time record), journals the `stop` row that consumes the
+ * attribution-queue entry, and when the resolved agent is the planner
+ * captures the delivered plan as a draft queued for the post-commit flush.
+ * Runs before the re-fire recognition, so a planner stop whose leg already
+ * earned credit still records the draft (the consumed `stop` row makes the
+ * arm idempotent under a re-fired stop). The capture never blocks: the
+ * stop allows whatever the capture carried.
+ * @param capture The review capture (the plan-text channels).
+ * @param payload The host payload (the top-level agent type).
+ * @param deps The enforcement deps (the planner name, the capture seams).
+ * @param state The session state (the queue, the rows, the draft queue).
+ */
+function capturePlannerDelivery(
+  capture: ReviewCapture,
+  payload: ClaudeCodePayload,
+  deps: EnforceDeps,
+  state: CcSessionState,
+): void {
+  const { agent, candidates } = resolveStopAgent(payload, deps, state)
+  state.newRows.push({ type: "stop", agent })
+  if (agent !== deps.config.agents.planner) return
+  const draft = capturePlannerPlan(capture, candidates, deps.projectDir, deps)
+  if (draft !== null) state.pendingDraftPlans.push(draft)
+}
+/**
+ * Resolves the stage a SubagentStop payload's child ran as, with its
+ * dispatch-time plan candidates: the payload's top-level `agent_type` wins
+ * when it names a configured stage, else the stop consumes the oldest
+ * unconsumed attribution-queue entry and takes that entry's stage. A
+ * payload-named agent with no matching dispatch row carries no candidates
+ * (the entry the payload's name consumed is not its own dispatch).
+ * @param payload The host payload (lenient at the wire).
+ * @param deps The enforcement deps (the stage-name set).
+ * @param state The session state (the attribution queue is consumed).
+ * @returns The resolved agent name and the plan candidates its dispatch carried.
+ */
+function resolveStopAgent(
+  payload: ClaudeCodePayload,
+  deps: EnforceDeps,
+  state: CcSessionState,
+): { agent: string; candidates: string[] } {
+  const type = payload.agent_type
+  const stage = typeof type === "string" && type !== "" ? resolveStage(type, deps.stageNames) : ""
+  const named = stage !== "" && deps.stageNames.has(stage) ? stage : ""
+  const entry = consumeDispatchEntry(state.dispatchQueue, named)
+  const agent = named !== "" ? named : entry.agent
+  return { agent, candidates: entry.agent === agent ? entry.candidates : [] }
 }
 
 /**
@@ -676,6 +791,33 @@ function admitEvent(
 }
 
 /**
+ * Journals the dispatch-time attribution record for one before-phase Task
+ * dispatch: every dispatch of a configured stage pushes one `dispatch` row
+ * (the planner's carries the dispatch prompt's plan-name candidates), and a
+ * dispatch naming no stage pushes nothing. The row is the stop side's only
+ * identity signal: a SubagentStop payload names no `subagent_type` and its
+ * top-level `agent_type` arrives empty on the live host.
+ * @param payload The host payload (the dispatch target and prompt are read
+ *     from it).
+ * @param deps The enforcement deps (the stage-name set and the planner name).
+ * @param state The session state (rows are pushed).
+ */
+function journalDispatchRow(
+  payload: ClaudeCodePayload,
+  deps: EnforceDeps,
+  state: CcSessionState,
+): void {
+  const stage = subagentTypeOf(payload, deps.stageNames)
+  if (stage === "") return
+  state.newRows.push({
+    type: "dispatch",
+    agent: stage,
+    ...(stage === deps.config.agents.planner
+      ? { candidates: promptPlanNames(dispatchPromptOf(payload)) }
+      : {}),
+  })
+}
+/**
  * Arms the user plan-review pause at planner-dispatch time: a planner
  * dispatch is the moment a plan-writing round begins. Inert unless
  * `planUserReview` is on; a re-plan re-arms naturally (an already-pending
@@ -826,6 +968,8 @@ function freshCcState(): CcSessionState {
     planReviewCandidates: [],
     planReviewIssues: [],
     pendingApprovals: [],
+    dispatchQueue: [],
+    pendingDraftPlans: [],
     creditedLegs: new Set<string>(),
     lastChildCredit: null,
     newRows: [],
@@ -859,6 +1003,31 @@ function flushPendingApprovals(deps: EnforceDeps, state: CcSessionState): void {
   }
 }
 
+/**
+ * Drains the cycle's queued planner draft writes through the plan-store
+ * port, after the cycle's write unit committed (the same post-commit
+ * discipline as {@link flushPendingApprovals}: inside the unit the port's
+ * failure-path journals would nest a second immediate transaction). A cycle
+ * that failed never reaches this drain, so its pending drafts drop with its
+ * rolled-back rows. Guarded per row: a port fault journals one error row
+ * and never escapes enforcement.
+ * @param deps The enforcement deps (the plan-store port and the project scope).
+ * @param state The session state (the pending draft queue is read).
+ */
+function flushPendingDraftPlans(deps: EnforceDeps, state: CcSessionState): void {
+  for (const p of state.pendingDraftPlans) {
+    try {
+      recordDraftPlan(plansPort(deps), deps.projectDir, p.name, p.body)
+    } catch (e) {
+      try {
+        deps.journalTelemetry({ type: "error", error: `planner plan flush: ${String(e)}` })
+      } catch {
+        // The seam is the error reporter; a seam that throws has nowhere
+        // safer to report to, so the row's loss stays silent (fail-open).
+      }
+    }
+  }
+}
 /**
  * Journals the state cycle's overrun: a cycle that could not run within the
  * shim's wall-clock budget (the store's serialization wait gives up under
@@ -964,6 +1133,7 @@ function enforceWithState(
     return ALLOW
   }
   flushPendingApprovals(deps, state)
+  flushPendingDraftPlans(deps, state)
   return state.verdict
 }
 

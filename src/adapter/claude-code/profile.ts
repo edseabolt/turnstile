@@ -18,7 +18,9 @@ import {
   referencedPlans,
 } from "../../gates/plan-gate-status.ts"
 import {
+  carriesDecomposition,
   createPlansScanCache,
+  resolvePlanRowName,
   type PlansScan,
   type PlansStorePort,
 } from "../../gates/plans-store.ts"
@@ -539,7 +541,10 @@ function unreadableVerdict(capture: ReviewCapture): GateVerdict {
  * @param deps The review-gate deps.
  * @returns The capture text, or null when neither channel is readable.
  */
-function captureText(capture: ReviewCapture, deps: ReviewGateDeps): string | null {
+function captureText(
+  capture: ReviewCapture,
+  deps: Pick<ReviewGateDeps, "readFinalAssistantMessage" | "journalTelemetry">,
+): string | null {
   const texts = normalizeOutput(capture.output)
   if (texts.length === 1 && Buffer.byteLength(texts[0]!, "utf8") <= CC_CAPTURE_MAX_BYTES) {
     return texts[0]!
@@ -556,6 +561,49 @@ function captureText(capture: ReviewCapture, deps: ReviewGateDeps): string | nul
     })
     return null
   }
+}
+/**
+ * Captures a planner stop's delivered plan as a plan-store draft: the
+ * capture text resolves the same way the review gate's marker parse does
+ * (the payload output when it is a single message within the size band,
+ * else the child transcript's final assistant message), the shape check
+ * admits the Decomposition heading at either level, and the row name
+ * resolves through the shared rule ({@link resolvePlanRowName}). A dropped
+ * delivery (empty output, no plan-shaped body, no resolvable name) journals
+ * a `planner plan delivery dropped` error row naming the reason — the same
+ * wording the OpenCode delivery path journals, so one journal search finds
+ * both hosts' drops — and returns null. Never throws, never blocks: the
+ * caller queues a non-null result for the post-commit flush.
+ * @param capture The review capture (the plan-text channels).
+ * @param candidates The plan names the planner's dispatch prompt named.
+ * @param projectDir The current project directory (the scope key).
+ * @param deps The capture and plan-store seams.
+ * @returns The draft plan (name and body), or null when the delivery dropped.
+ */
+export function capturePlannerPlan(
+  capture: ReviewCapture,
+  candidates: string[],
+  projectDir: string,
+  deps: Pick<ReviewGateDeps, "readFinalAssistantMessage" | "journalTelemetry"> & CcPlansPortDeps,
+): { name: string; body: string } | null {
+  const text = captureText(capture, deps)
+  if (text === null || text === "") {
+    deps.journalTelemetry({ type: "error", error: "planner plan delivery dropped: empty output" })
+    return null
+  }
+  if (!carriesDecomposition(text)) {
+    deps.journalTelemetry({
+      type: "error",
+      error: "planner plan delivery dropped: no plan-shaped body",
+    })
+    return null
+  }
+  const name = resolvePlanRowName(plansPort(deps), projectDir, candidates, text)
+  if (name === "") {
+    deps.journalTelemetry({ type: "error", error: "planner plan delivery dropped: no plan name" })
+    return null
+  }
+  return { name, body: text }
 }
 
 /**
