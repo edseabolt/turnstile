@@ -1,11 +1,11 @@
 {
   "schema": "turnstile-evidence/v1",
-  "generatedAt": "2026-12-23T20:46:00.610Z",
+  "generatedAt": "2026-12-23T20:49:38.423Z",
   "noJournal": false,
   "noTask": false,
   "task": "t-98faa3a9",
   "green": false,
-  "emittedAt": "2026-12-23T20:46:00.605Z",
+  "emittedAt": "2026-12-23T20:49:38.418Z",
   "plan": {
     "verdict": "APPROVE",
     "marker": "VERDICT: APPROVE crit=0 high=0 med=1 low=1",
@@ -30,7 +30,7 @@
   "dispatches": 3,
   "nearMisses": 0,
   "journal": {
-    "lines": 46,
-    "head": "sha256:a723adf2e2da"
+    "lines": 48,
+    "head": "sha256:f3d6c93baaef"
   }
 }
