@@ -22,6 +22,7 @@ import {
   openRuntimeConfigStore,
   openWritableConfigStore,
   pruneStaleConfigRows,
+  pruneStaleConfigRowsFailOpen,
   readUserConfigLayer,
   writeUserConfigRow,
   CONFIG_SCOPE,
@@ -650,4 +651,34 @@ test("pruneStaleConfigRows on an empty table returns [] and deletes nothing", ()
   const store = pruneStore(rows)
   assert.deepEqual(pruneStaleConfigRows(store), [])
   assert.deepEqual(rows, [])
+})
+
+/** The fail-open wrapper journals exactly one `config-prune:` error row when
+ *  the store fails and never throws, so the caller's maintenance path
+ *  completes. */
+test("pruneStaleConfigRowsFailOpen journals one config-prune row on store failure", () => {
+  const store = pruneStore([])
+  store.configRows = () => {
+    throw new Error("prune boom")
+  }
+  const journaled: Record<string, unknown>[] = []
+  assert.doesNotThrow(() =>
+    pruneStaleConfigRowsFailOpen(store, (entry) => journaled.push(entry)),
+  )
+  assert.equal(journaled.length, 1, "exactly one error row")
+  assert.match(String(journaled[0]!.error), /^config-prune: .*prune boom/)
+})
+
+/** The fail-open wrapper deletes the stale row on success and journals
+ *  nothing. */
+test("pruneStaleConfigRowsFailOpen deletes the stale row and journals nothing on success", () => {
+  const rows = [
+    configRow("journalPerSession", "false", "migrated"),
+    configRow("maxReviewerRounds", "2", "db"),
+  ]
+  const store = pruneStore(rows)
+  const journaled: Record<string, unknown>[] = []
+  pruneStaleConfigRowsFailOpen(store, (entry) => journaled.push(entry))
+  assert.deepEqual(rows.map((r) => r.key), ["maxReviewerRounds"], "only the stale row is gone")
+  assert.deepEqual(journaled, [], "a successful prune journals nothing")
 })
