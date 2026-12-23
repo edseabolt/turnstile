@@ -383,7 +383,12 @@ config-table open failure warns, and the warning is journaled when the
 shim's journaler can open. An `agent_type` outside the
 configured pipeline names journals an `unmatched-agent-type` telemetry row
 and allows before any state load; a present-but-empty type is absent, so
-the payload reaches the state cycle. The match is namespace-aware: a
+the payload reaches the state cycle. That rule also arms the review
+gate's existing child-result behavior on SubagentStops that previously
+short-circuited to allow, including the unreadable-capture re-prompt
+block; the re-prompt stays restricted to stops the attribution resolves
+to a configured stage, so an unattributed stop keeps the pre-change
+allow. The match is namespace-aware: a
 type of the form `turnstile:<stage>` (the plugin's own namespace, the
 `name` in `claude-code/.claude-plugin/plugin.json`) resolves to `<stage>`
 when `<stage>` is a configured pipeline name, so a namespaced dispatch

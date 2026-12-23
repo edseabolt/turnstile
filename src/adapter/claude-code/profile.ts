@@ -20,6 +20,7 @@ import {
 import {
   carriesDecomposition,
   createPlansScanCache,
+  PLANNER_DELIVERY_DROPPED,
   resolvePlanRowName,
   type PlansScan,
   type PlansStorePort,
@@ -493,6 +494,13 @@ export interface ReviewGateDeps {
   recordBlockVerdict(marker: string): void
   /** Appends one telemetry row to the family-wide telemetry sink (telemetry.jsonl). */
   journalTelemetry(row: ShimTelemetryRow): void
+  /**
+   * True when an unreadable capture allows instead of re-prompting: the
+   * caller resolved the child surface as unattributed (a SubagentStop the
+   * attribution queue cannot place), so the pre-attribution short-circuit
+   * behavior (allow) is kept. Absent or false keeps the re-prompt.
+   */
+  unreadableAllow?: boolean
 }
 
 /**
@@ -512,20 +520,23 @@ export interface ReviewGateDeps {
  */
 export function reviewGate(capture: ReviewCapture, deps: ReviewGateDeps): GateVerdict {
   const text = captureText(capture, deps)
-  if (text === null) return unreadableVerdict(capture)
+  if (text === null) return unreadableVerdict(capture, deps)
   emitMarkerFindings(markerFindings(text), deps)
   return ALLOW
 }
 
 /**
  * The unreadable-capture arm: on a child surface the host is re-prompted
- * (the capture channels may yet recover); on a stop the capture is allowed
- * (the stop surface never blocks).
+ * (the capture channels may yet recover), unless the caller resolved the
+ * surface as unattributed (`unreadableAllow`, the unattributed SubagentStop
+ * that short-circuited to allow before attribution existed); on a stop the
+ * capture is allowed (the stop surface never blocks).
  * @param capture The capture whose channels were unreadable.
+ * @param deps The review-gate deps (the unreadableAllow override).
  * @returns The re-prompt or allow verdict.
  */
-function unreadableVerdict(capture: ReviewCapture): GateVerdict {
-  if (capture.isStop !== true) {
+function unreadableVerdict(capture: ReviewCapture, deps: ReviewGateDeps): GateVerdict {
+  if (capture.isStop !== true && deps.unreadableAllow !== true) {
     return repromptBlock("neither the payload output nor the agent transcript could be read")
   }
   return ALLOW
@@ -569,11 +580,12 @@ function captureText(
  * else the child transcript's final assistant message), the shape check
  * admits the Decomposition heading at either level, and the row name
  * resolves through the shared rule ({@link resolvePlanRowName}). A dropped
- * delivery (empty output, no plan-shaped body, no resolvable name) journals
- * a `planner plan delivery dropped` error row naming the reason — the same
- * wording the OpenCode delivery path journals, so one journal search finds
- * both hosts' drops — and returns null. Never throws, never blocks: the
- * caller queues a non-null result for the post-commit flush.
+ * delivery (unreadable or empty output, no plan-shaped body, no resolvable
+ * name) journals a `planner plan delivery dropped` error row naming the
+ * reason (the `PLANNER_DELIVERY_DROPPED` prefix, the same wording the
+ * OpenCode delivery path journals, so one journal search finds both hosts'
+ * drops) and returns null. Never throws, never blocks: the caller queues a
+ * non-null result for the post-commit flush.
  * @param capture The review capture (the plan-text channels).
  * @param candidates The plan names the planner's dispatch prompt named.
  * @param projectDir The current project directory (the scope key).
@@ -587,20 +599,24 @@ export function capturePlannerPlan(
   deps: Pick<ReviewGateDeps, "readFinalAssistantMessage" | "journalTelemetry"> & CcPlansPortDeps,
 ): { name: string; body: string } | null {
   const text = captureText(capture, deps)
-  if (text === null || text === "") {
-    deps.journalTelemetry({ type: "error", error: "planner plan delivery dropped: empty output" })
+  if (text === null) {
+    deps.journalTelemetry({ type: "error", error: `${PLANNER_DELIVERY_DROPPED} unreadable output` })
+    return null
+  }
+  if (text === "") {
+    deps.journalTelemetry({ type: "error", error: `${PLANNER_DELIVERY_DROPPED} empty output` })
     return null
   }
   if (!carriesDecomposition(text)) {
     deps.journalTelemetry({
       type: "error",
-      error: "planner plan delivery dropped: no plan-shaped body",
+      error: `${PLANNER_DELIVERY_DROPPED} no plan-shaped body`,
     })
     return null
   }
   const name = resolvePlanRowName(plansPort(deps), projectDir, candidates, text)
   if (name === "") {
-    deps.journalTelemetry({ type: "error", error: "planner plan delivery dropped: no plan name" })
+    deps.journalTelemetry({ type: "error", error: `${PLANNER_DELIVERY_DROPPED} no plan name` })
     return null
   }
   return { name, body: text }

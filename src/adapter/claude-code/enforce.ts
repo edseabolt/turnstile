@@ -135,6 +135,12 @@ interface CcSessionState extends CcAdmissionState {
    * names no agent resolves its stage from the dispatch that produced it.
    */
   dispatchQueue: { agent: string; candidates: string[] }[]
+  /**
+   * The child transcript paths a stop surface has already been seen for
+   * (replayed from the `stop` rows' `leg` fields): a re-fired stop for one
+   * of these legs neither consumes another queue entry nor captures again.
+   */
+  consumedStopLegs: Set<string>
   /** The planner draft plans captured this cycle, flushed after the cycle commits. */
   pendingDraftPlans: { name: string; body: string }[]
   /** The rows this cycle's gate earned. */
@@ -251,11 +257,18 @@ function replayDispatchRow(row: CcRow, state: CcSessionState): void {
  * Replays one `stop` row: the stop consumed one attribution-queue entry
  * live, so replay consumes the same entry the same way (the shared
  * consumption helper), keeping the queue's remaining entries identical to
- * what the live session held at this point.
+ * what the live session held at this point. A row carrying a leg marks that
+ * leg seen, and a leg the replay has already seen consumes nothing: a
+ * re-fired stop's own row must not consume a second entry.
  * @param row The replayed row (lenient at the wire).
  * @param state The session state being rebuilt.
  */
 function replayStopRow(row: CcRow, state: CcSessionState): void {
+  const leg = typeof row.leg === "string" && row.leg !== "" ? row.leg : null
+  if (leg !== null) {
+    if (state.consumedStopLegs.has(leg)) return
+    state.consumedStopLegs.add(leg)
+  }
   consumeDispatchEntry(state.dispatchQueue, typeof row.agent === "string" ? row.agent : "")
 }
 /**
@@ -499,11 +512,14 @@ function enforceEvent(
     return admitEvent(payload, deps, state)
   }
   if (event.kind === "tool" && event.phase === "before") {
-    journalDispatchRow(payload, deps, state)
     armPlanReview(payload, deps, state)
     capturePlanTargets(payload, deps, state)
     countEnsemble(payload, deps, state)
-    return planGate(event, planGateDepsOf(payload, deps, state))
+    const verdict = planGate(event, planGateDepsOf(payload, deps, state))
+    // The dispatch row is the stop side's attribution record: a dispatch the
+    // gate blocked never ran a child, so it must leave no queue entry.
+    if (verdict.action !== "block") journalDispatchRow(payload, deps, state)
+    return verdict
   }
   return reviewEvent(payload, deps, state)
 }
@@ -525,13 +541,17 @@ function reviewEvent(
   state: CcSessionState,
 ): GateVerdict {
   const capture = captureOf(payload)
-  if (payload.hook_event_name === "SubagentStop") {
-    capturePlannerDelivery(capture, payload, deps, state)
-  }
+  const isSubagentStop = payload.hook_event_name === "SubagentStop"
+  const agent = isSubagentStop ? capturePlannerDelivery(capture, payload, deps, state) : ""
   const leg = childKeyOf(payload)
   const recognized = refireVerdict(capture, leg, deps, state)
   if (recognized !== null) return recognized
-  return reviewGate(capture, reviewGateSeams(capture, leg, deps, state))
+  const seams = reviewGateSeams(capture, leg, deps, state)
+  // An unattributed SubagentStop short-circuited to allow before the
+  // dispatch-queue attribution existed; an unreadable capture on one keeps
+  // that allow instead of re-prompting a child the pipeline cannot place.
+  if (isSubagentStop && !deps.stageNames.has(agent)) seams.unreadableAllow = true
+  return reviewGate(capture, seams)
 }
 /**
  * The SubagentStop capture arm: attributes the stop's child stage (the
@@ -540,49 +560,65 @@ function reviewEvent(
  * attribution-queue entry, and when the resolved agent is the planner
  * captures the delivered plan as a draft queued for the post-commit flush.
  * Runs before the re-fire recognition, so a planner stop whose leg already
- * earned credit still records the draft (the consumed `stop` row makes the
- * arm idempotent under a re-fired stop). The capture never blocks: the
- * stop allows whatever the capture carried.
+ * earned credit still records its draft. A leg the state has already seen
+ * (a re-fired stop) neither consumes another queue entry nor captures
+ * again. The capture never blocks: the stop allows whatever the capture
+ * carried.
  * @param capture The review capture (the plan-text channels).
  * @param payload The host payload (the top-level agent type).
  * @param deps The enforcement deps (the planner name, the capture seams).
- * @param state The session state (the queue, the rows, the draft queue).
+ * @param state The session state (the queue, the seen legs, the rows, the
+ *     draft queue).
+ * @returns The resolved agent name ("" when the stop names nothing and the
+ *     queue held no entry).
  */
 function capturePlannerDelivery(
   capture: ReviewCapture,
   payload: ClaudeCodePayload,
   deps: EnforceDeps,
   state: CcSessionState,
-): void {
-  const { agent, candidates } = resolveStopAgent(payload, deps, state)
-  state.newRows.push({ type: "stop", agent })
-  if (agent !== deps.config.agents.planner) return
+): string {
+  const leg = childKeyOf(payload)
+  const { agent, candidates, seen } = resolveStopAgent(payload, deps, state)
+  state.newRows.push({ type: "stop", agent, ...(leg === null ? {} : { leg }) })
+  if (leg !== null) state.consumedStopLegs.add(leg)
+  if (seen || agent !== deps.config.agents.planner) return agent
   const draft = capturePlannerPlan(capture, candidates, deps.projectDir, deps)
   if (draft !== null) state.pendingDraftPlans.push(draft)
+  return agent
 }
 /**
  * Resolves the stage a SubagentStop payload's child ran as, with its
  * dispatch-time plan candidates: the payload's top-level `agent_type` wins
  * when it names a configured stage, else the stop consumes the oldest
  * unconsumed attribution-queue entry and takes that entry's stage. A
- * payload-named agent with no matching dispatch row carries no candidates
- * (the entry the payload's name consumed is not its own dispatch).
+ * payload-named non-stage agent consumes nothing (it is not a pipeline
+ * child; the raw name rides the stop row, whose replay consumes nothing
+ * for the same reason), and so does a leg the state has already seen (a
+ * re-fired stop). A payload-named agent with no matching dispatch row
+ * carries no candidates (the entry the payload's name consumed is not its
+ * own dispatch).
  * @param payload The host payload (lenient at the wire).
  * @param deps The enforcement deps (the stage-name set).
- * @param state The session state (the attribution queue is consumed).
- * @returns The resolved agent name and the plan candidates its dispatch carried.
+ * @param state The session state (the attribution queue and the seen-leg
+ *     set are read; the queue is consumed).
+ * @returns The resolved agent name, the plan candidates its dispatch
+ *     carried, and whether the stop's leg was already seen.
  */
-function resolveStopAgent(
+export function resolveStopAgent(
   payload: ClaudeCodePayload,
   deps: EnforceDeps,
   state: CcSessionState,
-): { agent: string; candidates: string[] } {
+): { agent: string; candidates: string[]; seen: boolean } {
+  const leg = childKeyOf(payload)
+  const seen = leg !== null && state.consumedStopLegs.has(leg)
   const type = payload.agent_type
   const stage = typeof type === "string" && type !== "" ? resolveStage(type, deps.stageNames) : ""
-  const named = stage !== "" && deps.stageNames.has(stage) ? stage : ""
-  const entry = consumeDispatchEntry(state.dispatchQueue, named)
-  const agent = named !== "" ? named : entry.agent
-  return { agent, candidates: entry.agent === agent ? entry.candidates : [] }
+  if (stage !== "" && !deps.stageNames.has(stage)) return { agent: stage, candidates: [], seen }
+  if (seen) return { agent: stage, candidates: [], seen }
+  const entry = consumeDispatchEntry(state.dispatchQueue, stage)
+  const agent = stage !== "" ? stage : entry.agent
+  return { agent, candidates: entry.agent === agent ? entry.candidates : [], seen }
 }
 
 /**
@@ -808,7 +844,7 @@ function journalDispatchRow(
   state: CcSessionState,
 ): void {
   const stage = subagentTypeOf(payload, deps.stageNames)
-  if (stage === "") return
+  if (stage === "" || !deps.stageNames.has(stage)) return
   state.newRows.push({
     type: "dispatch",
     agent: stage,
@@ -969,6 +1005,7 @@ function freshCcState(): CcSessionState {
     planReviewIssues: [],
     pendingApprovals: [],
     dispatchQueue: [],
+    consumedStopLegs: new Set<string>(),
     pendingDraftPlans: [],
     creditedLegs: new Set<string>(),
     lastChildCredit: null,

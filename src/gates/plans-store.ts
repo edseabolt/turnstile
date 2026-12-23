@@ -463,6 +463,12 @@ const FENCED_BLOCK_RE = /```[^\n]*\n([\s\S]*?)```/g
 /** Line-start H1 form of the plan-structure heading. */
 const H1_DECOMPOSITION_RE = /^# Decomposition(?:\s|$)/m
 /**
+ * The journal prefix every dropped planner delivery carries, on both hosts:
+ * one constant so a single journal search finds OpenCode's and Claude
+ * Code's drops (the reason text follows the colon).
+ */
+export const PLANNER_DELIVERY_DROPPED = "planner plan delivery dropped:"
+/**
  * Returns the earliest position of the plan-structure heading (the literal
  * `## Decomposition`, or a line-start `# Decomposition`), or -1 when neither
  * is present. The one locator for the admission check and the spec-region
