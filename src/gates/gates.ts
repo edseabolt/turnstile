@@ -54,8 +54,8 @@ export interface Gates {
   /**
    * Decides whether the landing gate may credit a reviewer `VERDICT: APPROVE`
    * for a task. Under `reviewEnsemble: enforce` the task needs at least
-   * `REVIEW_ENSEMBLE_SIZE` unwaived reviewer dispatches counted this task
-   * (the ensemble-size constant); `advise` credits unconditionally. When the
+   * `config.reviewEnsembleSize` unwaived reviewer dispatches counted this
+   * task (the configured ensemble size); `advise` credits unconditionally. When the
    * landing gate is already
    * released (`hasReviewApprove`), a later APPROVE delivery is credited
    * without journaling: the release (e.g. a human grant) must not be

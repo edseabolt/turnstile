@@ -54,6 +54,8 @@ export interface ContextSurfaceState {
   policyText: string
   /** The config warnings surfaced by the first string-output delivery. */
   configWarnings: string[]
+  /** The configured reviewer ensemble size (`config.reviewEnsembleSize`). */
+  reviewEnsembleSize: number
   /** The once-per-load latches (see {@link ContextSurfaceFlags}). */
   flags: ContextSurfaceFlags
   /** The pending intent nudges, consumed one-shot into the context draft. */
@@ -271,7 +273,7 @@ function appendContextPostureBody(
         ? "armed"
         : "dormant"
     const s = st.ledger.peek(sid)
-    appendSystemText(draft.system, formatPostureLine(s ?? newState(), mode))
+    appendSystemText(draft.system, formatPostureLine(s ?? newState(), mode, st.reviewEnsembleSize))
   } catch (e) {
     st.journaler.journal({ type: "error", sessionID: sid, error: `posture: ${e}` })
   }

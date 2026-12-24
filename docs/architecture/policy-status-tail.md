@@ -20,7 +20,8 @@ decidable from the gate flags alone: planner → plan-reviewer; plan-reviewer
 executor → test-runner; test-runner → reviewer once `hasGatePass` holds,
 else executor (a FAIL re-runs); reviewer → the literal `land` once
 `hasReviewApprove` holds, else the reviewer again while `reviewerDispatches`
-is below `REVIEW_ENSEMBLE_SIZE` (2), else the literal `escalate`. The
+is below the configured `reviewEnsembleSize` (default 2), else the literal
+`escalate`. The
 directive is "dispatch the next agent in this same turn" for a stage
 successor, "task complete; land through the gated push" for `land`, and
 "escalate to the user" for `escalate`.

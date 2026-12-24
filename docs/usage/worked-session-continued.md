@@ -7,10 +7,11 @@ is green and the executor's chunks are cited; the reviewer ensemble,
 the landing gate, and the opt-in features remain.
 
 **Prompt continues: reviewer, twice.** The **reviewer** is gated on the
-verified pass and capped at 2 dispatches per task. Under the default
-`reviewEnsemble:enforce`, a single reviewer APPROVE does not credit the
-landing gate; the orchestrator dispatches the reviewer a second time
-(unwaived), and only then does the approval carry.
+verified pass and capped at `maxReviewerRounds` (default 2) dispatches per
+task. Under the default `reviewEnsemble:enforce`, a reviewer APPROVE does
+not credit the landing gate until `reviewEnsembleSize` (default 2) unwaived
+reviewer dispatches are counted; the orchestrator dispatches the reviewer a
+second time (unwaived), and only then does the approval carry.
 
 A reviewer running on a waived dispatch never counts toward the ensemble:
 a fully waived review leaves the landing gate red regardless of the verdict.

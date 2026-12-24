@@ -1375,11 +1375,11 @@ export interface TurnstileConfig {
   /**
    * Enforcement mode for the reviewer ensemble. `enforce` (default) credits a
    * reviewer `VERDICT: APPROVE` (`hasReviewApprove`) only when at
-   * least two unwaived reviewer dispatches were counted this task
-   * (`reviewerDispatches >= 2`); `advise` tracks and journals the count but
-   * credits unconditionally (today's advisory-prose behavior). The
-   * `maxReviewerRounds < 2` interaction is validated at resolve time
-   * (`config.validateResolved`).
+   * least `reviewEnsembleSize` unwaived reviewer dispatches were counted this
+   * task (`reviewerDispatches >= reviewEnsembleSize`); `advise` tracks and
+   * journals the count but credits unconditionally (today's advisory-prose
+   * behavior). The `maxReviewerRounds < reviewEnsembleSize` interaction is
+   * validated at resolve time (`config.validateResolved`).
    */
   reviewEnsemble: ReviewEnsembleMode
   /**
@@ -1392,6 +1392,15 @@ export interface TurnstileConfig {
    * never observed fails the ensemble closed (fail-closed).
    */
   reviewEnsembleDiversity: "off" | "agent" | "model"
+  /**
+   * The unwaived reviewer dispatches per task the landing gate requires
+   * before a reviewer `APPROVE` is credited, under `reviewEnsemble:
+   * enforce` (default 2, minimum 1). Also drives the diversity check (the
+   * counted dispatches must carry this many distinct identities), the
+   * `maxReviewerRounds` clamp, and the status renderers' `x/N` ensemble
+   * count.
+   */
+  reviewEnsembleSize: number
   /**
    * Case-insensitive regex source a successful (exit-0) bash/shell command
    * must match to count as test execution. Overridable for non-JS/other

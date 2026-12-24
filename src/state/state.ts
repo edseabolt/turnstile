@@ -111,13 +111,14 @@ export function formatGateSnapshot(s: GateState): string {
 }
 
 /**
- * The unwaived reviewer dispatches counted per task that the landing gate
- * requires before a reviewer `APPROVE` is credited, under
- * `reviewEnsemble: enforce`. Canonical value consumed by both the
- * enforcement sites in `src/gates/gates.ts` and the status renderer below, so the
- * count cannot drift between the gate and the line that reports it.
+ * The default unwaived reviewer dispatches counted per task that the landing
+ * gate requires before a reviewer `APPROVE` is credited, under
+ * `reviewEnsemble: enforce`. The canonical default seed for
+ * `config.reviewEnsembleSize` (the configured value the enforcement sites in
+ * `src/gates/gates.ts`, the dispatch gate, and the status renderers read), so
+ * the count cannot drift between the gate and the line that reports it.
  */
-export const REVIEW_ENSEMBLE_SIZE = 2
+export const DEFAULT_REVIEW_ENSEMBLE_SIZE = 2
 
 /**
  * The five pipeline stages' agent names, read from `config.agents`. A
@@ -141,8 +142,8 @@ export interface PipelineStages {
  * delivery: the plan-reviewer re-dispatches the planner only while no verdict
  * is credited yet (BLOCK → re-plan); the test-runner re-dispatches the
  * executor only while the gate is not green (FAIL → re-run); the reviewer
- * names the second ensemble dispatch until the count reaches
- * `REVIEW_ENSEMBLE_SIZE`, names the landing after a credited `APPROVE`, and
+ * re-dispatches itself until the count reaches the configured ensemble size,
+ * names the landing after a credited `APPROVE`, and
  * escalates once the ensemble is exhausted without approval. A name that is
  * not one of the five stages (including the debugger and unknown names)
  * returns "" (the caller skips the status line; this matches the
@@ -150,10 +151,17 @@ export interface PipelineStages {
  * @param s The gate state bucket after the just-arrived delivery.
  * @param stages The configured agent names for the five pipeline stages.
  * @param justCompleted The agent name of the stage that just completed.
+ * @param size The configured reviewer ensemble size
+ *     (`config.reviewEnsembleSize`).
  * @returns The configured name of the successor stage, or the literals
  *     "land"/"escalate"; "" when `justCompleted` is not a pipeline stage.
  */
-function nextStage(s: GateState, stages: PipelineStages, justCompleted: string): string {
+function nextStage(
+  s: GateState,
+  stages: PipelineStages,
+  justCompleted: string,
+  size: number,
+): string {
   if (stages.requirements !== undefined && justCompleted === stages.requirements)
     return stages.planner
   if (justCompleted === stages.planner) return stages.planReviewer
@@ -162,11 +170,7 @@ function nextStage(s: GateState, stages: PipelineStages, justCompleted: string):
   if (justCompleted === stages.executor) return stages.testRunner
   if (justCompleted === stages.testRunner) return s.hasGatePass ? stages.reviewer : stages.executor
   if (justCompleted === stages.reviewer)
-    return s.hasReviewApprove
-      ? "land"
-      : s.reviewerDispatches < REVIEW_ENSEMBLE_SIZE
-        ? stages.reviewer
-        : "escalate"
+    return s.hasReviewApprove ? "land" : s.reviewerDispatches < size ? stages.reviewer : "escalate"
   return ""
 }
 
@@ -192,14 +196,17 @@ function nextStage(s: GateState, stages: PipelineStages, justCompleted: string):
  * @param s The gate state bucket after the just-arrived delivery.
  * @param stages The configured agent names for the five pipeline stages.
  * @param justCompleted The agent name of the stage that just completed.
+ * @param size The configured reviewer ensemble size
+ *     (`config.reviewEnsembleSize`).
  * @returns The status line, or "" when `justCompleted` is not a pipeline stage.
  */
 export function formatPipelineStatus(
   s: GateState,
   stages: PipelineStages,
   justCompleted: string,
+  size: number,
 ): string {
-  const next = nextStage(s, stages, justCompleted)
+  const next = nextStage(s, stages, justCompleted, size)
   if (next === "") return ""
   const plan = s.hasPlanVerdict ? "APPROVED" : "PENDING"
   const tests = s.hasGatePass ? "GREEN" : "RED"
@@ -209,7 +216,7 @@ export function formatPipelineStatus(
       : next === "escalate"
         ? "escalate to the user"
         : "dispatch the next agent in this same turn"
-  return `PIPELINE: ${justCompleted}=done plan=${plan} tests=${tests} reviewer=${s.reviewerDispatches}/${REVIEW_ENSEMBLE_SIZE} next=${next}: ${tail}`
+  return `PIPELINE: ${justCompleted}=done plan=${plan} tests=${tests} reviewer=${s.reviewerDispatches}/${size} next=${next}: ${tail}`
 }
 
 /**
@@ -236,14 +243,16 @@ export type PostureMode = "armed" | "dormant" | "suspended"
  *     bucket when the session has none).
  * @param mode The enforcement mode the caller resolved (suspension is
  *     ledger state, not `GateState` state).
+ * @param size The configured reviewer ensemble size
+ *     (`config.reviewEnsembleSize`).
  * @returns The one-line posture summary, prefixed `turnstile posture: `.
  */
-export function formatPostureLine(s: GateState, mode: PostureMode): string {
+export function formatPostureLine(s: GateState, mode: PostureMode, size: number): string {
   const plan = s.hasPlanVerdict ? "APPROVED" : "PENDING(need plan-reviewer APPROVE)"
   const tests = s.hasGatePass ? "GREEN" : "RED(need test-runner GATE PASS)"
   const review = s.hasReviewApprove
     ? "APPROVED"
-    : `PENDING ${s.reviewerDispatches}/${REVIEW_ENSEMBLE_SIZE}(need reviewer APPROVE)`
+    : `PENDING ${s.reviewerDispatches}/${size}(need reviewer APPROVE)`
   const evidence = s.evidenceDirtyAt !== 0 ? "STALE" : "FRESH"
   return `turnstile posture: ${mode} plan=${plan} tests=${tests} review=${review} waiver=${waiverWord(s)} evidence=${evidence}`
 }

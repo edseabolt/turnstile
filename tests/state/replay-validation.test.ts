@@ -13,7 +13,7 @@ import {
   sanitizeFingerprint,
   type GateLedger,
 } from "../../src/state/ledger.ts"
-import { REVIEW_ENSEMBLE_SIZE } from "../../src/state/state.ts"
+import { DEFAULT_REVIEW_ENSEMBLE_SIZE } from "../../src/state/state.ts"
 import { defaultConfig } from "../../src/config/config.ts"
 import { ledgerOverJournalerRows, testJournaler, tmpDir } from "../support/helpers.ts"
 
@@ -294,12 +294,12 @@ test("replay clamps oversized ensemble counts and drops invalid ones", () => {
   const ledger = ledgerOverJournalerRows(metricsDir)
   assert.equal(
     ledger.peek("p1")?.reviewerDispatches,
-    REVIEW_ENSEMBLE_SIZE,
+    DEFAULT_REVIEW_ENSEMBLE_SIZE,
     "an oversized count clamps to the ensemble size",
   )
   assert.equal(
     ledger.peek("p2")?.reviewerDispatches,
-    REVIEW_ENSEMBLE_SIZE,
+    DEFAULT_REVIEW_ENSEMBLE_SIZE,
     "an integer above the size clamps to it",
   )
   const drops = replayDrops(metricsDir)

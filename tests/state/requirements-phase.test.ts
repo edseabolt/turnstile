@@ -16,7 +16,12 @@ import { BlockError } from "../../src/gates/gates.ts"
 import { turnstile } from "../../opencode/turnstile.ts"
 import { defaultConfig, mergeConfig } from "../../src/config/config.ts"
 import { orchestratorPolicyFor } from "../../src/policy/policy.ts"
-import { clearMeteringCounters, formatPipelineStatus, newState } from "../../src/state/state.ts"
+import {
+  clearMeteringCounters,
+  DEFAULT_REVIEW_ENSEMBLE_SIZE,
+  formatPipelineStatus,
+  newState,
+} from "../../src/state/state.ts"
 import { isPipelineChildDispatch } from "../../src/dispatch/child-registration.ts"
 import {
   callSession,
@@ -235,6 +240,7 @@ test("pipeline-status: a completed requirements stage names the planner", () => 
       requirements: "requirements",
     },
     "requirements",
+    DEFAULT_REVIEW_ENSEMBLE_SIZE,
   )
   assert.ok(line.includes("next=planner"), "the requirements leg hands off to the planner")
   assert.ok(line.startsWith("PIPELINE: requirements=done"), "the leg is named done")
@@ -247,7 +253,7 @@ test("pipeline-status: a completed requirements stage names the planner", () => 
     reviewer: "reviewer",
   }
   assert.equal(
-    formatPipelineStatus(newState(), stagesNoReq, "requirements"),
+    formatPipelineStatus(newState(), stagesNoReq, "requirements", DEFAULT_REVIEW_ENSEMBLE_SIZE),
     "",
     "without the optional field the name renders no line",
   )

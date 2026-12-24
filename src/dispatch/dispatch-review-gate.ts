@@ -10,7 +10,6 @@
  */
 
 import type { Journaler } from "../journal/journal.ts"
-import { REVIEW_ENSEMBLE_SIZE } from "../state/state.ts"
 import type { GateLedger } from "../state/ledger.ts"
 import type { GateState, TurnstileConfig } from "../util/types.ts"
 import { effectiveReviewerSet } from "../config/reviewers.ts"
@@ -469,17 +468,18 @@ function guardReviewerDispatch(
  * Decides whether the replayed identity list satisfies the configured
  * ensemble diversity requirement. The list must cover every counted
  * dispatch (an unobserved identity cannot prove diversity: fail-closed)
- * and carry at least `REVIEW_ENSEMBLE_SIZE` resolvable, pairwise-distinct
- * values on the chosen axis.
+ * and carry at least `config.reviewEnsembleSize` resolvable,
+ * pairwise-distinct values on the chosen axis.
  * @param mode The configured diversity mode (`agent` or `model`).
+ * @param size The configured reviewer ensemble size.
  * @param s The caller's resolved gate state (count and identity list).
  * @returns True when the diversity requirement is unmet.
  */
-function ensembleDiversityUnmet(mode: "agent" | "model", s: GateState): boolean {
+function ensembleDiversityUnmet(mode: "agent" | "model", size: number, s: GateState): boolean {
   if (s.reviewerEnsembleIdentities.length < s.reviewerDispatches) return true
   const values = s.reviewerEnsembleIdentities.map((i) => (mode === "agent" ? i.agent : i.model))
   const resolvable = values.filter((v) => v !== "")
-  return new Set(resolvable).size < REVIEW_ENSEMBLE_SIZE
+  return new Set(resolvable).size < size
 }
 
 /**
@@ -502,13 +502,14 @@ function journalEnsembleRefusal(
   diversityUnmet = false,
 ): void {
   const mode = st.config.reviewEnsembleDiversity
+  const size = st.config.reviewEnsembleSize
   st.journaler.journal({
     type: "blocked",
     sessionID,
     agent: st.config.agents.reviewer,
     reason: "ensemble-incomplete",
     count: s.reviewerDispatches,
-    need: REVIEW_ENSEMBLE_SIZE,
+    need: size,
     ...(mode !== "off" ? { diversity: mode } : {}),
   })
   // Stamp the refusal on the last ensemble entry for the session: replay
@@ -523,16 +524,17 @@ function journalEnsembleRefusal(
     st.config.agents.reviewer,
     "ensemble",
     diversityUnmet
-      ? `${s.reviewerDispatches} of ${REVIEW_ENSEMBLE_SIZE} dispatches; not credited: ${mode} diversity unmet`
-      : `${s.reviewerDispatches} of ${REVIEW_ENSEMBLE_SIZE} dispatches; not credited`,
+      ? `${s.reviewerDispatches} of ${size} dispatches; not credited: ${mode} diversity unmet`
+      : `${s.reviewerDispatches} of ${size} dispatches; not credited`,
     sessionID,
   )
 }
 
 /**
  * Decides whether the landing gate may credit a reviewer `VERDICT: APPROVE`
- * for a task. Under `reviewEnsemble: enforce` the task needs at least two
- * unwaived reviewer dispatches counted this task (`reviewerDispatches >= 2`);
+ * for a task. Under `reviewEnsemble: enforce` the task needs at least
+ * `config.reviewEnsembleSize` unwaived reviewer dispatches counted this task
+ * (`reviewerDispatches >= reviewEnsembleSize`);
  * `advise` credits unconditionally. When `reviewEnsembleDiversity` is
  * `agent` or `model` (enforce mode only), the counted dispatches must
  * additionally carry distinct reviewer agents or model IDs observed at
@@ -563,9 +565,14 @@ function reviewEnsembleComplete(
   // the human's clearing entry and drop the release on restart. This branch
   // journals nothing and credits, so the credit decision is idempotent.
   if (s.hasReviewApprove) return true
-  if (st.config.reviewEnsemble === "advise" || s.reviewerDispatches >= REVIEW_ENSEMBLE_SIZE) {
+  const size = st.config.reviewEnsembleSize
+  if (st.config.reviewEnsemble === "advise" || s.reviewerDispatches >= size) {
     const mode = st.config.reviewEnsembleDiversity
-    if (mode === "off" || st.config.reviewEnsemble === "advise" || !ensembleDiversityUnmet(mode, s))
+    if (
+      mode === "off" ||
+      st.config.reviewEnsemble === "advise" ||
+      !ensembleDiversityUnmet(mode, size, s)
+    )
       return true
     journalEnsembleRefusal(st, sessionID, s, true)
     return false

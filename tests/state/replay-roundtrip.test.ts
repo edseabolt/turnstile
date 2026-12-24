@@ -15,7 +15,7 @@ import {
   type GateLedger,
   type LedgerOverrides,
 } from "../../src/state/ledger.ts"
-import { REVIEW_ENSEMBLE_SIZE } from "../../src/state/state.ts"
+import { DEFAULT_REVIEW_ENSEMBLE_SIZE } from "../../src/state/state.ts"
 import { defaultConfig } from "../../src/config/config.ts"
 import { ledgerOverJournalerRows, seedJournal, testJournaler, tmpDir } from "../support/helpers.ts"
 
@@ -176,7 +176,7 @@ function assertMixedBucket(ledger: GateLedger, sessionID: string): void {
   assert.equal(s.hasReviewApprove, true, "the reviewer-attributed APPROVE restores")
   assert.equal(
     s.reviewerDispatches,
-    REVIEW_ENSEMBLE_SIZE,
+    DEFAULT_REVIEW_ENSEMBLE_SIZE,
     "the ensemble count restores clamped to the size",
   )
   assert.equal(s.replayGrace, true, "a restored flag tags replay grace")
@@ -189,7 +189,7 @@ test("replay restores mixed history field-by-field and ts-orders the observe sta
     gateEntry("p1", "wt\u0000dev"),
     verdictEntry("p1"),
     observeEntry("2026-01-01T00:00:00.000Z", "pObs", 1),
-    ensembleEntry("p1", REVIEW_ENSEMBLE_SIZE),
+    ensembleEntry("p1", DEFAULT_REVIEW_ENSEMBLE_SIZE),
     observeEntry("2026-01-01T00:00:01.000Z", "pObs", 2),
   ])
   const ledger = bootLedger(metricsDir, { observeSessions: 2, reviewerAgent: "reviewer" })
@@ -255,7 +255,7 @@ test("a restart replays the restored bucket identically", () => {
   seedJournal(metricsDir, [
     gateEntry("p1", "wt\u0000dev"),
     verdictEntry("p1"),
-    ensembleEntry("p1", REVIEW_ENSEMBLE_SIZE),
+    ensembleEntry("p1", DEFAULT_REVIEW_ENSEMBLE_SIZE),
     provStatedEntry("p1"),
   ])
   const before = ledgerOverJournalerRows(metricsDir).peek("p1")
@@ -426,5 +426,19 @@ test("a same-plan re-approval does not clear the ensemble count", () => {
     ledger.peek("p1")?.reviewerDispatches,
     1,
     "the non-restarting approval keeps the count",
+  )
+})
+
+/** The replay clamp follows the configured ensemble size: a journaled
+ *  count above a size-3 ensemble restores as 3 (the enforcement-equivalent
+ *  clamp), not the shipped default 2. */
+test("replay clamps an over-size ensemble count to the configured size", () => {
+  const metricsDir = tmpDir()
+  seedJournal(metricsDir, [ensembleEntry("p1", 5)])
+  const ledger = bootLedger(metricsDir, { reviewEnsembleSize: 3 })
+  assert.equal(
+    ledger.peek("p1")?.reviewerDispatches,
+    3,
+    "the count restores clamped to the configured size",
   )
 })

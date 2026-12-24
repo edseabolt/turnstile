@@ -259,6 +259,11 @@
       "enum": ["off", "agent", "model"],
       "description": "Optional reviewer-ensemble diversity requirement (default off): agent/model require distinct reviewer agents / models across the counted ensemble dispatches; identities are observed at reviewer result delivery."
     },
+    "reviewEnsembleSize": {
+      "type": "integer",
+      "minimum": 1,
+      "description": "Unwaived reviewer dispatches per task the landing gate requires before a reviewer APPROVE is credited under reviewEnsemble:enforce (default 2, minimum 1); also drives the diversity check, the maxReviewerRounds clamp, and the status renderers' x/N ensemble count."
+    },
     "evidencePattern": {
       "type": "string",
       "description": "Case-insensitive regex source matched against bash/shell commands to count as test-execution evidence."

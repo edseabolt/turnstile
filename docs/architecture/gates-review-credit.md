@@ -8,8 +8,9 @@ marker echoes from plan text.
 
 ## Reviewer ensemble and diversity
 
-`reviewEnsembleComplete` withholds landing credit while fewer than 2
-unwaived reviewer dispatches are counted. A reviewer dispatch admitted on
+`reviewEnsembleComplete` withholds landing credit while fewer than
+`reviewEnsembleSize` (default 2) unwaived reviewer dispatches are
+counted. A reviewer dispatch admitted on
 the dormant arm (a session disengaged by `continuation-drop`) also
 increments the ensemble counter and journals the count entry via
 `countReviewerEnsemble`, so the credit check stays symmetric with
@@ -42,10 +43,10 @@ dispatch keeps its count for the interrupted-review recovery carry
 ([gates-lifecycle](gates-lifecycle.md#interrupted-review-recovery)).
 
 Escapes: `reviewEnsemble:"advise"`; `reviewEnsembleDiversity:"off"` (the
-default) skips the identity check entirely; at load, `maxReviewerRounds < 2`
-under `reviewEnsemble:"enforce"` is clamped to 2 with a warning naming the
-original value (the clamp pattern of `readBudgetWarning`), so the ensemble
-is always satisfiable.
+default) skips the identity check entirely; at load, `maxReviewerRounds <
+reviewEnsembleSize` under `reviewEnsemble:"enforce"` is clamped to
+`reviewEnsembleSize` with a warning naming the original value (the clamp
+pattern of `readBudgetWarning`), so the ensemble is always satisfiable.
 
 ## Reviewer credit grounding
 
