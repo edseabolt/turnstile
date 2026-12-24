@@ -5,7 +5,7 @@ to landing, the opt-in features, waivers and approvals, installing and
 maintaining the plugin on both hosts, the CLI over the journal, and the
 configuration reference.
 
-Parent: docs/index.md · Children: markers, install-opencode, install-opencode-clone, install-opencode-agents, install-opencode-skills, install-claude-code, cli, features, configuration, configuration-reference, waivers, worked-session, worked-session-continued, field-tested, differential-characterization, sandboxed-e2e · Siblings: architecture, journal
+Parent: docs/index.md · Children: markers, install-opencode, install-opencode-clone, install-opencode-agents, install-opencode-skills, install-claude-code, cli, features, configuration, configuration-reference, waivers, approvals-escalation, worked-session, worked-session-continued, field-tested, differential-characterization, sandboxed-e2e, sandboxed-e2e-real · Siblings: architecture, journal
 
 turnstile docs › usage
 
@@ -26,7 +26,8 @@ surface, gate state machine, policy injection), see
 | A worked session                                          | [usage/worked-session.md](usage/worked-session.md)                               |
 | A worked session, continued (review, landing, follow-ons) | [usage/worked-session-continued.md](usage/worked-session-continued.md)           |
 | Opt-in features                                           | [usage/features.md](usage/features.md)                                           |
-| Waivers and approvals                                     | [usage/waivers.md](usage/waivers.md)                                             |
+| Waivers                                                   | [usage/waivers.md](usage/waivers.md)                                             |
+| Plan approvals and escalation                             | [usage/approvals-escalation.md](usage/approvals-escalation.md)                   |
 | Installing on OpenCode                                    | [usage/install-opencode.md](usage/install-opencode.md)                           |
 | Developing from a clone                                   | [usage/install-opencode-clone.md](usage/install-opencode-clone.md)               |
 | The pipeline agents (models, customization)               | [usage/install-opencode-agents.md](usage/install-opencode-agents.md)             |
@@ -39,6 +40,7 @@ surface, gate state machine, policy injection), see
 | Field-tested on itself                                    | [usage/field-tested.md](usage/field-tested.md)                                   |
 | Differential characterization harness (worked example)    | [usage/differential-characterization.md](usage/differential-characterization.md) |
 | Sandboxed e2e suite                                       | [usage/sandboxed-e2e.md](usage/sandboxed-e2e.md)                                 |
+| Sandboxed e2e: the real tier                              | [usage/sandboxed-e2e-real.md](usage/sandboxed-e2e-real.md)                       |
 
 ## Marker examples
 

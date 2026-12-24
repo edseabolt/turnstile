@@ -10,6 +10,10 @@ user prompt is checked against per-parent gate state before it is allowed to
 proceed. Enforcement is fail-open except for deliberate
 `BLOCKED by turnstile:` errors.
 
+Parent: docs/index.md · Children: gates, hooks, claude-code, task-flow, persistence, policy-injection, security, invariants, positioning · Siblings: usage, journal
+
+turnstile docs › architecture
+
 Three ideas explain the whole plugin:
 
 1. **A contract of markers.** Pipeline subagents emit machine-checkable first
@@ -33,27 +37,39 @@ Three ideas explain the whole plugin:
 This document is the entry point to the architecture reference. The module
 map (one boundary per file under `src/`, dependencies one way, no cycles)
 lives in [modules.md](modules.md), with the
-[d01-modules diagram](images/d01-modules.svg). The host-facing seam is the
+[d01-modules diagram](images/d01-modules.svg). d01 is a curated view: it
+shows the boundary spine, not every file; `docs/modules.md` is the complete
+map. The host-facing seam is the
 `src/adapter/` boundary: a host-free gate core (`HarnessEvent` in,
 `GateVerdict` out) plus the OpenCode vendor adapter that maps the v2 hook
 payloads onto it; the entry point the host loads is `opencode/turnstile.ts`.
-The Claude Code enforcement sequence has its own view,
-[d06-cc-task-flow](images/d06-cc-task-flow.svg), referenced from
-[architecture/hooks.md](architecture/hooks.md#claude-code-hook-surfaces).
 
 ## Contents
 
-| Section                                       | File                                                                 |
-| --------------------------------------------- | -------------------------------------------------------------------- |
-| Hooks: where the plugin intercepts the host   | [architecture/hooks.md](architecture/hooks.md)                       |
-| A task, end to end                            | [architecture/task-flow.md](architecture/task-flow.md)               |
-| Gate state machine                            | [architecture/gates.md](architecture/gates.md)                       |
-| Persistence: journal and restart              | [architecture/persistence.md](architecture/persistence.md)           |
-| Configuration surface                         | [usage/configuration.md](usage/configuration.md)                     |
-| Design invariants                             | [architecture/invariants.md](architecture/invariants.md)             |
-| Policy injection                              | [architecture/policy-injection.md](architecture/policy-injection.md) |
-| Security posture and limits                   | [architecture/security.md](architecture/security.md)                 |
-| Positioning: how turnstile fits the ecosystem | [architecture/positioning.md](architecture/positioning.md)           |
+| Section                                           | File                                                                                     |
+| ------------------------------------------------- | ---------------------------------------------------------------------------------------- |
+| Gate state machine (hub: what each gate blocks)   | [architecture/gates.md](architecture/gates.md)                                           |
+| Gate lifecycle (keying, reset, carry, arming)     | [architecture/gates-lifecycle.md](architecture/gates-lifecycle.md)                       |
+| Gate dispatch guards                              | [architecture/gates-dispatch.md](architecture/gates-dispatch.md)                         |
+| Gate tool guards                                  | [architecture/gates-tool.md](architecture/gates-tool.md)                                 |
+| Gate modes and overlays                           | [architecture/gates-modes.md](architecture/gates-modes.md)                               |
+| Reviewer credit and ensemble                      | [architecture/gates-review-credit.md](architecture/gates-review-credit.md)               |
+| Opt-in pipeline gates                             | [architecture/gates-opt-ins.md](architecture/gates-opt-ins.md)                           |
+| Hooks: where the plugin intercepts the host (hub) | [architecture/hooks.md](architecture/hooks.md)                                           |
+| Session hooks                                     | [architecture/hooks-session.md](architecture/hooks-session.md)                           |
+| Tool hooks                                        | [architecture/hooks-tool.md](architecture/hooks-tool.md)                                 |
+| Permission and event hooks                        | [architecture/hooks-permission-events.md](architecture/hooks-permission-events.md)       |
+| Claude Code adapter (hub)                         | [architecture/claude-code.md](architecture/claude-code.md)                               |
+| Claude Code gates                                 | [architecture/claude-code-gates.md](architecture/claude-code-gates.md)                   |
+| Claude Code review capture                        | [architecture/claude-code-review-capture.md](architecture/claude-code-review-capture.md) |
+| Claude Code plan approval binding                 | [architecture/claude-code-plan-approval.md](architecture/claude-code-plan-approval.md)   |
+| Claude Code hook surfaces                         | [architecture/claude-code-hooks.md](architecture/claude-code-hooks.md)                   |
+| A task, end to end                                | [architecture/task-flow.md](architecture/task-flow.md)                                   |
+| Persistence: journal and restart                  | [architecture/persistence.md](architecture/persistence.md)                               |
+| Policy injection                                  | [architecture/policy-injection.md](architecture/policy-injection.md)                     |
+| Security posture and limits                       | [architecture/security.md](architecture/security.md)                                     |
+| Design invariants                                 | [architecture/invariants.md](architecture/invariants.md)                                 |
+| Positioning: how turnstile fits the ecosystem     | [architecture/positioning.md](architecture/positioning.md)                               |
 
 For day-to-day operation (worked session, waivers, install, configuration),
 see [usage.md](usage.md).
