@@ -3,7 +3,7 @@
 How gate state is keyed, reset, carried across prompts and restarts, and
 when enforcement arms.
 
-Parent: docs/architecture/gates.md · Children: none · Siblings: gates-dispatch, gates-tool, gates-modes, gates-review-credit, gates-opt-ins, hooks, hooks-session, hooks-tool, hooks-permission-events, claude-code, claude-code-gates, claude-code-review-capture, claude-code-plan-approval, claude-code-hooks, task-flow, persistence, persistence-cc, policy-injection, policy-injection-cc, policy-status-tail, security, invariants, positioning
+Parent: docs/architecture/gates.md · Children: none · Siblings: gates-dispatch, gates-tool, gates-modes, gates-review-credit, gates-opt-ins, hooks, hooks-session, hooks-tool, hooks-permission-events, claude-code, claude-code-gates, claude-code-review-capture, claude-code-plan-approval, claude-code-hooks, startup-guards, task-flow, persistence, persistence-cc, policy-injection, policy-injection-cc, policy-status-tail, security, invariants, positioning
 
 turnstile docs › architecture › gates-lifecycle
 

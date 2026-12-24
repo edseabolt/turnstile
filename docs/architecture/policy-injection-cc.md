@@ -3,7 +3,7 @@
 On Claude Code the same orchestrator policy reaches the parent through the
 `UserPromptSubmit` hook, injected once per session instead of once per task.
 
-Parent: docs/architecture/policy-injection.md · Children: none · Siblings: gates, gates-lifecycle, gates-dispatch, gates-tool, gates-modes, gates-review-credit, gates-opt-ins, hooks, hooks-session, hooks-tool, hooks-permission-events, claude-code, claude-code-gates, claude-code-review-capture, claude-code-plan-approval, claude-code-hooks, task-flow, persistence, persistence-cc, policy-injection, policy-status-tail, security, invariants, positioning
+Parent: docs/architecture/policy-injection.md · Children: none · Siblings: gates, gates-lifecycle, gates-dispatch, gates-tool, gates-modes, gates-review-credit, gates-opt-ins, hooks, hooks-session, hooks-tool, hooks-permission-events, claude-code, claude-code-gates, claude-code-review-capture, claude-code-plan-approval, claude-code-hooks, startup-guards, task-flow, persistence, persistence-cc, policy-injection, policy-status-tail, security, invariants, positioning
 
 turnstile docs › architecture › policy-injection-cc
 

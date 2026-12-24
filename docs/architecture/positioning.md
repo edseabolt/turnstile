@@ -6,10 +6,10 @@ happens. Turnstile brings that shape to both harnesses it supports:
 gates the runtime enforces, not requests the model honors. It stays
 harness-native on each side: a promise-plugin adapter for OpenCode, a
 command-hook adapter for Claude Code, both zero-dependency TypeScript
-loaded from your own checkout (distribution:
-[ADR 0001](../adr/0001-cc-plugin-distribution.md)).
+loaded from your own checkout (distribution decision:
+[claude-code](claude-code.md)).
 
-Parent: docs/architecture.md · Children: none · Siblings: gates, gates-lifecycle, gates-dispatch, gates-tool, gates-modes, gates-review-credit, gates-opt-ins, hooks, hooks-session, hooks-tool, hooks-permission-events, claude-code, claude-code-gates, claude-code-review-capture, claude-code-plan-approval, claude-code-hooks, task-flow, persistence, persistence-cc, policy-injection, policy-injection-cc, policy-status-tail, security, invariants
+Parent: docs/architecture.md · Children: none · Siblings: gates, gates-lifecycle, gates-dispatch, gates-tool, gates-modes, gates-review-credit, gates-opt-ins, hooks, hooks-session, hooks-tool, hooks-permission-events, claude-code, claude-code-gates, claude-code-review-capture, claude-code-plan-approval, claude-code-hooks, startup-guards, task-flow, persistence, persistence-cc, policy-injection, policy-injection-cc, policy-status-tail, security, invariants
 
 turnstile docs › architecture › positioning
 

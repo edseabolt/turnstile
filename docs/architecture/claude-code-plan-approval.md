@@ -4,7 +4,7 @@ The design decision behind CC plan approval, the state-cycle wiring that
 runs the profile gates, and the replay leniency that keeps older row
 shapes readable.
 
-Parent: docs/architecture/claude-code.md · Children: none · Siblings: gates, gates-lifecycle, gates-dispatch, gates-tool, gates-modes, gates-review-credit, gates-opt-ins, hooks, hooks-session, hooks-tool, hooks-permission-events, claude-code-gates, claude-code-review-capture, claude-code-hooks, task-flow, persistence, persistence-cc, policy-injection, policy-injection-cc, policy-status-tail, security, invariants, positioning
+Parent: docs/architecture/claude-code.md · Children: none · Siblings: gates, gates-lifecycle, gates-dispatch, gates-tool, gates-modes, gates-review-credit, gates-opt-ins, hooks, hooks-session, hooks-tool, hooks-permission-events, claude-code-gates, claude-code-review-capture, claude-code-hooks, startup-guards, task-flow, persistence, persistence-cc, policy-injection, policy-injection-cc, policy-status-tail, security, invariants, positioning
 
 turnstile docs › architecture › claude-code-plan-approval
 

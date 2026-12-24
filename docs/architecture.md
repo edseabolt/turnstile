@@ -10,7 +10,7 @@ user prompt is checked against per-parent gate state before it is allowed to
 proceed. Enforcement is fail-open except for deliberate
 `BLOCKED by turnstile:` errors.
 
-Parent: docs/index.md · Children: gates, hooks, claude-code, task-flow, persistence, persistence-cc, policy-injection, policy-injection-cc, policy-status-tail, security, invariants, positioning · Siblings: usage, journal
+Parent: docs/index.md · Children: gates, hooks, claude-code, startup-guards, task-flow, persistence, persistence-cc, policy-injection, policy-injection-cc, policy-status-tail, security, invariants, positioning · Siblings: usage, journal
 
 turnstile docs › architecture
 
@@ -64,6 +64,7 @@ payloads onto it; the entry point the host loads is `opencode/turnstile.ts`.
 | Claude Code review capture                        | [architecture/claude-code-review-capture.md](architecture/claude-code-review-capture.md) |
 | Claude Code plan approval binding                 | [architecture/claude-code-plan-approval.md](architecture/claude-code-plan-approval.md)   |
 | Claude Code hook surfaces                         | [architecture/claude-code-hooks.md](architecture/claude-code-hooks.md)                   |
+| Startup guards and open-path hard stops           | [architecture/startup-guards.md](architecture/startup-guards.md)                         |
 | A task, end to end                                | [architecture/task-flow.md](architecture/task-flow.md)                                   |
 | Persistence: journal and restart                  | [architecture/persistence.md](architecture/persistence.md)                               |
 | The Claude Code journal family                    | [architecture/persistence-cc.md](architecture/persistence-cc.md)                         |

@@ -8,7 +8,7 @@ into the parent's primary-turn draft `system` array before the first model
 call, parent-guarded and latched (see the `context` hook in [hooks](hooks.md)).
 The `execute.after` body in `src/hooks/hooks-tool.ts` stays armed as the fallback.
 
-Parent: docs/architecture.md · Children: policy-injection-cc, policy-status-tail · Siblings: gates, gates-lifecycle, gates-dispatch, gates-tool, gates-modes, gates-review-credit, gates-opt-ins, hooks, hooks-session, hooks-tool, hooks-permission-events, claude-code, claude-code-gates, claude-code-review-capture, claude-code-plan-approval, claude-code-hooks, task-flow, persistence, persistence-cc, security, invariants, positioning
+Parent: docs/architecture.md · Children: policy-injection-cc, policy-status-tail · Siblings: gates, gates-lifecycle, gates-dispatch, gates-tool, gates-modes, gates-review-credit, gates-opt-ins, hooks, hooks-session, hooks-tool, hooks-permission-events, claude-code, claude-code-gates, claude-code-review-capture, claude-code-plan-approval, claude-code-hooks, startup-guards, task-flow, persistence, persistence-cc, security, invariants, positioning
 
 turnstile docs › architecture › policy-injection
 

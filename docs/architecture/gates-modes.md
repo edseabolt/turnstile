@@ -4,7 +4,7 @@ The modes that sit on top of the gate decisions: repetition suspensions,
 adoption and suspension periods that suppress blocking, and the opt-in
 pauses and corroborations that extend the pipeline.
 
-Parent: docs/architecture/gates.md · Children: none · Siblings: gates-lifecycle, gates-dispatch, gates-tool, gates-review-credit, gates-opt-ins, hooks, hooks-session, hooks-tool, hooks-permission-events, claude-code, claude-code-gates, claude-code-review-capture, claude-code-plan-approval, claude-code-hooks, task-flow, persistence, persistence-cc, policy-injection, policy-injection-cc, policy-status-tail, security, invariants, positioning
+Parent: docs/architecture/gates.md · Children: none · Siblings: gates-lifecycle, gates-dispatch, gates-tool, gates-review-credit, gates-opt-ins, hooks, hooks-session, hooks-tool, hooks-permission-events, claude-code, claude-code-gates, claude-code-review-capture, claude-code-plan-approval, claude-code-hooks, startup-guards, task-flow, persistence, persistence-cc, policy-injection, policy-injection-cc, policy-status-tail, security, invariants, positioning
 
 turnstile docs › architecture › gates-modes
 

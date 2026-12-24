@@ -4,7 +4,7 @@ How a reviewer verdict becomes landing credit: the ensemble count, the
 diversity check, the grounding correlation, and the suppression of
 marker echoes from plan text.
 
-Parent: docs/architecture/gates.md · Children: none · Siblings: gates-lifecycle, gates-dispatch, gates-tool, gates-modes, gates-opt-ins, hooks, hooks-session, hooks-tool, hooks-permission-events, claude-code, claude-code-gates, claude-code-review-capture, claude-code-plan-approval, claude-code-hooks, task-flow, persistence, persistence-cc, policy-injection, policy-injection-cc, policy-status-tail, security, invariants, positioning
+Parent: docs/architecture/gates.md · Children: none · Siblings: gates-lifecycle, gates-dispatch, gates-tool, gates-modes, gates-opt-ins, hooks, hooks-session, hooks-tool, hooks-permission-events, claude-code, claude-code-gates, claude-code-review-capture, claude-code-plan-approval, claude-code-hooks, startup-guards, task-flow, persistence, persistence-cc, policy-injection, policy-injection-cc, policy-status-tail, security, invariants, positioning
 
 turnstile docs › architecture › gates-review-credit
 

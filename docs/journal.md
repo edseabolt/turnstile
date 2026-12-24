@@ -42,4 +42,5 @@ script run (for example CJK text), which the tokenizer keeps as one token.
 | Tamper evidence: chain verification                    | [journal/chain-verification.md](journal/chain-verification.md)   |
 | Tamper evidence: anchors and verification sinks        | [journal/anchors.md](journal/anchors.md)                         |
 | Tamper evidence: the `{plugin}` anchor sink contract   | [journal/anchors-plugin-sink.md](journal/anchors-plugin-sink.md) |
-| Migration cutover and the fail-closed startup guards   | [journal/migration.md](journal/migration.md)                     |
+| Migration cutover: converting the file journals        | [journal/migration.md](journal/migration.md)                     |
+| Pruning the converted sources (`migrate --prune`)      | [journal/migrate-prune.md](journal/migrate-prune.md)             |

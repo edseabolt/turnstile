@@ -55,9 +55,10 @@ event.subscribe }`, with permission registered when the host exposes it),
    payload fields not already handled in `src/util/types.ts` without verifying
    them against a real host.
 
-   The Claude Code adapter (`claude-code/`, ADR 0001) has its own contract
-   (exit-2 deny, fail-open); its docs live in README's Claude Code adapter
-   section and docs/architecture/hooks.md.
+   The Claude Code adapter (`claude-code/`; its distribution decision
+   record lives in docs/architecture/claude-code.md) has its own contract
+   (exit-2 deny, fail-open); its docs live in docs/architecture/claude-code.md
+   and docs/architecture/claude-code-hooks.md.
 
 4. **Fail-open contract:** hook bodies are guarded; internal errors are
    journaled and the tool call proceeds. The only deliberate throws are

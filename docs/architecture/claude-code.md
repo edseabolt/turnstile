@@ -3,7 +3,7 @@
 How turnstile runs on Claude Code: a command-hook shim with a declarative
 registration and a minimal two-gate enforcement profile.
 
-Parent: docs/architecture.md · Children: claude-code-gates, claude-code-review-capture, claude-code-plan-approval, claude-code-hooks · Siblings: gates, gates-lifecycle, gates-dispatch, gates-tool, gates-modes, gates-review-credit, gates-opt-ins, hooks, hooks-session, hooks-tool, hooks-permission-events, task-flow, persistence, persistence-cc, policy-injection, policy-injection-cc, policy-status-tail, security, invariants, positioning
+Parent: docs/architecture.md · Children: claude-code-gates, claude-code-review-capture, claude-code-plan-approval, claude-code-hooks · Siblings: gates, gates-lifecycle, gates-dispatch, gates-tool, gates-modes, gates-review-credit, gates-opt-ins, hooks, hooks-session, hooks-tool, hooks-permission-events, startup-guards, task-flow, persistence, persistence-cc, policy-injection, policy-injection-cc, policy-status-tail, security, invariants, positioning
 
 turnstile docs › architecture › claude-code
 
@@ -40,5 +40,54 @@ policy injection described in [claude-code-hooks](claude-code-hooks.md).
 
 Installation lives in
 [usage/install-claude-code](../usage/install-claude-code.md). The
-end-to-end CC sequence is diagrammed in
-[d06](../images/d06-cc-task-flow.svg).
+end-to-end CC sequence:
+
+![Claude Code task flow](../images/d06-cc-task-flow.svg)
+
+## Decision record: plugin distribution
+
+Folded from ADR 0001 (accepted 2026-12, decided before any Claude Code
+plugin artifact was published; the standalone ADR file is retired):
+
+- Decision: distribute via `--plugin-dir` pointing at the repository's
+  `claude-code/` directory (or an installed copy of it). Do not publish a
+  marketplace in v1.
+- Why: the repository is zero-runtime-dependency and has no publish
+  infrastructure. A marketplace adds registry review, versioning, and a
+  publishing surface before the adapter has demonstrated the live-session
+  acceptance criterion from issue #173. A local plugin directory needs
+  none of that and works from a source checkout.
+- Revisit when: external users need to install without a repository
+  checkout, or when the D4 sandboxed e2e lands and a pinned-version
+  distribution becomes worth its publishing cost.
+
+Two amendments followed, both reducing the shipped set to one copy per
+file:
+
+- Agents: `claude-code/agents` is a committed relative symlink to
+  `../agents`, so `agents/*.md` is the only copy of each agent definition
+  and no render step exists. A pinned-CLI check (2.1.334) verified that
+  the symlinked plugin loads all 8 agents and tolerates the OpenCode
+  frontmatter keys on subagent files; the known limitation is a Windows
+  clone with `core.symlinks=false`, which materializes the symlink as a
+  plain text file and loads 0 agents silently.
+- Skills: `claude-code/skills` is a committed relative symlink to
+  `../skills`, one copy of each skill body, with the same Windows caveat.
+  The pinned CLI (2.1.337, re-checked after the twelfth vendored skill)
+  reports `Agents (8), Skills (12), Hooks (5)`.
+
+## OpenCode host compatibility
+
+Setup checks the OpenCode host against the shipped range (`HOST_COMPAT` in
+`src/hooks/host-compat.ts`):
+
+| OpenCode host       | turnstile (current) | Status                                                                                             |
+| ------------------- | ------------------- | -------------------------------------------------------------------------------------------------- |
+| ≥ 2.0.22, < 3.0.0   | 0.19.x              | Supported (tested: 2.0.22, 2.0.27, 2.0.29, 2.2.0, 2.2.5, 2.2.7, 2.3.0, 2.3.2, 2.4.1, 2.4.3, 2.4.4) |
+| ≥ 3.0.0 or < 2.0.22 | all                 | Refuses to enforce at setup; upgrade turnstile                                                     |
+| version unreadable  | all                 | Enforces; one-time journal warning                                                                 |
+
+2.4.1 is verified for the token-usage surface; the 2.0.x event contract is
+preserved by construction and cannot be live-verified where only 2.4.1 is
+installed. On an incompatible host turnstile toasts the upgrade
+instruction and registers no hooks (a full no-op: fail-open).
