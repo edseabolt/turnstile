@@ -1257,7 +1257,65 @@ describe("enforcement wiring: planner plan capture", () => {
     // attribution entry for a later stop to consume.
     assert.deepEqual(stateRows(store, "sess-1"), [])
   })
-  test("a re-fired stop with an intervening dispatch neither consumes nor captures again", () => {
+  test("a re-delivered planner handback supersedes the draft row latest-wins", () => {
+    const { deps, store } = makeDeps()
+    const leg = { agent_transcript_path: "/tmp/p.jsonl" }
+    runHookWithState(childStopPayload(PLAN_H1, "planner", leg), deps)
+    // The revision arrives on the already-seen leg: the capture runs again
+    // and the store's supersede rule rewrites the row in place.
+    runHookWithState(
+      childStopPayload("# Decomposition\n- chunk-19: dispatch caps\n", "planner", leg),
+      deps,
+    )
+    const rows = planRows(deps, store)
+    assert.equal(rows.length, 1)
+    assert.equal(rows[0]!.plan, "# Decomposition\n- chunk-19: dispatch caps\n")
+  })
+  test("a re-delivered planner handback without a plan body journals the drop", () => {
+    const { deps, store, telemetry } = makeDeps()
+    const leg = { agent_transcript_path: "/tmp/p.jsonl" }
+    runHookWithState(childStopPayload(PLAN_H1, "planner", leg), deps)
+    assert.deepEqual(
+      runHookWithState(childStopPayload("follow-up prose, no plan", "planner", leg), deps),
+      {
+        action: "allow",
+      },
+    )
+    // The failed re-delivery leaves the prior row intact and journals the
+    // standard drop row; it never blocks the stop.
+    assert.equal(planRows(deps, store).length, 1)
+    assert.deepEqual(telemetry, [
+      { type: "error", error: "planner plan delivery dropped: no plan-shaped body" },
+    ])
+  })
+  test("an identical planner re-delivery keeps one row", () => {
+    const { deps, store } = makeDeps()
+    const leg = { agent_transcript_path: "/tmp/p.jsonl" }
+    runHookWithState(childStopPayload(PLAN_H1, "planner", leg), deps)
+    runHookWithState(childStopPayload(PLAN_H1, "planner", leg), deps)
+    // The same content key re-records idempotently: one row, first text.
+    const rows = planRows(deps, store)
+    assert.equal(rows.length, 1)
+    assert.equal(rows[0]!.plan, PLAN_H1)
+  })
+  test("a heading-less planner re-delivery drops with the name reason", () => {
+    const { deps, store, telemetry } = makeDeps()
+    const leg = { agent_transcript_path: "/tmp/p.jsonl" }
+    runHookWithState(childStopPayload(PLAN_H1, "planner", leg), deps)
+    // A seen leg holds no dispatch candidates, so the H2-only body admits
+    // but resolves no row name: the delivery drops visibly.
+    assert.deepEqual(
+      runHookWithState(childStopPayload("## Decomposition\n- chunk\n", "planner", leg), deps),
+      {
+        action: "allow",
+      },
+    )
+    assert.equal(planRows(deps, store).length, 1)
+    assert.deepEqual(telemetry, [
+      { type: "error", error: "planner plan delivery dropped: no plan name" },
+    ])
+  })
+  test("a re-fired stop without a resolvable agent neither consumes nor captures again", () => {
     const { deps, store, telemetry } = makeDeps()
     runHookWithState(dispatchPayload("planner"), deps)
     const leg = { agent_transcript_path: "/tmp/a.jsonl" }
