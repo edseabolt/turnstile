@@ -123,7 +123,7 @@
           "sessionID": "c1",
           "action": "bash",
           "effect": "ask",
-          "message": "turnstile: pushing requires a reviewer VERDICT: APPROVE before landing — report this block to the user and stop; the gate releases only on the user's explicit approval (waiver) or an earned reviewer verdict"
+          "message": "turnstile: pushing requires a reviewer VERDICT: APPROVE before landing: report this block to the user and stop; the gate releases only on the user's explicit approval (waiver) or an earned reviewer verdict"
         }
       },
       "event": {
@@ -132,12 +132,12 @@
           "sessionID": "c1",
           "action": "bash",
           "effect": "ask",
-          "message": "turnstile: pushing requires a reviewer VERDICT: APPROVE before landing — report this block to the user and stop; the gate releases only on the user's explicit approval (waiver) or an earned reviewer verdict"
+          "message": "turnstile: pushing requires a reviewer VERDICT: APPROVE before landing: report this block to the user and stop; the gate releases only on the user's explicit approval (waiver) or an earned reviewer verdict"
         }
       },
       "verdict": {
         "action": "ask",
-        "message": "turnstile: pushing requires a reviewer VERDICT: APPROVE before landing — report this block to the user and stop; the gate releases only on the user's explicit approval (waiver) or an earned reviewer verdict"
+        "message": "turnstile: pushing requires a reviewer VERDICT: APPROVE before landing: report this block to the user and stop; the gate releases only on the user's explicit approval (waiver) or an earned reviewer verdict"
       }
     },
     {
