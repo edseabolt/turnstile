@@ -1,4 +1,11 @@
-# Journal file layout
+# Turnstile: Journal file layout
+
+Where the turnstile journal lives on disk: the one SQLite database per
+turnstile home, and the legacy file trees the migration engine converts.
+
+Parent: docs/journal.md · Children: none · Siblings: entry-types, rotation, retention, replay, chain, anchors, migration
+
+turnstile docs › journal › file-layout
 
 ## The metrics home
 
@@ -40,6 +47,10 @@ describe what the migration engine converts (see
   session start while it sits unmigrated beside an empty database.
 - **`sessions/<parentID>.jsonl`** (legacy channel): the pre-database
   per-session sinks, same legacy status as the shared file.
+- **`approved-plans.jsonl`** (legacy channel): the pre-database durable
+  store of bound plan-reviewer approvals. Nothing writes the sidecar
+  anymore; the migration converts it into the database's `approvals` table
+  (below), and the approval semantics are unchanged (see that bullet).
 - **`sessions/<parentID>/evidence.json`**: the local evidence mirror written
   by the standalone `evidence` emitter on every `--out` artifact write
   (best-effort): the same bytes as the committed artifact, co-located with
@@ -47,7 +58,15 @@ describe what the migration engine converts (see
 - **`archive/`** (and **`sessions/archive/`**) (retired machinery):
   gzip-archived pruned generations of the rotation era. Nothing creates
   them anymore, and the CLI surfaces no longer read them; the migration
-  converts or retires them.
+  converts or retires them. The legacy trees were bounded by rotation
+  rather than retention: each journal family was (1 current + 5
+  generations) x 5 MB (about 30 MB per family, about 60 MB for the two
+  families), plus the gzip archives (at most 5 pruned generations, about
+  2.5 MB per journal; worst case about 65 MB total), and with per-session
+  segmentation on, each live session added its own
+  `sessions/<parentID>.jsonl` with the same per-file bounds. Those bounds
+  describe the files the migration converts; the live database's size
+  control is retention (see [retention](retention.md)).
 - **`gate-events.log`** (retired machinery): the pre-database trace file.
   Trace rows land in the database's `trace_events` table now; the migration
   converts the file, and no surface reads it anymore.
@@ -78,7 +97,10 @@ describe what the migration engine converts (see
   the plan's content key and the project scope the approval was recorded
   under (derived from the resolved project directory), plus the plan file
   name (`name` column) and the scheme tag (`scheme` column, `"spec"` or
-  null) as first-class columns. Two same-project
+  null) as first-class columns. The plan store is load-bearing beyond
+  approvals: a draft row whose text contains `## Decomposition` activates
+  the executor chunk-citation gate, so plans recorded here are enforcement
+  inputs, not scratch files. Two same-project
   records whose plan content shares one content key intentionally collapse,
   last write wins: the read path verifies a plan by its content key, so a
   name-keyed identity would split records the read path cannot tell apart.

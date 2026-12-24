@@ -1,8 +1,16 @@
 # A worked session
 
 The annotated transcript of the pipeline running on a real task, with the
-journal entries behind each step. Assume a fresh task on a repo with the
-plugin installed (`npx opencode-turnstile init`) and OpenCode restarted.
+journal entries behind each step.
+
+Parent: docs/usage.md · Children: none · Siblings: features, waivers, cli, configuration
+
+turnstile docs › usage › worked-session
+
+![turnstile, the enforced pipeline: requirements (optional) → planner → plan gate (VERDICT: APPROVE or human approval) → executor (cites chunk-N / AC-n) → test-runner → test gate (GATE: PASS) → reviewer ×2 → review gate (VERDICT: APPROVE ensemble) → landing gate → push](../images/hero.svg)
+
+Assume a fresh task on a repo with the plugin installed
+(`npx opencode-turnstile init`) and OpenCode restarted.
 
 **Prompt 1: start from the planner.** You paste the issue and ask for the
 pipeline explicitly, but even a plain "fix X" prompt routes through the
@@ -78,7 +86,7 @@ dispatch, `reject` = gate stays red).
 emits its marker as the first line of its output:
 
 ```text
-GATE: PASS tests=12 passed=12 failed=0
+GATE: PASS tests=<n> passed=<n> failed=<n>
 ```
 
 The marker may be wrapped in markdown backticks (inline or inside a fenced
@@ -105,7 +113,8 @@ not the configured emitter for gate markers, e.g. a test runner named
 `build` without `agents.testRunner` set). The fix is configuration, not
 marker retry: set `agents.testRunner` (and the other `agents.*` names if
 your pipeline uses custom names) as described in
-[Installing and maintaining](install.md), then re-run.
+[Installing on OpenCode](install-opencode-agents.md#customizing-the-pipeline-agents),
+then re-run.
 
 **Prompt continues: reviewer, twice.** The **reviewer** is gated on the
 verified pass and capped at 2 dispatches per task. Under the default
@@ -179,7 +188,9 @@ last journaled value.
 
 ### User plan review (opt-in)
 
-Set `"planUserReview": true` in `~/.config/opencode/turnstile.json` to insert
+The canonical semantics live in [features.md](features.md). In this
+session's terms: set `"planUserReview": true` in
+`~/.config/opencode/turnstile.json` to insert
 a human checkpoint between the planner and the plan-reviewer: after the
 planner dispatch is admitted, the plan-reviewer dispatch is blocked with a
 `BLOCKED by turnstile:` message naming the pending plan, and you resolve
@@ -203,7 +214,9 @@ prompt's task-scope boundary. `planReviewAcceptMarker` /
 
 ### Requirements phase (opt-in)
 
-Set `"requirementsPhase": true` in `~/.config/opencode/turnstile.json` to
+The canonical semantics live in [features.md](features.md). In this
+session's terms: set `"requirementsPhase": true` in
+`~/.config/opencode/turnstile.json` to
 insert an optional, ungated requirements leg before the planner for
 non-trivial tasks: the orchestrator first dispatches the `requirements`
 subagent with your request verbatim, and it returns a spec: objective,

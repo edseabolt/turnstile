@@ -47,12 +47,46 @@ to the repository root) < env. Once the database's config table holds user
 rows (written by `migrate` or `config set`), the config file is skipped
 entirely: a pre-migration file left in place is stale, and every load
 surfaces a one-line notice saying so until the file is deleted. The plugin
-reads config once, at setup; restart sessions to apply.
+reads config once, at setup; restart sessions to apply. The project layer
+carries per-repository policy (stricter gates, tool policy); it resolves
+once at plugin load from the launch directory, like every layer.
+`TURNSTILE_PROJECT_CONFIG` names the project file directly (absolute paths
+only; a relative value is ignored with a warning).
+
+Both hosts read the same layers. The Claude Code shim resolves the database
+config table too: its config resolution opens the same read-only
+config-table store for the resolved home, hands it to the loader, and closes
+it after the synchronous load. Fail-open: when the store cannot open (a
+corrupt or unreadable database file), the resolution proceeds with an empty
+database layer, and the warning rides the returned warnings for the caller
+to journal when the journaler can open (a corrupt home database fails the
+startup writability probe first).
 
 > **Unknown keys fail the load:** starting with this version, a typo in
 > either config file stops the plugin from loading and the error names each
 > unknown key and points at the schema; fix or remove the named keys and
-> restart.
+> restart. An unknown key (not defined in `schemas/turnstile.schema.json`,
+> top-level or inside a sub-object, from any layer) fails the plugin load:
+> the load throws, naming every unknown key, and nothing journals on a
+> failed load (the throw is the report). On a successful load the collected
+> warnings journal through the journaler at construction, so a typo such as
+> `maxReviewerRound` can never silently disable the intended knob.
+> Legacy removed keys (`handsOnGate`, `toolPolicy.mode`, `gitGates.mode`,
+> `metricsDir`, the per-file rotation keys
+> `journalMaxBytes`/`journalMaxGenerations`/`journalArchiveGenerations`/
+> `journalRotateEveryEntries`, and `journalPerSession`) are exempt: they
+> carry an informational "removed" warning naming the replacement (`home`;
+> the per-family journal partitioning with retention configured via
+> `journal.retention.maxRows`/`maxAgeDays`) and do not fail the load. The
+> warning fires once per merge layer carrying the key (a key set in both
+> the file and the project layer warns twice). On both hosts, a stale
+> database config row carrying one of the five retired file-journal keys is
+> pruned (at the next session end on the OpenCode host, at the next hook
+> invocation on the Claude Code host; see
+> [journal retention](../journal/retention.md)), so the warning stops once
+> the row is gone. Invalid _values_ for known keys and unreadable config
+> files also stay soft warnings; the hard failure is about unknown keys
+> only.
 
 Invalid values for known keys are journaled, and
 summarized once into the session context on the first tool result after
@@ -139,6 +173,26 @@ journal (fail-open); a malformed config file never breaks the host.
 | `secrets.writeGuard`                                                                                                                               | `"advise"`                                                                                                                                                                   | write-time secret guard over what a write/edit/bash call would write (payload only, never file reads): `off` disables, `advise` journals an advisory row plus one nudge and never blocks, `enforce` blocks the matching write                                                                                                                                                                                                                                                                                                                                    |
 | `secrets.entropy`                                                                                                                                  | `false`                                                                                                                                                                      | advisory-only high-entropy heuristic: a write carrying a high-entropy literal journals an advisory row and never blocks, even under `enforce`                                                                                                                                                                                                                                                                                                                                                                                                                    |
 
+**Guarded interactions.** Some key combinations are corrected or warned at
+load, so a mis-set config cannot silently disable itself:
+
+- `reviewEnsemble:"enforce"` with `maxReviewerRounds < 2` is clamped to 2
+  with a warning naming the original value: the ensemble would otherwise be
+  mechanically unsatisfiable and the landing gate permanently red.
+- With `reviewEnsembleDiversity:"agent"`, a resolved `agents.reviewerSet`
+  with fewer than two distinct entries is warned at load: the two counted
+  dispatches would then carry the same agent identity and every approval
+  would be refused at delivery. The warning fires only under
+  `reviewEnsemble:"enforce"` (under `advise` the runtime credit path skips
+  the diversity clause, so no warning fires), names both keys and the fix,
+  and `reviewEnsembleDiversity:"model"` is not checked at load (model IDs
+  are observed at delivery).
+- A user `gateMarker`/`verdictMarker` that matches text the shipped default
+  rejects is warned as different from the default (a match-oracle probe; a
+  disjoint custom syntax stays silent), and a capture-less source whose
+  match would classify through the substring fallback is warned to add a
+  capture group.
+
 **Test-overlap gate.** Off by default. Set `"requireTestOverlap": true` to
 require that the tests a `GATE: PASS` claims actually relate to the files
 the task changed. Turn it on when you want the test gate to catch an
@@ -163,7 +217,13 @@ to change no code.
   `*_test.c(pp)`). Extend it for a runner the defaults miss, for example an
   Elixir suite: `"testOverlapTestFilePattern": ["_test\\.exs$"]` merged
   with the defaults you keep. An invalid regex is dropped with a journaled
-  error; the valid ones still apply.
+  error; the valid ones still apply. The sources are compile-checked at
+  setup (`src/policy/evidence.ts`): an invalid source is dropped with a
+  journaled `type:"error"` row, and an entirely invalid non-empty list
+  falls back to the cross-ecosystem defaults in `src/policy/overlap.ts` (an
+  explicitly empty list is honored as empty). See
+  [architecture/gates.md](../architecture/gates.md) for the enforcement
+  semantics.
 
 Executed tests are captured from two sources: the exit-0 command's stdout
 (path-like tokens the runner printed, the primary source) and the command
@@ -180,10 +240,10 @@ Environment variables (override the file):
 - `TURNSTILE_HOME=<dir>`: relocate the turnstile home (absolute paths only;
   a relative or empty value is warned about and ignored, leaving the default
   home in place)
-- `TURNSTILE_METRICS_DIR=<dir>`: deprecated read-only alias for
-  `TURNSTILE_HOME`; honored only when `TURNSTILE_HOME` is unset, with a
-  deprecation warning (absolute paths only; a relative or empty value is
-  warned about and ignored)
+- `TURNSTILE_METRICS_DIR=<dir>`: deprecated, not a live setting. A
+  read-only alias for `TURNSTILE_HOME`: it warns and maps to the turnstile
+  home, honored only when `TURNSTILE_HOME` is unset (absolute paths only;
+  a relative or empty value is warned about and ignored)
 - `TURNSTILE_CONFIG=<path>`: use a different config file (a `home` key in
   that file follows the same never-honored rule as the default file)
 - `TURNSTILE_PROJECT_CONFIG=<path>`: name the project config file directly

@@ -49,7 +49,7 @@ The Claude Code enforcement sequence has its own view,
 | A task, end to end                            | [architecture/task-flow.md](architecture/task-flow.md)               |
 | Gate state machine                            | [architecture/gates.md](architecture/gates.md)                       |
 | Persistence: journal and restart              | [architecture/persistence.md](architecture/persistence.md)           |
-| Configuration surface                         | [architecture/configuration.md](architecture/configuration.md)       |
+| Configuration surface                         | [usage/configuration.md](usage/configuration.md)                     |
 | Design invariants                             | [architecture/invariants.md](architecture/invariants.md)             |
 | Policy injection                              | [architecture/policy-injection.md](architecture/policy-injection.md) |
 | Security posture and limits                   | [architecture/security.md](architecture/security.md)                 |

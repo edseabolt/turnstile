@@ -80,7 +80,8 @@ per-surface modules named below; `setup.ts` wires them and owns the lifecycle.
     per admitted parent prompt, verbatim after redaction, capped at 2000
     chars, no relevance filtering ("continue" included). Pipeline-child
     dispatch prompts are skipped, and the capture is gated on
-    `decisionLedger.enabled` (default `true`, [configuration](configuration.md)). Because it lives inside
+    `decisionLedger.enabled` (default `true`,
+    [configuration](../usage/configuration.md)). Because it lives inside
     the single deduped admission body, both transport paths (the prompt
     hook and the inbox stream) capture exactly once.
 - **`generate`** → decoding clamps (`applyClamps`): reviewer/plan-reviewer
