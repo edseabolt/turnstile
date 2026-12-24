@@ -95,10 +95,9 @@ opencode-turnstile status | grep "loaded plugin"
 ```
 
 If that line's version is older than the installed package, a process still
-runs the old module: restart it. No `loaded plugin` line at all means the
-heartbeat row carried no version (observed on symlink installs): restart
-the host and re-check, or read the newest `setup` row in the journal
-database directly.
+runs the old module: restart it. With no `loaded plugin` line at all, no
+`setup` heartbeat row carries a parseable version: read the newest `setup`
+row in the journal database directly.
 
 Verify a clone with:
 

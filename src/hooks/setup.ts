@@ -14,6 +14,7 @@
  * (src/journal/startup-guards.ts).
  */
 
+import { createRequire } from "node:module"
 import * as fs from "node:fs"
 import * as path from "node:path"
 import { fileURLToPath } from "node:url"
@@ -359,25 +360,96 @@ async function handleIncompatibleHost(
 }
 
 /**
- * Reads the plugin version from package.json for the load heartbeat.
- *
- * Fail-open: returns null when package.json is unreadable (e.g. a bare
- * `setup.ts` + `src/` copy without it), mirroring the `install.mjs` version
- * read. Resolved from `import.meta.url` so it is correct under symlink
- * installs (Node realpaths the module URL to the repo) and npm installs
- * (`package.json` ships at the root). `pkgPath` is injectable so tests can
- * exercise the unreadable path without mocking `fs`.
- * @param pkgPath Optional package.json path override (tests).
- * @returns The version string, or null when it cannot be read.
+ * Reads `version` from one package.json path.
+ * @param pkgPath The package.json path to read.
+ * @returns The version string, or null when the file is unreadable, the
+ * version is absent, or it is not a string.
  */
-export function readPluginVersion(pkgPath?: string): string | null {
+function readVersionFile(pkgPath: string): string | null {
   try {
-    const resolved =
-      pkgPath ?? path.join(path.dirname(fileURLToPath(import.meta.url)), "..", "package.json")
-    return JSON.parse(fs.readFileSync(resolved, "utf8")).version ?? null
+    const v = JSON.parse(fs.readFileSync(pkgPath, "utf8")).version
+    return typeof v === "string" ? v : null
   } catch {
     return null
   }
+}
+
+/**
+ * Walks up from `dir` (bounded, stops at the filesystem root) and returns the
+ * first package.json path carrying a string version, else null. The module can
+ * sit below the package root (src/hooks/setup.ts under the repo root), so a
+ * single `..` is not enough.
+ * @param dir Directory to start the walk from.
+ * @param maxDepth Maximum number of levels to climb (injectable so tests can
+ * reach the depth-cap exit deterministically).
+ * @returns The first versioned package.json path, or null.
+ */
+export function versionedPkgJsonAbove(dir: string, maxDepth = 8): string | null {
+  let current = dir
+  for (let depth = 0; depth < maxDepth && current !== path.dirname(current); depth++) {
+    const candidate = path.join(current, "package.json")
+    if (readVersionFile(candidate) !== null) return candidate
+    current = path.dirname(current)
+  }
+  return null
+}
+
+/**
+ * Builds the candidate package.json paths for the load heartbeat, in try
+ * order: the first versioned package.json at or above the symlink-resolved
+ * module directory, the same above the loader-resolved directory, and the
+ * npm-installed package. Each candidate is built in its own guard, so one
+ * failure never discards the others; nothing is ever thrown.
+ * @param moduleUrl The module URL of this file.
+ * @returns Candidate package.json paths, possibly empty.
+ */
+function pluginPkgCandidates(moduleUrl: string): string[] {
+  const candidates: string[] = []
+  let modulePath: string
+  try {
+    modulePath = fileURLToPath(moduleUrl)
+  } catch {
+    return candidates
+  }
+  try {
+    const realFound = versionedPkgJsonAbove(path.dirname(fs.realpathSync(modulePath)))
+    if (realFound !== null) candidates.push(realFound)
+  } catch {
+    // Unresolvable module path: the loader-resolved and npm candidates still apply.
+  }
+  // versionedPkgJsonAbove never throws and dirname of a string cannot, so this
+  // candidate needs no guard of its own.
+  const loaderFound = versionedPkgJsonAbove(path.dirname(modulePath))
+  if (loaderFound !== null) candidates.push(loaderFound)
+  try {
+    candidates.push(createRequire(moduleUrl).resolve("opencode-turnstile/package.json"))
+  } catch {
+    // Not npm-installed: no further candidates.
+  }
+  return candidates
+}
+
+/**
+ * Reads the plugin version for the load heartbeat, trying candidates in
+ * order: a versioned package.json at or above the symlink-resolved module
+ * directory first, the same above the loader-resolved directory second, and
+ * the npm-installed package last. Null is returned only when every candidate
+ * fails, mirroring the fail-open contract. `pkgPath` and `moduleUrl` are
+ * injectable so tests can exercise each branch without mocking `fs`.
+ * @param pkgPath Optional package.json path override (tests).
+ * @param moduleUrl Optional module URL override (tests).
+ * @returns The version string, or null when no candidate yields one.
+ */
+export function readPluginVersion(
+  pkgPath?: string,
+  moduleUrl: string = import.meta.url,
+): string | null {
+  if (pkgPath !== undefined) return readVersionFile(pkgPath)
+  for (const candidate of pluginPkgCandidates(moduleUrl)) {
+    const version = readVersionFile(candidate)
+    if (version !== null) return version
+  }
+  return null
 }
 
 /**

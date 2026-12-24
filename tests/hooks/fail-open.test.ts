@@ -11,10 +11,11 @@ import assert from "node:assert/strict"
 import { DatabaseSync } from "node:sqlite"
 import * as fs from "node:fs"
 import * as path from "node:path"
+import { pathToFileURL } from "node:url"
 
 import turnstileModule, { turnstile } from "../../opencode/turnstile.ts"
 import { createHooksCore } from "../../src/hooks/hooks-core.ts"
-import { readPluginVersion } from "../../src/hooks/setup.ts"
+import { readPluginVersion, versionedPkgJsonAbove } from "../../src/hooks/setup.ts"
 import { validateResolved, defaultConfig } from "../../src/config/config.ts"
 import { createGates, BlockError } from "../../src/gates/gates.ts"
 import { migrateHome } from "../../src/journal/migrate.ts"
@@ -834,6 +835,85 @@ test("readPluginVersion returns null for JSON without a version field", () => {
   const pkg = path.join(dir, "package.json")
   fs.writeFileSync(pkg, "{}")
   assert.equal(readPluginVersion(pkg), null)
+})
+
+/** readPluginVersion resolves the real package.json on the default path. */
+test("readPluginVersion resolves the repo package.json on the default path", () => {
+  // Runs from the real source tree: import.meta.url is src/hooks/setup.ts, so
+  // the upward walk must cross src/ (no package.json) to reach the repo root.
+  const version = readPluginVersion()
+  assert.ok(version !== null)
+  assert.match(version, /^\d+\.\d+\.\d+/)
+})
+
+/** readPluginVersion skips a candidate whose module path cannot be realpathed. */
+test("readPluginVersion skips a module path that cannot be realpathed", () => {
+  // Valid file URL, nonexistent directory: realpathSync throws ENOENT and the
+  // candidate is skipped. Environment assumption: no versioned package.json
+  // exists within 8 levels above the URL's ancestors, and the package is not
+  // resolvable from this path, so the npm fallback also throws.
+  assert.equal(readPluginVersion(undefined, "file:///nonexistent/dir/setup.ts"), null)
+})
+
+/** readPluginVersion returns null for a module URL that is not a file URL. */
+test("readPluginVersion returns null for a malformed module URL", () => {
+  // fileURLToPath throws on a non-file URL: the outer guard yields no
+  // candidates and the function returns null. Deterministic, env-independent.
+  assert.equal(readPluginVersion(undefined, "not-a-url"), null)
+})
+
+/** readPluginVersion returns null when every candidate package.json lacks a version. */
+test("readPluginVersion returns null when every candidate package.json lacks a version", () => {
+  // Environment assumption: no versioned package.json exists within 8 levels
+  // above the tmpDir ancestors, so the upward walks find only the versionless one.
+  const dir = tmpDir()
+  fs.writeFileSync(path.join(dir, "package.json"), "{}")
+  assert.equal(readPluginVersion(undefined, pathToFileURL(path.join(dir, "setup.ts")).href), null)
+})
+
+/** readPluginVersion resolves the version through a symlinked module file. */
+test("readPluginVersion resolves the version through a symlinked module file", () => {
+  // Fake install tree: realDir carries a versioned package.json and the module
+  // file; installDir carries a versionless package.json and a symlink to the
+  // module file. The realpath candidate must win over the loader dir.
+  // Environment assumption: no versioned package.json exists within 8 levels
+  // above the tmpDir ancestors, so only the planted one can match.
+  const realDir = tmpDir()
+  fs.writeFileSync(path.join(realDir, "package.json"), JSON.stringify({ version: "9.9.9" }))
+  fs.writeFileSync(path.join(realDir, "setup.ts"), "")
+  const installDir = tmpDir()
+  fs.writeFileSync(path.join(installDir, "package.json"), "{}")
+  fs.symlinkSync(path.join(realDir, "setup.ts"), path.join(installDir, "setup.ts"))
+  assert.equal(
+    readPluginVersion(undefined, pathToFileURL(path.join(installDir, "setup.ts")).href),
+    "9.9.9",
+  )
+})
+
+/** versionedPkgJsonAbove stops at the depth cap even with a versioned package.json present. */
+test("versionedPkgJsonAbove returns null at the depth cap", () => {
+  // maxDepth 0 exercises the depth-cap loop exit deterministically; the
+  // filesystem-root exit is covered by walks from tmpDir on deep enough paths.
+  const dir = tmpDir()
+  fs.writeFileSync(path.join(dir, "package.json"), JSON.stringify({ version: "1.2.3" }))
+  assert.equal(versionedPkgJsonAbove(dir, 0), null)
+})
+
+/** The loader-resolved candidate is pushed when its own walk finds a version. */
+test("readPluginVersion pushes the loader-resolved candidate when the walk finds a version", () => {
+  // installDir sits inside realDir with a versionless package.json of its own:
+  // the loader walk skips it and finds realDir's versioned package.json one
+  // level up, exercising the candidate push on the loader path.
+  const realDir = tmpDir()
+  fs.writeFileSync(path.join(realDir, "package.json"), JSON.stringify({ version: "8.8.8" }))
+  const installDir = path.join(realDir, "plugins")
+  fs.mkdirSync(installDir)
+  fs.writeFileSync(path.join(installDir, "package.json"), "{}")
+  fs.writeFileSync(path.join(installDir, "setup.ts"), "")
+  assert.equal(
+    readPluginVersion(undefined, pathToFileURL(path.join(installDir, "setup.ts")).href),
+    "8.8.8",
+  )
 })
 
 test("turnstile falls back to process.env when no options are injected", async () => {
