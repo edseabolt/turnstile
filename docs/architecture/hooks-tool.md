@@ -8,16 +8,16 @@ pass that never blocks.
 
 ## `execute.before` (all gating lives here)
 
-- `task`/`subagent`: dispatch budget (16 total), per-leg caps
-  (planner 3 / plan-reviewer 3 / test-runner 4 / requirements 2, the last
+- `task`/`subagent`: dispatch budget (`maxTotalDispatches`, default 16 total), per-leg caps
+  (`maxPlannerRounds` 3 / `maxPlanReviewerRounds` 3 / `maxTestRunnerRounds` 4 / `maxRequirementsRounds` 2, the last
   consulted only while `requirementsPhase` is on), plan-approval gate,
-  decomposition gate, reviewer gate (green tests + round cap 2), one-shot
+  decomposition gate, reviewer gate (green tests + round cap `maxReviewerRounds`, default 2), one-shot
   grants; a waiver-covered dispatch additionally journals one `prov:waiver`
   decision-ledger row at its gate site ([persistence](persistence.md)); the counters advance at guard
   exit, only for admitted dispatches. The gate semantics live in
   [gates-dispatch](gates-dispatch.md).
-- `read`: parent-keyed read horizon (warn at 8 whole-file reads, once per
-  task; block at 15; [gates-dispatch](gates-dispatch.md#read-horizon)).
+- `read`: parent-keyed read horizon (warn at `readWarn`, default 8 whole-file reads, once per
+  task; block at `readBlock`, default 15; [gates-dispatch](gates-dispatch.md#read-horizon)).
 - `bash`/`shell`, evaluated in order: bash denylist, then commit-message
   lint, then hands-on bash telemetry + write-shaped bash gate, then the
   landing gate. The gate semantics (the hands-on ladder and its

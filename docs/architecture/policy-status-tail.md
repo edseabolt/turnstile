@@ -28,8 +28,8 @@ successor, "task complete; land through the gated push" for `land`, and
 Two documented residuals: an agent
 outside the five stages renders `""` and the append is skipped entirely
 (non-pipeline deliveries stay byte-identical); and on a capped round (the
-other legs carry dispatch caps too: planner 3, plan-reviewer 3,
-test-runner 4) the line may name a stage the dispatch gate will refuse;
+other legs carry dispatch caps too: `maxPlannerRounds` 3,
+`maxPlanReviewerRounds` 3, `maxTestRunnerRounds` 4) the line may name a stage the dispatch gate will refuse;
 it reports the pipeline's nominal successor, not the gate's cap check.
 
 The tail rides the policy head's `mutateDeliveryText` shape ladder, and the

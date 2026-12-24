@@ -24,7 +24,8 @@ What happens, mechanically:
 - The prompt is admitted (`session.hook("prompt")` → `admitPrompt`): the
   session becomes a _parent_, prior gate state resets (a new prompt is a new
   task), no waiver/approval literals are found.
-- The orchestrator dispatches the **planner** (loop cap: 3 per task). The
+- The orchestrator dispatches the **planner** (loop cap: `maxPlannerRounds`,
+  default 3 per task). The
   planner writes a plan with numbered `AC-n` / `chunk-N` entries under
   `## Decomposition` into the journal database's plan store.
 - The planner's delivery comes back with the status tail:
