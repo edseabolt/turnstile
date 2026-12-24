@@ -5,7 +5,7 @@ to landing, the opt-in features, waivers and approvals, installing and
 maintaining the plugin on both hosts, the CLI over the journal, and the
 configuration reference.
 
-Parent: docs/index.md · Children: markers, install-opencode, install-opencode-clone, install-opencode-agents, install-opencode-skills, install-claude-code, cli, features, configuration, waivers, worked-session, field-tested, differential-characterization, sandboxed-e2e · Siblings: architecture, journal
+Parent: docs/index.md · Children: markers, install-opencode, install-opencode-clone, install-opencode-agents, install-opencode-skills, install-claude-code, cli, features, configuration, configuration-reference, waivers, worked-session, worked-session-continued, field-tested, differential-characterization, sandboxed-e2e · Siblings: architecture, journal
 
 turnstile docs › usage
 
@@ -20,23 +20,25 @@ surface, gate state machine, policy injection), see
 
 ## Contents
 
-| Section                                                | File                                                                             |
-| ------------------------------------------------------ | -------------------------------------------------------------------------------- |
-| Markers (canonical examples)                           | [usage/markers.md](usage/markers.md)                                             |
-| A worked session                                       | [usage/worked-session.md](usage/worked-session.md)                               |
-| Opt-in features                                        | [usage/features.md](usage/features.md)                                           |
-| Waivers and approvals                                  | [usage/waivers.md](usage/waivers.md)                                             |
-| Installing on OpenCode                                 | [usage/install-opencode.md](usage/install-opencode.md)                           |
-| Developing from a clone                                | [usage/install-opencode-clone.md](usage/install-opencode-clone.md)               |
-| The pipeline agents (models, customization)            | [usage/install-opencode-agents.md](usage/install-opencode-agents.md)             |
-| Vendored skills                                        | [usage/install-opencode-skills.md](usage/install-opencode-skills.md)             |
-| Installing on Claude Code                              | [usage/install-claude-code.md](usage/install-claude-code.md)                     |
-| The CLI (all subcommands, JSON envelope)               | [usage/cli.md](usage/cli.md)                                                     |
-| CLI reference (per-command detail)                     | [usage/cli-reference.md](usage/cli-reference.md)                                 |
-| Configuration                                          | [usage/configuration.md](usage/configuration.md)                                 |
-| Field-tested on itself                                 | [usage/field-tested.md](usage/field-tested.md)                                   |
-| Differential characterization harness (worked example) | [usage/differential-characterization.md](usage/differential-characterization.md) |
-| Sandboxed e2e suite                                    | [usage/sandboxed-e2e.md](usage/sandboxed-e2e.md)                                 |
+| Section                                                   | File                                                                             |
+| --------------------------------------------------------- | -------------------------------------------------------------------------------- |
+| Markers (canonical examples)                              | [usage/markers.md](usage/markers.md)                                             |
+| A worked session                                          | [usage/worked-session.md](usage/worked-session.md)                               |
+| A worked session, continued (review, landing, follow-ons) | [usage/worked-session-continued.md](usage/worked-session-continued.md)           |
+| Opt-in features                                           | [usage/features.md](usage/features.md)                                           |
+| Waivers and approvals                                     | [usage/waivers.md](usage/waivers.md)                                             |
+| Installing on OpenCode                                    | [usage/install-opencode.md](usage/install-opencode.md)                           |
+| Developing from a clone                                   | [usage/install-opencode-clone.md](usage/install-opencode-clone.md)               |
+| The pipeline agents (models, customization)               | [usage/install-opencode-agents.md](usage/install-opencode-agents.md)             |
+| Vendored skills                                           | [usage/install-opencode-skills.md](usage/install-opencode-skills.md)             |
+| Installing on Claude Code                                 | [usage/install-claude-code.md](usage/install-claude-code.md)                     |
+| The CLI (all subcommands, JSON envelope)                  | [usage/cli.md](usage/cli.md)                                                     |
+| CLI reference (per-command detail)                        | [usage/cli-reference.md](usage/cli-reference.md)                                 |
+| Configuration                                             | [usage/configuration.md](usage/configuration.md)                                 |
+| Configuration reference (full key table)                  | [usage/configuration-reference.md](usage/configuration-reference.md)             |
+| Field-tested on itself                                    | [usage/field-tested.md](usage/field-tested.md)                                   |
+| Differential characterization harness (worked example)    | [usage/differential-characterization.md](usage/differential-characterization.md) |
+| Sandboxed e2e suite                                       | [usage/sandboxed-e2e.md](usage/sandboxed-e2e.md)                                 |
 
 ## Marker examples
 
