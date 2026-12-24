@@ -4,7 +4,7 @@
 
 ```sh
 npm install
-npm run ci           # ci:host (lint, format:check, typecheck, check:markers, test): host chain only; green on a fresh clone
+npm run ci           # ci:host (lint, format:check, typecheck, check:markers, check:links, test): host chain only; green on a fresh clone
 npm run ci:installed # install:check: only after `npm run init` on a machine with installed artifacts
 ```
 
@@ -12,6 +12,7 @@ npm run ci:installed # install:check: only after `npm run init` on a machine wit
 - `npm run format` / `format:check`: Prettier (`.prettierrc.json`)
 - `npm run typecheck`: `tsc --noEmit`, strict
 - `npm run check:markers`: marker-drift guard (see below)
+- `npm run check:links`: doc-link guard (relative links and anchors in README.md, CONTRIBUTING.md, AGENTS.md, docs/**)
 - `npm run lint:fix`: ESLint with `--fix`
 - `npm run init:copy`: the installer with real copies instead of symlinks
 - `npm run init:check`: the installer drift check

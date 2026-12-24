@@ -66,7 +66,7 @@ the gate; the Claude Code hook entry `claude-code/bin/turnstile-hook.ts`
 is covered:
 
 ```
-npm run ci           # ci:host (lint -> format:check -> typecheck -> check:markers -> test): host chain only
+npm run ci           # ci:host (lint -> format:check -> typecheck -> check:markers -> check:links -> test): host chain only
 npm run ci:installed # install:check: install-drift, run after npm run init
 ```
 
