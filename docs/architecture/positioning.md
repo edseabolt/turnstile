@@ -48,7 +48,7 @@ each maps to a turnstile mechanism:
   (`replayGatePasses`, `src/state/ledger.ts`), which is what makes gates
   reviewable after the fact and stateful across restarts.
 
-The README's pitch states the same three properties in one screen for
+The README's pitch states the same properties in one screen for
 arriving readers; this section is where a developer can see the mechanisms
 behind them.
 

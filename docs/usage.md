@@ -51,5 +51,4 @@ template-style `<n>` forms only.
 ## Proactive plan-review ask
 
 The `planReviewAsk` semantics are documented once, in
-[usage/features.md](usage/features.md) (canonical home; the README section
-summarizes it).
+[usage/features.md](usage/features.md) (the canonical home).

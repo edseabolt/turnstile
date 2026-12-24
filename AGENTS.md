@@ -53,7 +53,7 @@ model ids may be multi-segment, e.g. `oMLX/oQ/GLM-5.3-Flash-oQ4-mtp`;
 `--validate` checks concrete specs against `opencode models` and exits 1 on a
 miss; `--model`/`--validate` given without `--print-model-config` exit 2) and
 writes nothing: `install.mjs` prints the snippet and short-circuits before
-any manifest work (see the README).
+any manifest work (see `docs/usage/install-opencode-agents.md`).
 
 Verification tooling: ESLint + typescript-eslint (lint), Prettier
 (format), `tsc` strict (typecheck), and `scripts/check-markers.mjs` (marker
@@ -371,6 +371,6 @@ document describe, update them in the same change set, not as a follow-up.
   default value, key, or sub-block (`agents`, `toolPolicy`,
   `gitGates`) changes in `defaultConfig()`, update the example in the same
   change set, including the marker regex sources when `GATE_RE` /
-  `VERDICT_RE` change. The README documents the example as matching the
-  code defaults, so a stale example is a documented-behavior bug, not just
-  a stale snippet.
+  `VERDICT_RE` change. The configuration card (`docs/usage/configuration.md`)
+  documents the example as matching the code defaults, so a stale example is
+  a documented-behavior bug, not just a stale snippet.

@@ -3,7 +3,7 @@
 `npm run test:differential` drives HEAD's `src/` through identical inputs
 and records the outputs cell by cell, so a behavior snapshot is produced
 by a command, not by eye. It is the command behind a "behavior-preserving"
-claim, and the README only summarizes it; this section shows what a run
+claim; this section shows what a run
 prints and how to read it.
 
 The harness is sqlite-only `mode=self`: it records HEAD's outputs only.

@@ -68,7 +68,7 @@ turnstile docs › architecture › invariants
   (`signature-mismatch`). Restart grace survives exactly one prompt
   (`replayGrace`).
 - **Marker drift is mechanically checked.** The marker regexes in
-  `src/markers/markers.ts`, the examples in `README.md`, the `docs/usage.md` index,
+  `src/markers/markers.ts`, the examples in `docs/usage/markers.md`
   and `agents/*.md`, the policy prose in `src/policy/policy.ts`, and
   `scripts/evidence.mjs`'s MARKER_OK copy are validated together by
   `scripts/check-markers.mjs` (wired into `npm run ci`), including negative

@@ -108,8 +108,8 @@ trace format, and the exact block messages.
 ## Release checklist
 
 - At release: bump `HOST_COMPAT` in `src/hooks/host-compat.ts` when a new opencode
-  was tested, update the README compatibility matrix (including the tested
-  list), and run `npm run ci`.
+  was tested, update the compatibility matrix in `docs/architecture/claude-code.md`
+  (including the tested list), and run `npm run ci`.
 - `CHANGELOG.md` is updated by the gh-release skill as part of cutting a
   release: the `## [Unreleased]` section is renamed to the new version,
   populated, and a fresh empty `## [Unreleased]` is opened.

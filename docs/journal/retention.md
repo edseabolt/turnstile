@@ -95,8 +95,8 @@ conservative under-delete relative to the raw bound (never an over-delete).
 
 `opencode-turnstile retention --dry-run` reports each family's cut boundary
 and clamp position without deleting. The run prints a per-family summary
-(`--json` for the machine-readable envelope). See the README's command
-reference for the flags.
+(`--json` for the machine-readable envelope). See
+[../usage/cli.md](../usage/cli.md) for the flags.
 
 ## The approvals table's pruning surface
 
