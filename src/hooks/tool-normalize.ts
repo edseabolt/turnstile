@@ -1,7 +1,7 @@
 /**
  * @fileoverview Tool-name normalization boundary: the tool-class predicates
- * and the patch-text parsers that absorb host-side tool renames (issue #502:
- * OpenCode v2.4.4 delivers file edits as `tool: "patch"` with a `patchText`
+ * and the patch-text parsers that absorb host-side tool renames (a host may
+ * deliver file edits as `tool: "patch"` with a `patchText`
  * apply-patch body instead of `write`/`edit` with `filePath`/`path`). Pure
  * functions only; every guard and both tool-hook routings import from here
  * so a rename is absorbed in exactly one place.

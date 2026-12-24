@@ -1,7 +1,7 @@
 /**
  * @fileoverview Write/edit-surface liveness self-check: a pure, bounded,
  * journal-only state machine that watches the execute.after tool stream for
- * the issue-#502 drift class — a host that delivers file edits under a tool
+ * the surface-name drift class: a host that delivers file edits under a tool
  * name the write/edit routing never matches. Two compat rows are emitted,
  * both telemetry only (never a block): a `write-edit-surface-silent` row
  * once a session sees many tool events with zero write/edit-class events,

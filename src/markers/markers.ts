@@ -421,9 +421,9 @@ export function formatNearMissDiagnostics(
   journalPath: string,
   maxLines = 3,
 ): string {
-  const header = `[turnstile] marker: ${hits.length} near-miss marker(s) — the strict literal is required (journal: ${journalPath}):`
+  const header = `[turnstile] marker: ${hits.length} near-miss marker(s); the strict literal is required (journal: ${journalPath}):`
   const lines = hits.map(
-    (h) => `- found "${h.found}" — the ${h.label} marker is "${h.literal}" (exact string)`,
+    (h) => `- found "${h.found}"; the ${h.label} marker is "${h.literal}" (exact string)`,
   )
   return formatDiagnosticBlock(header, lines, maxLines)
 }
@@ -495,7 +495,7 @@ export function markerRetryPrompt(
     nearMisses.length === 0
       ? ""
       : `\n${formatDiagnosticBlock(
-          "[turnstile] marker: your output carried marker-shaped line(s) that did not parse — compare against the required format:",
+          "[turnstile] marker: your output carried marker-shaped line(s) that did not parse: compare against the required format:",
           nearMisses.map((line) => `- you wrote: \`${deTokenizeMarker(line)}\``),
           3,
         )}\n- required format: ${markerExampleOf(agents, agent)}`
@@ -503,7 +503,7 @@ export function markerRetryPrompt(
     "[turnstile] Your output was received and parsed. Your analysis is " +
     "complete. Restate only the marker that records the conclusion you " +
     "already reached; if your analysis produced counts, recompute them from " +
-    "your own recorded results — never invent or estimate counts. Replace " +
+    "your own recorded results; never invent or estimate counts. Replace " +
     "each `<n>` with your own recorded number. Do not " +
     "start new work. Reply with only the required marker as the first line, " +
     "followed by your existing conclusion. Your marker: " +

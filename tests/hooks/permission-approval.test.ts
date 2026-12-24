@@ -264,7 +264,7 @@ test("evaluate: red plan gate forces an ask naming the plan and its head", async
     await callPermission(h, "evaluate", event)
     // Effect + message are set in place; the message carries the file + head.
     assert.equal(event.effect, "ask")
-    assert.equal(event.message, "turnstile: plan approval required — plan.md: Sensitive body line.")
+    assert.equal(event.message, "turnstile: plan approval required: plan.md: Sensitive body line.")
     // The ask is journaled for later reply matching; it names the plan.
     const ask = journalEntries(metricsDir).find(
       (l) => l.type === "permission" && l.action === "ask",
@@ -321,7 +321,7 @@ test("evaluate: the plan-gate ask arm also fires on the 'subagent' action spelli
     const event: Record<string, any> = { sessionID: "p1", action: "subagent" }
     await callPermission(h, "evaluate", event)
     assert.equal(event.effect, "ask")
-    assert.equal(event.message, "turnstile: plan approval required — plan.md: Sensitive body line.")
+    assert.equal(event.message, "turnstile: plan approval required: plan.md: Sensitive body line.")
     const ask = journalEntries(metricsDir).find(
       (l) => l.type === "permission" && l.action === "ask",
     )
@@ -355,7 +355,7 @@ test("evaluate: trace:false redacts the plan body out of the ask message", async
     const event: Record<string, any> = { sessionID: "p1", action: "task" }
     await callPermission(h, "evaluate", event)
     assert.equal(event.effect, "ask")
-    assert.equal(event.message, "turnstile: plan approval required — plan.md")
+    assert.equal(event.message, "turnstile: plan approval required: plan.md")
     assert.ok(!/Sensitive body line/.test(event.message ?? ""))
   } finally {
     restore()
@@ -833,7 +833,7 @@ test("asked: a non-prefixed message under a live latch is not recorded; a prefix
       properties: {
         sessionID: "p1",
         id: "req-prefix",
-        message: "turnstile: plan approval required — plan.md: Some plan body text.",
+        message: "turnstile: plan approval required: plan.md: Some plan body text.",
       },
     })
     h.pushEvent({
@@ -983,7 +983,7 @@ test("reply: a message-prefixed plan ask is recorded and the map stays bounded",
         type: "permission.asked",
         properties: {
           id: `old-${i}`,
-          message: "turnstile: plan approval required — plan.md",
+          message: "turnstile: plan approval required: plan.md",
         },
       })
     }
@@ -1919,7 +1919,7 @@ test("asked: a prefixed plan-ask echo journals no latch-steal", async () => {
       properties: {
         sessionID: "p1",
         id: "pfx-1",
-        message: `${PLAN_ASK_MESSAGE_PREFIX} — plan.md: Some plan body text.`,
+        message: `${PLAN_ASK_MESSAGE_PREFIX}: plan.md: Some plan body text.`,
       },
     })
     assert.ok(
@@ -2597,7 +2597,7 @@ test("permission.asked/replied: hands-on prefix records and grants", async (t) =
       properties: {
         sessionID: "p1",
         id: "plan-pfx",
-        message: "turnstile: plan approval required — plan.md",
+        message: "turnstile: plan approval required: plan.md",
       },
     })
     h.pushEvent({

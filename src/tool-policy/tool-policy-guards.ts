@@ -38,7 +38,7 @@ import type { TurnstileConfig } from "../util/types.ts"
  * report until the reply lands).
  */
 export const LANDING_REQUIREMENT =
-  "pushing requires a reviewer VERDICT: APPROVE before landing — report this block to the user and stop; the gate releases only on the user's explicit approval (waiver) or an earned reviewer verdict"
+  "pushing requires a reviewer VERDICT: APPROVE before landing: report this block to the user and stop; the gate releases only on the user's explicit approval (waiver) or an earned reviewer verdict"
 
 /**
  * Core evidence-freshness text for the landing gate's dirty-evidence arm.
@@ -64,7 +64,7 @@ export const EVIDENCE_REQUIREMENT =
  * stop-and-report and drops the ask promise.
  */
 export const HANDSON_REQUIREMENT =
-  "parent-session write/edit requires the pipeline — dispatch the executor on the approved plan; report this block to the user and stop; the gate releases only on the user's explicit approval (waiver)"
+  "parent-session write/edit requires the pipeline: dispatch the executor on the approved plan; report this block to the user and stop; the gate releases only on the user's explicit approval (waiver)"
 
 /**
  * The conventional commit types the default `commitFormat` accepts, as one
@@ -81,7 +81,7 @@ const COMMIT_TYPE_LIST = "feat|fix|docs|style|refactor|perf|test|build|ci|chore|
  * is never denied by this text.
  */
 const COMMIT_EXPECTED =
-  `is not a conventional commit — must be '<type>(<scope>)?: <subject>' — type one of ` +
+  `is not a conventional commit: must be '<type>(<scope>)?: <subject>'; type one of ` +
   `${COMMIT_TYPE_LIST.split("|").join(", ")}, optional (scope), a ': ', '! ', or '!: ' ` +
   `separator, subject of 1-72 chars, at most one body line`
 
@@ -539,7 +539,7 @@ function blockInvalidCommit(
     `BLOCKED by turnstile: commit message '${
       message.length > 80 ? `${message.slice(0, 80)}…` : message
     }' ${COMMIT_EXPECTED}` +
-      `${customNote}${why ? ` — ${why}` : ""}${escalated ? ` ${COMMIT_EXAMPLE}` : ""}`,
+      `${customNote}${why ? `: ${why}` : ""}${escalated ? ` ${COMMIT_EXAMPLE}` : ""}`,
   )
 }
 
@@ -852,7 +852,7 @@ function lintOneCommand(
   if (analysis.uninspectable || analysis.messages.length === 0) {
     journalGateBlock(state, tool, sessionID, "commit-message-uninspectable")
     throw new BlockError(
-      `BLOCKED by turnstile: commit message could not be inspected — pass it with 'git commit -m <subject>' (-F/-t/--edit/-e are not inspectable)`,
+      `BLOCKED by turnstile: commit message could not be inspected: pass it with 'git commit -m <subject>' (-F/-t/--edit/-e are not inspectable)`,
     )
     // The `throw` exits the guard; later simple commands in this string
     // are not linted (the first failure is the one surfaced).

@@ -66,7 +66,7 @@ test("evaluateHostCompat flags below-min and at-or-above-max as incompatible", (
   assert.equal(below.verdict, "incompatible")
   assert.match(
     below.message,
-    /turnstile 0\.7\.0 expects opencode >=2\.0\.22,<3\.0\.0; you're on 2\.0\.21 — upgrade turnstile/,
+    /turnstile 0\.7\.0 expects opencode >=2\.0\.22,<3\.0\.0; you're on 2\.0\.21: upgrade turnstile/,
   )
   const atMax = evaluateHostCompat("3.0.0", "0.7.0", HOST_COMPAT)
   const above = evaluateHostCompat("3.1.0", null, HOST_COMPAT)

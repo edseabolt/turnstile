@@ -263,8 +263,8 @@ test("near-miss renderer pins the header, hit lines, and truncation tail", () =>
   )
   assert.equal(
     one,
-    `[turnstile] marker: 1 near-miss marker(s) — the strict literal is required (journal: /tmp/journal.jsonl):\n` +
-      `- found "USER_WAIVER:" — the waiver marker is "USER WAIVER:" (exact string)`,
+    `[turnstile] marker: 1 near-miss marker(s); the strict literal is required (journal: /tmp/journal.jsonl):\n` +
+      `- found "USER_WAIVER:"; the waiver marker is "USER WAIVER:" (exact string)`,
   )
   const four = Array.from({ length: 4 }, (_, i) => ({
     found: `FOUND${i}`,
@@ -274,7 +274,7 @@ test("near-miss renderer pins the header, hit lines, and truncation tail", () =>
   const truncated = formatNearMissDiagnostics(four, "/tmp/journal.jsonl")
   assert.ok(truncated.startsWith("[turnstile] marker: 4 near-miss marker(s)"))
   assert.ok(
-    truncated.includes(`- found "FOUND0" — the waiver marker is "USER WAIVER:" (exact string)`),
+    truncated.includes(`- found "FOUND0"; the waiver marker is "USER WAIVER:" (exact string)`),
   )
   assert.ok(!truncated.includes(`- found "FOUND3"`), "the fourth hit line is hidden")
   assert.ok(truncated.endsWith("\n(1 more; see the journal)"))
@@ -393,7 +393,7 @@ test("the near-miss diagnostic surfaces once on the next string tool output", as
     const out = String(first.result.output)
     assert.ok(out.startsWith("[turnstile] marker: 1 near-miss marker(s)"))
     assert.ok(
-      out.includes(`- found "USER_WAIVER:" — the waiver marker is "USER WAIVER:" (exact string)`),
+      out.includes(`- found "USER_WAIVER:"; the waiver marker is "USER WAIVER:" (exact string)`),
     )
     assert.ok(out.endsWith("FILE"), "the original output is preserved")
     const surfaced = surfacedEntries(metricsDir)
@@ -432,7 +432,7 @@ test("an approval near miss leaves the plan gate red and names the approval lite
     await callTool(h, "execute.after", first)
     assert.ok(
       String(first.result.output).includes(
-        `- found "PLAN_APPROVED:" — the plan approval marker is "PLAN APPROVED:" (exact string)`,
+        `- found "PLAN_APPROVED:"; the plan approval marker is "PLAN APPROVED:" (exact string)`,
       ),
     )
   } finally {

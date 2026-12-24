@@ -2488,7 +2488,7 @@ test("multi-plan: executor dispatch enforces the named or bound plan, never the 
       () => execDispatch(h, "p1", "do the work"),
       (e: Error) =>
         e.message ===
-        "BLOCKED by turnstile: plan \"z-work.md\" has a ## Decomposition block — executor dispatches must cite the chunk-N / AC-n they implement (accepted format: e.g. `chunk-2`, `chunk-2a`, or `AC-3`, hyphenated and case-exact; `Chunk-3`, `chunk 3`, `ac-2`, and `AC2` do not count). Dispatch the plan-reviewer subagent first; proceed with executor only after the plan-reviewer's first line is `VERDICT: APPROVE crit=<n> high=<n> med=<n> low=<n>`, or obtain an explicit user waiver (a user prompt this task must contain the literal marker 'USER WAIVER:' followed by the user's words).",
+        "BLOCKED by turnstile: plan \"z-work.md\" has a ## Decomposition block: executor dispatches must cite the chunk-N / AC-n they implement (accepted format: e.g. `chunk-2`, `chunk-2a`, or `AC-3`, hyphenated and case-exact; `Chunk-3`, `chunk 3`, `ac-2`, and `AC2` do not count). Dispatch the plan-reviewer subagent first; proceed with executor only after the plan-reviewer's first line is `VERDICT: APPROVE crit=<n> high=<n> med=<n> low=<n>`, or obtain an explicit user waiver (a user prompt this task must contain the literal marker 'USER WAIVER:' followed by the user's words).",
     )
     // A dispatch naming the decoy → blocked naming a-decoy.md.
     await assert.rejects(
@@ -2639,7 +2639,7 @@ test("multi-plan: the plan-gate ask names the session's bound plan, not the firs
     await callPermission(h, "evaluate", event)
     // The ask names z-work.md and its body, never a-decoy.md.
     assert.equal(event.effect, "ask")
-    assert.match(event.message, /^turnstile: plan approval required — z-work\.md: work body line\./)
+    assert.match(event.message, /^turnstile: plan approval required: z-work\.md: work body line\./)
     assert.doesNotMatch(event.message, /a-decoy\.md/)
     const ask = journalEntries(metricsDir).find(
       (l) => l.type === "permission" && l.action === "ask",

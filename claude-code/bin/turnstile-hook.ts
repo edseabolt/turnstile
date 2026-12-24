@@ -334,7 +334,7 @@ function isEnforceDeps(deps: ShimDeps): deps is ShimDeps & EnforceDeps {
 
 /**
  * Enforces one raw stdin payload: parses the JSON (unparseable input allows,
- * fail-open) and routes it through the shim — the state-backed two-gate path
+ * fail-open) and routes it through the shim: the state-backed two-gate path
  * when the deps carry the enforcement seams, the translation-only path
  * otherwise.
  * @param raw The raw stdin text.

@@ -500,7 +500,7 @@ function maintenanceCappedBlockBody(
   })
   throw new BlockError(
     `BLOCKED by turnstile: the maintenance dispatch cap (${MAINTENANCE_MAX_PER_PLAN}) is spent ` +
-      `for plan "${plan}" — dispatch the ${st.config.agents.planReviewer} subagent for a ` +
+      `for plan "${plan}": dispatch the ${st.config.agents.planReviewer} subagent for a ` +
       `re-review, or obtain an explicit user waiver (a user prompt this task must contain ` +
       `the literal marker '${st.config.waiverMarker}' followed by the user's words).`,
     "plan-gate",
@@ -763,7 +763,7 @@ function questionTimeoutResumeBody(
   st.questionBlocks.delete(blockKey)
   st.journaler.journal({ type: "question", sessionID, action: "timeout" })
   return (
-    `${prompt}\n[turnstile] question timed out unanswered; resuming — ` +
+    `${prompt}\n[turnstile] question timed out unanswered; resuming: ` +
     `the executor's question was: ${question}`
   )
 }

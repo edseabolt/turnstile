@@ -175,7 +175,7 @@ test("enforce mode blocks the dispatch that would cross the token cap", async ()
     (e: Error) =>
       e instanceof BlockError &&
       e.message ===
-        "BLOCKED by turnstile: task token budget (27 of 20) exhausted — the task has spent its " +
+        "BLOCKED by turnstile: task token budget (27 of 20) exhausted: the task has spent its " +
           "configured tokenBudget ceiling. STOP: do not dispatch further subagents. Escalate to the " +
           "user: report the budget exhaustion and wait for new instructions (a new task resets the " +
           "counters; raise maxTokensPerTask/maxCostPerTaskUsd in your config to widen the budget).",

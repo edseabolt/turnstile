@@ -61,7 +61,7 @@ async function dispatch(
 
 /** Requirements loop-cap block message at cap 2. */
 const REQUIREMENTS_LOOP_CAP_MESSAGE =
-  "BLOCKED by turnstile: requirements dispatch limit (2) reached this task — the pipeline is looping. " +
+  "BLOCKED by turnstile: requirements dispatch limit (2) reached this task: the pipeline is looping. " +
   "STOP: do not re-dispatch requirements. Escalate to the user: report the repeated requirements " +
   "failures and wait for new instructions (a new task resets the caps; raise maxRequirementsRounds in your config to widen the cap)."
 

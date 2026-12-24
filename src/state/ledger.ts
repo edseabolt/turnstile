@@ -1074,9 +1074,9 @@ function clearEnsembleReplay(maps: ReplayMaps, sessionID: string): void {
  * witness is not replay-restorable, so the dispatch count is the only
  * witness here. The verdict clause mirrors the credited-approval semantics of
  * `restoreReviewApprovals`: an APPROVE keeps the count only when it would NOT
- * be credited there — i.e. it carries an explicit refusal stamp
- * (`refusedApprove:true`) or is attributed to an agent other than the
- * configured reviewer. A credited APPROVE means the review completed, so the
+ * be credited there (i.e. it carries an explicit refusal stamp
+ * `refusedApprove:true`, or it is attributed to an agent other than the
+ * configured reviewer). A credited APPROVE means the review completed, so the
  * count is cleared like any other completed task. The verdict comparison is a
  * raw string compare (not `verdictResultOf`): the map already stores the
  * classified result.
@@ -1370,7 +1370,7 @@ function foldTaskComplete(maps: ReplayMaps, sessionID: string, reviewerAgent: st
   fold.taskComplete = true
   maps.scopeFolds.set(sessionID, fold)
   // A completed task's ensemble state is task-scoped: the count and refusal
-  // stamp must not restore into the next task's bucket — unless the review
+  // stamp must not restore into the next task's bucket, unless the review
   // was interrupted mid-flight, where the count is the recovery carry's
   // witness (isInterruptedReview on the restored bucket).
   if (!replayInterruptedReview(maps, sessionID, reviewerAgent)) clearEnsembleReplay(maps, sessionID)

@@ -47,7 +47,7 @@ const NO_PLAN_MESSAGE =
 /** The out-of-scope clause the plan-gate block appends when the live waiver
  *  is scoped to a stage outside its group (the planner stage here). */
 const PLAN_OUT_OF_SCOPE_PLANNER_CLAUSE =
-  " A user waiver is live this task but is scoped to: planner — it does not cover this gate; name executor or plan-reviewer in a new waiver or escalate."
+  " A user waiver is live this task but is scoped to: planner; it does not cover this gate; name executor or plan-reviewer in a new waiver or escalate."
 
 /** True when a git binary is available, so the worktree test can run. */
 const hasGit = spawnSync("git", ["--version"]).error === undefined

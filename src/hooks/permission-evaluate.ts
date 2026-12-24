@@ -41,8 +41,8 @@ function forcePlanAsk(
 ): void {
   pe.effect = "ask"
   pe.message = head
-    ? `${PLAN_ASK_MESSAGE_PREFIX} — ${file}: ${head}`
-    : `${PLAN_ASK_MESSAGE_PREFIX} — ${file}`
+    ? `${PLAN_ASK_MESSAGE_PREFIX}: ${file}: ${head}`
+    : `${PLAN_ASK_MESSAGE_PREFIX}: ${file}`
   ctx.awaitingPlanAsk.set(parent, Date.now())
   ctx.boundAwaitingAsks()
   ctx.journaler.journal({

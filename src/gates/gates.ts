@@ -335,7 +335,7 @@ export interface Gates {
    * absent dir, or an unreadable dir fail open to undefined (the approval
    * stays unbound and keeps the dir-signature rule). When `text` is
    * non-empty, a unique decomposed plan whose filename carries one of the
-   * text's issue numbers binds first — a deliberate divergence from the
+   * text's issue numbers binds first, a deliberate divergence from the
    * Claude Code human arm's candidates-first order, because the observed
    * mis-bind was a unique-but-wrong candidate (a prose citation of an
    * unrelated plan); otherwise the candidates intersection rule applies

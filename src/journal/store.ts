@@ -233,7 +233,7 @@ export interface WriteTx {
    * the boundary cursor `through` (the opaque token `insertEntry` returned).
    * The cut computes the boundary outside the port; the port owns only the
    * prefix delete. Two constraints the cut must honor: the boundary must
-   * leave a survivor (a delete that would empty the family is rejected —
+   * leave a survivor (a delete that would empty the family is rejected:
    * the cut could not re-stamp an oldest survivor, and the family's next
    * append would chain from the surviving head as an unstamped row that
    * verify permanently rejects), and the delete can remove a stamped

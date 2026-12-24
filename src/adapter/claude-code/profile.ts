@@ -351,8 +351,8 @@ function planGateDecision(deps: PlanGateDeps): GateVerdict {
   }
   // Executor-scoped: the plan-reviewer (and any other stage) must be
   // dispatchable while the gate is red, or the approval could never be
-  // earned — the same scoping as the OpenCode dispatch guard's executor
-  // branch.
+  // earned (the same scoping as the OpenCode dispatch guard's executor
+  // branch).
   if (deps.targetAgent !== "executor") return ALLOW
   return executorPlanVerdict(deps, deps.plans.get(deps.projectDir))
 }

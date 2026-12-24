@@ -162,7 +162,7 @@ test("guardCommitMessage: the enforce error names the subject and the expected s
     (e: Error) => {
       assert.match(e.message, /^BLOCKED by turnstile: commit message 'garbage subject'/)
       assert.ok(
-        e.message.includes("is not a conventional commit — must be '<type>(<scope>)?: <subject>'"),
+        e.message.includes("is not a conventional commit: must be '<type>(<scope>)?: <subject>'"),
       )
       assert.match(
         e.message,

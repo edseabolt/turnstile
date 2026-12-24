@@ -68,8 +68,8 @@ function compiledEvidencePattern(deps: EvidenceDeps): RegExp {
 
 /**
  * Extracts a Bash run's exit from a PostToolUse tool_response. Reads `exit`
- * then `exitCode` off an object response; accepts a finite number only —
- * the shared gate (`isEvidenceObservation`) requires a strict numeric exit,
+ * then `exitCode` off an object response; accepts a finite number only,
+ * because the shared gate (`isEvidenceObservation`) requires a strict numeric exit,
  * so a numeric string could never journal a row that counts. Deliberately
  * never reads `code`: the Code tool's response uses that key for executed
  * source text, not an exit status. Returns null when no exit is present.

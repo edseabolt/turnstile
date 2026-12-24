@@ -322,9 +322,9 @@ function recordLandingAskEcho(ctx: TurnstileContext, id: string, sid: string): v
 
 /**
  * Extracts the plan file a plan-gate ask names from its echoed message:
- * the evaluate handler composes `${PREFIX} — ${file}`, optionally followed
+ * the evaluate handler composes `${PREFIX}: ${file}`, optionally followed
  * by `: ${head}` when the trace quotes the plan head, so the file is the
- * text between the dash separator and the first head separator. A message
+ * text between the prefix separator and the first head separator. A message
  * without the prefix (the stolen-latch empty echo) names no file. A file
  * name containing ": " would truncate at it; the binding then fails to
  * resolve and fails open (journaled, never thrown).
@@ -334,7 +334,7 @@ function recordLandingAskEcho(ctx: TurnstileContext, id: string, sid: string): v
 function planFileFromAskMessage(message: string): string {
   if (!message.startsWith(PLAN_ASK_MESSAGE_PREFIX)) return ""
   const rest = message.slice(PLAN_ASK_MESSAGE_PREFIX.length).trimStart()
-  const body = rest.startsWith("—") ? rest.slice(1).trimStart() : rest
+  const body = rest.startsWith(":") ? rest.slice(1).trimStart() : rest
   const head = body.indexOf(": ")
   return head === -1 ? body : body.slice(0, head)
 }
@@ -469,7 +469,7 @@ function journalProvDenied(ctx: TurnstileContext, sessionID: string, kind: ProvD
  * echo); the caller skips it when the approval was already human-stamped
  * before the grant (a human prompt approval: the durable row already
  * carries human provenance). Fail-open: a resolution failure or a throw
- * is journaled and never propagates — the in-memory approval stamps as
+ * is journaled and never propagates: the in-memory approval stamps as
  * before the binding existed, with no durable write.
  * @param ctx The shared per-setup context.
  * @param planRecord The recorded ask the reply applies to.

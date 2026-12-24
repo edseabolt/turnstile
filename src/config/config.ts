@@ -743,7 +743,7 @@ function failOnUnknownKeys(warnings: string[]): void {
   const unknown = warnings.filter(isUnknownKeyWarning)
   if (unknown.length === 0) return
   throw new Error(
-    `[turnstile] config load failed: unknown key(s) — ${unknown.join("; ")}; ` +
+    `[turnstile] config load failed: unknown key(s): ${unknown.join("; ")}; ` +
       `fix or remove them in the config file (valid keys: schemas/turnstile.schema.json)`,
   )
 }
