@@ -167,7 +167,7 @@ export function searchedSessionIds(sessionID: string, search: EvidenceSearch): s
  * for the searched scope; a comma-joined `id (reason)` list when
  * attributable executions exist (attributed children first, then
  * unattributable ones, insertion order); or an unattributable list after a
- * "none —" lead-in when only unattributable children carry executions.
+ * "none;" lead-in when only unattributable children carry executions.
  * Labels stay timestamp-factual: the evidence layer stores execution
  * timestamps only, so an attributed child's executions predate the current
  * task window (a verdict-layer "unwaived" notion would over-claim here).

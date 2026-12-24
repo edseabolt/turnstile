@@ -8,7 +8,7 @@
  * (`execute.before`/`after`, `prompt`/`generate`/`compaction`,
  * `permission.evaluate`, `event.subscribe`). Enforcement is fail-open:
  * every hook body is guarded, internal errors are journaled, and the tool
- * call proceeds — only deliberate `BLOCKED by turnstile:` gate decisions
+ * call proceeds; only deliberate `BLOCKED by turnstile:` gate decisions
  * throw.
  *
  * Contract-level rules (the enforced detail: gates, state fields, escape
