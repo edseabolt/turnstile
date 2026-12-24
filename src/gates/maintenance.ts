@@ -56,9 +56,10 @@ export function maintenanceDeclared(prompt: string, plan: string, candidates: st
 
 /**
  * Eligibility of one working-tree file for a maintenance dispatch. Allowed
- * surfaces: docs (`docs/*.md`), `README.md`, `CONTRIBUTING.md`, and
- * `agents/*.md` prose: the marker-validated ones (docs/usage/markers.md,
- * agents/*.md) only when the marker guard passes. Anything else (the
+ * surfaces: docs (`docs/*.md`), `CONTRIBUTING.md`, and `agents/*.md` prose;
+ * README.md is not a maintenance surface (it no longer carries marker
+ * examples). The marker-validated ones (docs/usage/markers.md, agents/*.md)
+ * qualify only when the marker guard passes. Anything else (the
  * src/tests/bin/scripts trees, the exact config/schema/example files, or any
  * unrecognized path: disqualifies (fail closed). Plans live in the turnstile
  * database, not in the tree, so no plan surface exists here.

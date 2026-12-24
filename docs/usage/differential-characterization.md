@@ -14,6 +14,10 @@ ref-repoint, and the ref-era drift-tolerance rules (skip on absent ref,
 `NEW-IN-HEAD`/`REMOVED-IN-HEAD` cells, diff divergence, re-pointing
 `--ref`) return with it.
 
+Parent: docs/usage.md · Children: none · Siblings: markers, install-opencode, install-opencode-clone, install-opencode-agents, install-opencode-skills, install-claude-code, cli, features, configuration, configuration-reference, waivers, approvals-escalation, worked-session, worked-session-continued, field-tested, sandboxed-e2e, sandboxed-e2e-real
+
+turnstile docs › usage › differential-characterization
+
 ### Running it
 
 ```sh

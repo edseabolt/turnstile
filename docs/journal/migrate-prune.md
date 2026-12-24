@@ -3,7 +3,7 @@
 `migrate --prune` deletes the legacy files a completed migration already
 converted, so the legacy trees do not have to be cleaned by hand.
 
-Parent: docs/journal/migration.md · Children: none · Siblings: file-layout, entry-types, rotation, retention, replay, evidence, evidence-badge, chain, chain-verification, anchors, anchors-plugin-sink, startup-guards
+Parent: docs/journal/migration.md · Children: none · Siblings: file-layout, entry-types, rotation, retention, replay, evidence, evidence-badge, chain, chain-verification, anchors, anchors-plugin-sink, startup-guards (architecture)
 
 turnstile docs › journal › migrate-prune
 

@@ -92,13 +92,16 @@ opencode-turnstile status | grep "loaded plugin"
 ```
 
 If that line's version is older than the installed package, a process still
-runs the old module: restart it.
+runs the old module: restart it. No `loaded plugin` line at all means the
+heartbeat row carried no version (observed on symlink installs): restart
+the host and re-check, or read the newest `setup` row in the journal
+database directly.
 
 Verify a clone with:
 
 ```sh
 npm install
-npm run ci            # lint, format, typecheck, marker drift, 100% coverage gate
+npm run ci            # lint, format, typecheck, marker drift, doc links, 100% coverage gate
 npm run ci:installed  # install-drift check; run after `npm run init`
 ```
 

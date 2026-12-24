@@ -20,6 +20,8 @@ turnstile docs › index
 
 Every card under `docs/` carries a `Parent` / `Children` / `Siblings` nav
 line and a breadcrumb line, so a reader or an agent can walk the tree from
-any card without a search index. Start here, or search `docs/` for the
+any card without a search index. Children lists a card's direct children; a
+hub's Children lists the section's descendants; Siblings lists the card's
+section peers. Start here, or search `docs/` for the
 topic; each hub lists its section files in its Contents table, and each
 section file links back to its hub.

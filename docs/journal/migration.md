@@ -7,7 +7,7 @@ and the Claude Code telemetry and evidence sinks) converts them with
 `migrate` before the plugin starts; the fail-closed startup guard that
 forces this lives in [startup-guards](../architecture/startup-guards.md).
 
-Parent: docs/journal.md · Children: migrate-prune · Siblings: file-layout, entry-types, rotation, retention, replay, evidence, evidence-badge, chain, chain-verification, anchors, anchors-plugin-sink, startup-guards
+Parent: docs/journal.md · Children: migrate-prune · Siblings: file-layout, entry-types, rotation, retention, replay, evidence, evidence-badge, chain, chain-verification, anchors, anchors-plugin-sink, startup-guards (architecture)
 
 turnstile docs › journal › migration
 

@@ -1,8 +1,12 @@
 // CI guard: every relative markdown link and #anchor in README.md,
 // CONTRIBUTING.md, AGENTS.md, and docs/** must resolve against the repo tree
 // and, for .md targets, against a real heading in the target file. External
-// links (http/https/mailto) and absolute paths are out of scope. Exits 1 on
-// the first broken link or anchor, printing file:line and the broken target.
+// links (http/https/mailto) and absolute paths are out of scope. Two accepted
+// scope exclusions: reference-style links (`[text]: url` definitions) are
+// unchecked, and duplicate-heading `-N` anchor suffixes are not resolved (a
+// link to the second of two same-named headings reports a false break). Exits
+// 1 on the first broken link or anchor, printing file:line and the broken
+// target.
 import { existsSync, readdirSync, readFileSync } from "node:fs"
 import { dirname, join, relative, resolve } from "node:path"
 import { fileURLToPath } from "node:url"
@@ -108,13 +112,21 @@ function githubSlug(heading) {
 
 /**
  * Splits a decoded target into its path part ("" for a same-page anchor) and
- * its #anchor fragment.
+ * its #anchor fragment. Returns null when the target carries malformed
+ * percent-encoding and cannot be decoded; the caller reports that as a
+ * broken link instead of crashing.
  *
  * @param {string} target The raw link target inside parentheses.
- * @returns {[string, string]} The path part and the anchor fragment.
+ * @returns {[string, string] | null} The path part and the anchor fragment,
+ *   or null on a decoding failure.
  */
 function splitTarget(target) {
-  const decoded = decodeURIComponent(target)
+  let decoded
+  try {
+    decoded = decodeURIComponent(target)
+  } catch {
+    return null
+  }
   const hash = decoded.indexOf("#")
   if (hash === -1) return [decoded, ""]
   return [decoded.slice(0, hash), decoded.slice(hash + 1)]
@@ -146,7 +158,9 @@ function checkFile(file) {
  *   same-page anchors.
  */
 function checkLink(file, line, target, ownSlugs) {
-  const [pathPart, anchor] = splitTarget(target)
+  const split = splitTarget(target)
+  if (split === null) fail(file, line, target, "malformed percent-encoding")
+  const [pathPart, anchor] = split
   const targetFile = pathPart === "" ? file : resolve(dirname(file), pathPart)
   if (!existsSync(targetFile)) fail(file, line, target, "target file not found")
   checked++
