@@ -73,8 +73,8 @@ function targetDirValue(words: string[]): string | undefined {
  * non-wrapper simple command: the last non-flag operand of
  * `cp`/`mv`/`truncate`/`install`/`rsync`/`ln` (the destination; the
  * destination-first `-t`/`--target=` form takes the flag's value instead),
- * every non-flag `touch` operand, every non-`/dev` `of=` value of `dd`, and
- * — for a `sed` carrying an in-place flag — every non-flag operand after the
+ * every non-flag `touch` operand, every non-`/dev` `of=` value of `dd`, and, for a `sed` carrying an
+ * in-place flag, every non-flag operand after the
  * first (the script; with `-e`/`-f`-supplied scripts the first file is
  * missed, a documented string-matching limit, not a hole in the redirect/
  * `tee` coverage). Process-substitution operands are not parsed as commands
@@ -116,8 +116,8 @@ function collectDestinations(head: string, words: string[], targets: string[]): 
 /**
  * Collects the write targets ONE simple command names, for the journal guard
  * only: the shared redirect/`tee` targets, the destination families in
- * {@link collectDestinations}, and — journal-guard-specific so the hands-on
- * ladder's behavior is untouched — the targets inside a `sh`/`bash`/`eval`
+ * {@link collectDestinations}, and (journal-guard-specific, so the hands-on
+ * ladder's behavior is untouched) the targets inside a `sh`/`bash`/`eval`
  * wrapper's quoted payload string, collected recursively (depth-capped;
  * `env sh -c …` is covered because the prefix stripper removes `env`).
  * @param simple One simple command string (already separator-split).
@@ -264,7 +264,7 @@ export function guardJournalPath(
  * absent/non-string. The caller's write-shape verdict is deliberately NOT
  * consulted: a `sh -c "echo x > <journal>"` payload classifies `none` (the
  * wrapper head has no write shape of its own), yet its inner target is a
- * real write, so every command is collected instead — reads still collect no
+ * real write, so every command is collected instead: reads still collect no
  * target, so `cat`/`tail`/`grep` on the journal stay allowed. Per simple
  * command ({@link splitBashWriteSimples}), heredoc body simples are skipped
  * (stdin data, never writes); each collected write target

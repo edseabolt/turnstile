@@ -29,8 +29,8 @@ export function asSessionID(value: unknown): string {
 export type Delivery =
   | { kind: "string"; child: string; text: string } // v1 task: string output, child-keyed event
   | { kind: "structured"; child: string; text: string } // v2 subagent: structured output, parent-keyed event
-  | { kind: "unknown"; child: string; text: ""; shape: string } // present but unclassifiable — journaled loudly
-  | { kind: "absent"; child: string; text: "" } // nothing to deliver — documented silent case
+  | { kind: "unknown"; child: string; text: ""; shape: string } // present but unclassifiable (journaled loudly)
+  | { kind: "absent"; child: string; text: "" } // nothing to deliver (a documented silent case)
   | {
       // a tool result emitted by a session other than the resolved child (the
       // parent-side background-subagent acknowledgment among them): text

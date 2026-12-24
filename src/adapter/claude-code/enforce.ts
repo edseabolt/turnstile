@@ -188,7 +188,7 @@ function dispatchPromptOf(payload: ClaudeCodePayload): string {
  * is a Stop (vs a child result). The transcript channel is surface-scoped: a
  * child result falls back only to the child's own transcript
  * (`agent_transcript_path`), a Stop only to the session transcript
- * (`transcript_path`) — a child result never reads the parent transcript, so
+ * (`transcript_path`). A child result never reads the parent transcript, so
  * a parent-side marker cannot false-PASS a child's review.
  * @param payload The host payload (lenient at the wire).
  * @returns The review capture.

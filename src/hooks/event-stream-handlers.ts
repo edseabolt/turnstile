@@ -469,7 +469,7 @@ function journalProvDenied(ctx: TurnstileContext, sessionID: string, kind: ProvD
  * echo); the caller skips it when the approval was already human-stamped
  * before the grant (a human prompt approval: the durable row already
  * carries human provenance). Fail-open: a resolution failure or a throw
- * is journaled and never propagates — the in-memory approval stamps as
+ * is journaled and never propagates: the in-memory approval stamps as
  * before the binding existed, with no durable write.
  * @param ctx The shared per-setup context.
  * @param planRecord The recorded ask the reply applies to.
