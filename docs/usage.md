@@ -19,7 +19,8 @@ in [`journal.md`](journal.md).
 | ------------------------------------------------------ | -------------------------------------------------------------------------------- |
 | A worked session                                       | [usage/worked-session.md](usage/worked-session.md)                               |
 | Waivers and approvals                                  | [usage/waivers.md](usage/waivers.md)                                             |
-| Installing and maintaining                             | [usage/install.md](usage/install.md)                                             |
+| Installing on OpenCode                                 | [usage/install-opencode.md](usage/install-opencode.md)                           |
+| Installing on Claude Code                              | [usage/install-claude-code.md](usage/install-claude-code.md)                     |
 | Configuration                                          | [usage/configuration.md](usage/configuration.md)                                 |
 | Files and journals                                     | [usage/files-and-journals.md](usage/files-and-journals.md)                       |
 | Status                                                 | [usage/status.md](usage/status.md)                                               |
@@ -32,24 +33,8 @@ in [`journal.md`](journal.md).
 
 ## Marker quick-reference
 
-Pipeline subagents emit machine-checkable markers as the first line of their
-output. The test-runner emits the gate marker; the reviewers emit the verdict
-marker; the executor may stop and ask with the question marker:
-
-```text
-GATE: PASS tests=12 passed=12 failed=0
-VERDICT: APPROVE crit=3 high=1 med=0 low=0
-QUESTION: should chunk 3 use worker pools or a queue?
-```
-
-A `GATE: FAIL tests=… passed=… failed=…` un-greens an earlier PASS
-(latest-wins), and a `VERDICT: BLOCK crit=… high=… med=… low=…` sends the
-plan back to the planner. An executor `QUESTION:` pauses the pipeline for
-the task: relay the question to the user, then re-dispatch with the answer
-as the dispatch prompt; the user can cancel instead with `QUESTION
-CANCELLED:` in their own prompt. The full semantics live in
-[usage/worked-session.md](usage/worked-session.md) and
-[architecture/gates.md](architecture/gates.md).
+The canonical marker examples live in
+[usage/markers.md](usage/markers.md).
 
 ## Proactive plan-review ask
 

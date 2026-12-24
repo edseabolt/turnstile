@@ -46,8 +46,9 @@ test("maintenance rules: the declaration needs the plan in scope and the word", 
 })
 
 test("maintenance rules: marker-sensitive surfaces", () => {
-  assert.equal(maintenanceMarkerSensitive("README.md"), true)
-  assert.equal(maintenanceMarkerSensitive("docs/usage.md"), true)
+  assert.equal(maintenanceMarkerSensitive("docs/usage/markers.md"), true)
+  assert.equal(maintenanceMarkerSensitive("README.md"), false)
+  assert.equal(maintenanceMarkerSensitive("docs/usage.md"), false)
   assert.equal(maintenanceMarkerSensitive("agents/executor.md"), true)
   assert.equal(maintenanceMarkerSensitive("docs/architecture.md"), false)
   assert.equal(maintenanceMarkerSensitive("CONTRIBUTING.md"), false)
@@ -59,11 +60,16 @@ test("maintenance rules: per-file eligibility matrix", () => {
   assert.equal(maintenanceFileEligible("CONTRIBUTING.md", false), true)
   assert.equal(maintenanceFileEligible("docs/architecture.md", false), true)
   // Marker-validated surfaces need a passing guard.
-  assert.equal(maintenanceFileEligible("README.md", false), false)
-  assert.equal(maintenanceFileEligible("README.md", true), true)
-  assert.equal(maintenanceFileEligible("docs/usage.md", true), true)
+  assert.equal(maintenanceFileEligible("docs/usage/markers.md", false), false)
+  assert.equal(maintenanceFileEligible("docs/usage/markers.md", true), true)
   assert.equal(maintenanceFileEligible("agents/executor.md", true), true)
   assert.equal(maintenanceFileEligible("agents/executor.md", false), false)
+  // README.md carries no marker examples now: it is not a docs path and not
+  // marker-sensitive, so it is ineligible outright. The usage hub keeps its
+  // plain docs-path eligibility without the guard.
+  assert.equal(maintenanceFileEligible("README.md", false), false)
+  assert.equal(maintenanceFileEligible("README.md", true), false)
+  assert.equal(maintenanceFileEligible("docs/usage.md", false), true)
   // Forbidden trees and exact files.
   for (const f of [
     "src/gates-plan.ts",
@@ -370,7 +376,7 @@ test("maintenance flow: an ineligible diff under a live approval rides the ordin
   }
 })
 
-test("maintenance flow: a README edit qualifies only when the marker guard passes", async () => {
+test("maintenance flow: a markers-card edit qualifies only when the marker guard passes", async () => {
   // Passing guard: admitted.
   {
     const { h, restore, metricsDir } = await bootMaint({
@@ -378,7 +384,8 @@ test("maintenance flow: a README edit qualifies only when the marker guard passe
     })
     try {
       await approvePlan(h, "plan.md")
-      fs.writeFileSync(path.join(process.cwd(), "README.md"), "# t\n")
+      fs.mkdirSync(path.join(process.cwd(), "docs/usage"), { recursive: true })
+      fs.writeFileSync(path.join(process.cwd(), "docs/usage/markers.md"), "# t\n")
       await callTool(h, "execute.before", {
         sessionID: "p1",
         tool: "task",
@@ -398,7 +405,8 @@ test("maintenance flow: a README edit qualifies only when the marker guard passe
     })
     try {
       await approvePlan(h, "plan.md")
-      fs.writeFileSync(path.join(process.cwd(), "README.md"), "# t\n")
+      fs.mkdirSync(path.join(process.cwd(), "docs/usage"), { recursive: true })
+      fs.writeFileSync(path.join(process.cwd(), "docs/usage/markers.md"), "# t\n")
       await callTool(h, "execute.before", {
         sessionID: "p1",
         tool: "task",
@@ -415,7 +423,8 @@ test("maintenance flow: a README edit qualifies only when the marker guard passe
     const { h, restore, metricsDir } = await bootMaint({})
     try {
       await approvePlan(h, "plan.md")
-      fs.writeFileSync(path.join(process.cwd(), "README.md"), "# t\n")
+      fs.mkdirSync(path.join(process.cwd(), "docs/usage"), { recursive: true })
+      fs.writeFileSync(path.join(process.cwd(), "docs/usage/markers.md"), "# t\n")
       await callTool(h, "execute.before", {
         sessionID: "p1",
         tool: "task",

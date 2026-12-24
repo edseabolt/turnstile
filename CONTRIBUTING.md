@@ -38,9 +38,9 @@ See `docs/usage/differential-characterization.md` for the scenario list.
 
 ## Repo rules
 
-1. **Marker drift:** the regex literals in `src/markers/markers.ts` and the marker
-   examples in `README.md`, `docs/usage.md` (the usage index), `agents/*.md`,
-   and the policy
+1. **Marker drift:** the regex literals in `src/markers/markers.ts` and the
+   marker examples in `docs/usage/markers.md` (the canonical block),
+   `agents/*.md`, and the policy
    templates in `src/policy/policy.ts` are synced by `scripts/check-markers.mjs`,
    which extracts the literals by name and asserts every example parses.
    Edit all sides together; `prettier-ignore` comments on the literals
