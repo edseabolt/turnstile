@@ -1,13 +1,11 @@
 # Journal: catalog, replay, and tamper evidence
 
+[← docs/index.md](index.md)
+
 The journal is the plugin's only persistence edge: one SQLite database per
 turnstile home that records every dispatch, gate transition, verdict, and
 blocked call, restores state on restart, and carries the tamper-evidence
 chain.
-
-Parent: docs/index.md · Children: file-layout, entry-types, rotation, retention, replay, evidence, evidence-badge, chain, chain-verification, anchors, anchors-plugin-sink, migration · Siblings: architecture, usage
-
-turnstile docs › journal
 
 The state-machine view of the same journal (what replay restores into gate
 state) lives in

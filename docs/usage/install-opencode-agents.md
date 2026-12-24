@@ -1,12 +1,10 @@
 # Turnstile: The pipeline agents
 
+[← docs/usage/install-opencode.md](install-opencode.md)
+
 The eight agent definitions the pipeline dispatches: how they inherit
 models, how to pin one, and the two sanctioned ways to customize the
 pipeline.
-
-Parent: docs/usage/install-opencode.md · Children: none · Siblings: install-opencode-clone, install-opencode-skills, install-claude-code
-
-turnstile docs › usage › install-opencode-agents
 
 ### Set the agents' models
 

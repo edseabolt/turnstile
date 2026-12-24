@@ -1,11 +1,9 @@
 # Claude Code adapter
 
+[← docs/architecture.md](../architecture.md)
+
 How turnstile runs on Claude Code: a command-hook shim with a declarative
 registration and a minimal two-gate enforcement profile.
-
-Parent: docs/architecture.md · Children: claude-code-gates, claude-code-review-capture, claude-code-plan-approval, claude-code-hooks · Siblings: gates, gates-lifecycle, gates-dispatch, gates-tool, gates-modes, gates-review-credit, gates-opt-ins, hooks, hooks-session, hooks-tool, hooks-permission-events, startup-guards, task-flow, persistence, persistence-cc, policy-injection, policy-injection-cc, policy-status-tail, security, invariants, positioning
-
-turnstile docs › architecture › claude-code
 
 Turnstile also runs on Claude Code through a command-hook shim instead of a
 promise plugin. Registration is declarative: `claude-code/hooks/hooks.json`

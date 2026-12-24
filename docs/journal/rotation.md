@@ -1,14 +1,12 @@
 # Journal rotation and the legacy file world
 
+[← docs/journal.md](../journal.md)
+
 Rotation and the legacy file trees are file-era machinery: the live
 journal is the SQLite database (see
 [the journal file layout](file-layout.md)), and the migration converts
 these files (see [migration](migration.md)). This page describes the file
 world the migration converts.
-
-Parent: docs/journal.md · Children: none · Siblings: file-layout, entry-types, retention, replay, evidence, evidence-badge, chain, chain-verification, anchors, anchors-plugin-sink, migration
-
-turnstile docs › journal › rotation
 
 ## Rotation
 

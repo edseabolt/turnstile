@@ -1,12 +1,10 @@
 # Tamper evidence: anchors and verification sinks
 
+[← docs/journal.md](../journal.md)
+
 The chain fields and epochs are described in [the hash chain](chain.md);
 verification is described in [chain-verification.md](chain-verification.md).
 This file covers the anchor sinks.
-
-Parent: docs/journal.md · Children: anchors-plugin-sink · Siblings: file-layout, entry-types, rotation, retention, replay, evidence, evidence-badge, chain, chain-verification, migration
-
-turnstile docs › journal › anchors
 
 **Anchoring (the anchor-sink boundary, `src/journal/anchor.ts`).** A Merkle root in
 the same database an attacker can rewrite proves nothing by itself. So each

@@ -1,13 +1,11 @@
 # Waivers
 
+[← docs/usage.md](../usage.md)
+
 Turnstile reads a waiver only from the user's OWN prompt: the plugin
 observes it at prompt admission, never from an agent's dispatch prompt. A
 marker inside an agent-composed prompt must never unlock a gate, so the
 channel is checked, not the text.
-
-Parent: docs/usage.md · Children: none · Siblings: markers, install-opencode, install-opencode-clone, install-opencode-agents, install-opencode-skills, install-claude-code, cli, cli-reference, features, configuration, configuration-reference, approvals-escalation, worked-session, worked-session-continued, field-tested, differential-characterization, sandboxed-e2e, sandboxed-e2e-real
-
-turnstile docs › usage › waivers
 
 ### Observe mode
 

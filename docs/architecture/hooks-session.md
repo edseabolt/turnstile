@@ -1,11 +1,9 @@
 # Session hooks
 
+[← docs/architecture/hooks.md](hooks.md)
+
 The four `session.hook` surfaces: prompt admission, generation clamps,
 primary-turn context injection, and the compaction snapshot.
-
-Parent: docs/architecture/hooks.md · Children: none · Siblings: gates, gates-lifecycle, gates-dispatch, gates-tool, gates-modes, gates-review-credit, gates-opt-ins, hooks-tool, hooks-permission-events, claude-code, claude-code-gates, claude-code-review-capture, claude-code-plan-approval, claude-code-hooks, startup-guards, task-flow, persistence, persistence-cc, policy-injection, policy-injection-cc, policy-status-tail, security, invariants, positioning
-
-turnstile docs › architecture › hooks-session
 
 ## `prompt` (prompt admission)
 

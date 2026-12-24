@@ -1,18 +1,15 @@
 # Turnstile: Architecture
 
-Turnstile is an enforced agent pipeline: a promise-plugin adapter for
-OpenCode v2 and a command-hook adapter for Claude Code, both mechanically
-enforcing an agent
-pipeline (**planner → plan-reviewer → executor → test-runner → reviewer**; an
-optional, default-off requirements leg may precede the planner) by
-interposing on the host's hook surface: every dispatch, read, shell call, and
-user prompt is checked against per-parent gate state before it is allowed to
-proceed. Enforcement is fail-open except for deliberate
-`BLOCKED by turnstile:` errors.
+[← docs/index.md](index.md)
 
-Parent: docs/index.md · Children: gates, hooks, claude-code, startup-guards, task-flow, persistence, persistence-cc, policy-injection, policy-injection-cc, policy-status-tail, security, invariants, positioning · Siblings: usage, journal
-
-turnstile docs › architecture
+Turnstile is an enforced agent pipeline with two adapters: a
+promise-plugin adapter for OpenCode v2 and a command-hook adapter for Claude
+Code. Both mechanically enforce the pipeline (**planner → plan-reviewer →
+executor → test-runner → reviewer**; an optional, default-off requirements
+leg may precede the planner) by interposing on the host's hook surface. The
+plugin checks every dispatch, read, shell call, and user prompt against
+per-parent gate state before it proceeds. Enforcement is fail-open except for
+deliberate `BLOCKED by turnstile:` errors.
 
 Three ideas explain the whole plugin:
 
@@ -35,14 +32,15 @@ Three ideas explain the whole plugin:
    invalidates approvals rather than trusting them.
 
 This document is the entry point to the architecture reference. The module
-map (one boundary per file under `src/`, dependencies one way, no cycles)
-lives in [modules.md](modules.md), with the
-[d01-modules diagram](images/d01-modules.svg). d01 is a curated view: it
-shows the boundary spine, not every file; `docs/modules.md` is the complete
-map. The host-facing seam is the
+map lives in [modules.md](modules.md), with the
+[d01-modules diagram](images/d01-modules.svg). The diagram is a curated view:
+it shows the boundary spine, not every file. The host-facing seam is the
 `src/adapter/` boundary: a host-free gate core (`HarnessEvent` in,
-`GateVerdict` out) plus the OpenCode vendor adapter that maps the v2 hook
-payloads onto it; the entry point the host loads is `opencode/turnstile.ts`.
+`GateVerdict` out) plus a vendor adapter per host. The OpenCode adapter maps
+the v2 hook payloads onto the core. The Claude Code adapter translates its
+hook payloads and enforces a two-gate profile. The entry points are
+`opencode/turnstile.ts` (OpenCode) and `claude-code/bin/turnstile-hook.ts`
+(Claude Code).
 
 ## Contents
 

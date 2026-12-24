@@ -1,13 +1,11 @@
 # Turnstile: Opt-in features
 
+[← docs/usage.md](../usage.md)
+
 Four features extend the default pipeline, each off by default and each
 turned on with one config key: a human plan-review checkpoint, a proactive
 permission ask after plan approval, an optional requirements leg before the
 planner, and session suspend/resume.
-
-Parent: docs/usage.md · Children: none · Siblings: markers, cli, waivers
-
-turnstile docs › usage › features
 
 ## User plan review (`planUserReview`, default `false`)
 

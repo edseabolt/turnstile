@@ -1,12 +1,10 @@
 # Chain verification
 
+[← docs/journal.md](../journal.md)
+
 How the journal hash chain is verified: the fold that re-derives every
 hash and epoch root, the trust-root stamp, the differential tamper matrix,
 and what deletion does to the chain's guarantees.
-
-Parent: docs/journal.md · Children: none · Siblings: file-layout, entry-types, rotation, retention, replay, evidence, evidence-badge, chain, anchors, anchors-plugin-sink, migration
-
-turnstile docs › journal › chain-verification
 
 **Verification.** `verifyJournalChain` (`src/journal/verify.ts`) folds the
 journal database over the storage port: every distinct `(harness, family)`

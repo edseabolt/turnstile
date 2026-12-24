@@ -218,8 +218,8 @@ stated feature; devDependencies are tooling only.)
   for enforced contracts (the section files live under `docs/architecture/`);
   the doc comment atop `opencode/turnstile.ts` is a contract-level summary that points
   at it, and its module list must track `src/`.
-- `docs/index.md` is the global documentation root (the card map and
-  navigation contract); `docs/architecture.md` remains the entry point to
+- `docs/index.md` is the global documentation root (the card map);
+  `docs/architecture.md` remains the entry point to
   the architecture section files under `docs/architecture/`.
 
 ## Enforcement behavior (easy to regress)

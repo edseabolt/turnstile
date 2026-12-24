@@ -1,11 +1,9 @@
 # Turnstile: Markers
 
+[← docs/usage.md](../usage.md)
+
 The machine-checkable markers pipeline subagents emit as the first line of
 their output, with the canonical examples the marker validator guards.
-
-Parent: docs/usage.md · Children: none · Siblings: waivers, cli, features
-
-turnstile docs › usage › markers
 
 Pipeline subagents emit machine-checkable markers as the first line of their
 output. The test-runner emits the gate marker; the reviewers emit the verdict

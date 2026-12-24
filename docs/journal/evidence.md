@@ -1,13 +1,11 @@
 # Evidence: freshness, the status view, and the emitter
 
+[← docs/journal.md](../journal.md)
+
 The evidence side of the replay walk: how restored credit is re-marked
 stale, what the read-only status view folds, and how the standalone
 `opencode-turnstile evidence` emitter projects one task into a publishable
 artifact.
-
-Parent: docs/journal.md · Children: evidence-badge · Siblings: file-layout, entry-types, rotation, retention, replay, chain, chain-verification, anchors, anchors-plugin-sink, migration
-
-turnstile docs › journal › evidence
 
 ## Evidence freshness
 

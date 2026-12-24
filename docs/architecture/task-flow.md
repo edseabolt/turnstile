@@ -1,11 +1,9 @@
 # A task, end to end
 
+[← docs/architecture.md](../architecture.md)
+
 The three lifelines: orchestrator (parent session), child subagent sessions,
 and the journal, the only persistence edge.
-
-Parent: docs/architecture.md · Children: none · Siblings: gates, gates-lifecycle, gates-dispatch, gates-tool, gates-modes, gates-review-credit, gates-opt-ins, hooks, hooks-session, hooks-tool, hooks-permission-events, claude-code, claude-code-gates, claude-code-review-capture, claude-code-plan-approval, claude-code-hooks, startup-guards, persistence, persistence-cc, policy-injection, policy-injection-cc, policy-status-tail, security, invariants, positioning
-
-turnstile docs › architecture › task-flow
 
 ![Task flow](../images/d03-task-flow.svg)
 

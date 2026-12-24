@@ -1,12 +1,10 @@
 # Sandboxed e2e: the real tier
 
+[← docs/usage/sandboxed-e2e.md](sandboxed-e2e.md)
+
 The live-model tier of the sandboxed e2e suite: endpoint setup, the
 assertion contract per phase, version overrides, the `shapes=off` tag,
 and the drift guard.
-
-Parent: docs/usage/sandboxed-e2e.md · Children: none · Siblings: markers, install-opencode, install-opencode-clone, install-opencode-agents, install-opencode-skills, install-claude-code, cli, cli-reference, features, configuration, configuration-reference, waivers, approvals-escalation, worked-session, worked-session-continued, field-tested, differential-characterization, sandboxed-e2e
-
-turnstile docs › usage › sandboxed-e2e-real
 
 ## Real tier
 

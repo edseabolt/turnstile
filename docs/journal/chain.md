@@ -1,12 +1,10 @@
 # Tamper evidence: the journal hash chain
 
+[← docs/journal.md](../journal.md)
+
 The chain fields every journaled row carries, the epochs that batch them,
 and the database-level serialization that keeps concurrent appends from
 forking the chain.
-
-Parent: docs/journal.md · Children: none · Siblings: file-layout, entry-types, rotation, retention, replay, evidence, evidence-badge, chain-verification, anchors, anchors-plugin-sink, migration
-
-turnstile docs › journal › chain
 
 Every journaled row in the database journaler carries three chain fields
 appended after the payload: `seq` (per-family monotonic counter, allocated

@@ -1,13 +1,11 @@
 # Turnstile: The CLI
 
+[← docs/usage.md](../usage.md)
+
 The `opencode-turnstile` command line is the single entry point over the
 journal database and the install: twenty subcommands, each read-only or
 explicitly a write, each with a human table by default and a JSON document
 under `--json`.
-
-Parent: docs/usage.md · Children: cli-reference · Siblings: markers, features, waivers
-
-turnstile docs › usage › cli
 
 Run it as `npx opencode-turnstile <command>` from any directory, or
 `node bin/cli.mjs <command>` inside this repo. An unknown command prints the

@@ -1,10 +1,8 @@
 # Claude Code gates
 
+[← docs/architecture/claude-code.md](claude-code.md)
+
 The minimal profile's plan gate and its two plan-review pause surfaces.
-
-Parent: docs/architecture/claude-code.md · Children: none · Siblings: gates, gates-lifecycle, gates-dispatch, gates-tool, gates-modes, gates-review-credit, gates-opt-ins, hooks, hooks-session, hooks-tool, hooks-permission-events, claude-code-review-capture, claude-code-plan-approval, claude-code-hooks, startup-guards, task-flow, persistence, persistence-cc, policy-injection, policy-injection-cc, policy-status-tail, security, invariants, positioning
-
-turnstile docs › architecture › claude-code-gates
 
 ## Plan gate
 

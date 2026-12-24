@@ -1,14 +1,12 @@
 # Sandboxed e2e suite
 
+[← docs/usage.md](../usage.md)
+
 `npm run test:e2e:stub` and `npm run test:e2e:real` drive the turnstile
 enforcement machinery end to end inside a container image with both harness
 CLIs (`claude`, `opencode`) installed at pinned versions. The suite asserts
 enforcement machinery only (gate blocks, journal rows, verdict capture,
 replay), never model content.
-
-Parent: docs/usage.md · Children: sandboxed-e2e-real · Siblings: markers, install-opencode, install-opencode-clone, install-opencode-agents, install-opencode-skills, install-claude-code, cli, cli-reference, features, configuration, configuration-reference, waivers, approvals-escalation, worked-session, worked-session-continued, field-tested, differential-characterization
-
-turnstile docs › usage › sandboxed-e2e
 
 ## Tiers
 

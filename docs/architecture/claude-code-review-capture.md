@@ -1,12 +1,10 @@
 # Claude Code review capture
 
+[← docs/architecture/claude-code.md](claude-code.md)
+
 How the minimal profile captures child results and stops: the review
 gate's marker capture and relay check, the planner plan-store capture,
 and reviewer ensemble counting.
-
-Parent: docs/architecture/claude-code.md · Children: none · Siblings: gates, gates-lifecycle, gates-dispatch, gates-tool, gates-modes, gates-review-credit, gates-opt-ins, hooks, hooks-session, hooks-tool, hooks-permission-events, claude-code-gates, claude-code-plan-approval, claude-code-hooks, startup-guards, task-flow, persistence, persistence-cc, policy-injection, policy-injection-cc, policy-status-tail, security, invariants, positioning
-
-turnstile docs › architecture › claude-code-review-capture
 
 ## Review gate
 

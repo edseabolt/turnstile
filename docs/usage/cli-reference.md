@@ -1,14 +1,12 @@
 # Turnstile: CLI reference
 
+[← docs/usage/cli.md](cli.md)
+
 Per-command detail for the `opencode-turnstile` surfaces: what each command
 prints, its flags, and its failure behavior. The command table and the JSON
 envelope contract live in [cli.md](cli.md); the install lifecycle in
 [install-opencode.md](install-opencode.md), the config surface in
 [configuration.md](configuration.md).
-
-Parent: docs/usage/cli.md · Children: none · Siblings: markers, features, waivers
-
-turnstile docs › usage › cli-reference
 
 ## status
 
