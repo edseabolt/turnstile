@@ -9,20 +9,24 @@
 ## What turnstile is
 
 **Gates the runtime enforces, not requests the model can ignore.** Turnstile
-is an [OpenCode](https://opencode.ai) v2 plugin that runs your work through
-an enforced pipeline: planner → plan-reviewer → executor → test-runner →
-reviewer. Like its namesake, an agent cannot proceed until each stage pays
-the toll: a plan approval, a green test run, a credited review. Every
-decision lands in the journal, one SQLite database per machine, appended by
-every gate and reviewer verdict. You never type any of this: the subagents
-emit the marker lines, turnstile checks them, and your only vocabulary is
-plain prompts.
+runs your work through an enforced agent pipeline on two harnesses:
+[OpenCode](https://opencode.ai) v2, through a promise plugin, and
+[Claude Code](https://claude.com/product/claude-code), through a
+command-hook adapter. Both harnesses share one gate core,
+and like its namesake, an agent cannot proceed until each stage pays the
+toll: a plan approval, a green test run, a credited review. Every decision
+lands in the journal, one SQLite database per machine, appended by every
+gate and reviewer verdict. You never type any of this: the subagents emit
+the marker lines, turnstile checks them, and your only vocabulary is plain
+prompts.
 
-![turnstile runs the ensemble end to end: planner, plan-reviewer, executor, test-runner, reviewer, with blocked dispatches (red) until the plan approval and verified test evidence flip each gate green, and every decision lands in the journal database](docs/images/demo.svg)
+The OpenCode plugin enforces the full pipeline: planner → plan-reviewer →
+executor → test-runner → reviewer. The Claude Code adapter enforces a
+minimal two-gate profile, plan approval and credited review, through command
+hooks; its gate profile and compatibility matrix live in
+[`docs/architecture/claude-code.md`](docs/architecture/claude-code.md).
 
-The same gates also run on Claude Code through command hooks instead of a
-promise plugin; the adapter, its gate profile, and its compatibility matrix
-live in [`docs/architecture/claude-code.md`](docs/architecture/claude-code.md).
+![turnstile runs the OpenCode ensemble end to end: planner, plan-reviewer, executor, test-runner, reviewer, with blocked dispatches (red) until the plan approval and verified test evidence flip each gate green, and every decision lands in the journal database](docs/images/demo.svg)
 
 Turnstile is a speed bump and an audit trail, not a security boundary; the
 threat model and the limits are in
@@ -30,8 +34,7 @@ threat model and the limits are in
 
 ## Install (OpenCode)
 
-Runtime requirement: Node >= 22.13, the first version where the builtin
-`node:sqlite` module ships unflagged; the journal database uses it.
+Runtime requirement: Node >= 22.13.
 
 Pick one way to install; do not combine the plugin-array path with the CLI
 install:
@@ -55,7 +58,7 @@ loaded plugin module.
 Install modes, conflicts, upgrades, uninstall, and per-agent model pins are
 covered in [`docs/usage/install-opencode.md`](docs/usage/install-opencode.md).
 
-## Install (Claude Code adapter)
+## Install (Claude Code)
 
 Two routes; pick one:
 
@@ -107,21 +110,6 @@ npm run ci:installed  # install-drift check; run after `npm run init`
 
 Both commands are deterministic: a red run is a real gap, not a flake.
 
-## Documentation map
+## Documentation
 
-[`docs/index.md`](docs/index.md) is the documentation root: the card map of
-the three section hubs and the pointers beyond them.
-
-- [`docs/architecture.md`](docs/architecture.md): the architecture reference
-  (gates, hooks, persistence, policy injection; section files under
-  `docs/architecture/`, with rendered diagrams).
-- [`docs/usage.md`](docs/usage.md): the usage reference (installing,
-  configuration, opt-in features, waivers, the CLI).
-- [`docs/journal.md`](docs/journal.md): the journal reference (entry types,
-  replay, retention, tamper evidence, evidence badges).
-- [`docs/modules.md`](docs/modules.md): the authoritative module map (every
-  file under `src/` with its responsibility).
-- [SECURITY.md](SECURITY.md): journal sensitivity and trust model.
-- [`docs/usage/markers.md`](docs/usage/markers.md): the canonical marker
-  examples the parser is validated against live there; this README carries
-  none.
+[`docs/index.md`](docs/index.md)
