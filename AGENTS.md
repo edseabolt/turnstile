@@ -53,7 +53,7 @@ model ids may be multi-segment, e.g. `oMLX/oQ/GLM-5.3-Flash-oQ4-mtp`;
 `--validate` checks concrete specs against `opencode models` and exits 1 on a
 miss; `--model`/`--validate` given without `--print-model-config` exit 2) and
 writes nothing: `install.mjs` prints the snippet and short-circuits before
-any manifest work (see the README).
+any manifest work (see `docs/usage/install-opencode-agents.md`).
 
 Verification tooling: ESLint + typescript-eslint (lint), Prettier
 (format), `tsc` strict (typecheck), and `scripts/check-markers.mjs` (marker
@@ -66,7 +66,7 @@ the gate; the Claude Code hook entry `claude-code/bin/turnstile-hook.ts`
 is covered:
 
 ```
-npm run ci           # ci:host (lint -> format:check -> typecheck -> check:markers -> test): host chain only
+npm run ci           # ci:host (lint -> format:check -> typecheck -> check:markers -> check:links -> test): host chain only
 npm run ci:installed # install:check: install-drift, run after npm run init
 ```
 
@@ -218,6 +218,9 @@ stated feature; devDependencies are tooling only.)
   for enforced contracts (the section files live under `docs/architecture/`);
   the doc comment atop `opencode/turnstile.ts` is a contract-level summary that points
   at it, and its module list must track `src/`.
+- `docs/index.md` is the global documentation root (the card map and
+  navigation contract); `docs/architecture.md` remains the entry point to
+  the architecture section files under `docs/architecture/`.
 
 ## Enforcement behavior (easy to regress)
 
@@ -257,8 +260,9 @@ stated feature; devDependencies are tooling only.)
 - Marker regexes (`GATE: PASS|FAIL tests=…`, `VERDICT: APPROVE|BLOCK …`) are
   parsed from task results and child-session text. Changing marker syntax
   requires updating both the regexes here and the marker examples in the
-  validated sources: README.md, `docs/usage.md` (the usage index, which
-  carries the canonical marker-example block), `agents/*.md`, and
+  validated sources. README.md carries no marker examples; the canonical
+  marker-example block lives in `docs/usage/markers.md`; the validated
+  sources are `docs/usage/markers.md`, `agents/*.md`, and
   `src/policy/policy.ts`, checked together by `scripts/check-markers.mjs`.
 - The read-counter keys off the parent session (`childToParent` map); state
   is per parent, not per child subagent session.
@@ -367,6 +371,6 @@ document describe, update them in the same change set, not as a follow-up.
   default value, key, or sub-block (`agents`, `toolPolicy`,
   `gitGates`) changes in `defaultConfig()`, update the example in the same
   change set, including the marker regex sources when `GATE_RE` /
-  `VERDICT_RE` change. The README documents the example as matching the
-  code defaults, so a stale example is a documented-behavior bug, not just
-  a stale snippet.
+  `VERDICT_RE` change. The configuration card (`docs/usage/configuration.md`)
+  documents the example as matching the code defaults, so a stale example is
+  a documented-behavior bug, not just a stale snippet.

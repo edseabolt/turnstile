@@ -4,7 +4,7 @@
 
 ```sh
 npm install
-npm run ci           # ci:host (lint, format:check, typecheck, check:markers, test): host chain only; green on a fresh clone
+npm run ci           # ci:host (lint, format:check, typecheck, check:markers, check:links, test): host chain only; green on a fresh clone
 npm run ci:installed # install:check: only after `npm run init` on a machine with installed artifacts
 ```
 
@@ -12,6 +12,7 @@ npm run ci:installed # install:check: only after `npm run init` on a machine wit
 - `npm run format` / `format:check`: Prettier (`.prettierrc.json`)
 - `npm run typecheck`: `tsc --noEmit`, strict
 - `npm run check:markers`: marker-drift guard (see below)
+- `npm run check:links`: doc-link guard (relative links and anchors in README.md, CONTRIBUTING.md, AGENTS.md, docs/**)
 - `npm run lint:fix`: ESLint with `--fix`
 - `npm run init:copy`: the installer with real copies instead of symlinks
 - `npm run init:check`: the installer drift check
@@ -38,9 +39,9 @@ See `docs/usage/differential-characterization.md` for the scenario list.
 
 ## Repo rules
 
-1. **Marker drift:** the regex literals in `src/markers/markers.ts` and the marker
-   examples in `README.md`, `docs/usage.md` (the usage index), `agents/*.md`,
-   and the policy
+1. **Marker drift:** the regex literals in `src/markers/markers.ts` and the
+   marker examples in `docs/usage/markers.md` (the canonical block),
+   `agents/*.md`, and the policy
    templates in `src/policy/policy.ts` are synced by `scripts/check-markers.mjs`,
    which extracts the literals by name and asserts every example parses.
    Edit all sides together; `prettier-ignore` comments on the literals
@@ -55,9 +56,10 @@ event.subscribe }`, with permission registered when the host exposes it),
    payload fields not already handled in `src/util/types.ts` without verifying
    them against a real host.
 
-   The Claude Code adapter (`claude-code/`, ADR 0001) has its own contract
-   (exit-2 deny, fail-open); its docs live in README's Claude Code adapter
-   section and docs/architecture/hooks.md.
+   The Claude Code adapter (`claude-code/`; its distribution decision
+   record lives in docs/architecture/claude-code.md) has its own contract
+   (exit-2 deny, fail-open); its docs live in docs/architecture/claude-code.md
+   and docs/architecture/claude-code-hooks.md.
 
 4. **Fail-open contract:** hook bodies are guarded; internal errors are
    journaled and the tool call proceeds. The only deliberate throws are
@@ -107,8 +109,8 @@ trace format, and the exact block messages.
 ## Release checklist
 
 - At release: bump `HOST_COMPAT` in `src/hooks/host-compat.ts` when a new opencode
-  was tested, update the README compatibility matrix (including the tested
-  list), and run `npm run ci`.
+  was tested, update the compatibility matrix in `docs/architecture/claude-code.md`
+  (including the tested list), and run `npm run ci`.
 - `CHANGELOG.md` is updated by the gh-release skill as part of cutting a
   release: the `## [Unreleased]` section is renamed to the new version,
   populated, and a fresh empty `## [Unreleased]` is opened.

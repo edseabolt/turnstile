@@ -27,16 +27,16 @@ const MAINTENANCE_FORBIDDEN_FILES = [
 
 /**
  * True when a repo file touched by a maintenance diff is one whose prose
- * examples are marker-validated by `scripts/check-markers.mjs` (README.md,
- * docs/usage.md, agents/*.md). Such a file qualifies only when the marker
- * guard passes; a guarded `src/` file never reaches this check: it is
+ * examples are marker-validated by `scripts/check-markers.mjs`
+ * (docs/usage/markers.md, agents/*.md). Such a file qualifies only when the
+ * marker guard passes; a guarded `src/` file never reaches this check: it is
  * already disqualified by the forbidden-dir rule.
  * @param file The repo-relative path from the working-tree diff.
  * @returns True when the marker guard is required for eligibility.
  */
 export function maintenanceMarkerSensitive(file: string): boolean {
   const p = file.replaceAll("\\", "/")
-  return p === "README.md" || p === "docs/usage.md" || p.startsWith("agents/")
+  return p === "docs/usage/markers.md" || p.startsWith("agents/")
 }
 
 /**
@@ -56,9 +56,10 @@ export function maintenanceDeclared(prompt: string, plan: string, candidates: st
 
 /**
  * Eligibility of one working-tree file for a maintenance dispatch. Allowed
- * surfaces: docs (`docs/*.md`), `README.md`, `CONTRIBUTING.md`, and
- * `agents/*.md` prose: the marker-validated ones (README.md, docs/usage.md,
- * agents/*.md) only when the marker guard passes. Anything else (the
+ * surfaces: docs (`docs/*.md`), `CONTRIBUTING.md`, and `agents/*.md` prose;
+ * README.md is not a maintenance surface (it no longer carries marker
+ * examples). The marker-validated ones (docs/usage/markers.md, agents/*.md)
+ * qualify only when the marker guard passes. Anything else (the
  * src/tests/bin/scripts trees, the exact config/schema/example files, or any
  * unrecognized path: disqualifies (fail closed). Plans live in the turnstile
  * database, not in the tree, so no plan surface exists here.

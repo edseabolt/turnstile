@@ -2,6 +2,10 @@
 
 Turnstile is a speed bump and an audit trail, not a security boundary.
 
+Parent: docs/architecture.md · Children: none · Siblings: gates, gates-lifecycle, gates-dispatch, gates-tool, gates-modes, gates-review-credit, gates-opt-ins, hooks, hooks-session, hooks-tool, hooks-permission-events, claude-code, claude-code-gates, claude-code-review-capture, claude-code-plan-approval, claude-code-hooks, startup-guards, task-flow, persistence, persistence-cc, policy-injection, policy-injection-cc, policy-status-tail, invariants, positioning
+
+turnstile docs › architecture › security
+
 - Any text matching the gate marker (including a marker an agent
   hallucinated or copied from documentation) is journaled `verified:false`
   under the default `gateEvidence:enforce` mode. It does not flip

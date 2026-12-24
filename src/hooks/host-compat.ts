@@ -6,8 +6,9 @@
  * tests import from this module, and it depends on nothing but its own types.
  */
 
-/** Shipped compatibility range: the single source of truth; the README
- * matrix mirrors it and is updated in the same change set when this changes. */
+/** Shipped compatibility range: the single source of truth; the
+ * compatibility matrix mirrors it and is updated in the same change set when
+ * this changes (it lives in `docs/architecture/claude-code.md`). */
 export const HOST_COMPAT = {
   /** Verified-against floor (the host version the plugin contract is checked against). */
   minInclusive: "2.0.22",

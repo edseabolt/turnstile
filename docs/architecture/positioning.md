@@ -6,8 +6,12 @@ happens. Turnstile brings that shape to both harnesses it supports:
 gates the runtime enforces, not requests the model honors. It stays
 harness-native on each side: a promise-plugin adapter for OpenCode, a
 command-hook adapter for Claude Code, both zero-dependency TypeScript
-loaded from your own checkout (distribution:
-[ADR 0001](../adr/0001-cc-plugin-distribution.md)).
+loaded from your own checkout (distribution decision:
+[claude-code](claude-code.md)).
+
+Parent: docs/architecture.md · Children: none · Siblings: gates, gates-lifecycle, gates-dispatch, gates-tool, gates-modes, gates-review-credit, gates-opt-ins, hooks, hooks-session, hooks-tool, hooks-permission-events, claude-code, claude-code-gates, claude-code-review-capture, claude-code-plan-approval, claude-code-hooks, startup-guards, task-flow, persistence, persistence-cc, policy-injection, policy-injection-cc, policy-status-tail, security, invariants
+
+turnstile docs › architecture › positioning
 
 The baseline question is what OpenCode v2 already provides natively:
 subagents, per-tool permission rules, and prompt instructions. Those
@@ -44,7 +48,7 @@ each maps to a turnstile mechanism:
   (`replayGatePasses`, `src/state/ledger.ts`), which is what makes gates
   reviewable after the fact and stateful across restarts.
 
-The README's pitch states the same three properties in one screen for
+The README's pitch states the same properties in one screen for
 arriving readers; this section is where a developer can see the mechanisms
 behind them.
 

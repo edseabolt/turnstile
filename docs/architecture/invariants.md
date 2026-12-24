@@ -1,5 +1,12 @@
 # Design invariants
 
+The standing rules every enforcement surface obeys, and the contract facts
+that hold across both harnesses.
+
+Parent: docs/architecture.md · Children: none · Siblings: gates, gates-lifecycle, gates-dispatch, gates-tool, gates-modes, gates-review-credit, gates-opt-ins, hooks, hooks-session, hooks-tool, hooks-permission-events, claude-code, claude-code-gates, claude-code-review-capture, claude-code-plan-approval, claude-code-hooks, startup-guards, task-flow, persistence, persistence-cc, policy-injection, policy-injection-cc, policy-status-tail, security, positioning
+
+turnstile docs › architecture › invariants
+
 - **Fail-open vs BLOCKED.** Enforcement is fail-open: every hook body journals
   internal errors and proceeds, and the plugin always loads. Two bounded
   exceptions fail closed at session startup, before the journaler exists: the
@@ -61,8 +68,23 @@
   (`signature-mismatch`). Restart grace survives exactly one prompt
   (`replayGrace`).
 - **Marker drift is mechanically checked.** The marker regexes in
-  `src/markers/markers.ts`, the examples in `README.md`, the `docs/usage.md` index,
+  `src/markers/markers.ts`, the examples in `docs/usage/markers.md`
   and `agents/*.md`, the policy prose in `src/policy/policy.ts`, and
   `scripts/evidence.mjs`'s MARKER_OK copy are validated together by
   `scripts/check-markers.mjs` (wired into `npm run ci`), including negative
   probes that reject near-miss marker text.
+
+## Contract facts
+
+- **Zero runtime dependencies.** The package ships with none;
+  devDependencies are tooling only.
+- **Docs authority.** `docs/architecture.md` (with the section files under
+  `docs/architecture/`) is the authoritative reference for enforced
+  contracts; the doc comment atop `opencode/turnstile.ts` summarizes it.
+- **Host API shape.** The host API is the OpenCode v2 promise-plugin shape
+  (`{ tool.hook, session.hook, permission.hook, event.subscribe }`, with the
+  permission hook registered when the host exposes it).
+- **Host compatibility is checked at setup** against the shipped range
+  (`HOST_COMPAT` in `src/hooks/host-compat.ts`); an incompatible host
+  toasts the upgrade instruction and registers no hooks (a full no-op,
+  which is fail-open).

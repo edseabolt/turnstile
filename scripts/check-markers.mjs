@@ -1,4 +1,4 @@
-// CI guard: the marker examples in README.md and docs/usage.md, the templates
+// CI guard: the marker examples in docs/usage/markers.md, the templates
 // in agents/*.md and src/policy/policy.ts, and the evidence emitter's MARKER_OK copy
 // must be accepted by the parser regexes in src/markers/markers.ts. The Claude Code
 // plugin manifest version must match the package version. Exits non-zero on drift.
@@ -13,11 +13,12 @@ const root = join(dirname(fileURLToPath(import.meta.url)), "..")
 const ts = ["opencode/turnstile.ts", "src/markers/markers.ts"]
   .map((f) => readFileSync(join(root, f), "utf8"))
   .join("\n")
-const readme = readFileSync(join(root, "README.md"), "utf8")
-const usage = readFileSync(join(root, "docs", "usage.md"), "utf8")
+// The canonical marker-example card: the only doc surface whose fenced
+// blocks carry concrete (non-<n>) marker examples.
+const markersCard = readFileSync(join(root, "docs", "usage", "markers.md"), "utf8")
 // The standalone evidence emitter carries its own copy of the canonical marker
 // pair so it can degrade a journaled marker to null without importing TS
-// source; guard that copy against the same concrete README examples below.
+// source; guard that copy against the same concrete card examples below.
 const evidence = readFileSync(join(root, "scripts", "evidence.mjs"), "utf8")
 
 function extractRegex(name) {
@@ -39,16 +40,16 @@ if (!markerOkMatch) throw new Error("could not find MARKER_OK in scripts/evidenc
 const markerOkRe = new RegExp(markerOkMatch[1], markerOkMatch[2].replace(/g/g, ""))
 
 // Every fenced ```-block line that looks like a marker must match a regex.
-// README and usage.md both carry concrete examples; usage.md is a doc page
-// readers copy from, so its examples are guarded against the same drift.
-const lines = [readme, usage].flatMap((doc) =>
+// docs/usage/markers.md is the doc page readers copy marker examples from,
+// so its concrete examples are guarded against the same drift.
+const lines = [markersCard].flatMap((doc) =>
   [...doc.matchAll(/```[a-z]*\n([\s\S]*?)```/g)]
     .flatMap((m) => m[1].split("\n"))
     .filter((l) => /^(GATE|VERDICT|QUESTION): /.test(l.trim()) && !/[<>]/.test(l)),
 )
 
 if (lines.length === 0) {
-  console.error("check-markers: no concrete marker examples found in README.md or docs/usage.md")
+  console.error("check-markers: no concrete marker examples found in docs/usage/markers.md")
   process.exit(1)
 }
 
@@ -218,5 +219,5 @@ if (failed) {
   process.exit(1)
 }
 console.log(
-  `check-markers: OK (${lines.length} README/usage examples verified against parser + evidence MARKER_OK, ${agentTemplates} agent + ${policyTemplates} policy templates verified against parser; parser regex sources match canonical shape; plugin manifest version ${pluginVersion} matches package)`,
+  `check-markers: OK (${lines.length} markers-card examples verified against parser + evidence MARKER_OK, ${agentTemplates} agent + ${policyTemplates} policy templates verified against parser; parser regex sources match canonical shape; plugin manifest version ${pluginVersion} matches package)`,
 )

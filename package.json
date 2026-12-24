@@ -49,6 +49,7 @@
     "format": "prettier --write .",
     "format:check": "prettier --check .",
     "check:markers": "node scripts/check-markers.mjs",
+    "check:links": "node scripts/check-doc-links.mjs",
     "test": "node --test --experimental-strip-types --experimental-test-isolation=none --experimental-test-coverage --test-coverage-lines=100 --test-coverage-branches=100 --test-coverage-functions=100 --test-coverage-include='**/src/**' --test-coverage-include='**/opencode/turnstile.ts' --test-coverage-include='**/claude-code/bin/turnstile-hook.ts' 'tests/**/*.test.ts'",
     "test:differential": "node --experimental-strip-types scripts/differential.mjs",
     "test:probe": "node --experimental-strip-types scripts/probe/run.mjs",
@@ -61,7 +62,7 @@
     "install:check": "node scripts/install.mjs --check",
     "hooks": "git config core.hooksPath scripts/git-hooks",
     "pack:dry": "npm pack --dry-run",
-    "ci:host": "npm run lint && npm run format:check && npm run typecheck && npm run check:markers && npm test",
+    "ci:host": "npm run lint && npm run format:check && npm run typecheck && npm run check:markers && npm run check:links && npm test",
     "ci": "npm run ci:host",
     "ci:installed": "npm run install:check"
   },

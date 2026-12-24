@@ -1,5 +1,13 @@
 # Journal retention
 
+The database's size control: the maintenance step that applies the
+configured `journal.retention.maxRows` / `maxAgeDays` bounds per
+`(harness, family)`, with the carve-out that protects referenced rows.
+
+Parent: docs/journal.md · Children: none · Siblings: file-layout, entry-types, rotation, replay, evidence, evidence-badge, chain, chain-verification, anchors, anchors-plugin-sink, migration
+
+turnstile docs › journal › retention
+
 Retention is the database's size-control mechanism: the maintenance step
 that applies the configured `journal.retention.maxRows` / `maxAgeDays`
 bounds per `(harness, family)`. Both bounds default to `0` (unbounded), so
@@ -87,8 +95,8 @@ conservative under-delete relative to the raw bound (never an over-delete).
 
 `opencode-turnstile retention --dry-run` reports each family's cut boundary
 and clamp position without deleting. The run prints a per-family summary
-(`--json` for the machine-readable envelope). See the README's command
-reference for the flags.
+(`--json` for the machine-readable envelope). See
+[../usage/cli.md](../usage/cli.md) for the flags.
 
 ## The approvals table's pruning surface
 

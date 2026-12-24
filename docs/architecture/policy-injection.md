@@ -8,6 +8,10 @@ into the parent's primary-turn draft `system` array before the first model
 call, parent-guarded and latched (see the `context` hook in [hooks](hooks.md)).
 The `execute.after` body in `src/hooks/hooks-tool.ts` stays armed as the fallback.
 
+Parent: docs/architecture.md · Children: policy-injection-cc, policy-status-tail · Siblings: gates, gates-lifecycle, gates-dispatch, gates-tool, gates-modes, gates-review-credit, gates-opt-ins, hooks, hooks-session, hooks-tool, hooks-permission-events, claude-code, claude-code-gates, claude-code-review-capture, claude-code-plan-approval, claude-code-hooks, startup-guards, task-flow, persistence, persistence-cc, security, invariants, positioning
+
+turnstile docs › architecture › policy-injection
+
 Via the `tool.hook("execute.after")` handler (the same hook the plugin already
 uses to rewrite tool output reaching the model), it prepends the orchestrator
 policy paragraph from `src/policy/policy.ts` (via `src/hooks/delivery.ts`) to the first
@@ -94,39 +98,6 @@ and uninstall–reinstall cycles.
   `skipped:true` with reason `context-agent` / `context-child` /
   `context-no-id`, discoverable by grepping `type:"policy"` like every other
   decision.
-- **Pipeline continuation.** Every pipeline-stage delivery (the delivery's
-  agent matched against the configured `config.agents` names, so a renamed
-  install names its renamed stages) gains a one-line status tail rendered
-  by `formatPipelineStatus` (`src/state/state.ts`) from the resolved parent's gate
-  state after the just-arrived delivery: `PIPELINE: <stage>=done
-plan=APPROVED|PENDING tests=GREEN|RED reviewer=<n>/2 next=<successor>:
-<directive>`.
-
-  The successor is the stage the orchestrator dispatches next,
-  decidable from the gate flags alone: planner → plan-reviewer; plan-reviewer
-  → executor once `hasPlanVerdict` holds, else planner (a BLOCK re-plans);
-  executor → test-runner; test-runner → reviewer once `hasGatePass` holds,
-  else executor (a FAIL re-runs); reviewer → the literal `land` once
-  `hasReviewApprove` holds, else the reviewer again while `reviewerDispatches`
-  is below `REVIEW_ENSEMBLE_SIZE` (2), else the literal `escalate`. The
-  directive is "dispatch the next agent in this same turn" for a stage
-  successor, "task complete; land through the gated push" for `land`, and
-  "escalate to the user" for `escalate`.
-
-  Two documented residuals: an agent
-  outside the five stages renders `""` and the append is skipped entirely
-  (non-pipeline deliveries stay byte-identical); and on a capped round (the
-  other legs carry dispatch caps too: planner 3, plan-reviewer 3,
-  test-runner 4) the line may name a stage the dispatch gate will refuse;
-  it reports the pipeline's nominal successor, not the gate's cap check.
-
-  The tail rides the policy head's `mutateDeliveryText` shape ladder, and the
-  output always reads policy head → child text → `PIPELINE:` tail (the
-  once-per-load `[turnstile] config:` block sits between head and child text,
-  per the config-surface ordering). Every status word is a non-marker token,
-  so an echoed copy of the line never parses as a `GATE:`/`VERDICT:` marker,
-  and the line never enters the journal: persistence schema, replay,
-  rotation, and `opencode-turnstile status` are unchanged.
 
 - **Edge-first attribution.** A delivery whose child→parent edge is
   registered injects regardless of the `event.agent` name; the name
@@ -165,50 +136,8 @@ failed=<n>`, `VERDICT: APPROVE crit=<n> high=<n> med=<n> low=<n>`) rather
 - **Per-agent instructions** are not injected by the plugin: they live in
   each `agents/<name>.md` installed alongside the plugin.
 
-### Claude Code channel
-
-On Claude Code the same policy reaches the parent through a different
-channel: the `UserPromptSubmit` hook. The admission body
-(`src/adapter/claude-code/prompt-admission.ts`) composes the head with
-`ccPolicyHeadFor` (`src/policy/policy.ts`) from the same shared section
-builders the OpenCode injection uses, with two substitutions: the waiver
-line carries the CC waiver lifecycle (session-scoped: recorded once,
-restored on replay, its scope deciding the reviewer-ensemble waiver
-decision, with no per-stage consumption metering and no next-prompt reset),
-and the three host-specific sections are omitted (the escalation permission
-prompt, the worktree/commit landing gate, and the OpenCode trace paths:
-none of them enforce on Claude Code, whose hook registration covers
-Task/write dispatches and stops only). The
-composed head lands under Claude Code's verified 10,000-char
-`additionalContext` cap; a longer head would degrade to a 2,000-char
-preview, so the cap is pinned by a test against the shared sections
-growing (the maximal both-conditional-sections-on shape included).
-
-Delivery is the allow verdict's `context` field (`src/adapter/core.ts`):
-the enforcement wiring returns `{action: "allow", context: <head>}` from
-the admission, and the CLI prints it as
-`{"hookSpecificOutput":{"hookEventName":"UserPromptSubmit","additionalContext":…}}`,
-the shape Claude Code reads model-facing context from. A context-less
-allow prints the plain verdict JSON as before.
-
-The latch differs by host: OpenCode injects once per task (the flag clears
-on each new prompt), while CC injects once per session. CC's minimal
-profile has no task-boundary signal to reset the latch on, so the latch
-clears only when a plan-review reject retires the task scope; a second
-task started in the same CC session by a plain prompt does not re-receive
-the head. A `policy` row journals the injection and restores the latch on
-replay, so a restart never re-injects.
-
-With the plugin **off**, none of this prose is present anywhere; there is no
-AGENTS.md block to fall back on. That is the deliberate tradeoff: loss-proof
-by construction while the plugin loads, and a known, documented gap when it
-does not.
-
-A legacy variant once wrote a managed contract block into
-`~/.config/opencode/AGENTS.md`. That block is now orphaned: the plugin no
-longer reads or manages it, and it will coexist with the injected policy
-(duplicate prose until removed). There is deliberately no installer to remove
-it; turnstile no longer owns that file, so it never rewrites it. Delete the
-section between the `<!-- turnstile:start -->` and `<!-- turnstile:end -->`
-sentinels by hand, once; after that, the injected policy is the single source
-of orchestrator policy for the session.
+The per-delivery `PIPELINE:` status tail has its own card,
+[policy-status-tail](policy-status-tail.md). On Claude Code the same policy
+reaches the parent through a different channel; that card is
+[policy-injection-cc](policy-injection-cc.md), which also carries the
+plugin-off gap and the retired managed AGENTS.md block.

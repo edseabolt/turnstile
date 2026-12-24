@@ -3,6 +3,10 @@
 The three lifelines: orchestrator (parent session), child subagent sessions,
 and the journal, the only persistence edge.
 
+Parent: docs/architecture.md · Children: none · Siblings: gates, gates-lifecycle, gates-dispatch, gates-tool, gates-modes, gates-review-credit, gates-opt-ins, hooks, hooks-session, hooks-tool, hooks-permission-events, claude-code, claude-code-gates, claude-code-review-capture, claude-code-plan-approval, claude-code-hooks, startup-guards, persistence, persistence-cc, policy-injection, policy-injection-cc, policy-status-tail, security, invariants, positioning
+
+turnstile docs › architecture › task-flow
+
 ![Task flow](../images/d03-task-flow.svg)
 
 A typical enforced run:
@@ -14,12 +18,12 @@ A typical enforced run:
    lands in the journal database's plan store. With `requirementsPhase: true` a
    non-trivial task first dispatches the requirements subagent, whose spec
    (after the Open Questions round-trip) is passed verbatim into the planner
-   dispatch (see [Requirements phase](gates.md#requirements-phase-opt-in-ungated)).
+   dispatch (see [Requirements phase](gates-opt-ins.md#requirements-phase-opt-in-ungated)).
 3. The plan-reviewer must APPROVE. A BLOCK dead-ends nothing: the plan is
    revised and re-review is attributed via round-scoped evidence (the newest
    dispatched plan-reviewer round wins within the parent).
 4. The executor is gated on plan approval (keyed on the plan's **spec
-   region**; the plan-approval row in [gates.md](gates.md) defines the hashing). Its result must
+   region**; the plan-approval row in [gates-dispatch.md](gates-dispatch.md) defines the hashing). Its result must
    cite `chunk-N` / `AC-n` entries from the decomposition.
 
    A **maintenance
@@ -32,7 +36,7 @@ A typical enforced run:
    An executor result may instead stop with a `QUESTION:` marker: the pipeline
    pauses until the user's answer (the next dispatch prompt), a cancel, or the
    configured timeout resolves it (see
-   [Executor question pause](gates.md#executor-question-pause)).
+   [Executor question pause](gates-opt-ins.md#executor-question-pause)).
 
 5. The test-runner's `GATE: PASS` may require corroborating exit-0 bash
    evidence (`gateEvidence:"enforce"`); without it the flag is held as

@@ -9,6 +9,10 @@ unglamorous job; about 65 caught real pipeline violations: executor
 dispatches without an approved plan, unverified `GATE: PASS` claims, invalid
 commit subjects, and unapproved pushes that never landed.
 
+Parent: docs/usage.md · Children: none · Siblings: markers, install-opencode, install-opencode-clone, install-opencode-agents, install-opencode-skills, install-claude-code, cli, features, configuration, configuration-reference, waivers, approvals-escalation, worked-session, worked-session-continued, differential-characterization, sandboxed-e2e, sandboxed-e2e-real
+
+turnstile docs › usage › field-tested
+
 This repo now runs the landing gate enforced: an unapproved push is
 refused, not journaled. The flip was motivated by 54
 `no-landing-approval` would-blocks across 38 sessions: pushes the

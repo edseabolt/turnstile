@@ -61,7 +61,7 @@ version section.
   installs only.
 
 - Claude Code plugin distribution decision recorded as
-  [docs/adr/0001-cc-plugin-distribution.md](docs/adr/0001-cc-plugin-distribution.md):
+  [docs/architecture/claude-code.md](docs/architecture/claude-code.md):
   distribute via `--plugin-dir` from a checkout; a marketplace is deferred
   with a recorded revisit trigger. `claude-code/` is now a valid plugin
   directory (`.claude-plugin/plugin.json`) (#173).
