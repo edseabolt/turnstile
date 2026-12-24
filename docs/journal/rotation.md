@@ -6,7 +6,7 @@ journal is the SQLite database (see
 these files (see [migration](migration.md)). This page describes the file
 world the migration converts.
 
-Parent: docs/journal.md · Children: none · Siblings: file-layout, entry-types, retention, replay, chain, anchors, migration
+Parent: docs/journal.md · Children: none · Siblings: file-layout, entry-types, retention, replay, evidence, evidence-badge, chain, chain-verification, anchors, anchors-plugin-sink, migration
 
 turnstile docs › journal › rotation
 

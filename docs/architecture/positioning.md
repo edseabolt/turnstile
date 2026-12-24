@@ -9,6 +9,10 @@ command-hook adapter for Claude Code, both zero-dependency TypeScript
 loaded from your own checkout (distribution:
 [ADR 0001](../adr/0001-cc-plugin-distribution.md)).
 
+Parent: docs/architecture.md · Children: none · Siblings: gates, gates-lifecycle, gates-dispatch, gates-tool, gates-modes, gates-review-credit, gates-opt-ins, hooks, hooks-session, hooks-tool, hooks-permission-events, claude-code, claude-code-gates, claude-code-review-capture, claude-code-plan-approval, claude-code-hooks, task-flow, persistence, persistence-cc, policy-injection, policy-injection-cc, policy-status-tail, security, invariants
+
+turnstile docs › architecture › positioning
+
 The baseline question is what OpenCode v2 already provides natively:
 subagents, per-tool permission rules, and prompt instructions. Those
 cover the steering half of a pipeline. The mechanical half rests on

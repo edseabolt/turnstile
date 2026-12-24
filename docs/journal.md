@@ -1,15 +1,16 @@
 # Journal: catalog, replay, and tamper evidence
 
-The journal is the plugin's only persistence edge. It lives outside the
-repo under the turnstile home `~/.turnstile` (override with the
-absolute-only `TURNSTILE_HOME`; the OpenCode family under
-`opencode/`, the Claude Code adapter's under `claude-code/`; see
-[journal/file-layout.md](journal/file-layout.md)). This document is the
-developer reference for the file layout, the entry-type catalog, rotation
-(the legacy file machinery), retention (the database's size control),
-replay, tamper evidence, and the migration that converts the legacy file
-journals into the database (with the two fail-closed startup guards). The
-state-machine view lives in
+The journal is the plugin's only persistence edge: one SQLite database per
+turnstile home that records every dispatch, gate transition, verdict, and
+blocked call, restores state on restart, and carries the tamper-evidence
+chain.
+
+Parent: docs/index.md · Children: file-layout, entry-types, rotation, retention, replay, evidence, evidence-badge, chain, chain-verification, anchors, anchors-plugin-sink, migration · Siblings: architecture, usage
+
+turnstile docs › journal
+
+The state-machine view of the same journal (what replay restores into gate
+state) lives in
 [architecture/persistence.md](architecture/persistence.md).
 
 ## Runtime requirements
@@ -28,13 +29,17 @@ script run (for example CJK text), which the tokenizer keeps as one token.
 
 ## Contents
 
-| Section                                                | File                                             |
-| ------------------------------------------------------ | ------------------------------------------------ |
-| File layout                                            | [journal/file-layout.md](journal/file-layout.md) |
-| Entry-type catalog (63 types)                          | [journal/entry-types.md](journal/entry-types.md) |
-| Rotation, per-session sinks, and the legacy file world | [journal/rotation.md](journal/rotation.md)       |
-| Retention (the database's size control)                | [journal/retention.md](journal/retention.md)     |
-| Replay on restart                                      | [journal/replay.md](journal/replay.md)           |
-| Tamper evidence: the hash chain                        | [journal/chain.md](journal/chain.md)             |
-| Tamper evidence: anchors and verification sinks        | [journal/anchors.md](journal/anchors.md)         |
-| Migration cutover and the fail-closed startup guards   | [journal/migration.md](journal/migration.md)     |
+| Card                                                   | File                                                             |
+| ------------------------------------------------------ | ---------------------------------------------------------------- |
+| File layout                                            | [journal/file-layout.md](journal/file-layout.md)                 |
+| Entry-type catalog (64 types)                          | [journal/entry-types.md](journal/entry-types.md)                 |
+| Rotation, per-session sinks, and the legacy file world | [journal/rotation.md](journal/rotation.md)                       |
+| Retention (the database's size control)                | [journal/retention.md](journal/retention.md)                     |
+| Replay on restart                                      | [journal/replay.md](journal/replay.md)                           |
+| Evidence: freshness, status view, emitter              | [journal/evidence.md](journal/evidence.md)                       |
+| Badge staleness and the git hook family                | [journal/evidence-badge.md](journal/evidence-badge.md)           |
+| Tamper evidence: the hash chain                        | [journal/chain.md](journal/chain.md)                             |
+| Tamper evidence: chain verification                    | [journal/chain-verification.md](journal/chain-verification.md)   |
+| Tamper evidence: anchors and verification sinks        | [journal/anchors.md](journal/anchors.md)                         |
+| Tamper evidence: the `{plugin}` anchor sink contract   | [journal/anchors-plugin-sink.md](journal/anchors-plugin-sink.md) |
+| Migration cutover and the fail-closed startup guards   | [journal/migration.md](journal/migration.md)                     |

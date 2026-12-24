@@ -10,7 +10,7 @@ user prompt is checked against per-parent gate state before it is allowed to
 proceed. Enforcement is fail-open except for deliberate
 `BLOCKED by turnstile:` errors.
 
-Parent: docs/index.md · Children: gates, hooks, claude-code, task-flow, persistence, policy-injection, security, invariants, positioning · Siblings: usage, journal
+Parent: docs/index.md · Children: gates, hooks, claude-code, task-flow, persistence, persistence-cc, policy-injection, policy-injection-cc, policy-status-tail, security, invariants, positioning · Siblings: usage, journal
 
 turnstile docs › architecture
 
@@ -66,7 +66,10 @@ payloads onto it; the entry point the host loads is `opencode/turnstile.ts`.
 | Claude Code hook surfaces                         | [architecture/claude-code-hooks.md](architecture/claude-code-hooks.md)                   |
 | A task, end to end                                | [architecture/task-flow.md](architecture/task-flow.md)                                   |
 | Persistence: journal and restart                  | [architecture/persistence.md](architecture/persistence.md)                               |
+| The Claude Code journal family                    | [architecture/persistence-cc.md](architecture/persistence-cc.md)                         |
 | Policy injection                                  | [architecture/policy-injection.md](architecture/policy-injection.md)                     |
+| Policy injection on Claude Code                   | [architecture/policy-injection-cc.md](architecture/policy-injection-cc.md)               |
+| The PIPELINE status tail                          | [architecture/policy-status-tail.md](architecture/policy-status-tail.md)                 |
 | Security posture and limits                       | [architecture/security.md](architecture/security.md)                                     |
 | Design invariants                                 | [architecture/invariants.md](architecture/invariants.md)                                 |
 | Positioning: how turnstile fits the ecosystem     | [architecture/positioning.md](architecture/positioning.md)                               |

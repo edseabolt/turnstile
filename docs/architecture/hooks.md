@@ -4,7 +4,7 @@ The host-facing seam, the compatibility guard run before any registration,
 and the eight interception points the plugin registers, each linked to the
 card that details it.
 
-Parent: docs/architecture.md · Children: hooks-session, hooks-tool, hooks-permission-events, claude-code · Siblings: gates, gates-lifecycle, gates-dispatch, gates-tool, gates-modes, gates-review-credit, gates-opt-ins, claude-code-gates, claude-code-review-capture, claude-code-plan-approval, claude-code-hooks, task-flow, persistence, policy-injection, security, invariants, positioning
+Parent: docs/architecture.md · Children: hooks-session, hooks-tool, hooks-permission-events, claude-code · Siblings: gates, gates-lifecycle, gates-dispatch, gates-tool, gates-modes, gates-review-credit, gates-opt-ins, claude-code-gates, claude-code-review-capture, claude-code-plan-approval, claude-code-hooks, task-flow, persistence, persistence-cc, policy-injection, policy-injection-cc, policy-status-tail, security, invariants, positioning
 
 turnstile docs › architecture › hooks
 

@@ -3,7 +3,7 @@
 The gates that interpose on task dispatches: which pipeline stage may
 dispatch when, and what credit, marker, or waiver releases each.
 
-Parent: docs/architecture/gates.md · Children: none · Siblings: gates-lifecycle, gates-tool, gates-modes, gates-review-credit, gates-opt-ins, hooks, hooks-session, hooks-tool, hooks-permission-events, claude-code, claude-code-gates, claude-code-review-capture, claude-code-plan-approval, claude-code-hooks, task-flow, persistence, policy-injection, security, invariants, positioning
+Parent: docs/architecture/gates.md · Children: none · Siblings: gates-lifecycle, gates-tool, gates-modes, gates-review-credit, gates-opt-ins, hooks, hooks-session, hooks-tool, hooks-permission-events, claude-code, claude-code-gates, claude-code-review-capture, claude-code-plan-approval, claude-code-hooks, task-flow, persistence, persistence-cc, policy-injection, policy-injection-cc, policy-status-tail, security, invariants, positioning
 
 turnstile docs › architecture › gates-dispatch
 

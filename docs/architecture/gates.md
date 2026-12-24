@@ -3,7 +3,7 @@
 What each gate blocks, the guard that enforces it, and what releases it;
 each row links to the child card that carries that gate's full semantics.
 
-Parent: docs/architecture.md · Children: gates-lifecycle, gates-dispatch, gates-tool, gates-modes, gates-review-credit, gates-opt-ins, claude-code · Siblings: hooks, hooks-session, hooks-tool, hooks-permission-events, claude-code-gates, claude-code-review-capture, claude-code-plan-approval, claude-code-hooks, task-flow, persistence, policy-injection, security, invariants, positioning
+Parent: docs/architecture.md · Children: gates-lifecycle, gates-dispatch, gates-tool, gates-modes, gates-review-credit, gates-opt-ins, claude-code · Siblings: hooks, hooks-session, hooks-tool, hooks-permission-events, claude-code-gates, claude-code-review-capture, claude-code-plan-approval, claude-code-hooks, task-flow, persistence, persistence-cc, policy-injection, policy-injection-cc, policy-status-tail, security, invariants, positioning
 
 turnstile docs › architecture › gates
 
