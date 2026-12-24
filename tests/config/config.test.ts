@@ -1484,17 +1484,17 @@ test("legacy meta-mode keys are dropped with a warning and never honored", () =>
   const tp = mergeConfig(base, { toolPolicy: { mode: "shadow" } as unknown })
   assert.deepEqual(tp.config.toolPolicy, base.toolPolicy)
   assert.deepEqual(tp.warnings, [
-    'config: unknown key "toolPolicy.mode" removed — the bash/path denylist is now always enforced; use TURNSTILE OFF: to suspend',
+    'config: unknown key "toolPolicy.mode" removed: the bash/path denylist is now always enforced; use TURNSTILE OFF: to suspend',
   ])
   const gg = mergeConfig(base, { gitGates: { mode: "enforce" } as unknown })
   assert.deepEqual(gg.config.gitGates, base.gitGates)
   assert.deepEqual(gg.warnings, [
-    'config: unknown key "gitGates.mode" removed — commit lint and the landing gate are always enforced when their boolean keys are true; use TURNSTILE OFF: to suspend',
+    'config: unknown key "gitGates.mode" removed: commit lint and the landing gate are always enforced when their boolean keys are true; use TURNSTILE OFF: to suspend',
   ])
   const ho = mergeConfig(base, { handsOnGate: "enforce" } as never)
   assert.equal("handsOnGate" in ho.config, false)
   assert.deepEqual(ho.warnings, [
-    'config: unknown key "handsOnGate" removed — the parent hands-on gate is now always enforced; use TURNSTILE OFF: to suspend',
+    'config: unknown key "handsOnGate" removed: the parent hands-on gate is now always enforced; use TURNSTILE OFF: to suspend',
   ])
 })
 

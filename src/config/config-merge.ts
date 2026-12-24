@@ -440,7 +440,7 @@ function mergeToolPolicyKey(
     // honored, and surfaced so a user config cannot silently lose the knob it
     // still names.
     warnings.push(
-      'config: unknown key "toolPolicy.mode" removed — the bash/path denylist is now always enforced; use TURNSTILE OFF: to suspend',
+      'config: unknown key "toolPolicy.mode" removed: the bash/path denylist is now always enforced; use TURNSTILE OFF: to suspend',
     )
   } else if (
     tpKey === "observeSessionMove" ||
@@ -574,7 +574,7 @@ function mergeGitGateKey(
     // Legacy key from the removed gitGates meta-mode: dropped, never honored,
     // and surfaced; the booleans are the only switches now.
     warnings.push(
-      'config: unknown key "gitGates.mode" removed — commit lint and the landing gate are always enforced when their boolean keys are true; use TURNSTILE OFF: to suspend',
+      'config: unknown key "gitGates.mode" removed: commit lint and the landing gate are always enforced when their boolean keys are true; use TURNSTILE OFF: to suspend',
     )
   } else if (
     gk === "commitMessages" ||
@@ -1140,7 +1140,7 @@ export function mergeConfigKey(
     // and surfaced so a user config cannot silently lose the knob it still
     // names; the gate is always enforced now.
     warnings.push(
-      'config: unknown key "handsOnGate" removed — the parent hands-on gate is now always enforced; use TURNSTILE OFF: to suspend',
+      'config: unknown key "handsOnGate" removed: the parent hands-on gate is now always enforced; use TURNSTILE OFF: to suspend',
     )
     return
   }

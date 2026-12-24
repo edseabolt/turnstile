@@ -2639,7 +2639,7 @@ test("multi-plan: the plan-gate ask names the session's bound plan, not the firs
     await callPermission(h, "evaluate", event)
     // The ask names z-work.md and its body, never a-decoy.md.
     assert.equal(event.effect, "ask")
-    assert.match(event.message, /^turnstile: plan approval required — z-work\.md: work body line\./)
+    assert.match(event.message, /^turnstile: plan approval required: z-work\.md: work body line\./)
     assert.doesNotMatch(event.message, /a-decoy\.md/)
     const ask = journalEntries(metricsDir).find(
       (l) => l.type === "permission" && l.action === "ask",

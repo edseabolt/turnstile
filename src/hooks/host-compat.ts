@@ -110,7 +110,7 @@ function incompatibleMessage(
   hostVersion: string,
   range: typeof HOST_COMPAT,
 ): string {
-  return `${plugin} expects opencode >=${range.minInclusive},<${range.maxExclusive}; you're on ${hostVersion} — upgrade turnstile (npm i opencode-turnstile@latest) or pin opencode`
+  return `${plugin} expects opencode >=${range.minInclusive},<${range.maxExclusive}; you're on ${hostVersion}: upgrade turnstile (npm i opencode-turnstile@latest) or pin opencode`
 }
 
 /**
