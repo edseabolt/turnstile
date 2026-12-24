@@ -1,11 +1,9 @@
 # A worked session
 
+[← docs/usage.md](../usage.md)
+
 The annotated transcript of the pipeline running on a real task, with the
 journal entries behind each step.
-
-Parent: docs/usage.md · Children: worked-session-continued · Siblings: features, waivers, cli, configuration
-
-turnstile docs › usage › worked-session
 
 ![turnstile, the enforced pipeline: requirements (optional) → planner → plan gate (VERDICT: APPROVE or human approval) → executor (cites chunk-N / AC-n) → test-runner → test gate (GATE: PASS) → reviewer ×2 → review gate (VERDICT: APPROVE ensemble) → landing gate → push](../images/hero.svg)
 

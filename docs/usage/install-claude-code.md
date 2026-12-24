@@ -1,11 +1,9 @@
 # Turnstile: Installing on Claude Code
 
+[← docs/usage.md](../usage.md)
+
 Install the turnstile adapter on Claude Code through the plugin directory
 or a settings merge, and verify the load.
-
-Parent: docs/usage.md · Children: none · Siblings: install-opencode, markers, waivers, cli, features
-
-turnstile docs › usage › install-claude-code
 
 The Claude Code adapter installs without the OpenCode flow. Two routes;
 pick one.

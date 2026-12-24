@@ -1,11 +1,9 @@
 # Turnstile: Vendored skills
 
+[← docs/usage/install-opencode.md](install-opencode.md)
+
 The twelve skills a full install ships into `~/.config/opencode/skills/`,
 each a thin wrapper over one CLI surface.
-
-Parent: docs/usage/install-opencode.md · Children: none · Siblings: install-opencode-clone, install-opencode-agents, install-claude-code
-
-turnstile docs › usage › install-opencode-skills
 
 ### Vendored skills
 

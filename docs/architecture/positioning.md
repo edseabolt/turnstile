@@ -1,5 +1,7 @@
 # Positioning: how turnstile fits the ecosystem
 
+[← docs/architecture.md](../architecture.md)
+
 Claude Code's agent workflows are backed by host-side governance:
 permission prompts and tool hooks that can stop a call before it
 happens. Turnstile brings that shape to both harnesses it supports:
@@ -8,10 +10,6 @@ harness-native on each side: a promise-plugin adapter for OpenCode, a
 command-hook adapter for Claude Code, both zero-dependency TypeScript
 loaded from your own checkout (distribution decision:
 [claude-code](claude-code.md)).
-
-Parent: docs/architecture.md · Children: none · Siblings: gates, gates-lifecycle, gates-dispatch, gates-tool, gates-modes, gates-review-credit, gates-opt-ins, hooks, hooks-session, hooks-tool, hooks-permission-events, claude-code, claude-code-gates, claude-code-review-capture, claude-code-plan-approval, claude-code-hooks, startup-guards, task-flow, persistence, persistence-cc, policy-injection, policy-injection-cc, policy-status-tail, security, invariants
-
-turnstile docs › architecture › positioning
 
 The baseline question is what OpenCode v2 already provides natively:
 subagents, per-tool permission rules, and prompt instructions. Those

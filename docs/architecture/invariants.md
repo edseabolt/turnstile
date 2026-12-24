@@ -1,11 +1,9 @@
 # Design invariants
 
+[← docs/architecture.md](../architecture.md)
+
 The standing rules every enforcement surface obeys, and the contract facts
 that hold across both harnesses.
-
-Parent: docs/architecture.md · Children: none · Siblings: gates, gates-lifecycle, gates-dispatch, gates-tool, gates-modes, gates-review-credit, gates-opt-ins, hooks, hooks-session, hooks-tool, hooks-permission-events, claude-code, claude-code-gates, claude-code-review-capture, claude-code-plan-approval, claude-code-hooks, startup-guards, task-flow, persistence, persistence-cc, policy-injection, policy-injection-cc, policy-status-tail, security, positioning
-
-turnstile docs › architecture › invariants
 
 - **Fail-open vs BLOCKED.** Enforcement is fail-open: every hook body journals
   internal errors and proceeds, and the plugin always loads. Two bounded

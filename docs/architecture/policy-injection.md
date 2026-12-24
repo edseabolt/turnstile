@@ -1,5 +1,7 @@
 # Policy injection
 
+[← docs/architecture.md](../architecture.md)
+
 Turnstile does not read orchestrator policy from a file at install time; it
 makes that policy available by injecting it at runtime. The primary channel is
 the pre-first-model-call `session.context` hook: `injectContextPolicy` in
@@ -7,10 +9,6 @@ the pre-first-model-call `session.context` hook: `injectContextPolicy` in
 into the parent's primary-turn draft `system` array before the first model
 call, parent-guarded and latched (see the `context` hook in [hooks](hooks.md)).
 The `execute.after` body in `src/hooks/hooks-tool.ts` stays armed as the fallback.
-
-Parent: docs/architecture.md · Children: policy-injection-cc, policy-status-tail · Siblings: gates, gates-lifecycle, gates-dispatch, gates-tool, gates-modes, gates-review-credit, gates-opt-ins, hooks, hooks-session, hooks-tool, hooks-permission-events, claude-code, claude-code-gates, claude-code-review-capture, claude-code-plan-approval, claude-code-hooks, startup-guards, task-flow, persistence, persistence-cc, security, invariants, positioning
-
-turnstile docs › architecture › policy-injection
 
 Via the `tool.hook("execute.after")` handler (the same hook the plugin already
 uses to rewrite tool output reaching the model), it prepends the orchestrator

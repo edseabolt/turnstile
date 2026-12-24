@@ -1,13 +1,11 @@
 # Turnstile: Usage
 
+[← docs/index.md](index.md)
+
 Day-to-day operation of the turnstile plugin: a worked session from planner
 to landing, the opt-in features, waivers and approvals, installing and
 maintaining the plugin on both hosts, the CLI over the journal, and the
 configuration reference.
-
-Parent: docs/index.md · Children: markers, install-opencode, install-opencode-clone, install-opencode-agents, install-opencode-skills, install-claude-code, cli, features, configuration, configuration-reference, waivers, approvals-escalation, worked-session, worked-session-continued, field-tested, differential-characterization, sandboxed-e2e, sandboxed-e2e-real · Siblings: architecture, journal
-
-turnstile docs › usage
 
 Turnstile is an OpenCode v2 promise-plugin
 (`{ tool.hook, session.hook, permission.hook, event.subscribe }`): the

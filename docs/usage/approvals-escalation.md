@@ -1,11 +1,9 @@
 # Plan approvals and escalation
 
+[← docs/usage.md](../usage.md)
+
 How you approve a plan from your own prompt, how the repeat-attempt
 escalation ladders work, and when plan edits invalidate an approval.
-
-Parent: docs/usage.md · Children: none · Siblings: markers, install-opencode, install-opencode-clone, install-opencode-agents, install-opencode-skills, install-claude-code, cli, cli-reference, features, configuration, configuration-reference, waivers, worked-session, worked-session-continued, field-tested, differential-characterization, sandboxed-e2e, sandboxed-e2e-real
-
-turnstile docs › usage › approvals-escalation
 
 ### Prompt-channel approval
 

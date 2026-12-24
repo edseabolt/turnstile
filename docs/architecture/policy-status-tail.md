@@ -1,12 +1,10 @@
 # The PIPELINE status tail
 
+[← docs/architecture/policy-injection.md](policy-injection.md)
+
 Every pipeline-stage delivery gains a one-line status tail that tells the
 orchestrator which stage to dispatch next, decidable from the gate flags
 alone.
-
-Parent: docs/architecture/policy-injection.md · Children: none · Siblings: gates, gates-lifecycle, gates-dispatch, gates-tool, gates-modes, gates-review-credit, gates-opt-ins, hooks, hooks-session, hooks-tool, hooks-permission-events, claude-code, claude-code-gates, claude-code-review-capture, claude-code-plan-approval, claude-code-hooks, startup-guards, task-flow, persistence, persistence-cc, policy-injection, policy-injection-cc, security, invariants, positioning
-
-turnstile docs › architecture › policy-status-tail
 
 Every pipeline-stage delivery (the delivery's
 agent matched against the configured `config.agents` names, so a renamed

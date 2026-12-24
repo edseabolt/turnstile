@@ -109,8 +109,8 @@ Both commands are deterministic: a red run is a real gap, not a flake.
 
 ## Documentation map
 
-[`docs/index.md`](docs/index.md) is the documentation root: the card map and
-the navigation contract every card under `docs/` follows.
+[`docs/index.md`](docs/index.md) is the documentation root: the card map of
+the three section hubs and the pointers beyond them.
 
 - [`docs/architecture.md`](docs/architecture.md): the architecture reference
   (gates, hooks, persistence, policy injection; section files under

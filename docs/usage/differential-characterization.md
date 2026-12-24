@@ -1,5 +1,7 @@
 # Differential characterization harness: worked example
 
+[← docs/usage.md](../usage.md)
+
 `npm run test:differential` drives HEAD's `src/` through identical inputs
 and records the outputs cell by cell, so a behavior snapshot is produced
 by a command, not by eye. It is the command behind a "behavior-preserving"
@@ -13,10 +15,6 @@ to point a ref worktree at). Cross-tree equivalence returns at a later
 ref-repoint, and the ref-era drift-tolerance rules (skip on absent ref,
 `NEW-IN-HEAD`/`REMOVED-IN-HEAD` cells, diff divergence, re-pointing
 `--ref`) return with it.
-
-Parent: docs/usage.md · Children: none · Siblings: markers, install-opencode, install-opencode-clone, install-opencode-agents, install-opencode-skills, install-claude-code, cli, features, configuration, configuration-reference, waivers, approvals-escalation, worked-session, worked-session-continued, field-tested, sandboxed-e2e, sandboxed-e2e-real
-
-turnstile docs › usage › differential-characterization
 
 ### Running it
 

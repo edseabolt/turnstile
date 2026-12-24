@@ -1,11 +1,9 @@
 # Journal entry-type catalog
 
+[← docs/journal.md](../journal.md)
+
 Every row type the journal carries, with its replay fold and status
 disposition; the default disposition is audit-only.
-
-Parent: docs/journal.md · Children: none · Siblings: file-layout, rotation, retention, replay, evidence, evidence-badge, chain, chain-verification, anchors, anchors-plugin-sink, migration
-
-turnstile docs › journal › entry-types
 
 ## Entry-type catalog
 

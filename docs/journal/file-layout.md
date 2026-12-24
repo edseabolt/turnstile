@@ -1,11 +1,9 @@
 # Turnstile: Journal file layout
 
+[← docs/journal.md](../journal.md)
+
 Where the turnstile journal lives on disk: the one SQLite database per
 turnstile home, and the legacy file trees the migration engine converts.
-
-Parent: docs/journal.md · Children: none · Siblings: entry-types, rotation, retention, replay, evidence, evidence-badge, chain, chain-verification, anchors, anchors-plugin-sink, migration
-
-turnstile docs › journal › file-layout
 
 ## The metrics home
 

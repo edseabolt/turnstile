@@ -1,11 +1,9 @@
 # The `{plugin}` anchor sink contract
 
+[← docs/journal/anchors.md](anchors.md)
+
 How to point `tamperEvidence.anchor` at an external anchor store: a module
 whose default export is a factory returning a publish/verify sink.
-
-Parent: docs/journal/anchors.md · Children: none · Siblings: file-layout, entry-types, rotation, retention, replay, evidence, evidence-badge, chain, chain-verification, anchors, migration
-
-turnstile docs › journal › anchors-plugin-sink
 
 The external sink form is selected alone or mixed with builtins. `options`
 is passed through to the plugin factory verbatim.

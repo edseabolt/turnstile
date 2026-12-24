@@ -1,12 +1,10 @@
 # Hooks: where the plugin intercepts the host
 
+[← docs/architecture.md](../architecture.md)
+
 The host-facing seam, the compatibility guard run before any registration,
 and the eight interception points the plugin registers, each linked to the
 card that details it.
-
-Parent: docs/architecture.md · Children: hooks-session, hooks-tool, hooks-permission-events · Siblings: gates, gates-lifecycle, gates-dispatch, gates-tool, gates-modes, gates-review-credit, gates-opt-ins, claude-code-gates, claude-code-review-capture, claude-code-plan-approval, claude-code-hooks, startup-guards, task-flow, persistence, persistence-cc, policy-injection, policy-injection-cc, policy-status-tail, security, invariants, positioning
-
-turnstile docs › architecture › hooks
 
 The host-facing seam is the `src/adapter/` boundary. The entry point the host
 loads (`opencode/turnstile.ts`) is a thin factory; the OpenCode vendor adapter

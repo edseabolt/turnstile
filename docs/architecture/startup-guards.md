@@ -1,11 +1,9 @@
 # Startup guards and open-path hard stops
 
+[← docs/architecture.md](../architecture.md)
+
 The plugin's only fail-closed paths: two once-per-process setup guards and
 the per-open database refusal guards.
-
-Parent: docs/architecture.md · Children: none · Siblings: gates, gates-lifecycle, gates-dispatch, gates-tool, gates-modes, gates-review-credit, gates-opt-ins, hooks, hooks-session, hooks-tool, hooks-permission-events, claude-code, claude-code-gates, claude-code-review-capture, claude-code-plan-approval, claude-code-hooks, task-flow, persistence, persistence-cc, policy-injection, policy-injection-cc, policy-status-tail, security, invariants, positioning, migration (journal)
-
-turnstile docs › architecture › startup-guards
 
 Plugin setup runs two guards once per process, before the journaler is
 constructed. They are the plugin's only fail-closed paths: the fail-open

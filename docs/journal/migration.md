@@ -1,15 +1,13 @@
 # Migration: the file journals into the database
 
+[← docs/journal.md](../journal.md)
+
 The database is the only journal store: an install still holding the
 legacy file journals (the pre-database `turnstile.jsonl` shared files, the
 per-session sinks, the anchor and approval sidecars, the gate-events log,
 and the Claude Code telemetry and evidence sinks) converts them with
 `migrate` before the plugin starts; the fail-closed startup guard that
 forces this lives in [startup-guards](../architecture/startup-guards.md).
-
-Parent: docs/journal.md · Children: migrate-prune · Siblings: file-layout, entry-types, rotation, retention, replay, evidence, evidence-badge, chain, chain-verification, anchors, anchors-plugin-sink, startup-guards (architecture)
-
-turnstile docs › journal › migration
 
 ```sh
 opencode-turnstile migrate [--dry-run] [--home <dir>]

@@ -1,12 +1,10 @@
 # Turnstile: Developing from a clone
 
+[← docs/usage/install-opencode.md](install-opencode.md)
+
 Build turnstile from this repository and keep the installed artifacts in
 sync with your checkout: the two install modes, conflicts, updates, and the
 model pins.
-
-Parent: docs/usage/install-opencode.md · Children: none · Siblings: install-opencode-agents, install-opencode-skills, install-claude-code
-
-turnstile docs › usage › install-opencode-clone
 
 ### From a clone
 

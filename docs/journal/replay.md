@@ -1,10 +1,8 @@
 # Journal replay on restart
 
+[← docs/journal.md](../journal.md)
+
 How the boot replay folds journal tails back into gate state.
-
-Parent: docs/journal.md · Children: none · Siblings: file-layout, entry-types, rotation, retention, evidence, evidence-badge, chain, chain-verification, anchors, anchors-plugin-sink, migration
-
-turnstile docs › journal › replay
 
 On restart, `replayGatePasses` (`src/state/ledger.ts`) reads the replay
 window from the journal database through the journaler's storage port: one

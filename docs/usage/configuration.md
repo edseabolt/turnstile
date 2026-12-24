@@ -1,12 +1,10 @@
 # Configuration
 
+[← docs/usage.md](../usage.md)
+
 Defaults live in code (`src/config/config.ts`); override via
 `~/.config/opencode/turnstile.json`, environment variables, or both.
 The full key table, the guarded key interactions, and the test-overlap gate live in [the configuration reference](configuration-reference.md).
-
-Parent: docs/usage.md · Children: configuration-reference · Siblings: markers, install-opencode, install-opencode-clone, install-opencode-agents, install-opencode-skills, install-claude-code, cli, features, waivers, worked-session, field-tested, differential-characterization, sandboxed-e2e
-
-turnstile docs › usage › configuration
 
 **Quick start: copy the example config**,
 [`examples/turnstile.example.json`](../../examples/turnstile.example.json) to

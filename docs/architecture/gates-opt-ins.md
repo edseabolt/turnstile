@@ -1,12 +1,10 @@
 # Opt-in pipeline gates
 
+[← docs/architecture/gates.md](gates.md)
+
 The opt-in extensions that pause the pipeline for a human or corroborate
 its evidence: user plan review, the executor question pause, the
 requirements phase, and test-overlap corroboration.
-
-Parent: docs/architecture/gates.md · Children: none · Siblings: gates-lifecycle, gates-dispatch, gates-tool, gates-modes, gates-review-credit, hooks, hooks-session, hooks-tool, hooks-permission-events, claude-code, claude-code-gates, claude-code-review-capture, claude-code-plan-approval, claude-code-hooks, startup-guards, task-flow, persistence, persistence-cc, policy-injection, policy-injection-cc, policy-status-tail, security, invariants, positioning
-
-turnstile docs › architecture › gates-opt-ins
 
 ## User plan review (opt-in pause)
 

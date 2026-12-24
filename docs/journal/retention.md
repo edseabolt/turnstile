@@ -1,12 +1,10 @@
 # Journal retention
 
+[← docs/journal.md](../journal.md)
+
 The database's size control: the maintenance step that applies the
 configured `journal.retention.maxRows` / `maxAgeDays` bounds per
 `(harness, family)`, with the carve-out that protects referenced rows.
-
-Parent: docs/journal.md · Children: none · Siblings: file-layout, entry-types, rotation, replay, evidence, evidence-badge, chain, chain-verification, anchors, anchors-plugin-sink, migration
-
-turnstile docs › journal › retention
 
 Retention is the database's size-control mechanism: the maintenance step
 that applies the configured `journal.retention.maxRows` / `maxAgeDays`

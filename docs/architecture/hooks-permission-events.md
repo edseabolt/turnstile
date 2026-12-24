@@ -1,11 +1,9 @@
 # Permission and event hooks
 
+[← docs/architecture/hooks.md](hooks.md)
+
 The `permission.hook("evaluate")` arms that force human asks, and the
 `event.subscribe` loop that keeps state current between tool calls.
-
-Parent: docs/architecture/hooks.md · Children: none · Siblings: gates, gates-lifecycle, gates-dispatch, gates-tool, gates-modes, gates-review-credit, gates-opt-ins, hooks-session, hooks-tool, claude-code, claude-code-gates, claude-code-review-capture, claude-code-plan-approval, claude-code-hooks, startup-guards, task-flow, persistence, persistence-cc, policy-injection, policy-injection-cc, policy-status-tail, security, invariants, positioning
-
-turnstile docs › architecture › hooks-permission-events
 
 ## `permission.hook("evaluate")` (never blocks)
 

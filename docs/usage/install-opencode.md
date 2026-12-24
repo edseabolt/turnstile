@@ -1,11 +1,9 @@
 # Turnstile: Installing on OpenCode
 
+[← docs/usage.md](../usage.md)
+
 Install, verify, upgrade, and uninstall the turnstile plugin and its
 pipeline agent definitions on the OpenCode host.
-
-Parent: docs/usage.md · Children: install-opencode-clone, install-opencode-agents, install-opencode-skills · Siblings: install-claude-code, markers, waivers, cli, features
-
-turnstile docs › usage › install-opencode
 
 Three ways to install; pick one, and do not combine the plugin-array path
 with the CLI install.

@@ -1,11 +1,9 @@
 # Badge staleness and the git hook family
 
+[← docs/journal/evidence.md](evidence.md)
+
 How a committed evidence badge is judged stale (a code commit landed and
 nobody has re-emitted since) and how the shipped git hooks keep it fresh.
-
-Parent: docs/journal/evidence.md · Children: none · Siblings: file-layout, entry-types, rotation, retention, replay, evidence, chain, chain-verification, anchors, anchors-plugin-sink, migration
-
-turnstile docs › journal › evidence-badge
 
 The PR posting job compares the committed evidence's newest journaled
 timestamp (the plan/verdict, tests, or emit-time event; every artifact write

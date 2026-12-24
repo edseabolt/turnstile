@@ -1,12 +1,10 @@
 # Claude Code hook surfaces
 
+[← docs/architecture/claude-code.md](claude-code.md)
+
 What each Claude Code hook surface runs: the shim's payload translation
 and config handling, the token-usage harvest, bash-run evidence, and the
 `UserPromptSubmit` admission captures.
-
-Parent: docs/architecture/claude-code.md · Children: none · Siblings: gates, gates-lifecycle, gates-dispatch, gates-tool, gates-modes, gates-review-credit, gates-opt-ins, hooks, hooks-session, hooks-tool, hooks-permission-events, claude-code-gates, claude-code-review-capture, claude-code-plan-approval, startup-guards, task-flow, persistence, persistence-cc, policy-injection, policy-injection-cc, policy-status-tail, security, invariants, positioning
-
-turnstile docs › architecture › claude-code-hooks
 
 ## Shim translation and config
 

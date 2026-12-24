@@ -1,13 +1,11 @@
 # Configuration reference
 
+[← docs/usage/configuration.md](configuration.md)
+
 Every configuration key with its default and meaning, the guarded key
 interactions, and the test-overlap gate. The layer resolution, the
 environment variables, and the `config` subcommand live in
 [the configuration card](configuration.md).
-
-Parent: docs/usage/configuration.md · Children: none · Siblings: markers, install-opencode, install-opencode-clone, install-opencode-agents, install-opencode-skills, install-claude-code, cli, features, waivers, worked-session, field-tested, differential-characterization, sandboxed-e2e
-
-turnstile docs › usage › configuration-reference
 
 | Key                                                                                                                                                | Default                                                                                                                                                                      | Meaning                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                          |
 | -------------------------------------------------------------------------------------------------------------------------------------------------- | ---------------------------------------------------------------------------------------------------------------------------------------------------------------------------- | ---------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |

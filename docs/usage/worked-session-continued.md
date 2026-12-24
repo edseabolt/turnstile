@@ -1,12 +1,10 @@
 # A worked session, continued
 
+[← docs/usage/worked-session.md](worked-session.md)
+
 The second half of [the worked session](worked-session.md): the test gate
 is green and the executor's chunks are cited; the reviewer ensemble,
 the landing gate, and the opt-in features remain.
-
-Parent: docs/usage/worked-session.md · Children: none · Siblings: features, waivers, cli, configuration
-
-turnstile docs › usage › worked-session-continued
 
 **Prompt continues: reviewer, twice.** The **reviewer** is gated on the
 verified pass and capped at 2 dispatches per task. Under the default
