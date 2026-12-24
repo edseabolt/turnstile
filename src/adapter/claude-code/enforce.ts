@@ -138,7 +138,9 @@ interface CcSessionState extends CcAdmissionState {
   /**
    * The child transcript paths a stop surface has already been seen for
    * (replayed from the `stop` rows' `leg` fields): a re-fired stop for one
-   * of these legs neither consumes another queue entry nor captures again.
+   * of these legs consumes no further queue entry, and a planner stop
+   * re-captures on every delivery (latest-wins), so a re-delivered revision
+   * reaches the plan store.
    */
   consumedStopLegs: Set<string>
   /** The planner draft plans captured this cycle, flushed after the cycle commits. */
@@ -561,9 +563,12 @@ function reviewEvent(
  * captures the delivered plan as a draft queued for the post-commit flush.
  * Runs before the re-fire recognition, so a planner stop whose leg already
  * earned credit still records its draft. A leg the state has already seen
- * (a re-fired stop) neither consumes another queue entry nor captures
- * again. The capture never blocks: the stop allows whatever the capture
- * carried.
+ * (a re-fired stop) consumes no further queue entry; a planner stop still
+ * captures on every delivery (latest-wins: the store's supersede rule makes
+ * an identical re-delivery idempotent and a revision supersedes the row),
+ * with no dispatch candidates (a seen leg consumes no queue entry), so the
+ * row name resolves from the plan's own heading. The capture never blocks:
+ * the stop allows whatever the capture carried.
  * @param capture The review capture (the plan-text channels).
  * @param payload The host payload (the top-level agent type).
  * @param deps The enforcement deps (the planner name, the capture seams).
@@ -579,10 +584,10 @@ function capturePlannerDelivery(
   state: CcSessionState,
 ): string {
   const leg = childKeyOf(payload)
-  const { agent, candidates, seen } = resolveStopAgent(payload, deps, state)
+  const { agent, candidates } = resolveStopAgent(payload, deps, state)
   state.newRows.push({ type: "stop", agent, ...(leg === null ? {} : { leg }) })
   if (leg !== null) state.consumedStopLegs.add(leg)
-  if (seen || agent !== deps.config.agents.planner) return agent
+  if (agent !== deps.config.agents.planner) return agent
   const draft = capturePlannerPlan(capture, candidates, deps.projectDir, deps)
   if (draft !== null) state.pendingDraftPlans.push(draft)
   return agent
