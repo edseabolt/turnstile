@@ -271,7 +271,7 @@ test("test-kind loop: the executor dispatch blocks at the threshold", async () =
       (e: Error) =>
         e instanceof BlockError &&
         e.message ===
-          "BLOCKED by turnstile: gate-fail loop suspected — 2 consecutive GATE: FAIL cycles " +
+          "BLOCKED by turnstile: gate-fail loop suspected: 2 consecutive GATE: FAIL cycles " +
             "against the same target (the same gate marker) this task (threshold 2). STOP: do not " +
             "re-dispatch the executor. The same tests kept failing; change the approach or escalate " +
             "to the user: report the repeated failures and wait for new instructions (a new user " +
@@ -316,7 +316,7 @@ test("review-kind loop: the reviewer dispatch blocks at the threshold", async ()
       () => dispatch(h, "p1", "reviewer"),
       (e: Error) =>
         e instanceof BlockError &&
-        e.message.startsWith("BLOCKED by turnstile: review-block loop suspected — 2 consecutive") &&
+        e.message.startsWith("BLOCKED by turnstile: review-block loop suspected: 2 consecutive") &&
         e.message.includes("an identical VERDICT: BLOCK verdict") &&
         e.message.includes("do not re-dispatch the reviewer"),
     )

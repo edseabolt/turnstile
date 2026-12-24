@@ -259,7 +259,7 @@ function blockMissingChunkRef(
     plan: target,
   })
   throw new BlockError(
-    `BLOCKED by turnstile: plan "${target}" has a ## Decomposition block — executor dispatches must cite the chunk-N / AC-n they implement (accepted format: e.g. \`chunk-2\`, \`chunk-2a\`, or \`AC-3\`, hyphenated and case-exact; \`Chunk-3\`, \`chunk 3\`, \`ac-2\`, and \`AC2\` do not count). Dispatch the ${st.config.agents.planReviewer} subagent first; proceed with ${st.config.agents.executor} only after the ${st.config.agents.planReviewer}'s first line is ` +
+    `BLOCKED by turnstile: plan "${target}" has a ## Decomposition block: executor dispatches must cite the chunk-N / AC-n they implement (accepted format: e.g. \`chunk-2\`, \`chunk-2a\`, or \`AC-3\`, hyphenated and case-exact; \`Chunk-3\`, \`chunk 3\`, \`ac-2\`, and \`AC2\` do not count). Dispatch the ${st.config.agents.planReviewer} subagent first; proceed with ${st.config.agents.executor} only after the ${st.config.agents.planReviewer}'s first line is ` +
       planGateEscapeTail(st.config, s),
     "plan-gate",
   )

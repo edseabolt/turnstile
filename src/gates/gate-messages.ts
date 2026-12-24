@@ -53,7 +53,7 @@ export interface EvidenceSearch {
  * @returns The child recovery tail, with a leading space.
  */
 function childRecoveryTail(what: string): string {
-  return ` now: finish your turn and put ${what} in your final output — your delivery reaches the parent orchestrator, and the parent's next user prompt releases your counters; this session never receives user prompts.`
+  return ` now: finish your turn and put ${what} in your final output: your delivery reaches the parent orchestrator, and the parent's next user prompt releases your counters; this session never receives user prompts.`
 }
 
 /**
@@ -132,7 +132,7 @@ export function loopSuspendedBlockMessage(
   const what = kind === "test" ? "GATE: FAIL cycles" : "VERDICT: BLOCK verdicts"
   const body =
     `BLOCKED by turnstile: ${kind === "test" ? "gate-fail" : "review-block"} loop ` +
-    `suspected — ${count} consecutive ${what} against the same target ` +
+    `suspected: ${count} consecutive ${what} against the same target ` +
     `(${target}) this task (threshold ${threshold}). STOP: do not re-dispatch ` +
     `the ${stage}. The same ${kind === "test" ? "tests kept failing" : "findings keep blocking"}; ` +
     `change the approach or escalate to the user: report the repeated failures`
@@ -184,7 +184,7 @@ export function searchSummary(search: EvidenceSearch): string {
   const n = unattributable.length
   const was = n === 1 ? "was" : "were"
   const noun = n === 1 ? "session" : "sessions"
-  return `none — ${n} child ${noun} with executions ${was} unattributable: ${unattributable.join(", ")}`
+  return `none; ${n} child ${noun} with executions ${was} unattributable: ${unattributable.join(", ")}`
 }
 
 /**

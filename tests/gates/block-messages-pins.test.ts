@@ -115,7 +115,7 @@ test("unverifiedBlockMessage renders the none-lead-in for unattributable-only se
     unverifiedBlockMessage(config, "p1", search),
     "BLOCKED by turnstile: reviewer dispatch without gate evidence: a GATE: PASS " +
       "was recorded without a journaled successful test-command execution for this session " +
-      "(searched p1; journaled test executions: none — 1 child session with executions was " +
+      "(searched p1; journaled test executions: none; 1 child session with executions was " +
       "unattributable: c1 (no parent edge)). " +
       "Run the test-runner subagent first, or obtain an explicit user waiver " +
       "(a user prompt this task must contain the literal marker 'USER WAIVER:' followed by the user's words).",
@@ -174,7 +174,7 @@ test("capBlockMessage appends the child end-the-turn tail when an edge exists", 
       " and wait for new instructions (a new task resets the cap).",
       " CLAUSE",
     ),
-    "BODY now: finish your turn and put the open findings in your final output — " +
+    "BODY now: finish your turn and put the open findings in your final output: " +
       "your delivery reaches the parent orchestrator, and the parent's next user prompt " +
       "releases your counters; this session never receives user prompts. CLAUSE",
   )
@@ -226,7 +226,7 @@ test("the reviewer round-limit refusal pins its full text with the scoped-waiver
     }
     assert.equal(
       await reviewerBlock(h),
-      "BLOCKED by turnstile: reviewer round limit (2) reached — the pipeline is looping. " +
+      "BLOCKED by turnstile: reviewer round limit (2) reached: the pipeline is looping. " +
         "STOP: do not re-dispatch the reviewer. Escalate the open findings to the user " +
         "and wait for new instructions (a new task resets the cap). " +
         "The scoped waiver's allowance of 2 waiver-unblocked dispatches is exhausted; " +

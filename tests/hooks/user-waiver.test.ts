@@ -52,7 +52,7 @@ const ALLOWANCE_CLAUSE =
 /** The clause a plan-gate block appends when the live waiver is scoped to a
  *  stage outside the plan gate's stage group (the reviewer stage here). */
 const PLAN_OUT_OF_SCOPE_REVIEWER_CLAUSE =
-  " A user waiver is live this task but is scoped to: reviewer — it does not cover this gate; name executor or plan-reviewer in a new waiver or escalate."
+  " A user waiver is live this task but is scoped to: reviewer; it does not cover this gate; name executor or plan-reviewer in a new waiver or escalate."
 
 /** Boots the plugin over a fake host with a temp metrics dir. */
 async function boot(
@@ -391,7 +391,7 @@ test("reviewer-scoped waiver admits two ensemble dispatches, then blocks at its 
       }),
     (e: Error) =>
       e.message ===
-      "BLOCKED by turnstile: reviewer round limit (2) reached — the pipeline is looping. STOP: do not re-dispatch the reviewer. Escalate the open findings to the user and wait for new instructions (a new task resets the cap)." +
+      "BLOCKED by turnstile: reviewer round limit (2) reached: the pipeline is looping. STOP: do not re-dispatch the reviewer. Escalate the open findings to the user and wait for new instructions (a new task resets the cap)." +
         ALLOWANCE_CLAUSE,
   )
   // The refused dispatch journals no WAIVED entry: the count still reflects

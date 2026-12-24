@@ -457,7 +457,7 @@ test("round cap with default 2: third reviewer dispatch blocked at the limit", a
       }),
     (e: Error) =>
       e.message ===
-      "BLOCKED by turnstile: reviewer round limit (2) reached — the pipeline is looping. STOP: do not re-dispatch the reviewer. Escalate the open findings to the user and wait for new instructions (a new task resets the cap).",
+      "BLOCKED by turnstile: reviewer round limit (2) reached: the pipeline is looping. STOP: do not re-dispatch the reviewer. Escalate the open findings to the user and wait for new instructions (a new task resets the cap).",
   )
   dispose()
 })
@@ -542,7 +542,7 @@ test("round cap: waivers neither count nor reset; the Nth unwaived dispatch is b
       }),
     (e: Error) =>
       e.message ===
-      "BLOCKED by turnstile: reviewer round limit (2) reached — the pipeline is looping. STOP: do not re-dispatch the reviewer. Escalate the open findings to the user and wait for new instructions (a new task resets the cap)." +
+      "BLOCKED by turnstile: reviewer round limit (2) reached: the pipeline is looping. STOP: do not re-dispatch the reviewer. Escalate the open findings to the user and wait for new instructions (a new task resets the cap)." +
         CONSUMED_CLAUSE,
   )
   dispose()
@@ -932,7 +932,7 @@ test("decomposition gate: executor must cite chunk-N when a plan has Decompositi
         }),
       (e: Error) =>
         e.message ===
-        "BLOCKED by turnstile: plan \"plan.md\" has a ## Decomposition block — executor dispatches must cite the chunk-N / AC-n they implement (accepted format: e.g. `chunk-2`, `chunk-2a`, or `AC-3`, hyphenated and case-exact; `Chunk-3`, `chunk 3`, `ac-2`, and `AC2` do not count). Dispatch the plan-reviewer subagent first; proceed with executor only after the plan-reviewer's first line is `VERDICT: APPROVE crit=<n> high=<n> med=<n> low=<n>`, or obtain an explicit user waiver (a user prompt this task must contain the literal marker 'USER WAIVER:' followed by the user's words).",
+        "BLOCKED by turnstile: plan \"plan.md\" has a ## Decomposition block: executor dispatches must cite the chunk-N / AC-n they implement (accepted format: e.g. `chunk-2`, `chunk-2a`, or `AC-3`, hyphenated and case-exact; `Chunk-3`, `chunk 3`, `ac-2`, and `AC2` do not count). Dispatch the plan-reviewer subagent first; proceed with executor only after the plan-reviewer's first line is `VERDICT: APPROVE crit=<n> high=<n> med=<n> low=<n>`, or obtain an explicit user waiver (a user prompt this task must contain the literal marker 'USER WAIVER:' followed by the user's words).",
     )
     // The accepted-format example clause surfaces through the real dispatch path.
     await assert.rejects(
@@ -2741,7 +2741,7 @@ test("executor dispatch journals a fail-open error on an unreadable plan store a
         }),
       (e: Error) =>
         e.message ===
-        "BLOCKED by turnstile: plan \"plan.md\" has a ## Decomposition block — executor dispatches must cite the chunk-N / AC-n they implement (accepted format: e.g. `chunk-2`, `chunk-2a`, or `AC-3`, hyphenated and case-exact; `Chunk-3`, `chunk 3`, `ac-2`, and `AC2` do not count). Dispatch the plan-reviewer subagent first; proceed with executor only after the plan-reviewer's first line is `VERDICT: APPROVE crit=<n> high=<n> med=<n> low=<n>`, or obtain an explicit user waiver (a user prompt this task must contain the literal marker 'USER WAIVER:' followed by the user's words).",
+        "BLOCKED by turnstile: plan \"plan.md\" has a ## Decomposition block: executor dispatches must cite the chunk-N / AC-n they implement (accepted format: e.g. `chunk-2`, `chunk-2a`, or `AC-3`, hyphenated and case-exact; `Chunk-3`, `chunk 3`, `ac-2`, and `AC2` do not count). Dispatch the plan-reviewer subagent first; proceed with executor only after the plan-reviewer's first line is `VERDICT: APPROVE crit=<n> high=<n> med=<n> low=<n>`, or obtain an explicit user waiver (a user prompt this task must contain the literal marker 'USER WAIVER:' followed by the user's words).",
     )
     // Now the plan store is unreadable: drop the approvals table under the
     // live handle, so the row read throws; both enforce gates journal a
@@ -3012,7 +3012,7 @@ test("guardReviewerDispatch with a search context lists an unattributable child"
       e.message ===
         "BLOCKED by turnstile: reviewer dispatch without gate evidence: a GATE: PASS " +
           "was recorded without a journaled successful test-command execution for this " +
-          "session (searched p1; journaled test executions: none — 1 child session with executions was unattributable: c1 (no parent edge)). " +
+          "session (searched p1; journaled test executions: none; 1 child session with executions was unattributable: c1 (no parent edge)). " +
           "Run the test-runner subagent first, or obtain an explicit user waiver " +
           "(a user prompt this task must contain the literal marker 'USER WAIVER:' followed by the user's words).",
   )

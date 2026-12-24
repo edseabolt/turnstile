@@ -36,17 +36,17 @@ import {
 /** The round-limit body through its escalation payload (shared by the parent
  *  and child arms; the recovery tail is what differs). */
 const ROUND_LIMIT_BODY =
-  "BLOCKED by turnstile: reviewer round limit (2) reached — the pipeline is looping. " +
+  "BLOCKED by turnstile: reviewer round limit (2) reached: the pipeline is looping. " +
   "STOP: do not re-dispatch the reviewer. Escalate the open findings to the user"
 
 /** The planner loop-cap body at cap 2. */
 const PLANNER_LOOP_CAP_BODY =
-  "BLOCKED by turnstile: planner dispatch limit (2) reached this task — the pipeline is looping. " +
+  "BLOCKED by turnstile: planner dispatch limit (2) reached this task: the pipeline is looping. " +
   "STOP: do not re-dispatch planner. Escalate to the user: report the repeated planner failures"
 
 /** The total-dispatch-budget body at cap 2. */
 const BUDGET_BODY =
-  "BLOCKED by turnstile: task dispatch budget (2) exhausted — the pipeline is looping. " +
+  "BLOCKED by turnstile: task dispatch budget (2) exhausted: the pipeline is looping. " +
   "STOP: do not dispatch further subagents. Escalate to the user: report the stuck pipeline"
 
 /** The clause a round-limit block appends when a scoped waiver's own
@@ -58,7 +58,7 @@ const ALLOWANCE_CLAUSE =
  *  edge-registered child gets instead of the parent's wait-for-a-new-prompt
  *  clause. `what` names the site's escalation payload. */
 function childTail(what: string): string {
-  return ` now: finish your turn and put ${what} in your final output — your delivery reaches the parent orchestrator, and the parent's next user prompt releases your counters; this session never receives user prompts.`
+  return ` now: finish your turn and put ${what} in your final output: your delivery reaches the parent orchestrator, and the parent's next user prompt releases your counters; this session never receives user prompts.`
 }
 
 /** The reviewer round-limit child block message (body + child tail, no clause). */

@@ -292,7 +292,7 @@ test("a gate-unverified refusal names the searched parent and every unattributab
       e.message ===
       "BLOCKED by turnstile: reviewer dispatch without gate evidence: a GATE: PASS " +
         "was recorded without a journaled successful test-command execution for this " +
-        "session (searched p1; journaled test executions: none — 2 child sessions with executions were unattributable: c1 (no parent edge), c2 (edge: p2)). " +
+        "session (searched p1; journaled test executions: none; 2 child sessions with executions were unattributable: c1 (no parent edge), c2 (edge: p2)). " +
         "Run the test-runner subagent first, or obtain an explicit user waiver " +
         "(a user prompt this task must contain the literal marker 'USER WAIVER:' followed by the user's words).",
   )

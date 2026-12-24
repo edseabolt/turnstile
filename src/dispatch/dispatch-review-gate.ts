@@ -200,7 +200,7 @@ function blockReviewRoundLimit(
     {},
     "cap exhausted; escalate",
     capBlockMessage(
-      `BLOCKED by turnstile: reviewer round limit (${cap}) reached — the pipeline is looping. STOP: do not re-dispatch the reviewer. Escalate the open findings to the user`,
+      `BLOCKED by turnstile: reviewer round limit (${cap}) reached: the pipeline is looping. STOP: do not re-dispatch the reviewer. Escalate the open findings to the user`,
       edge,
       "the open findings",
       " and wait for new instructions (a new task resets the cap).",

@@ -81,7 +81,7 @@ export function waiverStateNote(s: GateState, stagePhrase: string): string {
     // invariant: scope is non-empty here (see the reachability note above)
     return ` A user waiver is live this task but is scoped to: ${s.userWaiverScope.join(
       ", ",
-    )} — it does not cover this gate; name ${stagePhrase} in a new waiver or escalate.`
+    )}; it does not cover this gate; name ${stagePhrase} in a new waiver or escalate.`
   if (s.userWaiverConsumed)
     return " The task's unscoped user waiver was consumed by the first dispatch it unlocked; a new waiver is needed for the next dispatch."
   return ""

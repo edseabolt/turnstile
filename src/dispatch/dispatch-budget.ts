@@ -106,7 +106,7 @@ function blockLoopCap(
     { leg: leg.label, count, cap: leg.cap },
     "cap exhausted; escalate",
     capBlockMessage(
-      `BLOCKED by turnstile: ${agent} dispatch limit (${leg.cap}) reached this task — the pipeline is looping. STOP: do not re-dispatch ${agent}. Escalate to the user: report the repeated ${agent} failures`,
+      `BLOCKED by turnstile: ${agent} dispatch limit (${leg.cap}) reached this task: the pipeline is looping. STOP: do not re-dispatch ${agent}. Escalate to the user: report the repeated ${agent} failures`,
       edge,
       `the repeated ${agent} failures`,
       ` and wait for new instructions (a new task resets the caps; raise ${leg.capKey} in your config to widen the cap).`,
@@ -149,7 +149,7 @@ function blockDispatchBudget(
     { count, cap: st.config.maxTotalDispatches },
     "budget exhausted; escalate",
     capBlockMessage(
-      `BLOCKED by turnstile: task dispatch budget (${st.config.maxTotalDispatches}) exhausted — the pipeline is looping. STOP: do not dispatch further subagents. Escalate to the user: report the stuck pipeline`,
+      `BLOCKED by turnstile: task dispatch budget (${st.config.maxTotalDispatches}) exhausted: the pipeline is looping. STOP: do not dispatch further subagents. Escalate to the user: report the stuck pipeline`,
       edge,
       "the stuck pipeline",
       " and wait for new instructions (a new task resets the counters; raise maxTotalDispatches in your config to widen the budget).",
@@ -196,7 +196,7 @@ function blockTokenBudget(
     { kind, used, cap },
     "token budget exhausted; escalate",
     capBlockMessage(
-      `BLOCKED by turnstile: task ${kind === "tokens" ? "token" : "cost"} budget (${used} of ${cap}) exhausted — the task has spent its configured tokenBudget ceiling. STOP: do not dispatch further subagents. Escalate to the user: report the budget exhaustion`,
+      `BLOCKED by turnstile: task ${kind === "tokens" ? "token" : "cost"} budget (${used} of ${cap}) exhausted: the task has spent its configured tokenBudget ceiling. STOP: do not dispatch further subagents. Escalate to the user: report the budget exhaustion`,
       edge,
       "the budget exhaustion",
       " and wait for new instructions (a new task resets the counters; raise maxTokensPerTask/maxCostPerTaskUsd in your config to widen the budget).",
