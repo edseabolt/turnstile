@@ -17,8 +17,12 @@ carrying the prompt's plan names and issue numbers, and the verdict capture
 binds the unique candidate that exists in the current scan, falling back to
 the sole decomposed plan (the OpenCode `planApprovalBinding` rule and the
 pre-existing CC fallback). Binding precedence on the verdict paths: a
-unique decomposed plan whose filename carries the dispatch prompt's issue
-numbers binds first (a deliberate divergence from the Claude Code human
+unique decomposed plan whose body is embedded in the dispatch text (a
+fenced `## Decomposition` block whose spec-region digest equals the row's
+content key) binds first (the exact content identity outranks every name
+heuristic), then a unique decomposed plan whose filename carries the
+dispatch prompt's issue
+numbers binds (a deliberate divergence from the Claude Code human
 arm's candidates-first order, because the observed mis-bind was a
 unique-but-wrong candidate: a prose citation of an unrelated plan), then
 the prompt-candidates intersection, which like the fallback binds only a row

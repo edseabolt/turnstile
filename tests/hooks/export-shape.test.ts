@@ -131,12 +131,14 @@ test("plans-store.ts exposes the store helpers and scan-cache factory", async ()
     "ingestPlanEcho",
     "ingestStrictDraftPlan",
     "journalPlansUnreadable",
+    "planBodyKeys",
     "planNameFromHeading",
     "planText",
     "plansSignature",
     "recordDraftPlan",
     "resolvePlanRowName",
     "scanFromRows",
+    "specKeyOf",
   ])
 })
 
@@ -148,6 +150,7 @@ test("plan-gate-status.ts exposes the status factory and helpers", async () => {
   const mod = await import("../../src/gates/plan-gate-status.ts")
   assert.deepEqual(Object.keys(mod).sort(), [
     "bindingForScan",
+    "contentKeyPlanMatches",
     "createPlanGateStatus",
     "decompFallback",
     "issueNumberPlanMatches",

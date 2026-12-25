@@ -17,7 +17,12 @@ import { waiverCovers } from "./gates-common.ts"
 import { classifyPlanImpact, planScopeFiles } from "./plan-scope.ts"
 import type { PlanImpact, PlanScope } from "./plan-scope.ts"
 import { planSpecRegion } from "./plan-region.ts"
-import { createPlansScanCache, journalPlansUnreadable, type PlansScan } from "./plans-store.ts"
+import {
+  createPlansScanCache,
+  journalPlansUnreadable,
+  planBodyKeys,
+  type PlansScan,
+} from "./plans-store.ts"
 
 /** Upper bound on one plan's echo contribution; larger plans contribute nothing. */
 const PLAN_ECHO_MAX_BYTES = 1024 * 1024
@@ -635,9 +640,31 @@ export function bindingForScan(
 }
 
 /**
- * Returns the plan identity to bind an approval to: when `text` is
- * non-empty, a unique decomposed plan whose filename carries one of the
- * text's issue numbers binds first (a deliberate divergence from the Claude
+ * The decomposed plans whose stored spec-region key equals one of the given
+ * body keys (an exact content identity between an embedded plan body and a
+ * stored row: both sides digest through the same `specKeyOf`). Filtered to
+ * the scan's decomposed rows, so a legacy marker-less garbage row can never
+ * bind through a key collision. Pure over the scan; callers bind only a
+ * unique match.
+ * @param bodyKeys The spec-region keys of the text's plan-shaped bodies
+ *     (`planBodyKeys` output).
+ * @param scan The current plan-store scan.
+ * @returns The matching decomposed plan names, scan order, deduped.
+ */
+export function contentKeyPlanMatches(bodyKeys: string[], scan: PlansScan): string[] {
+  if (bodyKeys.length === 0) return []
+  const keys = new Set(bodyKeys)
+  const hits = [...scan.decomp].filter((name) => keys.has(scan.fileKeys.get(name)!))
+  return [...new Set(hits)]
+}
+/**
+ * Returns the plan identity to bind an approval to, in precedence order:
+ * FIRST a unique content-key match (a plan body embedded in the text whose
+ * spec-region digest equals a stored decomposed row's key — an exact
+ * content identity, the strongest match, so it outranks the filename rules
+ * and cannot mis-bind the way a filename match can); then a unique
+ * decomposed plan whose filename carries one of the text's issue numbers
+ * (a deliberate divergence from the Claude
  * Code human arm's candidates-first order, because the observed mis-bind
  * was a unique-but-wrong candidate, a prose citation of an unrelated plan);
  * otherwise the dispatch prompt's plan candidates intersected with the
@@ -652,7 +679,8 @@ export function bindingForScan(
  * @param candidates The plan names extracted from the dispatch prompt
  *     (`promptPlanNames` output).
  * @param text The raw text the candidates were extracted from ("" when
- *     absent): its issue numbers drive the precedence rule.
+ *     absent): its embedded plan bodies and issue numbers drive the
+ *     precedence rules.
  * @returns The unique bound identity, or undefined when unresolvable.
  */
 function planApprovalBinding(
@@ -664,6 +692,11 @@ function planApprovalBinding(
   try {
     const scan = st.cache.get(projectDir)
     if (text !== "") {
+      const contentHits = contentKeyPlanMatches(planBodyKeys(text), scan)
+      if (contentHits.length === 1) {
+        // The unique content match is a scan member, so its key exists.
+        return { name: contentHits[0]!, key: scan.fileKeys.get(contentHits[0]!)! }
+      }
       const issueHits = issueNumberPlanMatches(promptIssueNumbers(text), scan)
       if (issueHits.length === 1) {
         // The unique issue match is a scan member, so its key exists.

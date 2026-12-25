@@ -40,9 +40,11 @@ function stateOver(opts: {
   s: GateState
   writes: DurableCall[]
   journaled: Record<string, unknown>[]
+  armed: string[]
 } {
   const writes: DurableCall[] = []
   const journaled: Record<string, unknown>[] = []
+  const armed: string[] = []
   const s = {
     plansSignature: "unset",
     approvedPlan: "unset",
@@ -81,11 +83,13 @@ function stateOver(opts: {
     planReviewPrompt: new Map(),
     resolveProjectDir: async (_sid: string) => "/p",
     clearIntentNudge: () => {},
+    clearPlanNameAsk: () => {},
     resetTaskScope: () => {},
     planReviewAsk: false,
     armPlanReviewAsk: () => {},
+    armPlanNameAsk: (sid: string) => armed.push(sid),
   }
-  return { st, s, writes, journaled }
+  return { st, s, writes, journaled, armed }
 }
 
 /** A draft plan row with the identity fields filled in. The text carries a
@@ -312,4 +316,73 @@ test("the human arm journals plan-binding only when it binds nothing", () => {
       plan: "",
     },
   ])
+})
+
+test("an unbound reviewer APPROVE arms the plan-name ask; a bound one does not", async () => {
+  // Unbound (zero rows, no fallback): the ask arms for both unbound reasons.
+  const unbound = stateOver({ binding: null, rows: [] })
+  const unboundSurfaces = createPlanVerdict(unbound.st)
+  await unboundSurfaces.journalPlanApproval(
+    "p1",
+    "c1",
+    "APPROVE",
+    "VERDICT: APPROVE",
+    "reviewer",
+    "m",
+  )
+  assert.deepEqual(unbound.armed, ["p1"])
+  const noCandidates = stateOver({ binding: null, rows: [] })
+  noCandidates.st.planReviewTarget.set("p1", [])
+  const noCandidatesSurfaces = createPlanVerdict(noCandidates.st)
+  await noCandidatesSurfaces.journalPlanApproval(
+    "p1",
+    "c1",
+    "APPROVE",
+    "VERDICT: APPROVE",
+    "reviewer",
+    "m",
+  )
+  assert.deepEqual(noCandidates.armed, ["p1"])
+  // A bound APPROVE never arms the ask.
+  const bound = stateOver({ binding: { name: "plan-a.md", key: "k-a" }, rows: [] })
+  const boundSurfaces = createPlanVerdict(bound.st)
+  await boundSurfaces.journalPlanApproval(
+    "p1",
+    "c1",
+    "APPROVE",
+    "VERDICT: APPROVE",
+    "reviewer",
+    "m",
+  )
+  assert.deepEqual(bound.armed, [])
+  // A sole-row-fallback bound APPROVE never arms the ask either.
+  const fallback = stateOver({ binding: null, rows: [planRow("solo.md", "k-solo")] })
+  const fallbackSurfaces = createPlanVerdict(fallback.st)
+  await fallbackSurfaces.journalPlanApproval(
+    "p1",
+    "c1",
+    "APPROVE",
+    "VERDICT: APPROVE",
+    "reviewer",
+    "m",
+  )
+  assert.deepEqual(fallback.armed, [])
+  // A BLOCK verdict never arms the ask.
+  const blocked = stateOver({ binding: null, rows: [] })
+  const blockedSurfaces = createPlanVerdict(blocked.st)
+  await blockedSurfaces.journalPlanApproval("p1", "c1", "BLOCK", "VERDICT: BLOCK", "reviewer", "m")
+  assert.deepEqual(blocked.armed, [])
+})
+test("a plan-name ask arm failure is journaled and never thrown", async () => {
+  // Fail-open: a throwing arm leaves the verdict path intact, journaling
+  // the error row instead.
+  const { st, journaled } = stateOver({ binding: null, rows: [] })
+  ;(st as unknown as Record<string, unknown>).armPlanNameAsk = () => {
+    throw new Error("arm blew up")
+  }
+  const surfaces = createPlanVerdict(st)
+  await surfaces.journalPlanApproval("p1", "c1", "APPROVE", "VERDICT: APPROVE", "reviewer", "m")
+  const error = journaled.find((r) => r.type === "error")
+  assert.ok(error)
+  assert.match(String(error!.error), /plan-name ask arm failed: Error: arm blew up/)
 })

@@ -13,8 +13,10 @@ optional and matches the code defaults; delete any key to fall back to the
 default. One key is deliberately omitted from the example:
 
 - `home`: computed at load time (`~/.turnstile`, overridable with the
-  `TURNSTILE_HOME` environment variable; the OpenCode family nests under
-  `opencode/` inside it). The home never comes from a config layer
+  `TURNSTILE_HOME` environment variable; the journal database sits at the
+  home root, one database shared by both harnesses with the harness as a
+  data key on every row, and the OpenCode family nests under `opencode/`
+  inside it). The home never comes from a config layer
   (opening the database to read the config table requires knowing the
   home), so a `home` key in the config file or the database is a
   validation error the loader reports and ignores

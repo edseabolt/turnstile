@@ -46,9 +46,11 @@ function stateOverUnreadableStore(): {
     planReviewPrompt: new Map(),
     resolveProjectDir: async (_sid: string) => "/p",
     clearIntentNudge: () => {},
+    clearPlanNameAsk: () => {},
     resetTaskScope: () => {},
     planReviewAsk: false,
     armPlanReviewAsk: () => {},
+    armPlanNameAsk: () => {},
   }
   return { st, s, journaled }
 }

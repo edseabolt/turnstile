@@ -33,6 +33,13 @@ Staleness differs by binding:
   a malformed or missing Progress header falls back to whole-file keying.
 - An unbound approval goes stale on any plan-store change
   (`signature-mismatch`).
+- An unbound reviewer APPROVE also arms the plan-name ask: the parent's
+  next parent-facing delivery carries a one-shot advisory line
+  (`planNameAskSection` in `src/policy/policy.ts`) asking the orchestrator
+  to name the approved plan, whose prompt then binds through the human
+  path. A bound approval (reviewer or human) clears the ask beside the
+  intent-nudge latch, a retired task drops it, and an armed entry expires
+  on its own TTL if no delivery arrives.
 
 Escapes: a `userWaiver` covering `plan-reviewer` or `executor` (the
 plan-gate stage group; unscoped covers every stage), a `PLAN APPROVED:`

@@ -36,6 +36,10 @@ export interface PlanVerdictState {
   resolveProjectDir(sessionID: string): Promise<string>
   /** Clears a session's entire intent-nudge state. */
   clearIntentNudge(sessionID: string): void
+  /** Clears the session's one-shot plan-name ask latch. */
+  clearPlanNameAsk(sessionID: string): void
+  /** Arms the one-shot plan-name ask latch for the parent. */
+  armPlanNameAsk(sessionID: string): void
   /** Performs a full task-scope reset for a parent. */
   resetTaskScope(sessionID: string, merge?: boolean, preserveDispatchTracking?: boolean): void
   /** Whether the proactive plan-review ask is enabled (config.planReviewAsk). */
@@ -452,6 +456,32 @@ function armPlanReviewAskIfBound(st: PlanVerdictState, sid: string, approved: Ga
   }
 }
 /**
+ * Arms the plan-name ask when a reviewer APPROVE stays unbound: the next
+ * parent-facing delivery carries the advisory line asking the orchestrator
+ * to name the approved plan, whose prompt then binds through the human
+ * path. Fail-open: an arming error is journaled, never thrown (the verdict
+ * credit must not depend on the ask path).
+ * @param st The plan-verdict state.
+ * @param sid The parent session the approval bound for.
+ * @param reason The binding reason the stamp resolved.
+ */
+function armPlanNameAskIfUnbound(
+  st: PlanVerdictState,
+  sid: string,
+  reason: PlanBindingReason | "",
+): void {
+  if (reason !== "unbound" && reason !== "unbound-no-candidates") return
+  try {
+    st.armPlanNameAsk(sid)
+  } catch (e) {
+    st.journaler.journal({
+      type: "error",
+      sessionID: sid,
+      error: `plan-name ask arm failed: ${String(e)}`,
+    })
+  }
+}
+/**
  * The shared journal+trace pair for the two attributed arms of
  * `attributePlanVerdict`: stamps the plan approval against the current
  * plan store (so replay re-validates it), sets the parent's plan-verdict
@@ -512,9 +542,13 @@ async function journalPlanApprovalBody(
   if (result === "APPROVE") {
     // The attributed task has its plan: clear the intent-nudge latch exactly
     // like the human-marker approval arm, so a later task's detected intents
-    // can nudge again.
+    // can nudge again. The plan-name ask clears beside it when the approval
+    // bound; an unbound approval re-arms it (the ask is the unbound path's
+    // advisory outcome).
     st.clearIntentNudge(sid)
+    st.clearPlanNameAsk(sid)
     armPlanReviewAskIfBound(st, sid, approved)
+    armPlanNameAskIfUnbound(st, sid, reason)
   }
   recordDurablePlanApprovalBody(st, approved, projectDir, "reviewer")
 }

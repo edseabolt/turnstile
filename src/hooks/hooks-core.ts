@@ -41,7 +41,7 @@ import { compileSecretPatterns } from "../util/secret-patterns.ts"
 import { formatPipelineStatus } from "../state/state.ts"
 import { classifyIntent, INTENT_KINDS, type IntentKind } from "../dispatch/intent.ts"
 import { engagementEntry, shouldEngage, type EngagementReason } from "../dispatch/engagement.ts"
-import { intentNudge, orchestratorPolicyFor } from "../policy/policy.ts"
+import { intentNudge, orchestratorPolicyFor, planNameAskSection } from "../policy/policy.ts"
 import { createLedgerForConfig, type GateLedger } from "../state/ledger.ts"
 import {
   correlateReviewCredit,
@@ -102,6 +102,14 @@ const askLatchTtlMs = 5_000
  * raises the ask, while a dispatch that never arrives stops latching.
  */
 const planReviewAskLatchTtlMs = 10 * 60_000
+/**
+ * TTL (ms) for the plan-name ask latch (`pendingPlanNameAsk`). Shares the
+ * plan-review ask latch's window: the latch spans the reviewer verdict → the
+ * parent's next prompt/delivery (a full LLM turn), so a delivery arriving
+ * minutes after the unbound approval still carries the ask, while a delivery
+ * that never arrives stops latching.
+ */
+const planNameAskLatchTtlMs = 10 * 60_000
 
 /** Cap on tracked per-child marker-retry counters (maxSessions scale). */
 const MAX_TRACKED_MARKER_RETRIES = 64
@@ -186,6 +194,9 @@ export interface TurnstileContext {
   /** Parents armed for a proactive plan-review ask (one-shot, carries the
    *  bound plan file the ask must name). */
   pendingPlanReviewAsk: Map<string, { at: number; file: string }>
+  /** Parents armed for the plan-name ask (one-shot: an unbound plan-reviewer
+   *  APPROVE awaiting the plan's row name from the orchestrator). */
+  pendingPlanNameAsk: Map<string, { at: number }>
   /** Parents armed for a landing ask, awaiting the stream event. */
   pendingLandingAsk: Map<string, number>
   /** Parents armed for a hands-on ask, awaiting the stream event. */
@@ -245,6 +256,8 @@ export interface TurnstileContext {
   awaitingPlanAskTtlMs: number
   /** Latch TTL for pending-plan-review-ask arms. */
   pendingPlanReviewAskTtlMs: number
+  /** Latch TTL for pending-plan-name-ask arms. */
+  pendingPlanNameAskTtlMs: number
   /** Cap on tracked pending-landing-ask arms. */
   maxTrackedLandingAsks: number
   /** Latch TTL for pending-landing-ask arms. */
@@ -298,6 +311,8 @@ export interface TurnstileContext {
   boundAwaitingAsks(): void
   /** Evicts oldest entries from pendingPlanReviewAsk past the cap. */
   boundPlanReviewAsks(): void
+  /** Evicts oldest entries from pendingPlanNameAsk past the cap. */
+  boundPlanNameAsks(): void
   /** Evicts oldest entries from pendingLandingAsk past the cap. */
   boundLandingAsks(): void
   /** Evicts oldest entries from pendingHandsOnAsk past the cap. */
@@ -431,6 +446,12 @@ export interface TurnstileContext {
    */
   prependIntentNudge(event: ToolHookEvent, parent: string, delivery: Delivery): void
   /**
+   * Delivers a pending plan-name ask on a classified parent-facing delivery:
+   * consumes the parent's pending ask (one-shot) and prepends the advisory
+   * text; an armed-but-expired entry is dropped silently.
+   */
+  prependPlanNameAsk(event: ToolHookEvent, parent: string, delivery: Delivery): void
+  /**
    * Delivers a pending intent nudge on a parent-keyed read delivery: consumes
    * the pending nudge (one-shot) and prepends the advisory text to a string
    * output; non-string outputs keep the nudge pending.
@@ -553,12 +574,20 @@ interface CoreState {
   awaitingPlanAskTtlMs: number
   pendingPlanReviewAsk: Map<string, { at: number; file: string }>
   pendingPlanReviewAskTtlMs: number
+  pendingPlanNameAsk: Map<string, { at: number }>
+  pendingPlanNameAskTtlMs: number
   planReviewAsk: boolean
   /** Arms the one-shot proactive plan-review ask latch (see
    *  {@link armPlanReviewAsk}). */
   armPlanReviewAsk(sessionID: string, file: string): void
+  /** Arms the one-shot plan-name ask latch (see {@link armPlanNameAsk}). */
+  armPlanNameAsk(sessionID: string): void
+  /** Clears the one-shot plan-name ask latch (see {@link clearPlanNameAsk}). */
+  clearPlanNameAsk(sessionID: string): void
   /** Evicts oldest entries from pendingPlanReviewAsk past the cap. */
   boundPlanReviewAsks(): void
+  /** Evicts oldest entries from pendingPlanNameAsk past the cap. */
+  boundPlanNameAsks(): void
   pendingLandingAsk: Map<string, number>
   maxTrackedLandingAsks: number
   pendingLandingAskTtlMs: number
@@ -670,6 +699,8 @@ interface CoreState {
   boundIntentNudges(): void
   /** See {@link clearIntentNudge}. */
   clearIntentNudge(sessionID: string): void
+  /** See {@link clearPlanNameAsk}. */
+  clearPlanNameAsk(sessionID: string): void
   /** See {@link boundDeltaWindows}. */
   boundDeltaWindows(): void
   /** See {@link boundDispatches}. */
@@ -753,6 +784,8 @@ interface CoreState {
   prependIntentNudge(event: ToolHookEvent, parent: string, delivery: Delivery): void
   /** See {@link prependPlanImpactAdvisory}. */
   prependPlanImpactAdvisory(event: ToolHookEvent, parent: string, delivery: Delivery): void
+  /** See {@link prependPlanNameAsk}. */
+  prependPlanNameAsk(event: ToolHookEvent, parent: string, delivery: Delivery): void
   /** See {@link prependIntentNudgeRead}. */
   prependIntentNudgeRead(event: ToolHookEvent): void
   /** See {@link creditReviewApproval}. */
@@ -971,6 +1004,40 @@ function armPlanReviewAsk(st: CoreState, sessionID: string, file: string): void 
     plan: file,
   })
 }
+/**
+ * Arms the one-shot plan-name ask latch for a parent: the next parent-facing
+ * delivery consumes it into the advisory line asking the orchestrator to name
+ * the approved plan (see {@link prependPlanNameAsk}). Armed by the
+ * plan-verdict concern when a reviewer APPROVE stays unbound. Bounded by
+ * boundPlanNameAsks; the entry carries its arm time so the consume expires it
+ * like the other ask latches.
+ * @param st The core state.
+ * @param sessionID The parent session to arm.
+ */
+function armPlanNameAsk(st: CoreState, sessionID: string): void {
+  st.pendingPlanNameAsk.set(sessionID, { at: Date.now() })
+  st.boundPlanNameAsks()
+  // The arm row makes "armed and expired" distinguishable from "never
+  // armed" in the journal; the consume is the advisory prepend (no journal
+  // row of its own). Replay-inert: the ledger never replays permission rows.
+  st.journaler.journal({
+    type: "permission",
+    sessionID,
+    reason: "plan-name",
+    event: "ask-armed",
+  })
+}
+/**
+ * Clears the one-shot plan-name ask latch for a parent: called beside
+ * `clearIntentNudge` wherever an approval binds (a bound reviewer APPROVE or
+ * a human prompt approval), so a plan named after the ask never rides a
+ * later delivery.
+ * @param st The core state.
+ * @param sessionID The parent session to clear.
+ */
+function clearPlanNameAsk(st: CoreState, sessionID: string): void {
+  st.pendingPlanNameAsk.delete(sessionID)
+}
 
 function boundDeltaWindows(st: CoreState): void {
   evictTo(st.deltaWindows, st.maxTrackedDeltaWindows)
@@ -1001,6 +1068,9 @@ function boundAwaitingAsks(st: CoreState): void {
 }
 function boundPlanReviewAsks(st: CoreState): void {
   evictTo(st.pendingPlanReviewAsk, st.maxTrackedPlanAsks)
+}
+function boundPlanNameAsks(st: CoreState): void {
+  evictTo(st.pendingPlanNameAsk, st.maxTrackedPlanAsks)
 }
 
 /** The maps and TTL one ask-latch family reads and expires against. */
@@ -1292,6 +1362,7 @@ async function injectOrchestratorPolicy(
   // first classified parent-facing delivery after admission.
   st.prependIntentNudge(event, parent, delivery)
   st.prependPlanImpactAdvisory(event, parent, delivery)
+  st.prependPlanNameAsk(event, parent, delivery)
   st.applyPolicyResult(parent, event, delivery, agent)
 }
 
@@ -1416,6 +1487,34 @@ function prependPlanImpactAdvisory(
     prependDeliveryText(event, delivery, text)
   } catch (e) {
     st.journaler.journal({ type: "error", sessionID: parent, error: `plan-impact advisory: ${e}` })
+  }
+}
+/**
+ * Consumes the parent's pending plan-name ask into a delivery (one-shot,
+ * advisory): the armed-but-expired entry is dropped silently (the same
+ * fail-toward-strict expiry the other ask latches use). The text is the
+ * canonical `planNameAskSection()` line; the ask is advisory only and never
+ * blocks. Fail-open: a throwing prepend journals and never throws.
+ * @param st The core state.
+ * @param event The tool hook event carrying the delivery.
+ * @param parent The resolved parent session.
+ * @param delivery The classified delivery.
+ */
+function prependPlanNameAsk(
+  st: CoreState,
+  event: ToolHookEvent,
+  parent: string,
+  delivery: Delivery,
+): void {
+  if (delivery.kind !== "string" && delivery.kind !== "structured") return
+  const armed = st.pendingPlanNameAsk.get(parent)
+  if (armed === undefined) return
+  st.pendingPlanNameAsk.delete(parent)
+  if (Date.now() - armed.at > st.pendingPlanNameAskTtlMs) return
+  try {
+    prependDeliveryText(event, delivery, planNameAskSection())
+  } catch (e) {
+    st.journaler.journal({ type: "error", sessionID: parent, error: `plan-name ask: ${e}` })
   }
 }
 
@@ -1876,8 +1975,10 @@ function retireTaskBody(st: CoreState, sessionID: string, s: GateState): void {
   // The successor task must be able to nudge again: a retire clears the
   // per-kind dedupe latch exactly like a plan approval does (all retire
   // paths: the explicit marker, the gate flip, and the plan-review
-  // reject: route here).
+  // reject: route here). A stale plan-name ask for the retired task's
+  // unbound approval is dropped with it.
   st.clearIntentNudge(sessionID)
+  st.clearPlanNameAsk(sessionID)
   st.journaler.journal({ type: "task-complete", sessionID, plan: s.activePlan })
   // Tamper evidence: close the partial epoch and publish pending anchor
   // refs at the task-completion trigger (fail-open inside anchor()).
@@ -2333,6 +2434,14 @@ function buildCorePlanAskMaps(st: CoreState): void {
   // dispatch that never arrives cannot latch a parent indefinitely.
   st.pendingPlanReviewAsk = new Map<string, { at: number; file: string }>()
   st.pendingPlanReviewAskTtlMs = planReviewAskLatchTtlMs
+  // Parents armed for the plan-name ask (a plan-reviewer APPROVE that stayed
+  // unbound): parent → arm time. One-shot: the next parent-facing delivery
+  // consumes it into the advisory line asking the orchestrator to name the
+  // plan (see prependPlanNameAsk). Bounded by boundPlanNameAsks, and the
+  // entry expires on its own TTL (`planNameAskLatchTtlMs`) so a delivery
+  // that never arrives cannot latch a parent indefinitely.
+  st.pendingPlanNameAsk = new Map<string, { at: number }>()
+  st.pendingPlanNameAskTtlMs = planNameAskLatchTtlMs
 }
 
 function buildCoreLandingAskMaps(st: CoreState): void {
@@ -2534,6 +2643,7 @@ function bindCoreBounders(st: CoreState): void {
   st.boundPlanAsks = boundPlanAsks.bind(null, st)
   st.boundAwaitingAsks = boundAwaitingAsks.bind(null, st)
   st.boundPlanReviewAsks = boundPlanReviewAsks.bind(null, st)
+  st.boundPlanNameAsks = boundPlanNameAsks.bind(null, st)
   st.boundLandingAsks = boundLandingAsks.bind(null, st)
   st.boundHandsOnAsks = boundHandsOnAsks.bind(null, st)
   st.boundHandsOnGateAsks = boundHandsOnGateAsks.bind(null, st)
@@ -2567,7 +2677,9 @@ function bindCoreDeliveryHelpers(st: CoreState): void {
   st.recordDispatch = recordDispatch.bind(null, st)
   st.surfaceNearMissDiagnostics = surfaceNearMissDiagnostics.bind(null, st)
   st.clearIntentNudge = clearIntentNudge.bind(null, st)
+  st.clearPlanNameAsk = clearPlanNameAsk.bind(null, st)
   st.armPlanReviewAsk = armPlanReviewAsk.bind(null, st)
+  st.armPlanNameAsk = armPlanNameAsk.bind(null, st)
   st.hasLiveAwaitingAsk = hasLiveAwaitingAsk.bind(null, st)
   st.hasLiveLandingAsk = hasLiveLandingAsk.bind(null, st)
   st.hasLiveHandsOnAsk = hasLiveHandsOnAsk.bind(null, st)
@@ -2591,6 +2703,7 @@ function bindCoreVerdictHelpers(st: CoreState): void {
   st.handlePromptIntent = handlePromptIntent.bind(null, st)
   st.prependIntentNudge = prependIntentNudge.bind(null, st)
   st.prependPlanImpactAdvisory = prependPlanImpactAdvisory.bind(null, st)
+  st.prependPlanNameAsk = prependPlanNameAsk.bind(null, st)
   st.prependIntentNudgeRead = prependIntentNudgeRead.bind(null, st)
   st.creditReviewApproval = creditReviewApproval.bind(null, st)
   st.attributeEdgeVerdict = attributeEdgeVerdict.bind(null, st)
@@ -2729,6 +2842,7 @@ type CoreMapViews = Pick<
   | "planGateAsks"
   | "awaitingPlanAsk"
   | "pendingPlanReviewAsk"
+  | "pendingPlanNameAsk"
   | "pendingLandingAsk"
   | "pendingHandsOnAsk"
   | "lastLandingEscalateAt"
@@ -2764,6 +2878,7 @@ function coreMapViews(st: CoreState): CoreMapViews {
     planGateAsks: st.planGateAsks,
     awaitingPlanAsk: st.awaitingPlanAsk,
     pendingPlanReviewAsk: st.pendingPlanReviewAsk,
+    pendingPlanNameAsk: st.pendingPlanNameAsk,
     pendingLandingAsk: st.pendingLandingAsk,
     pendingHandsOnAsk: st.pendingHandsOnAsk,
     lastLandingEscalateAt: st.lastLandingEscalateAt,
@@ -2794,6 +2909,7 @@ type CoreConstViews = Pick<
   | "maxTrackedPlanAsks"
   | "awaitingPlanAskTtlMs"
   | "pendingPlanReviewAskTtlMs"
+  | "pendingPlanNameAskTtlMs"
   | "maxTrackedLandingAsks"
   | "pendingLandingAskTtlMs"
   | "maxTrackedHandsOnAsks"
@@ -2818,6 +2934,7 @@ function coreConstViews(st: CoreState): CoreConstViews {
     maxTrackedPlanAsks: st.maxTrackedPlanAsks,
     awaitingPlanAskTtlMs: st.awaitingPlanAskTtlMs,
     pendingPlanReviewAskTtlMs: st.pendingPlanReviewAskTtlMs,
+    pendingPlanNameAskTtlMs: st.pendingPlanNameAskTtlMs,
     maxTrackedLandingAsks: st.maxTrackedLandingAsks,
     pendingLandingAskTtlMs: st.pendingLandingAskTtlMs,
     maxTrackedHandsOnAsks: st.maxTrackedHandsOnAsks,
@@ -2850,6 +2967,7 @@ type CoreBounderViews = Pick<
   | "boundPlanAsks"
   | "boundAwaitingAsks"
   | "boundPlanReviewAsks"
+  | "boundPlanNameAsks"
   | "boundLandingAsks"
   | "boundHandsOnAsks"
   | "boundHandsOnGateAsks"
@@ -2871,6 +2989,7 @@ function coreBounderViews(st: CoreState): CoreBounderViews {
     boundPlanAsks: st.boundPlanAsks,
     boundAwaitingAsks: st.boundAwaitingAsks,
     boundPlanReviewAsks: st.boundPlanReviewAsks,
+    boundPlanNameAsks: st.boundPlanNameAsks,
     boundLandingAsks: st.boundLandingAsks,
     boundHandsOnAsks: st.boundHandsOnAsks,
     boundHandsOnGateAsks: st.boundHandsOnGateAsks,
@@ -2947,6 +3066,7 @@ type CoreServiceViews2 = Pick<
   | "appendPipelineStatus"
   | "prependPolicy"
   | "prependIntentNudge"
+  | "prependPlanNameAsk"
   | "prependIntentNudgeRead"
 >
 
@@ -2969,6 +3089,7 @@ function coreServiceViews2(st: CoreState): CoreServiceViews2 {
     appendPipelineStatus: st.appendPipelineStatus,
     prependPolicy: st.prependPolicy,
     prependIntentNudge: st.prependIntentNudge,
+    prependPlanNameAsk: st.prependPlanNameAsk,
     prependIntentNudgeRead: st.prependIntentNudgeRead,
   }
 }

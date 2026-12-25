@@ -70,7 +70,7 @@ export interface PlansScan {
  * @param text The plan text.
  * @returns The hex digest.
  */
-function specKeyOf(text: string): string {
+export function specKeyOf(text: string): string {
   return createHash("sha256")
     .update(planSpecRegion(Buffer.from(text, "utf8")))
     .digest("hex")
@@ -291,6 +291,22 @@ export function ingestMissingDraftPlan(
 }
 
 /**
+ * Every fenced code block in a text whose body carries the plan-structure
+ * marker, in text order (the same scan {@link echoBody} runs, so an early
+ * snippet fence can never shadow a real plan later in the same text). The
+ * one fence-scan rule: the echo and the content-key extraction both read it,
+ * so the two can never disagree about what counts as a plan-shaped fence.
+ * @param text The text to scan.
+ * @returns The marker-carrying fence bodies, text order.
+ */
+function decompositionFences(text: string): string[] {
+  const bodies: string[] = []
+  for (const fence of text.matchAll(FENCED_BLOCK_RE)) {
+    if (carriesDecomposition(fence[1]!)) bodies.push(fence[1]!)
+  }
+  return bodies
+}
+/**
  * Extracts the plan body a dispatch prompt echoes: the first fenced code
  * block carrying the literal `## Decomposition` marker (scanning every
  * fence, so an early snippet fence can never shadow a real plan later in
@@ -302,10 +318,24 @@ export function ingestMissingDraftPlan(
  * @returns The fenced plan body, or null when no fence carries the marker.
  */
 function echoBody(text: string): string | null {
-  for (const fence of text.matchAll(FENCED_BLOCK_RE)) {
-    if (carriesDecomposition(fence[1]!)) return fence[1]!
-  }
-  return null
+  return decompositionFences(text)[0] ?? null
+}
+/**
+ * sha256 hex keys of every plan-shaped body a text carries: each fenced
+ * code block carrying the `## Decomposition` marker, plus the whole text
+ * when it carries the marker and no fence does. Deduped, capped at five
+ * (the promptPlanNames cap). Pure text: no fs, no store reads. The binding
+ * matcher digests a dispatch prompt with this and compares against the plan
+ * store's per-row spec-region keys ({@link specKeyOf}), so an exact content
+ * identity between an embedded plan body and a stored row is detectable
+ * without a second key scheme.
+ * @param text The text whose plan-shaped bodies are digested.
+ * @returns The deduped spec-region keys, at most five.
+ */
+export function planBodyKeys(text: string): string[] {
+  const fences = decompositionFences(text)
+  const sources = fences.length > 0 ? fences : carriesDecomposition(text) ? [text] : []
+  return [...new Set(sources.map(specKeyOf))].slice(0, 5)
 }
 
 /**
