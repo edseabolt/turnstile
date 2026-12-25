@@ -836,8 +836,9 @@ function admitEvent(
  * dispatch: every dispatch of a configured stage pushes one `dispatch` row
  * (the planner's carries the dispatch prompt's plan-name candidates), and a
  * dispatch naming no stage pushes nothing. The row is the stop side's only
- * identity signal: a SubagentStop payload names no `subagent_type` and its
- * top-level `agent_type` arrives empty on the live host.
+ * identity signal: a SubagentStop payload names no `subagent_type`; its
+ * top-level `agent_type` names the stage on the live host, but the dispatch
+ * row keeps attribution working when a payload arrives without one.
  * @param payload The host payload (the dispatch target and prompt are read
  *     from it).
  * @param deps The enforcement deps (the stage-name set and the planner name).

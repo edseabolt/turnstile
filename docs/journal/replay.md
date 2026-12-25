@@ -62,7 +62,7 @@ The journal is treated as untrusted data on the read side. A line folds
 into the last-wins maps only if its `sessionID` passes the replay ID-shape
 check (alphanumeric plus `.`, `_`, `-`, length 1–64) and its kind fields
 pass their shape guards: verdict marker ≤ 512 chars, ensemble count an
-integer in `[0, REVIEW_ENSEMBLE_SIZE]` (higher integers clamp, others
+integer in `[0, reviewEnsembleSize]` (the configured ensemble size, default 2) (higher integers clamp, others
 drop). Each dropped line journals one replay-drop `suppressed` entry
 ([entry-type catalog](entry-types.md)).
 

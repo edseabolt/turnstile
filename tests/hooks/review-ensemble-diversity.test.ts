@@ -528,3 +528,40 @@ test("an unattributed delivery's grounding retry names the scalar primary", () =
   assert.equal(skips.length, 1, "the retry is skipped (no host prompt API in the unit harness)")
   assert.equal(skips[0]!.agent, "reviewer", "the skip row names the scalar primary")
 })
+
+/** The configured ensemble size scales the credit requirement: at size 3 a
+ *  count-2 APPROVE is refused (the blocked entry carries need:3) and a
+ *  count-3 APPROVE credits; at the default size 2 the same count-2 delivery
+ *  credits. */
+test("reviewEnsembleSize 3 credits only at count 3", () => {
+  const { ctx, metricsDir } = coreWith({ reviewEnsembleSize: 3 })
+  deliver(ctx, 2, APPROVE, "reviewer", "size3-1")
+  assert.equal(ctx.ledger.state("p1").hasReviewApprove, false)
+  const blocked = ensembleBlocks(metricsDir).find((b) => b.count === 2)
+  assert.ok(blocked, "the count-2 delivery refused under size 3")
+  assert.equal(blocked!.need, 3, "the blocked entry names the configured size")
+  deliver(ctx, 3, APPROVE, "reviewer", "size3-2")
+  assert.equal(ctx.ledger.state("p1").hasReviewApprove, true)
+  const atDefault = coreWith({})
+  deliver(atDefault.ctx, 2, APPROVE, "reviewer", "size3-3")
+  assert.equal(atDefault.ctx.ledger.state("p1").hasReviewApprove, true)
+})
+
+/** The diversity clause scales with the configured size: two distinct agent
+ *  identities satisfy size 2 but refuse at size 3 (a diversity-stamped
+ *  block), and three distinct identities credit. */
+test("diversity agent requires reviewEnsembleSize distinct identities", () => {
+  const { ctx, metricsDir } = coreWith({ reviewEnsembleDiversity: "agent", reviewEnsembleSize: 3 })
+  ctx.ledger.state("p1").reviewerEnsembleIdentities = [
+    { agent: "reviewer", model: "" },
+    { agent: "reviewer2", model: "" },
+  ]
+  deliver(ctx, 3, APPROVE, "reviewer", "dsz-1")
+  assert.equal(ctx.ledger.state("p1").hasReviewApprove, false)
+  const blocked = ensembleBlocks(metricsDir)[0]!
+  assert.equal(blocked.diversity, "agent")
+  assert.equal(blocked.need, 3)
+  ctx.ledger.state("p1").reviewerEnsembleIdentities.push({ agent: "reviewer3", model: "" })
+  deliver(ctx, 3, APPROVE, "reviewer", "dsz-2")
+  assert.equal(ctx.ledger.state("p1").hasReviewApprove, true)
+})

@@ -14,7 +14,7 @@ import {
   GATE_RE,
   VERDICT_RE,
 } from "../markers/markers.ts"
-import { REVIEW_ENSEMBLE_SIZE } from "../state/state.ts"
+import { DEFAULT_REVIEW_ENSEMBLE_SIZE } from "../state/state.ts"
 import { DEFAULT_EPOCH_ENTRIES, type TurnstileConfig } from "../util/types.ts"
 import { effectiveReviewerSet } from "./reviewers.ts"
 
@@ -360,28 +360,46 @@ function pathWarnings(config: TurnstileConfig): string[] {
 }
 
 /**
- * Clamps `maxReviewerRounds` up to 2 when `reviewEnsemble: "enforce"` makes
- * the configured cap mechanically unsatisfiable: with a cap below 2 the
- * second required reviewer dispatch is capped away, the ensemble never
- * completes, and the landing gate stays red no matter what the reviewers
- * say. Mutates `config` in place (the clamp pattern of `readBudgetWarning`);
- * the warning names the original value so the user's cap intent stays
- * visible in the journal.
+ * Clamps `maxReviewerRounds` up to `reviewEnsembleSize` when
+ * `reviewEnsemble: "enforce"` makes the configured cap mechanically
+ * unsatisfiable: with a cap below the ensemble size the later required
+ * reviewer dispatches are capped away, the ensemble never completes, and
+ * the landing gate stays red no matter what the reviewers say. Mutates
+ * `config` in place (the clamp pattern of `readBudgetWarning`); the warning
+ * names the original value so the user's cap intent stays visible in the
+ * journal.
  * @param config The resolved config to correct in place.
  * @returns The clamp warning, or undefined when the ensemble is satisfiable.
  */
 function ensembleWarning(config: TurnstileConfig): string | undefined {
-  if (config.reviewEnsemble !== "enforce" || config.maxReviewerRounds >= 2) return undefined
+  const size = config.reviewEnsembleSize
+  if (config.reviewEnsemble !== "enforce" || config.maxReviewerRounds >= size) return undefined
   const rounds = config.maxReviewerRounds
-  config.maxReviewerRounds = 2
-  return `config: reviewEnsemble enforce needs maxReviewerRounds >= 2 (got ${rounds}); clamping maxReviewerRounds to 2`
+  config.maxReviewerRounds = size
+  return `config: reviewEnsemble enforce needs maxReviewerRounds >= ${size} (got ${rounds}); clamping maxReviewerRounds to ${size}`
+}
+
+/**
+ * Resets a non-positive-integer `reviewEnsembleSize` to the default: a
+ * hand-built config that bypasses the merge-time numeric check (0, a
+ * fraction, a negative) would make the ensemble unsatisfiable (0) or
+ * ill-defined (a fraction). Mutates `config` in place; the warning names
+ * the default the loader then runs with.
+ * @param config The resolved config to correct in place.
+ * @returns The reset warning, or undefined when the size is in bounds.
+ */
+function ensembleSizeWarning(config: TurnstileConfig): string | undefined {
+  const size = config.reviewEnsembleSize
+  if (Number.isInteger(size) && size >= 1) return undefined
+  config.reviewEnsembleSize = DEFAULT_REVIEW_ENSEMBLE_SIZE
+  return `config: reviewEnsembleSize must be a positive integer (minimum 1); keeping default`
 }
 
 /**
  * Warns when `reviewEnsemble: "enforce"` with `reviewEnsembleDiversity:
  * "agent"` is configured against a reviewer set that cannot satisfy the
- * diversity clause: with fewer than `REVIEW_ENSEMBLE_SIZE` distinct entries
- * in the effective `agents.reviewerSet`, the two counted dispatches carry the
+ * diversity clause: with fewer than `reviewEnsembleSize` distinct entries
+ * in the effective `agents.reviewerSet`, the counted dispatches carry the
  * same agent identity and every approval is refused at delivery
  * (`ensembleDiversityUnmet` in `src/dispatch/dispatch-review-gate.ts`).
  * Reads the post-derivation set (`finalizeConfig` derives reviewers before
@@ -400,12 +418,18 @@ function ensembleDiversityWarning(config: TurnstileConfig): string | undefined {
   // Entries are trimmed before counting: the host resolves reviewer names
   // trimmed, so a whitespace-padded duplicate is the same identity, not a
   // second distinct entry.
+  const size = config.reviewEnsembleSize
   const distinct = new Set(effectiveReviewerSet(config.agents).map((name) => name.trim())).size
-  if (distinct >= REVIEW_ENSEMBLE_SIZE) return undefined
+  if (distinct >= size) return undefined
+  const shortfall = size - distinct
+  const addPhrase =
+    size === 2
+      ? "add a second reviewer agent to agents.reviewerSet"
+      : `add ${shortfall} more distinct reviewer agent${shortfall === 1 ? "" : "s"} to agents.reviewerSet`
   return (
-    `config: reviewEnsembleDiversity "agent" needs at least ${REVIEW_ENSEMBLE_SIZE} ` +
-    `distinct agents.reviewerSet entries (got ${distinct}); add a second reviewer ` +
-    `agent to agents.reviewerSet or set reviewEnsembleDiversity "off"`
+    `config: reviewEnsembleDiversity "agent" needs at least ${size} ` +
+    `distinct agents.reviewerSet entries (got ${distinct}); ${addPhrase} ` +
+    `or set reviewEnsembleDiversity "off"`
   )
 }
 
@@ -446,6 +470,8 @@ export function validateResolved(config: TurnstileConfig): string[] {
   const budget = readBudgetWarning(config)
   if (budget) warnings.push(budget)
   warnings.push(...pathWarnings(config))
+  const size = ensembleSizeWarning(config)
+  if (size) warnings.push(size)
   const ensemble = ensembleWarning(config)
   if (ensemble) warnings.push(ensemble)
   const diversity = ensembleDiversityWarning(config)

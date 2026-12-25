@@ -4,7 +4,7 @@
  * (including the BLOCK→planner, FAIL→executor, ensemble→reviewer,
  * APPROVE→land, and cap→escalate branches), the config-renamed-stage case
  * (successor names route through `config.agents` values, never hardcoded),
- * the reviewer ensemble count rendering both `/REVIEW_ENSEMBLE_SIZE` sides,
+ * the reviewer ensemble count rendering both `/DEFAULT_REVIEW_ENSEMBLE_SIZE` sides,
  * the gate flags rendering from live `GateState`, the empty-string skip for
  * non-stage agents (debugger, unknown, and empty name), and the echo-safety
  * invariant that no rendered line ever parses as a `GATE:`/`VERDICT:` marker.
@@ -18,7 +18,7 @@ import assert from "node:assert/strict"
 import {
   formatPipelineStatus,
   newState,
-  REVIEW_ENSEMBLE_SIZE,
+  DEFAULT_REVIEW_ENSEMBLE_SIZE,
   type PipelineStages,
 } from "../../src/state/state.ts"
 import type { GateState } from "../../src/util/types.ts"
@@ -55,7 +55,12 @@ function stateOf(overrides: Partial<GateState> = {}): GateState {
 
 /** (1) A fresh-state planner delivery names the plan-reviewer as next. */
 test("pipeline-status: a fresh planner delivery names the plan-reviewer", () => {
-  const line = formatPipelineStatus(stateOf(), DEFAULT_STAGES, "planner")
+  const line = formatPipelineStatus(
+    stateOf(),
+    DEFAULT_STAGES,
+    "planner",
+    DEFAULT_REVIEW_ENSEMBLE_SIZE,
+  )
   assert.equal(
     line,
     "PIPELINE: planner=done plan=PENDING tests=RED reviewer=0/2 next=plan-reviewer: " +
@@ -66,7 +71,12 @@ test("pipeline-status: a fresh planner delivery names the plan-reviewer", () => 
 /** (2) A plan-reviewer delivery with no verdict credited re-dispatches the
  *  planner (the BLOCK → re-plan branch). */
 test("pipeline-status: a plan-reviewer without a credited verdict re-dispatches the planner", () => {
-  const line = formatPipelineStatus(stateOf(), DEFAULT_STAGES, "plan-reviewer")
+  const line = formatPipelineStatus(
+    stateOf(),
+    DEFAULT_STAGES,
+    "plan-reviewer",
+    DEFAULT_REVIEW_ENSEMBLE_SIZE,
+  )
   assert.ok(line.includes("next=planner"), "a BLOCK re-dispatches the planner")
   assert.ok(line.startsWith("PIPELINE: plan-reviewer=done"), "the just-completed stage is named")
 })
@@ -78,6 +88,7 @@ test("pipeline-status: a plan-reviewer with a credited verdict names the executo
     stateOf({ hasPlanVerdict: true }),
     DEFAULT_STAGES,
     "plan-reviewer",
+    DEFAULT_REVIEW_ENSEMBLE_SIZE,
   )
   assert.ok(line.includes("next=executor"), "an APPROVE names the executor")
   assert.ok(line.includes("plan=APPROVED"), "the plan flag renders APPROVED from live state")
@@ -85,7 +96,12 @@ test("pipeline-status: a plan-reviewer with a credited verdict names the executo
 
 /** (4) An executor delivery names the test-runner. */
 test("pipeline-status: an executor delivery names the test-runner", () => {
-  const line = formatPipelineStatus(stateOf(), DEFAULT_STAGES, "executor")
+  const line = formatPipelineStatus(
+    stateOf(),
+    DEFAULT_STAGES,
+    "executor",
+    DEFAULT_REVIEW_ENSEMBLE_SIZE,
+  )
   assert.ok(line.includes("next=test-runner"), "an executor names the test-runner")
   assert.ok(line.startsWith("PIPELINE: executor=done"), "the just-completed stage is named")
 })
@@ -93,14 +109,24 @@ test("pipeline-status: an executor delivery names the test-runner", () => {
 /** (5) A test-runner delivery with a red gate re-dispatches the executor
  *  (the FAIL → re-run branch). */
 test("pipeline-status: a test-runner with a red gate re-dispatches the executor", () => {
-  const line = formatPipelineStatus(stateOf(), DEFAULT_STAGES, "test-runner")
+  const line = formatPipelineStatus(
+    stateOf(),
+    DEFAULT_STAGES,
+    "test-runner",
+    DEFAULT_REVIEW_ENSEMBLE_SIZE,
+  )
   assert.ok(line.includes("next=executor"), "a red gate re-dispatches the executor")
   assert.ok(line.includes("tests=RED"), "the test flag renders RED from live state")
 })
 
 /** (6) A test-runner delivery with a green gate names the reviewer. */
 test("pipeline-status: a test-runner with a green gate names the reviewer", () => {
-  const line = formatPipelineStatus(stateOf({ hasGatePass: true }), DEFAULT_STAGES, "test-runner")
+  const line = formatPipelineStatus(
+    stateOf({ hasGatePass: true }),
+    DEFAULT_STAGES,
+    "test-runner",
+    DEFAULT_REVIEW_ENSEMBLE_SIZE,
+  )
   assert.ok(line.includes("next=reviewer"), "a green gate names the reviewer")
   assert.ok(line.includes("tests=GREEN"), "the test flag renders GREEN from live state")
 })
@@ -108,9 +134,17 @@ test("pipeline-status: a test-runner with a green gate names the reviewer", () =
 /** (7) A reviewer delivery below the ensemble count re-dispatches the
  *  reviewer (the ensemble → second dispatch branch). */
 test("pipeline-status: a reviewer below the ensemble count re-dispatches the reviewer", () => {
-  const line = formatPipelineStatus(stateOf({ reviewerDispatches: 1 }), DEFAULT_STAGES, "reviewer")
+  const line = formatPipelineStatus(
+    stateOf({ reviewerDispatches: 1 }),
+    DEFAULT_STAGES,
+    "reviewer",
+    DEFAULT_REVIEW_ENSEMBLE_SIZE,
+  )
   assert.ok(line.includes("next=reviewer"), "an incomplete ensemble re-dispatches the reviewer")
-  assert.ok(line.includes(`reviewer=1/${REVIEW_ENSEMBLE_SIZE}`), "the ensemble count renders")
+  assert.ok(
+    line.includes(`reviewer=1/${DEFAULT_REVIEW_ENSEMBLE_SIZE}`),
+    "the ensemble count renders",
+  )
 })
 
 /** (8) A reviewer delivery with a credited APPROVE names the landing
@@ -120,6 +154,7 @@ test("pipeline-status: a reviewer with a credited APPROVE names the landing", ()
     stateOf({ hasReviewApprove: true, reviewerDispatches: 2 }),
     DEFAULT_STAGES,
     "reviewer",
+    DEFAULT_REVIEW_ENSEMBLE_SIZE,
   )
   assert.ok(line.includes("next=land"), "a credited APPROVE names the landing")
   assert.ok(line.endsWith(": task complete; land through the gated push"), "the land tail is used")
@@ -128,7 +163,12 @@ test("pipeline-status: a reviewer with a credited APPROVE names the landing", ()
 /** (9) A reviewer delivery with the ensemble exhausted and no APPROVE names
  *  the escalation (the cap → escalate branch) with the escalate tail. */
 test("pipeline-status: an exhausted ensemble without an APPROVE names the escalation", () => {
-  const line = formatPipelineStatus(stateOf({ reviewerDispatches: 2 }), DEFAULT_STAGES, "reviewer")
+  const line = formatPipelineStatus(
+    stateOf({ reviewerDispatches: 2 }),
+    DEFAULT_STAGES,
+    "reviewer",
+    DEFAULT_REVIEW_ENSEMBLE_SIZE,
+  )
   assert.ok(line.includes("next=escalate"), "an exhausted ensemble escalates")
   assert.ok(line.endsWith(": escalate to the user"), "the escalate tail is used")
 })
@@ -136,9 +176,18 @@ test("pipeline-status: an exhausted ensemble without an APPROVE names the escala
 /** (10) Non-stage agents render no line: the debugger, an unknown name, and
  *  the empty name all skip the append entirely. */
 test("pipeline-status: non-stage agents render no line", () => {
-  assert.equal(formatPipelineStatus(stateOf(), DEFAULT_STAGES, "debugger"), "")
-  assert.equal(formatPipelineStatus(stateOf(), DEFAULT_STAGES, "build"), "")
-  assert.equal(formatPipelineStatus(stateOf(), DEFAULT_STAGES, ""), "")
+  assert.equal(
+    formatPipelineStatus(stateOf(), DEFAULT_STAGES, "debugger", DEFAULT_REVIEW_ENSEMBLE_SIZE),
+    "",
+  )
+  assert.equal(
+    formatPipelineStatus(stateOf(), DEFAULT_STAGES, "build", DEFAULT_REVIEW_ENSEMBLE_SIZE),
+    "",
+  )
+  assert.equal(
+    formatPipelineStatus(stateOf(), DEFAULT_STAGES, "", DEFAULT_REVIEW_ENSEMBLE_SIZE),
+    "",
+  )
 })
 
 /** (11) A config-renamed executor routes through its configured value: the
@@ -146,17 +195,27 @@ test("pipeline-status: non-stage agents render no line", () => {
  *  successor resolves to the renamed executor, never a hardcoded "executor". */
 test("pipeline-status: a renamed stage routes through its configured value", () => {
   const stages = stagesOf({ executor: "implementer" })
-  const doneLine = formatPipelineStatus(stateOf(), stages, "implementer")
+  const doneLine = formatPipelineStatus(
+    stateOf(),
+    stages,
+    "implementer",
+    DEFAULT_REVIEW_ENSEMBLE_SIZE,
+  )
   assert.ok(doneLine.startsWith("PIPELINE: implementer=done"), "the renamed stage is named done")
   assert.ok(doneLine.includes("next=test-runner"), "its successor is the test-runner")
-  const failedLine = formatPipelineStatus(stateOf(), stages, "test-runner")
+  const failedLine = formatPipelineStatus(
+    stateOf(),
+    stages,
+    "test-runner",
+    DEFAULT_REVIEW_ENSEMBLE_SIZE,
+  )
   assert.ok(
     failedLine.includes("next=implementer"),
     "the test-runner's failed-gate successor is the renamed executor",
   )
 })
 
-/** (12) The reviewer ensemble count renders both `/REVIEW_ENSEMBLE_SIZE`
+/** (12) The reviewer ensemble count renders both `/DEFAULT_REVIEW_ENSEMBLE_SIZE`
  *  sides for each live count. */
 test("pipeline-status: the reviewer count renders both ensemble sides", () => {
   for (const count of [0, 1, 2]) {
@@ -164,10 +223,11 @@ test("pipeline-status: the reviewer count renders both ensemble sides", () => {
       stateOf({ reviewerDispatches: count }),
       DEFAULT_STAGES,
       "reviewer",
+      DEFAULT_REVIEW_ENSEMBLE_SIZE,
     )
     assert.ok(
-      line.includes(`reviewer=${count}/${REVIEW_ENSEMBLE_SIZE}`),
-      `count ${count} renders reviewer=${count}/${REVIEW_ENSEMBLE_SIZE}`,
+      line.includes(`reviewer=${count}/${DEFAULT_REVIEW_ENSEMBLE_SIZE}`),
+      `count ${count} renders reviewer=${count}/${DEFAULT_REVIEW_ENSEMBLE_SIZE}`,
     )
   }
 })
@@ -189,7 +249,7 @@ test("pipeline-status: no rendered line parses as a GATE or VERDICT marker", () 
   const stagesList = ["planner", "plan-reviewer", "executor", "test-runner", "reviewer"]
   for (const s of states) {
     for (const stage of stagesList) {
-      const line = formatPipelineStatus(s, DEFAULT_STAGES, stage)
+      const line = formatPipelineStatus(s, DEFAULT_STAGES, stage, DEFAULT_REVIEW_ENSEMBLE_SIZE)
       assert.ok(line !== "", "a pipeline stage always renders a line")
       assert.ok(!gateRe.test(line), `never a GATE marker: ${line}`)
       assert.ok(!verdictRe.test(line), `never a VERDICT marker: ${line}`)
@@ -207,8 +267,8 @@ test("pipeline-status: the formatter is a pure read of gate state", () => {
     hasReviewApprove: s.hasReviewApprove,
     reviewerDispatches: s.reviewerDispatches,
   })
-  const a = formatPipelineStatus(s, DEFAULT_STAGES, "test-runner")
-  const b = formatPipelineStatus(s, DEFAULT_STAGES, "test-runner")
+  const a = formatPipelineStatus(s, DEFAULT_STAGES, "test-runner", DEFAULT_REVIEW_ENSEMBLE_SIZE)
+  const b = formatPipelineStatus(s, DEFAULT_STAGES, "test-runner", DEFAULT_REVIEW_ENSEMBLE_SIZE)
   assert.equal(a, b, "the same input renders the same line")
   const after = JSON.stringify({
     hasGatePass: s.hasGatePass,

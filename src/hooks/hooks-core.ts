@@ -590,6 +590,8 @@ interface CoreState {
   maxTrackedMaintenancePlans: number
   config: TurnstileConfig
   configWarnings: string[]
+  /** The configured reviewer ensemble size (see {@link ContextSurfaceState}). */
+  reviewEnsembleSize: number
   // holders
   flags: ContextSurfaceFlags
   admissionFlags: PromptAdmissionFlags
@@ -1287,7 +1289,12 @@ function appendPipelineStatus(
   delivery: Extract<Delivery, { kind: "string" | "structured" }>,
   agent: string,
 ): void {
-  const line = formatPipelineStatus(st.ledger.state(parent), st.config.agents, agent)
+  const line = formatPipelineStatus(
+    st.ledger.state(parent),
+    st.config.agents,
+    agent,
+    st.config.reviewEnsembleSize,
+  )
   if (line === "") return
   try {
     mutateDeliveryText(event, delivery, (text) => text + "\n" + line, "append")
@@ -1958,6 +1965,7 @@ function buildCoreConfig(opts: TurnstileOptions, st: CoreState): void {
     )
     st.config = config
     st.planReviewAsk = config.planReviewAsk
+    st.reviewEnsembleSize = config.reviewEnsembleSize
     st.configWarnings =
       storeWarning === undefined ? configWarnings : [...configWarnings, storeWarning]
   } finally {

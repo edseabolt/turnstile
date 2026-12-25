@@ -2428,3 +2428,93 @@ test("effectiveReviewerSet derives empty when the scalar primary is blank", () =
   resolveReviewers(agents)
   assert.deepEqual(agents.reviewerSet, [])
 })
+
+/** The configured ensemble size defaults to 2 and merges as a positive
+ *  integer: the merge rejects 0 and a fraction with the key-naming warning
+ *  and keeps the default. */
+test("loadConfig merges reviewEnsembleSize and rejects non-positive or fractional values", () => {
+  const file = path.join(xdgTmp, "ensemble-size.json")
+  fs.writeFileSync(file, "{}")
+  const ok = loadConfig(
+    { [ENV_KEYS.config]: file },
+    { reviewEnsembleSize: 3, maxReviewerRounds: 3 },
+  )
+  assert.equal(ok.config.reviewEnsembleSize, 3)
+  assert.deepEqual(ok.warnings, [])
+  for (const bad of [0, 1.5, -2]) {
+    const { config, warnings } = loadConfig(
+      { [ENV_KEYS.config]: file },
+      { reviewEnsembleSize: bad },
+    )
+    assert.equal(config.reviewEnsembleSize, 2, `default kept for ${String(bad)}`)
+    assert.ok(
+      warnings.includes(
+        "config: reviewEnsembleSize must be a positive integer (minimum 1); keeping default",
+      ),
+      `warning names the key for ${String(bad)}`,
+    )
+  }
+})
+
+/** The resolved-config invariant resets a hand-built out-of-range ensemble
+ *  size to the default (the merge-time numeric check cannot see a config
+ *  object built in code). */
+test("validateResolved resets an out-of-range reviewEnsembleSize to the default", () => {
+  const cfg = defaultConfig({})
+  cfg.reviewEnsembleSize = 0
+  const warnings = validateResolved(cfg)
+  assert.equal(cfg.reviewEnsembleSize, 2)
+  assert.ok(
+    warnings.includes(
+      "config: reviewEnsembleSize must be a positive integer (minimum 1); keeping default",
+    ),
+  )
+})
+
+/** The maxReviewerRounds clamp floors at the configured ensemble size, not
+ *  the constant 2: size 3 clamps a cap of 2 up to 3; size 1 leaves a cap of
+ *  1 alone (a one-dispatch ensemble is satisfiable). */
+test("loadConfig clamps maxReviewerRounds to reviewEnsembleSize", () => {
+  const file = path.join(xdgTmp, "ensemble-clamp.json")
+  fs.writeFileSync(file, "{}")
+  const clamped = loadConfig(
+    { [ENV_KEYS.config]: file },
+    { reviewEnsemble: "enforce", reviewEnsembleSize: 3, maxReviewerRounds: 2 },
+  )
+  assert.equal(clamped.config.maxReviewerRounds, 3)
+  assert.ok(
+    clamped.warnings.includes(
+      "config: reviewEnsemble enforce needs maxReviewerRounds >= 3 (got 2); clamping maxReviewerRounds to 3",
+    ),
+  )
+  const sizeOne = loadConfig(
+    { [ENV_KEYS.config]: file },
+    { reviewEnsemble: "enforce", reviewEnsembleSize: 1, maxReviewerRounds: 1 },
+  )
+  assert.equal(sizeOne.config.maxReviewerRounds, 1)
+  assert.ok(!sizeOne.warnings.some((w) => w.includes("reviewEnsemble enforce needs")))
+})
+
+/** The agent-diversity warning scales with the configured size: a
+ *  two-entry reviewer set satisfies size 2 silently but warns at size 3
+ *  with size-neutral fix phrasing. */
+test("loadConfig scales the agent-diversity warning with reviewEnsembleSize", () => {
+  const file = path.join(xdgTmp, "ensemble-diversity.json")
+  fs.writeFileSync(file, JSON.stringify({ agents: { reviewerSet: ["reviewer", "reviewer2"] } }))
+  const atTwo = loadConfig(
+    { [ENV_KEYS.config]: file },
+    { reviewEnsemble: "enforce", reviewEnsembleDiversity: "agent", reviewEnsembleSize: 2 },
+  )
+  assert.ok(!atTwo.warnings.some((w) => w.includes("reviewEnsembleDiversity")))
+  const atThree = loadConfig(
+    { [ENV_KEYS.config]: file },
+    { reviewEnsemble: "enforce", reviewEnsembleDiversity: "agent", reviewEnsembleSize: 3 },
+  )
+  assert.ok(
+    atThree.warnings.includes(
+      'config: reviewEnsembleDiversity "agent" needs at least 3 distinct ' +
+        "agents.reviewerSet entries (got 2); add 1 more distinct reviewer agent " +
+        'to agents.reviewerSet or set reviewEnsembleDiversity "off"',
+    ),
+  )
+})

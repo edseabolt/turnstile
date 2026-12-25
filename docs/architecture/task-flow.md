@@ -42,7 +42,8 @@ A typical enforced run:
    late child→parent edge back-fills the correlation, and only for
    executions journaled within the parent's current task window.
 6. The reviewer's APPROVE credits the landing gate; under
-   `reviewEnsemble:"enforce"` only after ≥2 unwaived reviewer dispatches.
+   `reviewEnsemble:"enforce"` only after ≥`reviewEnsembleSize` (default 2)
+   unwaived reviewer dispatches.
    The reviewer protocol (agents/reviewer.md) bounds default execution on a
    re-review round to the fix delta: journaled gate rows stand in for the
    base-head chain, and the full chain re-runs only when the delta touches

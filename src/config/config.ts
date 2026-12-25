@@ -42,6 +42,7 @@ import {
   mergeConfigKey,
 } from "./config-merge.ts"
 import { BARE_OUTPUT_UNSET, homeLayerWarning, validateResolved } from "./config-validate.ts"
+import { DEFAULT_REVIEW_ENSEMBLE_SIZE } from "../state/state.ts"
 import { resolveReviewers } from "./reviewers.ts"
 import { DEFAULT_EPOCH_ENTRIES, type TurnstileConfig } from "../util/types.ts"
 import { DEFAULT_TEST_FILE_PATTERNS } from "../policy/overlap.ts"
@@ -344,6 +345,7 @@ function defaultMarkerSources(): Pick<
   | "gateEvidence"
   | "reviewEnsemble"
   | "reviewEnsembleDiversity"
+  | "reviewEnsembleSize"
   | "evidencePattern"
   | "testOverlapExempt"
   | "testOverlapTestFilePattern"
@@ -354,6 +356,10 @@ function defaultMarkerSources(): Pick<
     gateEvidence: "enforce",
     reviewEnsemble: "enforce",
     reviewEnsembleDiversity: "off",
+    // The ensemble size the enforce mode requires: the single canonical
+    // default is DEFAULT_REVIEW_ENSEMBLE_SIZE in src/state/state.ts (the
+    // same value validation, the gates, and the status renderers read).
+    reviewEnsembleSize: DEFAULT_REVIEW_ENSEMBLE_SIZE,
     evidencePattern: DEFAULT_EVIDENCE_PATTERN,
     // Test-overlap lists: the exemption globs default empty (the off switch)
     // and the test-file classification defaults to the cross-ecosystem

@@ -23,7 +23,7 @@ import { now } from "../util/time.ts"
 import { REPLAY_SESSION_RE } from "../journal/db-journaler.ts"
 import type { Journaler } from "../journal/journal.ts"
 import { verdictResultOf } from "../markers/markers.ts"
-import { REVIEW_ENSEMBLE_SIZE, mergeAfterReplay, newState } from "./state.ts"
+import { mergeAfterReplay, newState } from "./state.ts"
 import {
   cap,
   createCreditTrace,
@@ -1106,7 +1106,7 @@ function replayInterruptedReview(
 /**
  * Folds an `ensemble` entry into the last-wins count map. The count must be
  * a non-negative integer; a count above the ensemble size clamps to it
- * (enforcement only tests `>= REVIEW_ENSEMBLE_SIZE`, so the clamped restore
+ * (enforcement only tests `>= reviewEnsembleSize`, so the clamped restore
  * is enforcement-equivalent), and a non-integer or negative count is a drop.
  * The entry's explicit `refusedApprove` stamp follows the last valid entry:
  * an explicit refusal, an explicit human-grant clear, or an absent field
@@ -1115,6 +1115,8 @@ function replayInterruptedReview(
  * @param lastEnsemble The last-wins count map to fill.
  * @param lastRefusedApprove The last-wins refusal-stamp map to fill.
  * @param sessionID The validated session ID.
+ * @param size The configured reviewer ensemble size
+ *     (`config.reviewEnsembleSize`).
  * @returns A count drop for an invalid count, or `null` when folded.
  */
 function foldEnsemble(
@@ -1122,12 +1124,13 @@ function foldEnsemble(
   lastEnsemble: Map<string, number>,
   lastRefusedApprove: Map<string, boolean>,
   sessionID: string,
+  size: number,
 ): ReplayDrop | null {
   const count = entry.count
   if (typeof count !== "number" || !Number.isInteger(count) || count < 0) {
     return { reason: "count-invalid", sessionID }
   }
-  lastEnsemble.set(sessionID, Math.min(count, REVIEW_ENSEMBLE_SIZE))
+  lastEnsemble.set(sessionID, Math.min(count, size))
   if (entry.refusedApprove === true) lastRefusedApprove.set(sessionID, true)
   else if (entry.refusedApprove === false) lastRefusedApprove.set(sessionID, false)
   else lastRefusedApprove.delete(sessionID)
@@ -1140,16 +1143,19 @@ function foldEnsemble(
  * carrying a non-string identity field is dropped); the row appends
  * `{agent, model}` (absent fields as `""`) to the session's list, clamped
  * to the ensemble size keeping the newest entries (enforcement only reads
- * the newest `REVIEW_ENSEMBLE_SIZE` identities).
+ * the newest `reviewEnsembleSize` identities).
  * @param entry The parsed `ensemble-identity` entry.
  * @param maps The last-wins maps to fill.
  * @param sessionID The validated session ID.
+ * @param size The configured reviewer ensemble size
+ *     (`config.reviewEnsembleSize`).
  * @returns An identity drop for a non-string field, or `null` when folded.
  */
 function foldEnsembleIdentity(
   entry: Record<string, unknown>,
   maps: ReplayMaps,
   sessionID: string,
+  size: number,
 ): ReplayDrop | null {
   if (entry.agent !== undefined && typeof entry.agent !== "string")
     return { reason: "ensemble-identity-invalid", sessionID }
@@ -1160,10 +1166,7 @@ function foldEnsembleIdentity(
     agent: typeof entry.agent === "string" ? entry.agent : "",
     model: typeof entry.model === "string" ? entry.model : "",
   })
-  maps.lastEnsembleIdentities.set(
-    sessionID,
-    list.slice(Math.max(0, list.length - REVIEW_ENSEMBLE_SIZE)),
-  )
+  maps.lastEnsembleIdentities.set(sessionID, list.slice(Math.max(0, list.length - size)))
   return null
 }
 
@@ -1464,6 +1467,7 @@ type ReplayFoldArm = (
   period: ObservePeriod,
   suspended: Map<string, true>,
   reviewerAgent: string,
+  ensembleSize: number,
 ) => ReplayDrop | null
 
 /** Folds an `engagement` row: last-wins boolean per session. */
@@ -1578,7 +1582,8 @@ const REPLAY_FOLDS: Record<string, ReplayFoldArm> = {
   "plan-review": (entry, maps, sessionID) => foldPlanReview(entry, maps, sessionID),
   question: (entry, maps, sessionID) => foldQuestion(entry, maps, sessionID),
   "plan-impact": () => null,
-  "ensemble-identity": (entry, maps, sessionID) => foldEnsembleIdentity(entry, maps, sessionID),
+  "ensemble-identity": (entry, maps, sessionID, _period, _suspended, _reviewerAgent, size) =>
+    foldEnsembleIdentity(entry, maps, sessionID, size),
 }
 
 /**
@@ -1593,6 +1598,8 @@ const REPLAY_FOLDS: Record<string, ReplayFoldArm> = {
  * @param suspended The suspended-session map to fill (`suspended` kind only).
  * @param reviewerAgent The configured reviewer agent name, threaded to the
  *     `task-complete` fold's interrupted-review predicate.
+ * @param ensembleSize The configured reviewer ensemble size, threaded to the
+ *     ensemble folds' clamp/window.
  * @returns The kind's drop record, or `null` when the entry folded (or is an
  *     inert sub-kind, which folds nothing and drops nothing).
  */
@@ -1603,10 +1610,11 @@ function foldReplayLine(
   period: ObservePeriod,
   suspended: Map<string, true>,
   reviewerAgent: string,
+  ensembleSize: number,
 ): ReplayDrop | null {
   const fold = REPLAY_FOLDS[entry.type as string]
-  if (fold) return fold(entry, maps, sessionID, period, suspended, reviewerAgent)
-  return foldEnsemble(entry, maps.lastEnsemble, maps.lastRefusedApprove, sessionID)
+  if (fold) return fold(entry, maps, sessionID, period, suspended, reviewerAgent, ensembleSize)
+  return foldEnsemble(entry, maps.lastEnsemble, maps.lastRefusedApprove, sessionID, ensembleSize)
 }
 
 /**
@@ -2171,6 +2179,8 @@ function approvalRecordFromRow(row: ApprovalRow): ApprovalRecord | null {
  *     applied here.
  * @param verifyReplay When true, replay folds only chain-verified rows (see
  *     {@link readReplayRows}); when false, replay is unverified.
+ * @param ensembleSize The configured reviewer ensemble size, threaded to the
+ *     ensemble folds' clamp/window.
  * @param drops The accumulator the replay's dropped rows are collected into
  *     (the caller surfaces the count through the ledger's `replayDrops`
  *     accessor).
@@ -2190,6 +2200,7 @@ function replayGatePasses(
   childEdges: Map<string, { parent: string; agent: string }>,
   evidenceHits: Map<string, number>,
   verifyReplay: boolean,
+  ensembleSize: number,
   drops: ReplayDrop[],
 ): boolean {
   const maps = newReplayMaps()
@@ -2203,6 +2214,7 @@ function replayGatePasses(
     drops,
     verifyReplay,
     reviewerAgent,
+    ensembleSize,
     trunc,
   )
   restoreBuckets(states, maps, reviewerAgent, creditedApprovals)
@@ -2230,6 +2242,8 @@ function replayGatePasses(
  *     {@link readReplayRows}); when false, every well-shaped row folds.
  * @param reviewerAgent The configured reviewer agent name, threaded to the
  *     `task-complete` fold's interrupted-review predicate.
+ * @param ensembleSize The configured reviewer ensemble size, threaded to the
+ *     ensemble folds' clamp/window.
  * @param trunc The mutable truncation accumulator threaded to the read (see
  *     {@link readReplayRows}).
  */
@@ -2242,6 +2256,7 @@ function replayJournalTail(
   drops: ReplayDrop[],
   verifyReplay: boolean,
   reviewerAgent: string,
+  ensembleSize: number,
   trunc: { hit: boolean },
 ): void {
   const rows = readReplayRows(
@@ -2265,7 +2280,15 @@ function replayJournalTail(
       drops.push({ reason: "session-id" })
       continue
     }
-    const drop = foldReplayLine(entry, maps, sessionID, observePeriod, suspended, reviewerAgent)
+    const drop = foldReplayLine(
+      entry,
+      maps,
+      sessionID,
+      observePeriod,
+      suspended,
+      reviewerAgent,
+      ensembleSize,
+    )
     if (drop) drops.push(drop)
   }
 }
@@ -3009,6 +3032,8 @@ export function createApprovalStore(
  * @param maxSessions The LRU cap for the session-keyed maps.
  * @param replayTailLines How many tail rows of each family the replay walks.
  * @param reviewerAgent The canonical reviewer agent name for replay folds.
+ * @param ensembleSize The configured reviewer ensemble size, threaded to the
+ *     ensemble folds' clamp/window.
  * @param verifyReplay When true, replay folds only chain-verified rows (see
  *     {@link createLedgerForConfig}); when false, replay is unverified.
  * @returns True when a family's tail bound skipped a row that carried
@@ -3023,6 +3048,7 @@ function replayLedgerMaps(
   maxSessions: number,
   replayTailLines: number,
   reviewerAgent: string,
+  ensembleSize: number,
   verifyReplay: boolean,
 ): { truncated: boolean; drops: ReplayDrop[] } {
   const drops: ReplayDrop[] = []
@@ -3037,6 +3063,7 @@ function replayLedgerMaps(
     reseededEdges,
     evidenceHits,
     verifyReplay,
+    ensembleSize,
     drops,
   )
   cap(maps.states, maxSessions, isParent)
@@ -3165,6 +3192,9 @@ export interface LedgerOverrides {
   /** The canonical reviewer agent name for replay folds (config
    *  `agents.reviewer`). */
   reviewerAgent?: string
+  /** The reviewer ensemble size for the replay folds' clamp/window (config
+   *  `reviewEnsembleSize`). */
+  reviewEnsembleSize?: number
 }
 
 /**
@@ -3187,7 +3217,8 @@ export interface LedgerOverrides {
  * `overrides`, each override winning over its config default): `maxSessions`
  * from `config.maxSessions`, `replayTailLines` from `config.replayTailLines`,
  * `observeSessions` from `config.observeSessions`, `reviewerAgent` from
- * `config.agents.reviewer`, and `verifyReplay` from
+ * `config.agents.reviewer`, `reviewEnsembleSize` from
+ * `config.reviewEnsembleSize`, and `verifyReplay` from
  * `config.tamperEvidence.enabled` (the value the production site passes).
  * The journaler carries both the chained telemetry appends and the reads:
  * the boot replay and the durable approval store read through its storage
@@ -3209,6 +3240,14 @@ export function createLedgerForConfig(
   const verifyReplay = overrides?.verifyReplay ?? config.tamperEvidence.enabled
   const observeSessions = overrides?.observeSessions ?? config.observeSessions
   const reviewerAgent = overrides?.reviewerAgent ?? config.agents.reviewer
+  // The override skips the loader's validation, so an invalid value (0, a
+  // fraction, a negative) falls back to the config value, which the loader
+  // already guards to a positive integer.
+  const overrideSize = overrides?.reviewEnsembleSize
+  const ensembleSize =
+    overrideSize !== undefined && Number.isInteger(overrideSize) && overrideSize >= 1
+      ? overrideSize
+      : config.reviewEnsembleSize
   const maps = createLedgerMaps(journaler)
   const registry = bootLedgerRegistry(maps, maxSessions)
   const credit = createCreditTrace({ maxSessions })
@@ -3221,6 +3260,7 @@ export function createLedgerForConfig(
     maxSessions,
     replayTailLines,
     reviewerAgent,
+    ensembleSize,
     verifyReplay,
   )
   return composeLedger(
