@@ -992,7 +992,12 @@ describe("enforcement wiring: review gate", () => {
       deps,
     )
     assert.deepEqual(refire, { action: "allow" })
-    assert.deepEqual(telemetry, [{ type: "leg-already-credited", leg: "/tmp/child.jsonl" }])
+    assert.deepEqual(telemetry, [
+      // The recognition row precedes the parse, whose fallback decision is
+      // journaled before it finds no readable channel.
+      { type: "leg-already-credited", leg: "/tmp/child.jsonl" },
+      { type: "capture-fallback", reason: "no payload output" },
+    ])
   })
 
   test("a re-fire that still carries the marker earns no duplicate credit row", () => {
@@ -1110,6 +1115,126 @@ describe("enforcement wiring: review gate", () => {
         leg: "/tmp/child.jsonl",
       },
       { type: "stop", agent: "plan-reviewer", leg: "/tmp/child.jsonl" },
+    ])
+  })
+
+  test("a re-delivered BLOCK on a credited verdict leg journals the BLOCK row", () => {
+    // The first delivery credits the APPROVE through the transcript fallback;
+    // the re-fire carries a reviewer correction, which must land on the
+    // audit trail like a fresh BLOCK while the stop still allows.
+    const { deps, store, telemetry } = makeDeps({
+      readFinalAssistantMessage: (p) =>
+        p === "/tmp/child.jsonl" ? "VERDICT: APPROVE crit=0 high=0 med=0 low=0" : null,
+    })
+    const leg = { agent_transcript_path: "/tmp/child.jsonl" }
+    runHookWithState(childStopPayload(undefined, "plan-reviewer", leg), deps)
+    const refire = runHookWithState(
+      childStopPayload("VERDICT: BLOCK crit=1 high=0 med=0 low=0", "plan-reviewer", leg),
+      deps,
+    )
+    assert.deepEqual(refire, { action: "allow" })
+    assert.deepEqual(telemetry, [
+      { type: "capture-fallback", reason: "no payload output" },
+      { type: "plan-binding", reason: "unbound", candidates: [], issues: [], plan: "" },
+      { type: "leg-already-credited", leg: "/tmp/child.jsonl" },
+    ])
+    assert.deepEqual(stateRows(store, "sess-1"), [
+      { type: "stop", agent: "plan-reviewer", leg: "/tmp/child.jsonl" },
+      {
+        type: "verdict",
+        marker: "VERDICT: APPROVE crit=0 high=0 med=0 low=0",
+        plan: "",
+        leg: "/tmp/child.jsonl",
+      },
+      { type: "stop", agent: "plan-reviewer", leg: "/tmp/child.jsonl" },
+      {
+        type: "verdict",
+        marker: "VERDICT: BLOCK crit=1 high=0 med=0 low=0",
+        leg: "/tmp/child.jsonl",
+      },
+    ])
+  })
+
+  test("a re-delivered APPROVE with new counts supersedes the credited verdict", () => {
+    const { deps, store, telemetry } = makeDeps()
+    const leg = { agent_transcript_path: "/tmp/child.jsonl" }
+    runHookWithState(
+      childStopPayload("VERDICT: APPROVE crit=0 high=0 med=0 low=0", "plan-reviewer", leg),
+      deps,
+    )
+    const refire = runHookWithState(
+      childStopPayload("VERDICT: APPROVE crit=2 high=0 med=0 low=0", "plan-reviewer", leg),
+      deps,
+    )
+    assert.deepEqual(refire, { action: "allow" })
+    assert.deepEqual(telemetry, [
+      { type: "plan-binding", reason: "unbound", candidates: [], issues: [], plan: "" },
+      { type: "leg-already-credited", leg: "/tmp/child.jsonl" },
+      { type: "plan-binding", reason: "unbound", candidates: [], issues: [], plan: "" },
+    ])
+    assert.deepEqual(stateRows(store, "sess-1"), [
+      { type: "stop", agent: "plan-reviewer", leg: "/tmp/child.jsonl" },
+      {
+        type: "verdict",
+        marker: "VERDICT: APPROVE crit=0 high=0 med=0 low=0",
+        plan: "",
+        leg: "/tmp/child.jsonl",
+      },
+      { type: "stop", agent: "plan-reviewer", leg: "/tmp/child.jsonl" },
+      {
+        type: "verdict",
+        marker: "VERDICT: APPROVE crit=2 high=0 med=0 low=0",
+        plan: "",
+        leg: "/tmp/child.jsonl",
+      },
+    ])
+  })
+
+  test("a re-delivered different GATE PASS records a superseding gate-credit row", () => {
+    const { deps, store, telemetry } = makeDeps()
+    const leg = { agent_transcript_path: "/tmp/child.jsonl" }
+    runHookWithState(
+      childStopPayload("GATE: PASS tests=1 passed=1 failed=0", "test-runner", leg),
+      deps,
+    )
+    const refire = runHookWithState(
+      childStopPayload("GATE: PASS tests=3 passed=3 failed=0", "test-runner", leg),
+      deps,
+    )
+    assert.deepEqual(refire, { action: "allow" })
+    assert.deepEqual(telemetry, [{ type: "leg-already-credited", leg: "/tmp/child.jsonl" }])
+    assert.deepEqual(stateRows(store, "sess-1"), [
+      { type: "stop", agent: "test-runner", leg: "/tmp/child.jsonl" },
+      {
+        type: "gate-credit",
+        marker: "GATE: PASS tests=1 passed=1 failed=0",
+        leg: "/tmp/child.jsonl",
+      },
+      { type: "stop", agent: "test-runner", leg: "/tmp/child.jsonl" },
+      {
+        type: "gate-credit",
+        marker: "GATE: PASS tests=3 passed=3 failed=0",
+        leg: "/tmp/child.jsonl",
+      },
+    ])
+  })
+
+  test("a re-delivered GATE FAIL on a credited leg allows with no new rows", () => {
+    // A gate FAIL has no row shape and no effect on a re-fire either: the
+    // recognition allows and the dedupe leaves the audit trail untouched.
+    const { deps, store, telemetry } = makeDeps()
+    const leg = { agent_transcript_path: "/tmp/child.jsonl" }
+    runHookWithState(childStopPayload(GATE_PASS, "test-runner", leg), deps)
+    const refire = runHookWithState(
+      childStopPayload("GATE: FAIL tests=0 passed=0 failed=0", "test-runner", leg),
+      deps,
+    )
+    assert.deepEqual(refire, { action: "allow" })
+    assert.deepEqual(telemetry, [{ type: "leg-already-credited", leg: "/tmp/child.jsonl" }])
+    assert.deepEqual(stateRows(store, "sess-1"), [
+      { type: "stop", agent: "test-runner", leg: "/tmp/child.jsonl" },
+      { type: "gate-credit", marker: GATE_PASS, leg: "/tmp/child.jsonl" },
+      { type: "stop", agent: "test-runner", leg: "/tmp/child.jsonl" },
     ])
   })
 })
