@@ -211,6 +211,8 @@ export interface TurnstileContext {
   handsOnGateAsks: Map<string, { sessionID: string; recordedAt: number }>
   /** Parent → pending intent-nudge kind awaiting the next tool delivery. */
   intentNudgePending: Map<string, IntentKind>
+  /** Parent → pending planner-drop reason awaiting the next context draft. */
+  plannerDropPending: Map<string, string>
   /** `${sessionID}:${kind}` keys already nudged (one-shot per intent). */
   intentNudgedKinds: Set<string>
   /** Parent → pending plan-impact advisory text awaiting the next delivery. */
@@ -601,6 +603,7 @@ interface CoreState {
   handsOnGateAsks: Map<string, { sessionID: string; recordedAt: number }>
   maxTrackedHandsOnGateAsks: number
   intentNudgePending: Map<string, IntentKind>
+  plannerDropPending: Map<string, string>
   posture: PostureState
   planImpactAdvisories: Map<string, string>
   intentNudgedKinds: Set<string>
@@ -970,11 +973,13 @@ function surfaceNearMissDiagnostics(st: CoreState, event: ToolHookEvent): void {
 function boundIntentNudges(st: CoreState): void {
   evictTo(st.intentNudgedKinds, st.maxTrackedIntentNudges)
   evictTo(st.intentNudgePending, st.config.maxSessions)
+  evictTo(st.plannerDropPending, st.config.maxSessions)
   evictTo(st.planImpactAdvisories, st.config.maxSessions)
 }
 
 function clearIntentNudge(st: CoreState, sessionID: string): void {
   st.intentNudgePending.delete(sessionID)
+  st.plannerDropPending.delete(sessionID)
   for (const kind of INTENT_KINDS) {
     st.intentNudgedKinds.delete(`${sessionID}:${kind}`)
   }
@@ -2529,6 +2534,13 @@ function buildCoreIntentMaps(st: CoreState): void {
   // A task-scope drop releases any undelivered nudge (task-scoped delivery
   // state); bounded by boundIntentNudges alongside the dedupe set.
   st.intentNudgePending = new Map<string, IntentKind>()
+  // Pending planner-drop reasons, keyed by parent session ID: the reason the
+  // planner recorder dropped the child's plan (set-once per parent by the
+  // foreground and synthetic arms), consumed one-shot into the parent's next
+  // context draft. A task-scope drop releases an undelivered warning
+  // (task-scoped delivery state); bounded by boundIntentNudges alongside the
+  // pending-nudge map.
+  st.plannerDropPending = new Map<string, string>()
 
   // Pending plan-impact advisories, keyed by parent session ID: the text
   // stashed by the plan-impact classifier (classifyParentPlanImpact in
@@ -2848,6 +2860,7 @@ type CoreMapViews = Pick<
   | "lastLandingEscalateAt"
   | "lastHandsOnEscalateAt"
   | "intentNudgePending"
+  | "plannerDropPending"
   | "intentNudgedKinds"
   | "planImpactAdvisories"
   | "landingGateAsks"
@@ -2884,6 +2897,7 @@ function coreMapViews(st: CoreState): CoreMapViews {
     lastLandingEscalateAt: st.lastLandingEscalateAt,
     lastHandsOnEscalateAt: st.lastHandsOnEscalateAt,
     intentNudgePending: st.intentNudgePending,
+    plannerDropPending: st.plannerDropPending,
     intentNudgedKinds: st.intentNudgedKinds,
     planImpactAdvisories: st.planImpactAdvisories,
     landingGateAsks: st.landingGateAsks,

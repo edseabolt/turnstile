@@ -19,6 +19,7 @@ import {
   DRAFT_SCHEME,
   activePlan,
   carriesDecomposition,
+  carriesPlanShape,
   createPlansScanCache,
   decompositionHeadingIndex,
   ingestMissingDraftPlan,
@@ -34,6 +35,7 @@ import {
   specKeyOf,
   type PlansStorePort,
 } from "../../src/gates/plans-store.ts"
+import { CANONICAL_NO_DECOMPOSITION } from "../../src/markers/markers.ts"
 import { PROGRESS_HEADER } from "../../src/gates/plan-region.ts"
 import { projectScope } from "../../src/state/ledger.ts"
 
@@ -94,6 +96,48 @@ test("plans-store: scanFromRows skips textless and hostile-name rows", () => {
   assert.equal(scan.key, `plan.md:${scan.fileKeys.get("plan.md")}`)
 })
 
+test("plans-store: carriesPlanShape admits the declaration and the heading, not prose", () => {
+  assert.equal(carriesPlanShape(CANONICAL_NO_DECOMPOSITION), true)
+  assert.equal(carriesPlanShape("# Plan: x\n## Decomposition\nchunk-1"), true)
+  assert.equal(
+    carriesPlanShape(
+      "# Plan: x\nNo decomposition: 1 file, 1 independently testable outcomes (below trigger).",
+    ),
+    true,
+  )
+  assert.equal(carriesPlanShape("just prose"), false)
+  assert.equal(carriesPlanShape("No decomposition sometimes, but paraphrased"), false)
+})
+test("plans-store: scanFromRows keeps a declaration-only row out of decomp", () => {
+  const declarationOnly = row({
+    key: "k1",
+    name: "below-trigger.md",
+    plan: `# Plan: below trigger\n\n${CANONICAL_NO_DECOMPOSITION}\n`,
+  })
+  const scan = scanFromRows([declarationOnly])
+  assert.deepEqual(scan.names, ["below-trigger.md"])
+  assert.deepEqual([...scan.decomp], [])
+})
+test("plans-store: planNameFromHeading truncates a long heading to the row-name cap", () => {
+  const long = `# ${"feature ".repeat(40)}\n\nbody\n`
+  const name = planNameFromHeading(long)
+  assert.ok(name.length <= 128, `the derived name fits the cap: ${name.length}`)
+  assert.match(name, /\.md$/)
+  assert.ok(name.startsWith("feature-"), "the truncation is a prefix of the slug")
+  // Deterministic: the same heading derives the same truncated name.
+  assert.equal(planNameFromHeading(long), name)
+  // The truncated name records: the long-heading plan no longer drops.
+  const { port, opened } = openedStore()
+  try {
+    assert.equal(resolvePlanRowName(port, "/p", [], long), name)
+    assert.equal(recordDraftPlan(port, "/p", name, long), true)
+  } finally {
+    closeDatabase(opened)
+  }
+})
+test("plans-store: planNameFromHeading keeps a short heading unchanged", () => {
+  assert.equal(planNameFromHeading("# Feature X\n\nbody\n"), "feature-x.md")
+})
 test("plans-store: scanFromRows detects decomposition and sorts names", () => {
   const plain = row({
     key: "k2",

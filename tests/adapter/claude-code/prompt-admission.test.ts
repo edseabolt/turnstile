@@ -632,3 +632,28 @@ describe("prompt admission: ensemble waiver decision", () => {
     assert.equal(ensembleWaived("reviewer2", scoped), false)
   })
 })
+describe("prompt admission: planner-drop capture", () => {
+  test("a pending planner drop rides the context once and queues the clear row", () => {
+    const { deps } = makeDeps()
+    const state = freshState({ policyInjected: true, plannerDropPending: "no plan name" })
+    const first = admitPrompt(promptPayload("continue"), state, deps)
+    assert.match(first.context ?? "", /planner plan NOT recorded \(no plan name\)/)
+    assert.deepEqual(first.rows, [{ type: "planner-drop", reason: "" }])
+    assert.equal(state.plannerDropPending, "")
+    // One-shot: the cleared latch yields no drop text and no row.
+    const second = admitPrompt(promptPayload("continue"), state, deps)
+    assert.equal(second.context, undefined)
+    assert.deepEqual(second.rows, [])
+  })
+  test("an empty or unset planner-drop latch changes no admission outcome", () => {
+    const { deps } = makeDeps()
+    const unset = freshState({ policyInjected: true })
+    const out = admitPrompt(promptPayload("continue"), unset, deps)
+    assert.equal(out.context, undefined)
+    assert.deepEqual(out.rows, [])
+    const cleared = freshState({ policyInjected: true, plannerDropPending: "" })
+    const clearedOut = admitPrompt(promptPayload("continue"), cleared, deps)
+    assert.equal(clearedOut.context, undefined)
+    assert.deepEqual(clearedOut.rows, [])
+  })
+})

@@ -242,6 +242,18 @@ function replayRow(row: CcRow, deps: EnforceDeps, state: CcSessionState): void {
   else if (row.type === "policy") replayPolicyRow(row, state)
   else if (row.type === "dispatch") replayDispatchRow(row, state)
   else if (row.type === "stop") replayStopRow(row, state)
+  else if (row.type === "planner-drop") replayPlannerDropRow(row, state)
+}
+/**
+ * Replays one `planner-drop` row into the pending-warning latch: the row's
+ * reason (a non-string restores as "", the cleared state). Last-wins over
+ * the chronological replay, so a later clear row consumed by the admission
+ * resets the latch for everything after it.
+ * @param row The replayed row (lenient at the wire).
+ * @param state The session state being rebuilt.
+ */
+function replayPlannerDropRow(row: CcRow, state: CcSessionState): void {
+  state.plannerDropPending = typeof row.reason === "string" ? row.reason : ""
 }
 /**
  * Replays one `dispatch` row into the attribution queue: the dispatched
@@ -598,7 +610,15 @@ function capturePlannerDelivery(
   if (leg !== null) state.consumedStopLegs.add(leg)
   if (agent !== deps.config.agents.planner) return agent
   const draft = capturePlannerPlan(capture, candidates, deps.projectDir, deps)
-  if (draft !== null) state.pendingDraftPlans.push(draft)
+  if ("dropped" in draft) {
+    // The drop rides a replayable row: the CC hook is one process per hook
+    // call, so the parent's next-prompt warning must survive the restart
+    // (the OpenCode pending map is process-lifetime; this row is the CC
+    // equivalent). An empty reason clears a pending warning (last-wins).
+    state.newRows.push({ type: "planner-drop", reason: draft.dropped })
+  } else {
+    state.pendingDraftPlans.push(draft)
+  }
   return agent
 }
 /**

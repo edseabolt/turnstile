@@ -258,9 +258,11 @@ stated feature; devDependencies are tooling only.)
   `refusedApprove:true` last-wins
   suppression still outranks the carried approval.
 - Marker regexes (`GATE: PASS|FAIL tests=…`, `VERDICT: APPROVE|BLOCK …`) are
-  parsed from task results and child-session text. Changing marker syntax
-  requires updating both the regexes here and the marker examples in the
-  validated sources. README.md carries no marker examples; the canonical
+  parsed from task results and child-session text, and the plan-shape gate
+  also parses the canonical no-decomposition declaration
+  (`NO_DECOMPOSITION_RE`, its example in the marker card). Changing marker
+  syntax requires updating both the regexes here and the marker examples in
+  the validated sources. README.md carries no marker examples; the canonical
   marker-example block lives in `docs/usage/markers.md`; the validated
   sources are `docs/usage/markers.md`, `agents/*.md`, and
   `src/policy/policy.ts`, checked together by `scripts/check-markers.mjs`.
@@ -301,6 +303,9 @@ stated feature; devDependencies are tooling only.)
   database's entries are the audit trail and always write.
 - Executor dispatch blocking scans `.opencode/plans/*.md` in the project dir
   for `## Decomposition`; plans there are load-bearing, not scratch files.
+  A below-trigger plan recorded with the canonical `No decomposition:`
+  declaration (no `## Decomposition` block) is load-bearing too: it
+  satisfies the presence gate and never enters the chunk-citation gate.
 - `CONTRIBUTING.md` is the contributor-facing summary of the rules in this
   file (dev loop, marker-drift source set, erasable TS, fail-open,
   dependencies, architecture-docs sync). When a rule here changes, update

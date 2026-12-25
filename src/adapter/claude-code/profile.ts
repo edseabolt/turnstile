@@ -18,7 +18,7 @@ import {
   referencedPlans,
 } from "../../gates/plan-gate-status.ts"
 import {
-  carriesDecomposition,
+  carriesPlanShape,
   createPlansScanCache,
   PLANNER_DELIVERY_DROPPED,
   resolvePlanRowName,
@@ -614,46 +614,49 @@ function finalMessageText(capture: ReviewCapture): string | null {
  * (the payload output when it is a single message within the size band,
  * else the child transcript's final assistant message, else the payload's
  * `last_assistant_message` final-text channel), the shape check
- * admits the Decomposition heading at either level, and the row name
+ * admits the plan shape (`carriesPlanShape`: the Decomposition heading at
+ * either level, or the canonical no-decomposition declaration a
+ * below-trigger plan carries), and the row name
  * resolves through the shared rule ({@link resolvePlanRowName}). A dropped
  * delivery (unreadable or empty output, no plan-shaped body, no resolvable
  * name) journals a `planner plan delivery dropped` error row naming the
  * reason (the `PLANNER_DELIVERY_DROPPED` prefix, the same wording the
  * OpenCode delivery path journals, so one journal search finds both hosts'
- * drops) and returns null. Never throws, never blocks: the caller queues a
- * non-null result for the post-commit flush.
+ * drops) and reports it. Never throws, never blocks: the caller queues a
+ * recorded draft for the post-commit flush and a drop for the parent's
+ * next-prompt warning.
  * @param capture The review capture (the plan-text channels).
  * @param candidates The plan names the planner's dispatch prompt named.
  * @param projectDir The current project directory (the scope key).
  * @param deps The capture and plan-store seams.
- * @returns The draft plan (name and body), or null when the delivery dropped.
+ * @returns The recorded draft (name and body), or the drop reason.
  */
 export function capturePlannerPlan(
   capture: ReviewCapture,
   candidates: string[],
   projectDir: string,
   deps: Pick<ReviewGateDeps, "readFinalAssistantMessage" | "journalTelemetry"> & CcPlansPortDeps,
-): { name: string; body: string } | null {
+): { name: string; body: string } | { dropped: string } {
   const text = captureText(capture, deps)
   if (text === null) {
     deps.journalTelemetry({ type: "error", error: `${PLANNER_DELIVERY_DROPPED} unreadable output` })
-    return null
+    return { dropped: "unreadable output" }
   }
   if (text === "") {
     deps.journalTelemetry({ type: "error", error: `${PLANNER_DELIVERY_DROPPED} empty output` })
-    return null
+    return { dropped: "empty output" }
   }
-  if (!carriesDecomposition(text)) {
+  if (!carriesPlanShape(text)) {
     deps.journalTelemetry({
       type: "error",
       error: `${PLANNER_DELIVERY_DROPPED} no plan-shaped body`,
     })
-    return null
+    return { dropped: "no plan-shaped body" }
   }
   const name = resolvePlanRowName(plansPort(deps), projectDir, candidates, text)
   if (name === "") {
     deps.journalTelemetry({ type: "error", error: `${PLANNER_DELIVERY_DROPPED} no plan name` })
-    return null
+    return { dropped: "no plan name" }
   }
   return { name, body: text }
 }
