@@ -442,3 +442,17 @@ test("replay clamps an over-size ensemble count to the configured size", () => {
     "the count restores clamped to the configured size",
   )
 })
+
+/** An invalid `reviewEnsembleSize` override (the override path skips the
+ *  loader's validation) falls back to the config value instead of making the
+ *  ensemble unsatisfiable. */
+test("an invalid reviewEnsembleSize override falls back to the config value", () => {
+  const metricsDir = tmpDir()
+  seedJournal(metricsDir, [ensembleEntry("p1", 5)])
+  const ledger = bootLedger(metricsDir, { reviewEnsembleSize: 0 })
+  assert.equal(
+    ledger.peek("p1")?.reviewerDispatches,
+    DEFAULT_REVIEW_ENSEMBLE_SIZE,
+    "the zero override is ignored and the config default clamps",
+  )
+})

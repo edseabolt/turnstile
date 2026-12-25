@@ -941,6 +941,85 @@ test("evidence: advise mode sets the bar at one reviewer APPROVE", () => {
   }
 })
 
+test("evidence: a configured reviewEnsembleSize of 1 sets the bar at one", () => {
+  // docstring: the ensemble size is configurable; with `reviewEnsembleSize: 1`
+  // the enforce-mode bar is one, so a single unwaived dispatch is green.
+  const dir = metricsDir()
+  const cfgDir = metricsDir()
+  try {
+    const cfgPath = join(cfgDir, "turnstile.json")
+    writeFileSync(cfgPath, JSON.stringify({ reviewEnsembleSize: 1 }))
+    seedJournal(dir, [
+      line(1, { type: "plan", sessionID: "sp-s1", result: "APPROVE", source: "session-prompt" }),
+      line(2, { type: "ensemble", sessionID: "sp-s1", agent: "reviewer", count: 1 }),
+      line(3, {
+        type: "gate",
+        sessionID: "sp-s1",
+        result: "PASS",
+        verified: true,
+        mode: "enforce",
+        marker: "GATE: PASS tests=1 passed=1 failed=0",
+      }),
+    ])
+    const res = spawnSync(process.execPath, [evidenceScript, "--format", "json"], {
+      env: {
+        ...process.env,
+        ...withoutEmitterIds(),
+        TURNSTILE_HOME: dir,
+        TURNSTILE_CONFIG: cfgPath,
+      },
+      encoding: "utf8",
+    })
+    assert.equal(code(res), 0)
+    const obj = parseEvidence(res.stdout)
+    assert.equal(obj.review.expected, 1, "the bar follows the configured size")
+    assert.equal(obj.green, true, "one dispatch satisfies a size-1 ensemble")
+  } finally {
+    rmSync(dir, { recursive: true, force: true })
+    rmSync(cfgDir, { recursive: true, force: true })
+  }
+})
+
+test("evidence: a configured reviewEnsembleSize of 3 sets the bar at three", () => {
+  // docstring: with `reviewEnsembleSize: 3` the enforce-mode bar is three, so
+  // two credited dispatches stay red until the third lands.
+  const dir = metricsDir()
+  const cfgDir = metricsDir()
+  try {
+    const cfgPath = join(cfgDir, "turnstile.json")
+    writeFileSync(cfgPath, JSON.stringify({ reviewEnsembleSize: 3 }))
+    seedJournal(dir, [
+      line(1, { type: "plan", sessionID: "sp-s3", result: "APPROVE", source: "session-prompt" }),
+      line(2, { type: "ensemble", sessionID: "sp-s3", agent: "reviewer", count: 2 }),
+      line(3, {
+        type: "gate",
+        sessionID: "sp-s3",
+        result: "PASS",
+        verified: true,
+        mode: "enforce",
+        marker: "GATE: PASS tests=1 passed=1 failed=0",
+      }),
+    ])
+    const res = spawnSync(process.execPath, [evidenceScript, "--format", "json"], {
+      env: {
+        ...process.env,
+        ...withoutEmitterIds(),
+        TURNSTILE_HOME: dir,
+        TURNSTILE_CONFIG: cfgPath,
+      },
+      encoding: "utf8",
+    })
+    assert.equal(code(res), 0)
+    const obj = parseEvidence(res.stdout)
+    assert.equal(obj.review.expected, 3, "the bar follows the configured size")
+    assert.equal(obj.review.approves, 2, "the count clamps to the configured bar")
+    assert.equal(obj.green, false, "two dispatches fall short of a size-3 ensemble")
+  } finally {
+    rmSync(dir, { recursive: true, force: true })
+    rmSync(cfgDir, { recursive: true, force: true })
+  }
+})
+
 test("evidence: a refusal stamp keeps the ensemble red; a human release clears it", () => {
   // docstring: an APPROVE credited at an incomplete count is stamped refused
   // and the landing gate never credits on it, so the artifact stays red even

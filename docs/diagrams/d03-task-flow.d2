@@ -67,7 +67,7 @@ flow: {
   orch -> hooks: "dispatch reviewer"
   hooks -> journal: "reviewer gate — requires green tests, cap 2 rounds"
   agents -> hooks: "VERDICT: APPROVE crit=…"
-  hooks -> journal: "reviewEnsemble=enforce: approve credits only at ≥2 reviewer dispatches"
+  hooks -> journal: "reviewEnsemble=enforce: approve credits only at\n≥reviewEnsembleSize reviewer dispatches (default 2)"
 
   orch -> hooks: "parent write/edit or write-shaped bash\n(while a plan is bound)"
   hooks -> hooks: "plan-impact advisory: classify the target\nagainst the plan's scope (plan-scope.ts)\nnone → allow silently; advisory/structural →\njournal {type:plan-impact} + one-shot advisory\non the next delivery; structural + planImpactStrict\n→ falls through to the hands-on ladder"

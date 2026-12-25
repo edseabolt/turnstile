@@ -140,12 +140,25 @@ Options:
 const SCHEMA = "turnstile-evidence/v1"
 
 /**
- * The reviewer-ensemble size (src/state/state.ts `REVIEW_ENSEMBLE_SIZE`). The
- * standalone script cannot import TS source, so the constant is copied: under
- * the default `enforce` mode the landing gate credits at two unwaived reviewer
- * dispatches, so that is the bar the artifact reports against.
+ * The default reviewer-ensemble size (`config.reviewEnsembleSize` /
+ * `DEFAULT_REVIEW_ENSEMBLE_SIZE` in src/state/state.ts). The standalone script
+ * cannot import TS source, so the default is copied: under the default
+ * `enforce` mode the landing gate credits at the configured number of unwaived
+ * reviewer dispatches, so that is the bar the artifact reports against.
  */
-const REVIEW_ENSEMBLE_SIZE = 2
+const DEFAULT_REVIEW_ENSEMBLE_SIZE = 2
+
+/**
+ * Validates a configured `reviewEnsembleSize`, mirroring the loader's
+ * positive-integer guard (src/config/config-validate.ts
+ * `ensembleSizeWarning`): a value that is not a positive integer falls back
+ * to the default (fail-open, same as the ensemble mode).
+ * @param {unknown} value The raw `reviewEnsembleSize` from the config file.
+ * @returns {number} The validated ensemble size.
+ */
+function resolveReviewEnsembleSize(value) {
+  return Number.isInteger(value) && value >= 1 ? value : DEFAULT_REVIEW_ENSEMBLE_SIZE
+}
 
 /**
  * The default `reviewEnsemble` mode (src/config/config.ts). `enforce` requires the
@@ -251,10 +264,11 @@ function resolveReviewEnsemble(value) {
  * a fully-credited two-dispatch ensemble render `reviewer 2/4` red on any
  * machine whose config raised the cap.
  * @param {"enforce" | "advise"} mode The resolved ensemble mode.
+ * @param {number} size The configured ensemble size.
  * @returns {number} The reviewer count the green rule requires.
  */
-function ensembleBar(mode) {
-  return mode === "advise" ? 1 : REVIEW_ENSEMBLE_SIZE
+function ensembleBar(mode, size) {
+  return mode === "advise" ? 1 : size
 }
 
 /**
@@ -263,9 +277,9 @@ function ensembleBar(mode) {
  * cadence resolve through the shared chain (journal-fold.mjs's
  * `resolveConfig`: the DB config layer over the user config file, env →
  * file → default for the home); the config file is re-read here for the
- * ensemble mode (fail-open, same as the tail bound).
+ * ensemble mode and the ensemble size (fail-open, same as the tail bound).
  * @param {NodeJS.ProcessEnv} env The process environment.
- * @returns {{ home: string, tailLines: number, reviewEnsemble: "enforce" | "advise", epochEntries: number }}
+ * @returns {{ home: string, tailLines: number, reviewEnsemble: "enforce" | "advise", reviewEnsembleSize: number, epochEntries: number }}
  *     The resolved values.
  */
 function resolveEvidenceConfig(env) {
@@ -275,6 +289,7 @@ function resolveEvidenceConfig(env) {
     home: shared.home,
     tailLines: shared.tailLines,
     reviewEnsemble: resolveReviewEnsemble(config?.reviewEnsemble),
+    reviewEnsembleSize: resolveReviewEnsembleSize(config?.reviewEnsembleSize),
     epochEntries: shared.epochEntries,
   }
 }
@@ -314,8 +329,9 @@ function greenRule(plan, tests, review) {
  * Folds one `ensemble` entry into the task's last-wins ensemble state, mirroring
  * src/state/ledger.ts's `foldEnsemble`: `ensemble` entries carry the RUNNING
  * unwaived-dispatch count, so the state is overwritten (never summed), the
- * count is clamped to the reviewer bar (the configured ensemble size — equal
- * to ledger's REVIEW_ENSEMBLE_SIZE under the enforce default, smaller under
+ * count is clamped to the reviewer bar (the configured ensemble size —
+ * equal to ledger's `config.reviewEnsembleSize` under the enforce default,
+ * smaller under
  * `reviewEnsemble:"advise"`; display-only either way), and the refusal stamp follows the last
  * valid entry — an explicit `true` suppresses the credit, an explicit `false`
  * is the human grant's clearing stamp (a release outranks the mechanical
@@ -1464,8 +1480,9 @@ async function main(argv) {
     return 0
   }
 
-  const { home, tailLines, reviewEnsemble, epochEntries } = resolveEvidenceConfig(process.env)
-  const bar = ensembleBar(reviewEnsemble)
+  const { home, tailLines, reviewEnsemble, reviewEnsembleSize, epochEntries } =
+    resolveEvidenceConfig(process.env)
+  const bar = ensembleBar(reviewEnsemble, reviewEnsembleSize)
   // The emitter's session id, when the environment provides a well-shaped
   // one: the OpenCode host variable first, then the Claude Code adapter's
   // (a UUID `CLAUDE_CODE_SESSION_ID` is already in the shared shape). An

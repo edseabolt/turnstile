@@ -3240,7 +3240,14 @@ export function createLedgerForConfig(
   const verifyReplay = overrides?.verifyReplay ?? config.tamperEvidence.enabled
   const observeSessions = overrides?.observeSessions ?? config.observeSessions
   const reviewerAgent = overrides?.reviewerAgent ?? config.agents.reviewer
-  const ensembleSize = overrides?.reviewEnsembleSize ?? config.reviewEnsembleSize
+  // The override skips the loader's validation, so an invalid value (0, a
+  // fraction, a negative) falls back to the config value, which the loader
+  // already guards to a positive integer.
+  const overrideSize = overrides?.reviewEnsembleSize
+  const ensembleSize =
+    overrideSize !== undefined && Number.isInteger(overrideSize) && overrideSize >= 1
+      ? overrideSize
+      : config.reviewEnsembleSize
   const maps = createLedgerMaps(journaler)
   const registry = bootLedgerRegistry(maps, maxSessions)
   const credit = createCreditTrace({ maxSessions })
