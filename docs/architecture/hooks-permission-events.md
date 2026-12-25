@@ -75,7 +75,16 @@ streamed source's identical marker never suppresses another child's credit,
 while a durable-event replay still dedupes) and credits through the
 child-to-parent edge, so a
 background plan-reviewer's `VERDICT: APPROVE` moves the plan-approval gate
-the same way a foreground tool result does; on 2.0.22-2.0.28 the event does
+the same way a foreground tool result does, and a background planner's
+completion records its plan into the plan store through the same
+shape-admitted recorder the foreground delivery uses (a plan carries no
+markers, so this arm runs before the replay dedup early return and is
+deduped per child instead; the dispatch-time placeholder delivery for a
+background planner stays a journaled drop — the completion path is
+authoritative). The plan-store presence gate's dispatch stamp survives a
+reset-at-capture approval (a mid-task scope rebuild) and is cleared only by
+a new-prompt admission reset, including the continuation/carry arm; on
+2.0.22-2.0.28 the event does
 not exist and completions arrive as foreground tool results).
 
 The

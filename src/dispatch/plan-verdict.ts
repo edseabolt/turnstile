@@ -37,7 +37,7 @@ export interface PlanVerdictState {
   /** Clears a session's entire intent-nudge state. */
   clearIntentNudge(sessionID: string): void
   /** Performs a full task-scope reset for a parent. */
-  resetTaskScope(sessionID: string, merge?: boolean): void
+  resetTaskScope(sessionID: string, merge?: boolean, preserveDispatchTracking?: boolean): void
   /** Whether the proactive plan-review ask is enabled (config.planReviewAsk). */
   planReviewAsk: boolean
   /** Arms the one-shot proactive plan-review ask latch for the parent. */
@@ -250,7 +250,11 @@ function reapplyStampAfterScopeReset(
   const savedKey = s.approvedPlanKey
   const savedSig = s.plansSignature
   const savedFingerprint = s0.taskFingerprint
-  st.resetTaskScope(sessionID, false)
+  // preserveDispatchTracking: the planner dispatch stamp and plan-name
+  // candidates are dispatch-scoped evidence for this task's planner→
+  // plan-reviewer pipeline; a reset-at-capture approval is a mid-task
+  // rebuild, so the plan-store presence gate stays armed across it.
+  st.resetTaskScope(sessionID, false, true)
   const fresh = st.ledger.state(sessionID)
   fresh.approvedPlan = savedPlan
   fresh.approvedPlanKey = savedKey

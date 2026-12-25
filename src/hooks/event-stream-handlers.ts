@@ -22,6 +22,7 @@ import {
 } from "./delivery.ts"
 import { decisionEntry, reviewerEnsembleEntry } from "../gates/gates-common.ts"
 import { isReviewerAgent } from "../config/reviewers.ts"
+import { recordPlannerPlanDelivery } from "./tool-hooks-after.ts"
 import { entriesForSession } from "../journal/db-read.ts"
 import { closeEpochInTx } from "../journal/db-journaler.ts"
 import { applyRetention } from "../journal/retention.mjs"
@@ -700,28 +701,53 @@ function handlePermissionReplied(ctx: TurnstileContext, properties: EventPropert
 }
 
 /**
+ * Records a background planner's completion-time plan through the same
+ * shape-admitted recorder the foreground delivery uses, deduped per child:
+ * a replayed durable inbox event re-parses to zero first-sight marker
+ * events, so without this set the recorder would re-run and re-journal a
+ * draft entry. First sight records and marks the child; a replay is a
+ * no-op. Fail-open: the recorder journals its own errors.
+ * @param ctx The shared per-setup context.
+ * @param childID The planner child's session ID.
+ * @param text The completion text.
+ */
+function recordPlannerSyntheticPlan(ctx: TurnstileContext, childID: string, text: string): void {
+  if (ctx.plannerSyntheticRecorded.has(childID)) return
+  ctx.plannerSyntheticRecorded.add(childID)
+  ctx.boundDispatches()
+  recordPlannerPlanDelivery(ctx, childID, text)
+}
+
+/**
  * Credits a parsed synthetic completion through the gate-moving paths, gated
  * on the seeded effective agent exactly as the foreground task-result
- * delivery does: only a plan-reviewer child moves the plan gate (via
- * `attributePlanVerdict`, whose journaled `plan` entry carries the
- * replay-creditable source), and only a reviewer child credits the
- * reviewer-approval (landing-gate) signal from the first-sight marker
- * events. Parsing itself never credits: crediting is the caller's job.
+ * delivery does: a planner child records its plan (marker-less, deduped per
+ * child — this arm runs before the marker-dedup early return, because a
+ * plan carries no `VERDICT:`/`GATE:` markers), only a plan-reviewer child
+ * moves the plan gate (via `attributePlanVerdict`, whose journaled `plan`
+ * entry carries the replay-creditable source), and only a reviewer child
+ * credits the reviewer-approval (landing-gate) signal from the first-sight
+ * marker events. Parsing itself never credits: crediting is the caller's
+ * job.
  * @param ctx The shared per-setup context.
  * @param c The parsed synthetic completion (child ID, agent, text).
  * @param markerEvents The first-sight marker events the parse journaled
- *     (empty on a dedup hit: a replayed durable event, so the credits
- *     are skipped and the approval stays single).
+ *     (empty on a dedup hit: a replayed durable event, so the marker-gated
+ *     credits are skipped and the approval stays single).
  */
 async function creditSyntheticCompletion(
   ctx: TurnstileContext,
   c: { childID: string; agent: string; text: string },
   markerEvents: ReturnType<TurnstileContext["parseMarkers"]>,
 ): Promise<void> {
-  // Dedup gate: a replayed durable event re-parses to zero first-sight
-  // events, so its credits are skipped and the approval stays single.
-  if (markerEvents.length === 0) return
   const effectiveAgent = c.agent || ctx.emitterAgent(c.childID)
+  if (effectiveAgent === ctx.config.agents.planner) {
+    recordPlannerSyntheticPlan(ctx, c.childID, c.text)
+  }
+  // Dedup gate: a replayed durable event re-parses to zero first-sight
+  // events, so its marker-gated credits are skipped and the approval stays
+  // single.
+  if (markerEvents.length === 0) return
   if (effectiveAgent === ctx.config.agents.planReviewer) {
     await ctx.attributePlanVerdict(c.childID, c.text)
   }
@@ -741,7 +767,10 @@ async function creditSyntheticCompletion(
  * `subagent-synthetic` source with a per-child dedup scope (first-sight
  * journaling + streamed-verdict records only), and the gate-moving credits
  * then run gated on the seeded effective agent (see
- * {@link creditSyntheticCompletion}). The per-child scope keeps the
+ * {@link creditSyntheticCompletion}): a planner child's completion records
+ * its plan into the plan store (marker-less, deduped per child), a
+ * plan-reviewer child's moves the plan gate, a reviewer child's credits the
+ * reviewer approval. The per-child scope keeps the
  * `(scope, marker)` dedup from colliding across children or with the
  * streaming sources (whose verdict markers are near-identical boilerplate)
  * while still making a durable-event replay: the same scope and marker,

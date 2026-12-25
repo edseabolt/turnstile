@@ -182,8 +182,19 @@ function dropAskLatches(st: PromptAdmissionState, sessionID: string): void {
  * never reaches it.
  * @param st The prompt-admission state.
  * @param sessionID The parent session whose task-scoped state is dropped.
+ * @param preserveDispatchTracking When true, the planner dispatch stamp and
+ *     plan-name candidates survive the drop. The planner stamp and
+ *     `plannerPlanTarget` are dispatch-scoped evidence for the current
+ *     task's planner→plan-reviewer pipeline: a reset-at-capture approval is
+ *     a mid-task scope rebuild, not a new task, so the plan-store presence
+ *     gate stays armed across it. A later planner dispatch re-stamps; a new
+ *     user prompt (either admission arm) clears both. Default false.
  */
-function dropTaskScopeBody(st: PromptAdmissionState, sessionID: string): void {
+function dropTaskScopeBody(
+  st: PromptAdmissionState,
+  sessionID: string,
+  preserveDispatchTracking = false,
+): void {
   // A task-scope reset invalidates all prior dispatch-scoped evidence for
   // this parent, so an unresolved-child verdict is only plausible within the
   // parent's current task scope, and the prior round's plan-mention
@@ -191,8 +202,10 @@ function dropTaskScopeBody(st: PromptAdmissionState, sessionID: string): void {
   st.planReviewerDispatch.delete(sessionID)
   st.planReviewTarget.delete(sessionID)
   st.planReviewPrompt.delete(sessionID)
-  st.plannerPlanTarget.delete(sessionID)
-  st.plannerDispatchAt.delete(sessionID)
+  if (!preserveDispatchTracking) {
+    st.plannerPlanTarget.delete(sessionID)
+    st.plannerDispatchAt.delete(sessionID)
+  }
   // Evidence is task-scoped, exactly like gate state: a task-scope change
   // drops the in-memory correlation.
   st.evidence.clear(sessionID)
@@ -233,10 +246,18 @@ function dropTaskScopeBody(st: PromptAdmissionState, sessionID: string): void {
  *     keeps the armed-grace default; false (a reset-at-capture approval)
  *     forces a clean rebuild: the old scope's releases must not ride the
  *     grace into the new one.
+ * @param preserveDispatchTracking Forwarded to {@link dropTaskScopeBody}:
+ *     true (the reset-at-capture approval) keeps the planner dispatch stamp
+ *     and plan-name candidates so the plan-store presence gate stays armed.
  */
-function resetTaskScopeBody(st: PromptAdmissionState, sessionID: string, merge?: boolean): void {
+function resetTaskScopeBody(
+  st: PromptAdmissionState,
+  sessionID: string,
+  merge?: boolean,
+  preserveDispatchTracking?: boolean,
+): void {
   const freed = st.ledger.resetState(sessionID, merge)
-  dropTaskScopeBody(st, sessionID)
+  dropTaskScopeBody(st, sessionID, preserveDispatchTracking)
   if (freed > 0) st.journaler.journal({ type: "child-reset", sessionID, children: freed })
 }
 
@@ -1002,11 +1023,12 @@ function admitPromptBody(
  */
 export function createPromptAdmission(st: PromptAdmissionState): {
   admitPrompt(sessionID: string, properties: PromptHookProperties, admissionID: string): void
-  resetTaskScope(sessionID: string, merge?: boolean): void
+  resetTaskScope(sessionID: string, merge?: boolean, preserveDispatchTracking?: boolean): void
 } {
   return {
     admitPrompt: (sessionID, properties, admissionID) =>
       admitPromptBody(st, sessionID, properties, admissionID),
-    resetTaskScope: (sessionID, merge) => resetTaskScopeBody(st, sessionID, merge),
+    resetTaskScope: (sessionID, merge, preserveDispatchTracking) =>
+      resetTaskScopeBody(st, sessionID, merge, preserveDispatchTracking),
   }
 }
