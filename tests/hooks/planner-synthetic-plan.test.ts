@@ -1,0 +1,130 @@
+/**
+ * @fileoverview Background planner completion tests: a planner child's
+ * synthetic completion on the `session.inbox.enqueued` stream records its
+ * plan into the plan store through the same shape-admitted recorder the
+ * foreground delivery uses (no marker required — a plan carries no
+ * `VERDICT:`/`GATE:` markers), and a replayed completion for an already
+ * recorded child is a no-op (the per-child dedup keeps a replay from
+ * re-running the recorder).
+ */
+import { test } from "node:test"
+import assert from "node:assert/strict"
+import * as path from "node:path"
+import { turnstile } from "../../opencode/turnstile.ts"
+import {
+  isolatedEnv,
+  journalEntries,
+  makeFakeHost,
+  tmpDir,
+  waitUntil,
+  type FakeHost,
+} from "../support/helpers.ts"
+import { closeDatabase, openDatabase } from "../../src/journal/db.ts"
+import { projectScope } from "../../src/journal/project-scope.mjs"
+const PLAN_TEXT = "# Feature X\n\nBuild the thing.\n\n## Decomposition\n\n- step one\n"
+/**
+ * Boots the plugin on a fake host in a temp metrics dir with the process
+ * cwd moved to a temp project (the plan store resolves against the cwd
+ * scope), with no seeded plan rows.
+ */
+async function boot(): Promise<{
+  h: FakeHost
+  metricsDir: string
+  project: string
+  restore: () => void
+}> {
+  const project = tmpDir()
+  const metricsDir = tmpDir()
+  const prev = process.cwd()
+  process.chdir(project)
+  const h = makeFakeHost()
+  const setup = turnstile(h.host, {
+    env: isolatedEnv(metricsDir),
+    config: { home: metricsDir, alwaysEnforce: true },
+  })
+  const dispose = (await setup(h.host)) as () => void
+  return {
+    h,
+    metricsDir,
+    project,
+    restore: (): void => {
+      dispose()
+      process.chdir(prev)
+    },
+  }
+}
+/** The plan rows the boot's journal database holds for the project. */
+function planRows(metricsDir: string, project: string): Array<Record<string, any>> {
+  const db = openDatabase(path.join(metricsDir, "turnstile.db"), { readOnly: true })
+  try {
+    return db.store.approvalsForProject("opencode", projectScope(project))
+  } finally {
+    closeDatabase(db)
+  }
+}
+/**
+ * Seeds a child→parent edge with the planner agent and pushes a synthetic
+ * subagent completion for it onto the inbox stream.
+ */
+async function pushPlannerCompletion(
+  h: FakeHost,
+  child: string,
+  text: string,
+  inboxID: string,
+): Promise<void> {
+  await h.pushEvent({
+    type: "session.created",
+    data: { sessionID: child, parentID: "p1", agent: "planner" },
+  })
+  await h.pushEvent({
+    type: "session.inbox.enqueued",
+    data: {
+      sessionID: "p1",
+      inboxID,
+      item: {
+        type: "synthetic",
+        payload: { text, metadata: { source: "subagent", childID: child, agent: "planner" } },
+      },
+    },
+  })
+}
+test("a background planner's synthetic completion records its plan row without a marker", async () => {
+  const { h, metricsDir, project, restore } = await boot()
+  try {
+    await pushPlannerCompletion(h, "c1", PLAN_TEXT, "inb-1")
+    await waitUntil(() => planRows(metricsDir, project).length === 1)
+    const rows = planRows(metricsDir, project)
+    assert.equal(rows[0]!.name, "feature-x.md", "the # heading owns the row name")
+    assert.equal(rows[0]!.plan, PLAN_TEXT)
+    assert.equal(
+      journalEntries(metricsDir).some((l) => l.type === "error"),
+      false,
+      "the recording is clean",
+    )
+  } finally {
+    restore()
+  }
+})
+test("a replayed planner synthetic completion for a recorded child is a no-op", async () => {
+  const { h, metricsDir, project, restore } = await boot()
+  try {
+    await pushPlannerCompletion(h, "c1", PLAN_TEXT, "inb-1")
+    await waitUntil(() => planRows(metricsDir, project).length === 1)
+    // A replayed durable event arrives under a distinct inbox id with the
+    // same child; a later delivery for the same child with different text
+    // proves the dedup short-circuits the recorder (without it the upsert
+    // would supersede the row with the new body).
+    await pushPlannerCompletion(h, "c1", PLAN_TEXT, "inb-2")
+    await pushPlannerCompletion(
+      h,
+      "c1",
+      "# Feature X rewritten\n\nDifferent body.\n\n## Decomposition\n\n- step one\n",
+      "inb-3",
+    )
+    const rows = planRows(metricsDir, project)
+    assert.equal(rows.length, 1, "still exactly one row for the child")
+    assert.equal(rows[0]!.plan, PLAN_TEXT, "the first-sight body stands")
+  } finally {
+    restore()
+  }
+})

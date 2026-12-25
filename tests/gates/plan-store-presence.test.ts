@@ -356,6 +356,37 @@ test("planner-plan presence: a dropped candidate list still gates on the prompt 
   assert.equal(entriesOf(metricsDir, "blocked").at(-1)!.plan, "plan.md")
 })
 
+test("planner-plan presence: the anchor survives a reset-at-capture approval", async () => {
+  const { ctx } = coreWith({})
+  // The draft row predates the planner dispatch, so it can never satisfy
+  // the freshness window the anchor opens (an explicit old stamp keeps the
+  // seeding deterministic against a same-millisecond anchor).
+  seedPlanRow(ctx, "p1", PLAN_TEXT, "presence-gate-plan.md", "2026-01-01T00:00:00.000Z")
+  await dispatchExpect(ctx, "p1", "planner", "plan it", false)
+  // The approval binds the seeded row (a first binding over the planless
+  // ""), so it fires the reset-at-capture scope rebuild. The anchor is
+  // dispatch-scoped evidence for this task's planner→plan-reviewer
+  // pipeline, so it must survive the rebuild.
+  ctx.applyApprovalBinding("p1", ctx.currentProjectDir("p1"), ["presence-gate-plan.md"], false)
+  // With the anchor still armed and no row at or after it, the next
+  // plan-reviewer dispatch blocks; a cleared anchor would admit.
+  await dispatchExpect(ctx, "p1", "plan-reviewer", "review again", true)
+})
+test("planner-plan presence: an admission reset (either arm) clears the anchor", async () => {
+  const { ctx } = coreWith({})
+  await dispatchExpect(ctx, "p1", "planner", "plan it", false)
+  assert.ok(ctx.plannerDispatchAt.has("p1"), "the planner dispatch stamped the anchor")
+  // The reset arm of a scope-changing admission (no carry credit) clears
+  // the anchor: a new user prompt is a new task.
+  ctx.admitPrompt("p1", { text: "a different task entirely" }, "")
+  assert.equal(ctx.plannerDispatchAt.has("p1"), false, "the reset arm cleared the anchor")
+  await dispatchExpect(ctx, "p1", "plan-reviewer", "review it", false)
+  // The carry arm's call shape (merge through the replay grace) clears the
+  // anchor too: a continuation admission is still a new-prompt admission.
+  await dispatchExpect(ctx, "p1", "planner", "plan it again", false)
+  ctx.resetTaskScope("p1", true)
+  assert.equal(ctx.plannerDispatchAt.has("p1"), false, "the carry arm cleared the anchor")
+})
 // ── The echo-ingestion unit ──────────────────────────────────────────────────
 
 /** Opens a real database store over a fresh temp file for the unit tests. */

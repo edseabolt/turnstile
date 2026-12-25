@@ -222,6 +222,8 @@ export interface TurnstileContext {
   sessionAgents: Map<string, string>
   /** Dedupe keys for admitted prompts. */
   admittedIds: Set<string>
+  /** Child session IDs whose synthetic planner plan was already recorded. */
+  plannerSyntheticRecorded: Set<string>
   /** Sessions already given their one session-end summary (per host process). */
   summarizedSessions: Set<string>
   /** Assistant message IDs already counted for token usage (per-message dedup). */
@@ -282,7 +284,8 @@ export interface TurnstileContext {
   boundSessionDirs(): void
   /** Evicts oldest entries from deltaWindows past the cap. */
   boundDeltaWindows(): void
-  /** Evicts oldest entries from planReviewerDispatch and plannerDispatchAt past the cap. */
+  /** Evicts oldest entries from planReviewerDispatch, plannerDispatchAt, and
+   *  plannerSyntheticRecorded past the cap. */
   boundDispatches(): void
   /** Evicts oldest entries from planReviewTarget (and planReviewPrompt,
    *  which evicts with it) past the cap. */
@@ -472,6 +475,14 @@ export interface TurnstileContext {
   /** Admits one user-authored prompt. */
   admitPrompt(sessionID: string, properties: PromptHookProperties, admissionID: string): void
   /**
+   * Performs a full task-scope reset for a parent (the admission arms and
+   * the reset-at-capture approval share it). `merge` rides the bucket's
+   * armed `replayGrace`; `preserveDispatchTracking` (the reset-at-capture
+   * approval) keeps the planner dispatch stamp and plan-name candidates so
+   * the plan-store presence gate stays armed.
+   */
+  resetTaskScope(sessionID: string, merge?: boolean, preserveDispatchTracking?: boolean): void
+  /**
    * Attempts one bounded compliance re-prompt for a bare-output child
    * delivery. The prompt quotes the tail of the child's prior delivery
    * when one is given. Returns true only when the reminder was actually
@@ -578,6 +589,7 @@ interface CoreState {
   sessionAgents: Map<string, string>
   maxTrackedEmitters: number
   admittedIds: Set<string>
+  plannerSyntheticRecorded: Set<string>
   maxTrackedAdmittedIds: number
   summarizedSessions: Set<string>
   tokenUsageSeen: Set<string>
@@ -967,6 +979,7 @@ function boundDeltaWindows(st: CoreState): void {
 function boundDispatches(st: CoreState): void {
   evictTo(st.planReviewerDispatch, st.maxTrackedLookups)
   evictTo(st.plannerDispatchAt, st.maxTrackedLookups)
+  evictTo(st.plannerSyntheticRecorded, st.maxTrackedLookups)
 }
 
 function boundTargets(st: CoreState): void {
@@ -2200,6 +2213,7 @@ function buildCoreAdmissionMaps(st: CoreState): void {
   // the hook path and the inbox stream each admit one prompt exactly once
   // (the normal host sequence is hook-then-inbox on the shared message id).
   st.admittedIds = new Set<string>()
+  st.plannerSyntheticRecorded = new Set<string>()
 
   // Cap on tracked dedupe keys (FIFO; evict the first-seen key past the
   // cap: Set insertion order is never refreshed, which is fine; the host
@@ -2731,6 +2745,7 @@ type CoreMapViews = Pick<
   | "deltaWindows"
   | "sessionAgents"
   | "admittedIds"
+  | "plannerSyntheticRecorded"
   | "summarizedSessions"
   | "tokenUsageSeen"
   | "tokenUsageTotals"
@@ -2765,6 +2780,7 @@ function coreMapViews(st: CoreState): CoreMapViews {
     deltaWindows: st.deltaWindows,
     sessionAgents: st.sessionAgents,
     admittedIds: st.admittedIds,
+    plannerSyntheticRecorded: st.plannerSyntheticRecorded,
     summarizedSessions: st.summarizedSessions,
     tokenUsageSeen: st.tokenUsageSeen,
     tokenUsageTotals: st.tokenUsageTotals,
@@ -2973,6 +2989,7 @@ type CoreServiceViews3 = Pick<
   | "suspendBlock"
   | "parseMarkers"
   | "admitPrompt"
+  | "resetTaskScope"
   | "retryMarker"
 >
 
@@ -2991,6 +3008,7 @@ function coreServiceViews3(st: CoreState): CoreServiceViews3 {
     suspendBlock: st.suspendBlock,
     parseMarkers: st.parseMarkers,
     admitPrompt: st.admitPrompt,
+    resetTaskScope: st.resetTaskScope,
     retryMarker: st.retryMarker,
   }
 }
