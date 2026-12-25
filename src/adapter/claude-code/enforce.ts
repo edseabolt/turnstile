@@ -40,6 +40,8 @@ import {
   plansPort,
   capturePlannerPlan,
   planGate,
+  refireMarkerEffects,
+  matchesCredit,
   reviewGate,
   type CcApprovalStore,
   type PlanGateDeps,
@@ -54,7 +56,6 @@ import {
   type StateCycleOptions,
   runStateCycle,
 } from "./state-cycle.ts"
-import { normalizeMarker } from "../../markers/markers.ts"
 import {
   CC_REVIEWER_AGENTS,
   resolveStage,
@@ -119,8 +120,8 @@ export const CC_CAPABILITIES_DIGEST = "cc-minimal-3"
 
 /** The session gate state one cycle rebuilds and extends. */
 interface CcSessionState extends CcAdmissionState {
-  /** The child transcript paths whose captures already earned credit; a re-fired result for one of these legs is recognized as satisfied. */
-  creditedLegs: Set<string>
+  /** The child transcript paths whose captures already earned credit, each with the leg's latest credited kind and marker; a re-fired result for one of these legs is recognized as satisfied and its markers are deduped against the leg's credit. */
+  creditedLegs: Map<string, { kind: "gate" | "verdict"; marker: string }>
   /**
    * The newest child-result credit row's kind and marker text (last-wins over
    * the chronological replay), the relay target a stop-surface marker must
@@ -296,24 +297,29 @@ function consumeDispatchEntry(
 }
 
 /**
- * Restores one credit row's leg into the credited-leg set: a non-empty
- * string leg marks that leg credited; anything else (an absent or empty
- * field, a hostile row) restores nothing. The row also becomes the session's
- * latest child credit (the stop relay's target) when it carries a non-empty
- * string marker: the replay reaches this helper exactly for `gate-credit`
- * rows and marker-valid `APPROVE` verdict rows, so a `VERDICT: BLOCK` row
- * never becomes the target, and the chronological replay makes the newest
- * credit row win. The field is set independently of the leg, so an
- * unattributable child result's legless credit row is still a child result.
+ * Restores one credit row's leg into the credited-leg map: a non-empty
+ * string leg marks that leg credited, with the row's kind and marker as the
+ * leg's latest credit (an absent or empty marker restores the leg with an
+ * empty marker, so a later re-fire cannot match it). The row also becomes
+ * the session's latest child credit (the stop relay's target) when it
+ * carries a non-empty string marker: the replay reaches this helper exactly
+ * for `gate-credit` rows and marker-valid `APPROVE` verdict rows, so a
+ * `VERDICT: BLOCK` row never becomes the target, and the chronological
+ * replay makes the newest credit row win per leg and for the family. The
+ * field is set independently of the leg, so an unattributable child
+ * result's legless credit row is still a child result.
  * @param row The credit row (lenient at the wire).
  * @param state The session state being rebuilt.
  */
 function restoreCreditedLeg(row: CcRow, state: CcSessionState): void {
   const leg = row.leg
-  if (typeof leg === "string" && leg !== "") state.creditedLegs.add(leg)
+  const kind = row.type === "verdict" ? "verdict" : "gate"
+  if (typeof leg === "string" && leg !== "") {
+    state.creditedLegs.set(leg, { kind, marker: typeof row.marker === "string" ? row.marker : "" })
+  }
   const marker = row.marker
   if (typeof marker === "string" && marker !== "") {
-    state.lastChildCredit = { kind: row.type === "verdict" ? "verdict" : "gate", marker }
+    state.lastChildCredit = { kind, marker }
   }
 }
 
@@ -634,12 +640,15 @@ export function resolveStopAgent(
  * is satisfied, whatever its capture now carries. Returns the allow verdict
  * for a recognized re-fire, null when the gate must run (a Stop surface, an
  * unattributable leg, a leg with no credit). The recognition journals a
- * `leg-already-credited` telemetry row so the suppressed re-fire stays
- * diagnosable.
+ * `leg-already-credited` telemetry row, then still parses the re-delivered
+ * capture for markers and applies them latest-wins through the same seams a
+ * fresh result uses (a marker identical to the leg's credited marker earns
+ * nothing; a different credit supersedes it; a BLOCK journals its row), and
+ * never blocks.
  * @param capture The review capture (the surface is read from it).
  * @param leg The payload's child leg key (`childKeyOf`), null when unattributable.
  * @param deps The enforcement deps (the telemetry seam).
- * @param state The session state (the credited-leg set is read).
+ * @param state The session state (the credited-leg map is read).
  * @returns The allow verdict, or null when the gate must run.
  */
 function refireVerdict(
@@ -649,8 +658,11 @@ function refireVerdict(
   state: CcSessionState,
 ): GateVerdict | null {
   if (capture.isStop === true) return null
-  if (leg === null || !state.creditedLegs.has(leg)) return null
+  if (leg === null) return null
+  const credited = state.creditedLegs.get(leg)
+  if (credited === undefined) return null
   deps.journalTelemetry({ type: "leg-already-credited", leg })
+  refireMarkerEffects(capture, reviewGateSeams(capture, leg, deps, state), credited)
   return ALLOW
 }
 
@@ -784,11 +796,7 @@ function recordStopCredit(
   state: CcSessionState,
 ): void {
   const last = state.lastChildCredit
-  if (
-    last !== null &&
-    last.kind === kind &&
-    normalizeMarker(last.marker) === normalizeMarker(marker)
-  ) {
+  if (last !== null && matchesCredit(kind, marker, last)) {
     deps.journalTelemetry({ type: "stop-credit-relay", kind, outcome: "relayed" })
     return
   }
@@ -1016,7 +1024,7 @@ function freshCcState(): CcSessionState {
     dispatchQueue: [],
     consumedStopLegs: new Set<string>(),
     pendingDraftPlans: [],
-    creditedLegs: new Set<string>(),
+    creditedLegs: new Map(),
     lastChildCredit: null,
     newRows: [],
     verdict: ALLOW,

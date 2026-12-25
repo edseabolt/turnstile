@@ -721,6 +721,23 @@ function markerFindings(text: string): MarkerFinding[] {
 }
 
 /**
+ * Compares a marker against a credit entry: the same kind and the same
+ * marker text after `normalizeMarker` strips the decoration prefix. The
+ * shared predicate behind the stop relay check and the re-fire dedupe.
+ * @param kind The marker's credit kind.
+ * @param marker The marker text to compare.
+ * @param credit The credit entry to compare against.
+ * @returns Whether the marker matches the credit.
+ */
+export function matchesCredit(
+  kind: "gate" | "verdict",
+  marker: string,
+  credit: { kind: "gate" | "verdict"; marker: string },
+): boolean {
+  return credit.kind === kind && normalizeMarker(credit.marker) === normalizeMarker(marker)
+}
+
+/**
  * Emits the parsed markers' effects: a `PASS` / `APPROVE` finding records
  * credit; a `verdict` finding with result `BLOCK` journals the no-credit
  * verdict row; a `gate` finding with result `FAIL` is ignored (there is no
@@ -736,6 +753,30 @@ function emitMarkerFindings(findings: MarkerFinding[], deps: ReviewGateDeps): vo
       deps.recordBlockVerdict(finding.marker)
     }
   }
+}
+
+/**
+ * Applies one re-fired capture's marker effects without ever blocking: the
+ * same parse and seams a fresh result uses, with the leg's credited marker
+ * deduplicating an identical re-delivery. A null capture text (an unreadable
+ * re-fire) applies nothing.
+ * @param capture The re-delivered capture.
+ * @param deps The review-gate deps (the credit and verdict-row seams).
+ * @param credited The leg's credited kind and marker.
+ */
+export function refireMarkerEffects(
+  capture: ReviewCapture,
+  deps: ReviewGateDeps,
+  credited: { kind: "gate" | "verdict"; marker: string },
+): void {
+  const text = captureText(capture, deps)
+  if (text === null) return
+  const findings = markerFindings(text).filter(
+    (finding) =>
+      (finding.result !== "PASS" && finding.result !== "APPROVE") ||
+      !matchesCredit(finding.kind, finding.marker, credited),
+  )
+  emitMarkerFindings(findings, deps)
 }
 
 /**

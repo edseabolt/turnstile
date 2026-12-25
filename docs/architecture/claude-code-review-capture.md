@@ -51,12 +51,22 @@ credit (the blocked verdict is on the audit trail and the plan gate
 stays red). An unreadable capture re-prompts on a child result and
 allows on a stop. A re-fired child result for a leg whose capture already
 earned credit (the same `agent_transcript_path`) is recognized as
-satisfied: it allows without re-running the marker parse and journals a
-`leg-already-credited` telemetry row, so a host that delivers the
-SubagentStop surface twice for one credited leg cannot record a duplicate
-credit row. The credit rows
+satisfied: it always allows and journals a `leg-already-credited`
+telemetry row, so a host that delivers the SubagentStop surface twice for
+one credited leg cannot double-prompt. Before it allows, the recognition
+still parses the re-delivered capture for markers, latest-wins (the same
+treatment the planner plan capture gives a re-delivered revision): a
+`PASS`/`APPROVE` marker identical to the leg's credited marker (same
+kind, same text after `normalizeMarker`) earns nothing, keeping the
+duplicate-credit dedupe; a different `PASS`/`APPROVE` marker records a
+new credit row that supersedes the earlier one on replay (chronological
+last-wins); a `VERDICT: BLOCK` marker journals its credit-free `verdict`
+row, so a reviewer correction re-delivered on a credited leg lands on the
+audit trail like a fresh BLOCK. An unreadable re-fired capture allows
+with no marker effects. The credit rows
 (`gate-credit`, `verdict`) carry the leg as an optional `leg` field when
-the payload names one, and replay restores the credited-leg set, so the
+the payload names one, and replay restores the credited-leg map (each leg
+with its latest credited kind and marker), so the
 recognition survives a restart.
 
 ## Planner plan-store capture
