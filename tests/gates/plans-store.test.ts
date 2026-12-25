@@ -24,12 +24,14 @@ import {
   ingestMissingDraftPlan,
   ingestStrictDraftPlan,
   journalPlansUnreadable,
+  planBodyKeys,
   planNameFromHeading,
   planText,
   plansSignature,
   recordDraftPlan,
   resolvePlanRowName,
   scanFromRows,
+  specKeyOf,
   type PlansStorePort,
 } from "../../src/gates/plans-store.ts"
 import { PROGRESS_HEADER } from "../../src/gates/plan-region.ts"
@@ -885,4 +887,20 @@ test("plans-store: ingestStrictDraftPlan ingests nothing without a resolvable na
   } finally {
     closeDatabase(opened)
   }
+})
+
+test("plans-store: planBodyKeys digests fenced decomposition blocks and skips plain fences", () => {
+  // A fenced block carrying the marker digests to the body's spec-region
+  // key; a plain fence (no marker) contributes nothing; a marker-bearing
+  // whole text with no fence digests the whole text.
+  const fenced = "notes\n```md\n# P\n\n## Decomposition\n\n- chunk-1\n```\n"
+  const body = "# P\n\n## Decomposition\n\n- chunk-1\n"
+  assert.deepEqual(planBodyKeys(fenced), [specKeyOf(body)])
+  assert.deepEqual(planBodyKeys("```js\nconst x = 1\n```\n"), [])
+  assert.deepEqual(planBodyKeys(`intro\n${body}`), [specKeyOf(`intro\n${body}`)])
+  // A planless text yields no keys.
+  assert.deepEqual(planBodyKeys("plain prose, no plan"), [])
+  // Duplicate identical fences dedupe to one key.
+  const twice = `\`\`\`md\n${body}\`\`\`\n\`\`\`md\n${body}\`\`\``
+  assert.deepEqual(planBodyKeys(twice), [specKeyOf(body)])
 })

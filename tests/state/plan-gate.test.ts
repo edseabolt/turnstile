@@ -2009,6 +2009,57 @@ test("planApprovalBinding prefers a unique issue-number match over a wrong .md m
   // No text: the candidates rule applies unchanged (no issue precedence).
   assert.equal(gates.planApprovalBinding(project, ["unrelated.md"])?.name, "unrelated.md")
 })
+/**
+ * The content-key binding rule: a plan body embedded in the dispatch text
+ * (a fenced `## Decomposition` block) whose spec-region digest equals a
+ * stored decomposed row's key binds that row — over wrong `.md` candidates
+ * and over issue numbers (the exact content identity is the strongest
+ * match) — while an ambiguous content match (two rows embedded) stays
+ * unbound and a content miss falls through to the issue rule.
+ */
+test("planApprovalBinding binds a unique content-key match over wrong candidates", () => {
+  const { project, gates } = bootUnitPlans({
+    "feature-x.md": WORK_BODY,
+    "other.md": DECOY_BODY,
+  })
+  // The dispatch prompt embeds feature-x.md's body in a fence but names
+  // only unrelated files: the content identity binds feature-x.md.
+  const bound = gates.planApprovalBinding(
+    project,
+    ["modules.md"],
+    `review notes\n\`\`\`md\n${WORK_BODY}\`\`\``,
+  )
+  assert.equal(bound?.name, "feature-x.md")
+  assert.match(bound?.key ?? "", /^[0-9a-f]{64}$/)
+  // The content match outranks the issue-number rule: the text carries both
+  // an embedded body for feature-x.md and an issue number naming another row.
+  const both = bootUnitPlans({
+    "feature-x.md": WORK_BODY,
+    "issue-545-work.md": DECOY_BODY,
+  })
+  const contentFirst = both.gates.planApprovalBinding(
+    both.project,
+    [],
+    `review for #545\n\`\`\`md\n${WORK_BODY}\`\`\``,
+  )
+  assert.equal(contentFirst?.name, "feature-x.md")
+})
+test("planApprovalBinding leaves an ambiguous content-key match unbound", () => {
+  const { project, gates } = bootUnitPlans({
+    "a.md": DECOY_BODY,
+    "b.md": WORK_BODY,
+  })
+  // Both rows' bodies are embedded: two content matches → unbound.
+  const text = `\`\`\`md\n${DECOY_BODY}\`\`\`\n\`\`\`md\n${WORK_BODY}\`\`\``
+  assert.equal(gates.planApprovalBinding(project, [], text), undefined)
+  // A content miss (no embedded body) falls through: the issue rule still
+  // binds a unique issue match.
+  const issue = bootUnitPlans({ "issue-545-work.md": WORK_BODY })
+  assert.equal(
+    issue.gates.planApprovalBinding(issue.project, [], "review for #545, prose only")?.name,
+    "issue-545-work.md",
+  )
+})
 
 /**
  * The red plan-gate summary names the first blocker: the prompt-referenced

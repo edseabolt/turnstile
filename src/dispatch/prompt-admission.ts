@@ -111,6 +111,8 @@ export interface PromptAdmissionState {
   journalEngagement(sessionID: string, engaged: boolean, reason: EngagementReason): void
   /** Clears a session's entire intent-nudge state. */
   clearIntentNudge(sessionID: string): void
+  /** Clears the session's one-shot plan-name ask latch. */
+  clearPlanNameAsk(sessionID: string): void
   /** Marks the parent's active task retired (a flipping PASS boundary). */
   markTaskComplete(sessionID: string, s: GateState): void
   /**
@@ -480,8 +482,11 @@ function captureApprovalBody(
       true,
     )
     // The task has its plan: forget prior intent nudges so a later task's
-    // detected intents can nudge again.
+    // detected intents can nudge again. The plan-name ask clears beside it:
+    // a prompt that binds the plan answers the ask, so the advisory line
+    // must never ride a later delivery.
     st.clearIntentNudge(sessionID)
+    st.clearPlanNameAsk(sessionID)
     st.journaler.journal({
       type: "plan",
       sessionID,

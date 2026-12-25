@@ -285,8 +285,10 @@ stated feature; devDependencies are tooling only.)
   the pre-rename `~/.local/share/turnstile` and
   `~/.local/share/opencode/metrics` trees stay readable as a fallback).
   The live journal is the one SQLite database per home
-  (`<home>/turnstile.db`); the legacy JSONL trees (rotation generations,
-  gzip archives, per-session sinks) are migration sources only. The
+  (`<home>/turnstile.db`), shared by both harnesses with the harness
+  carried as a data key on every row; the family trees and the legacy
+  JSONL files inside them (rotation generations, gzip archives,
+  per-session sinks) are migration sources only. The
   database's size control is retention: the configured
   `journal.retention.maxRows` / `maxAgeDays` bounds (both `0` = unbounded)
   drop the oldest rows per `(harness, family)` at every session end and via

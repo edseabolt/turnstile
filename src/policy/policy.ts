@@ -253,6 +253,23 @@ function planUserReviewSection(c: PolicyConfig): string {
 }
 
 /**
+ * Unbound plan-approval advisory: tells the orchestrator the last plan
+ * reviewer's approval could not be matched to a plan row, and that naming
+ * the plan file in the next prompt records the approval durably. Consumed
+ * one-shot by the plan-name ask latch (see `pendingPlanNameAsk` in
+ * `src/hooks/hooks-core.ts`); written without backticks and quoting no
+ * marker syntax (the planReviewAskSection precedent).
+ * @returns The unbound plan-approval advisory line.
+ */
+export function planNameAskSection(): string {
+  return (
+    `[turnstile] Unbound plan approval: the last plan reviewer approved a plan that ` +
+    `could not be matched to a plan row. Name the approved plan file in your next ` +
+    `prompt (its .md row name) so the approval is recorded durably. Until the ` +
+    `name is recorded, the approval applies to this session only.`
+  )
+}
+/**
  * Proactive plan-review ask line: tells the orchestrator the host itself will
  * raise the plan-approval ask after the reviewer approves, so the orchestrator
  * answers it instead of improvising. Appended only when `planReviewAsk` is
