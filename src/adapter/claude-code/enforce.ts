@@ -186,8 +186,10 @@ function dispatchPromptOf(payload: ClaudeCodePayload): string {
 
 /**
  * Extracts the review capture a stop-family payload carries: the child
- * output channel, the transcript fallback channel, and whether the surface
- * is a Stop (vs a child result). The transcript channel is surface-scoped: a
+ * output channel, the transcript fallback channel, the payload's
+ * `last_assistant_message` final-text fallback channel, and whether the
+ * surface is a Stop (vs a child result). The transcript channel is
+ * surface-scoped: a
  * child result falls back only to the child's own transcript
  * (`agent_transcript_path`), a Stop only to the session transcript
  * (`transcript_path`). A child result never reads the parent transcript, so
@@ -200,6 +202,7 @@ function captureOf(payload: ClaudeCodePayload): ReviewCapture {
   return {
     output: payload.tool_response ?? payload.output,
     transcriptPath: isStop ? payload.transcript_path : payload.agent_transcript_path,
+    finalMessage: payload.last_assistant_message,
     isStop,
   }
 }
