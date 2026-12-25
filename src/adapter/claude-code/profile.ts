@@ -473,6 +473,8 @@ export interface ReviewCapture {
   output?: unknown
   /** The `agent_transcript_path` fallback channel. */
   transcriptPath?: unknown
+  /** The payload's `last_assistant_message` fallback channel. */
+  finalMessage?: unknown
   /** True when the surface is Stop (vs a child result). */
   isStop?: boolean
 }
@@ -546,11 +548,12 @@ function unreadableVerdict(capture: ReviewCapture, deps: ReviewGateDeps): GateVe
  * Resolves the text the marker parse runs over: the payload output when it
  * is a single message within the size band, else the transcript's final
  * assistant message (never the whole transcript, so a marker in an earlier
- * message cannot false-PASS). A failed transcript read is journaled and
- * yields null (the re-prompt arm).
+ * message cannot false-PASS), else the payload's `last_assistant_message`
+ * final-text channel. A failed transcript read is journaled and falls
+ * through to the final-message channel; null when no channel resolves.
  * @param capture The capture to read.
  * @param deps The review-gate deps.
- * @returns The capture text, or null when neither channel is readable.
+ * @returns The capture text, or null when no channel is readable.
  */
 function captureText(
   capture: ReviewCapture,
@@ -560,6 +563,26 @@ function captureText(
   if (texts.length === 1 && Buffer.byteLength(texts[0]!, "utf8") <= CC_CAPTURE_MAX_BYTES) {
     return texts[0]!
   }
+  const fromTranscript = transcriptText(capture, texts, deps)
+  if (fromTranscript !== null) return fromTranscript
+  return finalMessageText(capture)
+}
+
+/**
+ * Resolves the transcript channel: null before any telemetry when the
+ * capture names no path, else the journaled fallback decision followed by
+ * the final assistant message read (a failed read journals its error and
+ * yields null).
+ * @param capture The capture to read.
+ * @param texts The normalized payload-output texts (the fallback reason).
+ * @param deps The review-gate deps.
+ * @returns The transcript's final assistant message, or null.
+ */
+function transcriptText(
+  capture: ReviewCapture,
+  texts: string[],
+  deps: Pick<ReviewGateDeps, "readFinalAssistantMessage" | "journalTelemetry">,
+): string | null {
   const transcriptPath = typeof capture.transcriptPath === "string" ? capture.transcriptPath : ""
   if (transcriptPath === "") return null
   deps.journalTelemetry({ type: "capture-fallback", reason: captureFallbackReason(texts) })
@@ -573,11 +596,24 @@ function captureText(
     return null
   }
 }
+
+/**
+ * Resolves the final-message channel: the payload's `last_assistant_message`
+ * when it is a non-empty string, else null.
+ * @param capture The capture to read.
+ * @returns The final message text, or null.
+ */
+function finalMessageText(capture: ReviewCapture): string | null {
+  return typeof capture.finalMessage === "string" && capture.finalMessage !== ""
+    ? capture.finalMessage
+    : null
+}
 /**
  * Captures a planner stop's delivered plan as a plan-store draft: the
  * capture text resolves the same way the review gate's marker parse does
  * (the payload output when it is a single message within the size band,
- * else the child transcript's final assistant message), the shape check
+ * else the child transcript's final assistant message, else the payload's
+ * `last_assistant_message` final-text channel), the shape check
  * admits the Decomposition heading at either level, and the row name
  * resolves through the shared rule ({@link resolvePlanRowName}). A dropped
  * delivery (unreadable or empty output, no plan-shaped body, no resolvable

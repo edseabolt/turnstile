@@ -1207,6 +1207,31 @@ describe("enforcement wiring: planner plan capture", () => {
       ],
     )
   })
+  test("a planner stop whose only text channel is last_assistant_message records the draft", () => {
+    const { deps, store } = makeDeps()
+    runHookWithState(dispatchPayload("planner"), deps)
+    const stop = childStopPayload(undefined, "planner", { last_assistant_message: PLAN_H1 })
+    assert.deepEqual(runHookWithState(stop, deps), { action: "allow" })
+    assert.equal(planRows(deps, store).length, 1)
+  })
+  test("a non-string last_assistant_message is no capture text", () => {
+    const { deps, store, telemetry } = makeDeps()
+    runHookWithState(dispatchPayload("planner"), deps)
+    const stop = childStopPayload(undefined, "planner", { last_assistant_message: 42 })
+    assert.equal(runHookWithState(stop, deps).action, "block")
+    assert.equal(planRows(deps, store).length, 0)
+    assert.deepEqual(telemetry, [
+      { type: "error", error: "planner plan delivery dropped: unreadable output" },
+    ])
+  })
+  test("a child result unreadable except for last_assistant_message parses instead of re-prompting", () => {
+    const { deps } = makeDeps()
+    const stop = childStopPayload(undefined, "executor", {
+      agent_transcript_path: "/tmp/child.jsonl",
+      last_assistant_message: "GATE: PASS tests=1 passed=1 failed=0",
+    })
+    assert.deepEqual(runHookWithState(stop, deps), { action: "allow" })
+  })
   test("replay consumes a named-agent stop row by agent, not by head", () => {
     const { deps, store } = makeDeps()
     runHookWithState(dispatchPayload("executor"), deps)

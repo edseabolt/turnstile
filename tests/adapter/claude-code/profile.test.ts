@@ -536,6 +536,46 @@ describe("review gate capture sizing", () => {
     )
   })
 
+  test("a final-message channel rescues a capture whose transcript yields nothing", () => {
+    const deps = reviewDeps({ readFinalAssistantMessage: () => null })
+    const capture: ReviewCapture = { transcriptPath: "/t.jsonl", finalMessage: GATE_PASS }
+    assert.deepEqual(reviewGate(capture, deps), { action: "allow" })
+    assert.deepEqual(deps.credits, [{ kind: "gate", marker: GATE_PASS }])
+  })
+
+  test("a throwing transcript read still falls through to the final-message channel", () => {
+    const deps = reviewDeps({
+      readFinalAssistantMessage: () => {
+        throw new Error("disk gone")
+      },
+    })
+    const capture: ReviewCapture = { transcriptPath: "/t.jsonl", finalMessage: GATE_PASS }
+    assert.deepEqual(reviewGate(capture, deps), { action: "allow" })
+    assert.deepEqual(deps.credits, [{ kind: "gate", marker: GATE_PASS }])
+    // The failed transcript read still journals its error row first.
+    const errorRow = deps.rows.find((r) => r.type === "error")
+    assert.ok(errorRow && errorRow.type === "error")
+    assert.match(errorRow.error, /transcript read failed/)
+  })
+
+  test("a readable transcript wins over the final-message channel", () => {
+    const deps = reviewDeps({ readFinalAssistantMessage: () => `tail\n${GATE_PASS}` })
+    const capture: ReviewCapture = { transcriptPath: "/t.jsonl", finalMessage: "closing text" }
+    assert.deepEqual(reviewGate(capture, deps), { action: "allow" })
+    assert.deepEqual(deps.credits, [{ kind: "gate", marker: GATE_PASS }])
+  })
+
+  test("an empty final-message channel resolves to no capture text", () => {
+    const deps = reviewDeps()
+    const capture: ReviewCapture = { transcriptPath: "/t.jsonl", finalMessage: "" }
+    const verdict = reviewGate(capture, deps)
+    assert.equal(verdict.action, "block")
+    if (verdict.action === "block") {
+      assert.match(verdict.message, /neither the payload output nor the agent transcript/)
+    }
+    assert.deepEqual(deps.credits, [])
+  })
+
   test("neither channel readable is a re-prompt block", () => {
     const deps = reviewDeps()
     const verdict = reviewGate({ output: ["a", "b"] }, deps)

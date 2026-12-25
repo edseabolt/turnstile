@@ -42,6 +42,12 @@ export interface ClaudeCodePayload {
    * instead; see {@link agentTypeOf}.
    */
   agent_type?: unknown
+  /**
+   * The subagent's final response text a SubagentStop payload carries
+   * directly. A capture fallback channel: read only when the payload
+   * output and the child transcript yield nothing.
+   */
+  last_assistant_message?: unknown
   [key: string]: unknown
 }
 
