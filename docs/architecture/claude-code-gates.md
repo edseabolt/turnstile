@@ -36,6 +36,17 @@ admission captures: the accept literal unblocks the reviewer dispatch,
 the reject literal also clears the approved plan and the policy-injection
 latch (the task-retire analog). Waivers do not bypass the pause.
 
+Before the block fires, the plan gate runs the OpenCode dispatch guard's
+recovery-gap admission-time echo (`ingestPlanEcho` over the dispatch
+prompt), so a dispatch blocked by the pending pause still records its
+fenced plan row. The echo is wrapped fail-open: an echo fault journals a
+`claude-code plan echo` row and falls through, so the deliberate block
+still fires. A flushed planner
+draft also mirrors to the repo-local plans directory (`.opencode/plans/`,
+resolved under the session's project dir) after its store row lands; a
+mirror failure journals a `plan-mirror` row, persists a `planner-drop`
+row (the parent-visible warning latch), and never blocks.
+
 ## Proactive plan-review ask
 
 The `planReviewAsk` config key is shared across hosts, but the Claude Code

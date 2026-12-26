@@ -721,6 +721,14 @@ function recordPlannerSyntheticPlan(ctx: TurnstileContext, childID: string, text
     // until the parent's next context draft consumes it.
     const parent = ctx.ledger.parentOf(childID)
     if (!ctx.plannerDropPending.has(parent)) ctx.plannerDropPending.set(parent, result.reason)
+  } else if (result.recorded && result.mirrored === false) {
+    // The row landed but the .opencode/plans/ mirror write failed: surface
+    // it through the same set-once latch so the parent sees the gap (a
+    // mirror failure always carries its reason).
+    const parent = ctx.ledger.parentOf(childID)
+    if (!ctx.plannerDropPending.has(parent)) {
+      ctx.plannerDropPending.set(parent, `plan mirror failed: ${result.mirrorError}`)
+    }
   }
 }
 

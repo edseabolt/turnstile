@@ -24,6 +24,7 @@ import {
   maintenanceMarkerSensitive,
 } from "../gates/maintenance.ts"
 import { BlockError } from "../gates/gates.ts"
+import { ingestPlanEcho } from "../gates/plans-store.ts"
 import { isReviewerAgent } from "../config/reviewers.ts"
 import { sha256Hex16 } from "../journal/chain.ts"
 import { loopSuspendedBlockMessage } from "../gates/gate-messages.ts"
@@ -893,6 +894,14 @@ async function guardedTaskDispatchBody(
     // Fail-open: only the deliberate blocks throw.
     if (agent === st.config.agents.planReviewer) {
       await planStorePresenceFailOpen(st, sessionID, prompt)
+      // The recovery-gap echo: the presence gate's echo skips a session
+      // whose planner dispatch anchor a task-scope reset deleted, while the
+      // user-review pause stays sticky across that boundary. With an anchor
+      // present the echo stays silent, so the freshness contract (a hit
+      // never rewrites the row) is untouched.
+      if (st.plannerDispatchAt.get(sessionID) === undefined) {
+        await ingestPlanEchoFailOpen(st, sessionID, prompt)
+      }
       planReviewPauseFailOpen(st, sessionID)
     }
     // The question pause covers every pipeline dispatch (block, then the
@@ -1033,6 +1042,36 @@ async function planStorePresenceFailOpen(
   }
 }
 
+/**
+ * Ingests the dispatch prompt's fenced plan echo for a session whose
+ * planner dispatch anchor is gone, wrapped fail-open: the presence gate's
+ * echo skips exactly this session (a task-scope reset deletes the anchor
+ * while the user-review pause stays sticky), so a recovery plan-reviewer
+ * dispatch's plan would otherwise never reach the store. An internal error
+ * journals and falls through (dispatch allowed); only the deliberate blocks
+ * rethrow.
+ * @param st The dispatch-guard state.
+ * @param sessionID The dispatching session ID.
+ * @param prompt The dispatch prompt.
+ */
+async function ingestPlanEchoFailOpen(
+  st: DispatchGuardState,
+  sessionID: string,
+  prompt: string,
+): Promise<void> {
+  try {
+    const projectDir = await st.resolveProjectDir(sessionID)
+    const candidates = [
+      ...new Set([
+        ...st.gates.promptPlanNames(prompt),
+        ...(st.plannerPlanTarget.get(sessionID) ?? []),
+      ]),
+    ]
+    ingestPlanEcho(st.journaler, projectDir, candidates, prompt)
+  } catch (e) {
+    st.journaler.journal({ type: "error", sessionID, error: `plan echo: ${e}` })
+  }
+}
 /**
  * Runs the plan-reviewer user-review pause wrapped fail-open: an internal
  * error journals and falls through (dispatch allowed): only the deliberate

@@ -30,6 +30,23 @@ literals are admission-only (never agent-dispatchable) and waivers do not
 bypass the pause; a prompt carrying neither literal leaves the pause armed
 (fail-toward-strict: a lost accept never dispatches an unreviewed plan).
 
+Because the pause survives a task-scope reset while the planner dispatch
+anchor does not, the plan-reviewer dispatch runs a recovery-gap
+admission-time echo (`ingestPlanEcho`) when that anchor is absent: the
+dispatch prompt's fenced `## Decomposition` block records as a draft row
+before the deliberate block fires, so the documented manual recovery path
+works even though the presence gate's own echo skipped on the missing
+anchor. With an anchor present the echo stays silent, so the presence
+gate's freshness contract (a hit never rewrites the row) is untouched. The
+recorded plan is also
+mirrored to the repo-local plans directory (`.opencode/plans/`, the
+`PLANS_DIR` constant in `src/gates/plans-store.ts`, resolved against the
+session's project dir via `plansDirFor`): every successful
+`recordDraftPlan` writes `<plansDir>/<row-name>.md` (`mirrorPlanFile`), and
+a failed mirror journals a `plan-mirror` drop row and persists a
+`planner-drop` row, so the failure surfaces to the parent instead of
+staying silent.
+
 ## Executor question pause
 
 When the executor's task result carries a first-sight `QUESTION: <text>`

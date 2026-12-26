@@ -25,9 +25,11 @@ import {
   ingestMissingDraftPlan,
   ingestStrictDraftPlan,
   journalPlansUnreadable,
+  mirrorPlanFile,
   planBodyKeys,
   planNameFromHeading,
   planText,
+  plansDirFor,
   plansSignature,
   recordDraftPlan,
   resolvePlanRowName,
@@ -947,4 +949,95 @@ test("plans-store: planBodyKeys digests fenced decomposition blocks and skips pl
   // Duplicate identical fences dedupe to one key.
   const twice = `\`\`\`md\n${body}\`\`\`\n\`\`\`md\n${body}\`\`\``
   assert.deepEqual(planBodyKeys(twice), [specKeyOf(body)])
+})
+
+// ── The plans-directory mirror ───────────────────────────────────────────────
+
+test("plans-store: plansDirFor resolves the convention under the project dir", () => {
+  assert.equal(plansDirFor("/repo"), path.join("/repo", ".opencode", "plans") + path.sep)
+})
+
+test("plans-store: mirrorPlanFile writes the plan body under the normalized row name", () => {
+  const { port, opened } = openedStore()
+  const plansDir = fs.mkdtempSync(path.join(os.tmpdir(), "plans-mirror-"))
+  try {
+    const result = mirrorPlanFile(port, plansDir, "fix-x", PLAN)
+    assert.deepEqual(result, { written: true })
+    assert.equal(fs.readFileSync(path.join(plansDir, "fix-x.md"), "utf8"), PLAN)
+  } finally {
+    fs.rmSync(plansDir, { recursive: true, force: true })
+    closeDatabase(opened)
+  }
+})
+
+test("plans-store: mirrorPlanFile creates the plans directory on first write", () => {
+  const { port, opened } = openedStore()
+  const root = fs.mkdtempSync(path.join(os.tmpdir(), "plans-mirror-"))
+  const plansDir = path.join(root, "nested", "plans")
+  try {
+    assert.deepEqual(mirrorPlanFile(port, plansDir, "fix-x.md", PLAN), { written: true })
+    assert.equal(fs.readFileSync(path.join(plansDir, "fix-x.md"), "utf8"), PLAN)
+  } finally {
+    fs.rmSync(root, { recursive: true, force: true })
+    closeDatabase(opened)
+  }
+})
+
+test("plans-store: mirrorPlanFile fails open with a journaled drop on a hostile dir", () => {
+  const root = fs.mkdtempSync(path.join(os.tmpdir(), "plans-mirror-"))
+  // A regular file where a path component of the plans dir belongs: the
+  // mkdir fails, the drop is journaled, and nothing throws.
+  fs.writeFileSync(path.join(root, "blocker"), "not a directory")
+  const plansDir = path.join(root, "blocker", "plans")
+  const drops: Array<Record<string, unknown>> = []
+  const port: PlansStorePort = {
+    harness: "test",
+    store: { approvalsForProject: () => [] } as unknown as JournalStore,
+    journal: (entry) => drops.push(entry),
+  }
+  try {
+    const result = mirrorPlanFile(port, plansDir, "fix-x.md", PLAN)
+    assert.equal(result.written, false)
+    assert.match(String(result.error), /ENOTDIR|not a directory/i)
+    assert.equal(drops.length, 1)
+    assert.match(String(drops[0]!.error), /^plan-mirror: /)
+  } finally {
+    fs.rmSync(root, { recursive: true, force: true })
+  }
+})
+
+test("plans-store: mirrorPlanFile drops an empty name and an empty plans dir", () => {
+  const drops: Array<Record<string, unknown>> = []
+  const port: PlansStorePort = {
+    harness: "test",
+    store: { approvalsForProject: () => [] } as unknown as JournalStore,
+    journal: (entry) => drops.push(entry),
+  }
+  assert.deepEqual(mirrorPlanFile(port, "/tmp/plans-x", "???", PLAN), {
+    written: false,
+    error: "no plan name",
+  })
+  assert.deepEqual(mirrorPlanFile(port, "", "fix-x.md", PLAN), {
+    written: false,
+    error: "no plans dir",
+  })
+  assert.deepEqual(
+    drops.map((d) => d.error),
+    ["plan-mirror: no plan name", "plan-mirror: no plans dir"],
+  )
+})
+
+test("plans-store: mirrorPlanFile keeps the length-cap fallback name's file name", () => {
+  const { port, opened } = openedStore()
+  const plansDir = fs.mkdtempSync(path.join(os.tmpdir(), "plans-mirror-"))
+  try {
+    // A name whose `.md` form overflows the cap keeps its sanitized raw
+    // form (the row-name rule's fallback), so the file name matches it.
+    const raw = "a".repeat(127)
+    assert.deepEqual(mirrorPlanFile(port, plansDir, raw, PLAN), { written: true })
+    assert.equal(fs.readFileSync(path.join(plansDir, `${raw}.md`), "utf8"), PLAN)
+  } finally {
+    fs.rmSync(plansDir, { recursive: true, force: true })
+    closeDatabase(opened)
+  }
 })

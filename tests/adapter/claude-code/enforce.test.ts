@@ -16,7 +16,7 @@
  */
 
 import assert from "node:assert/strict"
-import { mkdtempSync, rmSync, writeFileSync } from "node:fs"
+import { existsSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs"
 import { tmpdir } from "node:os"
 import { join } from "node:path"
 import { after, describe, test } from "node:test"
@@ -24,6 +24,7 @@ import { after, describe, test } from "node:test"
 import { openDatabase, type OpenedDatabase } from "../../../src/journal/db.ts"
 import { openConfigStore, openWritableConfigStore } from "../../../src/journal/config-store.ts"
 import type { ApprovalRow } from "../../../src/journal/store.ts"
+import type { GateVerdict } from "../../../src/adapter/core.ts"
 import { appendChainedRowsInTx } from "../../../src/journal/db-journaler.ts"
 import type { JournalStore } from "../../../src/journal/store.ts"
 import {
@@ -1237,6 +1238,130 @@ describe("enforcement wiring: review gate", () => {
       { type: "gate-credit", marker: GATE_PASS, leg: "/tmp/child.jsonl" },
       { type: "stop", agent: "test-runner", leg: "/tmp/child.jsonl" },
     ])
+  })
+})
+
+describe("enforcement wiring: the plans-directory mirror", () => {
+  /** A planner delivery whose body carries the H1 form of the Decomposition heading. */
+  const PLAN_H1 = "# Decomposition\n- chunk-1: rewrite src/a.ts\n"
+  /** Runs one hook call with the process cwd parked at the given dir (the
+   * mirror's repo-local plans directory resolves against the cwd), restoring
+   * it afterwards. */
+  function runHookWithCwd(dir: string, payload: ClaudeCodePayload, deps: EnforceDeps): GateVerdict {
+    const prev = process.cwd()
+    process.chdir(dir)
+    try {
+      return runHookWithState(payload, deps)
+    } finally {
+      process.chdir(prev)
+    }
+  }
+
+  test("a flushed draft plan mirrors to .opencode/plans/ under its row name", () => {
+    const { deps } = makeDeps()
+    // The cwd is parked away from the project dir: the mirror resolves
+    // against the deps' project dir, not the process working directory.
+    const elsewhere = mkdtempSync(join(tmpdir(), "plans-cwd-"))
+    try {
+      runHookWithCwd(elsewhere, dispatchPayload("planner"), deps)
+      runHookWithCwd(elsewhere, childStopPayload(PLAN_H1, ""), deps)
+      assert.equal(
+        readFileSync(join(deps.projectDir, ".opencode", "plans", "decomposition.md"), "utf8"),
+        PLAN_H1,
+      )
+      assert.equal(existsSync(join(elsewhere, ".opencode")), false, "no mirror at the cwd")
+    } finally {
+      rmSync(elsewhere, { recursive: true, force: true })
+    }
+  })
+
+  test("a mirror failure journals the plan-mirror row and never throws", () => {
+    const { deps, telemetry } = makeDeps()
+    // A regular file where the plans directory belongs: the row records,
+    // the mirror write fails open with the shared drop row.
+    writeFileSync(join(deps.projectDir, ".opencode"), "not a directory")
+    runHookWithCwd(deps.projectDir, dispatchPayload("planner"), deps)
+    runHookWithCwd(deps.projectDir, childStopPayload(PLAN_H1, ""), deps)
+    assert.ok(
+      telemetry.some((r) => r.type === "error" && String(r.error).startsWith("plan-mirror: ")),
+    )
+    // The failure also rides the parent-visible planner-drop latch: a
+    // persisted row the next prompt's admission consumes.
+    const drops = stateRows(deps.store, "sess-1").filter((r) => r.type === "planner-drop")
+    assert.equal(drops.length, 1)
+    assert.match(String(drops[0]!.reason), /^plan mirror failed: /)
+  })
+
+  test("a mirror failure with a hostile telemetry seam never escapes the flush", () => {
+    const { deps, telemetry } = makeDeps()
+    writeFileSync(join(deps.projectDir, ".opencode"), "not a directory")
+    // The seam throws on the planner-drop rows only: the plan-mirror row
+    // lands, the drop warning's own journaling fails, and the guarded
+    // fallback fails too, so the flush swallows both faults.
+    const orig = deps.journalTelemetry
+    deps.journalTelemetry = (row) => {
+      if (String((row as { error?: string }).error).startsWith("planner-drop")) {
+        throw new Error("hostile seam")
+      }
+      orig(row)
+    }
+    runHookWithCwd(deps.projectDir, dispatchPayload("planner"), deps)
+    runHookWithCwd(deps.projectDir, childStopPayload(PLAN_H1, ""), deps)
+    assert.ok(
+      telemetry.some((r) => r.type === "error" && String(r.error).startsWith("plan-mirror: ")),
+    )
+  })
+
+  test("a mirror fault that escapes the mirror write never escapes the flush", () => {
+    const { deps, telemetry } = makeDeps()
+    writeFileSync(join(deps.projectDir, ".opencode"), "not a directory")
+    // The seam throws on the plan-mirror row: the drop journal inside
+    // mirrorPlanFile throws out of the mirror call, and the flush's per-row
+    // guard catches it and journals the flush fault instead.
+    const orig = deps.journalTelemetry
+    deps.journalTelemetry = (row) => {
+      if (String((row as { error?: string }).error).startsWith("plan-mirror")) {
+        throw new Error("hostile seam")
+      }
+      orig(row)
+    }
+    runHookWithCwd(deps.projectDir, dispatchPayload("planner"), deps)
+    runHookWithCwd(deps.projectDir, childStopPayload(PLAN_H1, ""), deps)
+    assert.ok(
+      telemetry.some(
+        (r) => r.type === "error" && String(r.error).startsWith("planner plan flush: "),
+      ),
+    )
+  })
+
+  test("a draft whose row did not land leaves no mirror file behind", () => {
+    const real = makeStore()
+    let calls = 0
+    // The store serves the capture-time name resolution, then fails: the
+    // flush's recordDraftPlan reports false, so no file is written.
+    const store = new Proxy(real, {
+      get(target, prop, receiver) {
+        if (prop === "approvalsForProject") {
+          return (...args: unknown[]) => {
+            calls += 1
+            if (calls >= 2) throw new Error("disk gone")
+            return (target as JournalStore).approvalsForProject(
+              ...(args as Parameters<JournalStore["approvalsForProject"]>),
+            )
+          }
+        }
+        return Reflect.get(target, prop, receiver)
+      },
+    })
+    const { deps, telemetry } = makeDeps({ store: store as JournalStore })
+    runHookWithCwd(deps.projectDir, dispatchPayload("planner"), deps)
+    runHookWithCwd(deps.projectDir, childStopPayload(PLAN_H1, ""), deps)
+    assert.ok(
+      telemetry.some((r) =>
+        String((r as { error?: unknown }).error).includes("plan store unreadable"),
+      ),
+    )
+    assert.equal(existsSync(join(deps.projectDir, ".opencode", "plans")), false)
   })
 })
 

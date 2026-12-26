@@ -10,6 +10,7 @@
 import { test } from "node:test"
 import assert from "node:assert/strict"
 import * as path from "node:path"
+import { readFileSync, writeFileSync } from "node:fs"
 import { turnstile } from "../../opencode/turnstile.ts"
 import {
   isolatedEnv,
@@ -163,6 +164,54 @@ test("a dropped synthetic completion queues a one-shot parent warning", async ()
         .map((b: { text?: unknown }) => String(b?.text ?? ""))
         .join("\n")
         .includes("planner plan NOT recorded"),
+    )
+  } finally {
+    restore()
+  }
+})
+
+test("a recorded synthetic completion mirrors the plan into .opencode/plans/", async () => {
+  const { h, metricsDir, project, restore } = await boot()
+  try {
+    await pushPlannerCompletion(h, "c1", PLAN_TEXT, "inb-1")
+    await waitUntil(() => planRows(metricsDir, project).length === 1)
+    const mirror = path.join(project, ".opencode", "plans", "feature-x.md")
+    await waitUntil(() => {
+      try {
+        return readFileSync(mirror, "utf8") === PLAN_TEXT
+      } catch {
+        return false
+      }
+    })
+  } finally {
+    restore()
+  }
+})
+
+test("a failed plan mirror surfaces through the parent warning latch", async () => {
+  const { h, metricsDir, project, restore } = await boot()
+  try {
+    // A regular file where the plans directory belongs: the row records,
+    // the mirror write fails, and the failure rides the same set-once
+    // parent warning the delivery drops use.
+    writeFileSync(path.join(project, ".opencode"), "not a directory")
+    await pushPlannerCompletion(h, "c1", PLAN_TEXT, "inb-1")
+    await waitUntil(() => planRows(metricsDir, project).length === 1)
+    await waitUntil(() =>
+      journalEntries(metricsDir).some(
+        (l) => l.type === "error" && String(l.error).startsWith("plan-mirror: "),
+      ),
+    )
+    const { callSession } = await import("../support/helpers.ts")
+    const draft = (): Record<string, any> => ({
+      sessionID: "p1",
+      system: [{ type: "text", text: "base" }],
+    })
+    const first = draft()
+    await callSession(h, "context", first)
+    assert.match(
+      first.system.map((b: { text?: unknown }) => String(b?.text ?? "")).join("\n"),
+      /plan mirror failed/,
     )
   } finally {
     restore()

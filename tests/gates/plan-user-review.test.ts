@@ -15,6 +15,8 @@ import * as fs from "node:fs"
 import * as path from "node:path"
 
 import { BlockError } from "../../src/gates/gates.ts"
+import { planText } from "../../src/gates/plans-store.ts"
+import { projectScope } from "../../src/state/ledger.ts"
 import { createHooksCore, type TurnstileContext } from "../../src/hooks/hooks-core.ts"
 import { defaultConfig, mergeConfig } from "../../src/config/config.ts"
 import { orchestratorPolicyFor } from "../../src/policy/policy.ts"
@@ -470,4 +472,67 @@ test("policy: the user plan-review line appears only when planUserReview is on",
   // would inject for that config.
   const { config } = mergeConfig(defaultConfig({}), { planUserReview: true })
   assert.equal(enabled, orchestratorPolicyFor(config))
+})
+
+// ── The admission-time echo (issue #662) ─────────────────────────────────────
+
+/** A plan-reviewer dispatch prompt carrying a fenced decomposition block. */
+function promptWithFencedPlan(): string {
+  return "review it\n```md\n# Fix x\n\n## Decomposition\n\n- chunk-1: do it\n```\n"
+}
+
+test("planUserReview: the echo lands despite the sticky pause after a task-scope reset", async () => {
+  const { ctx } = coreWith(reviewOn())
+  ctx.admitPrompt("p1", { text: "plan it" }, "")
+  await dispatchExpect(ctx, "p1", "planner", "plan it", false)
+  // The user prompt retires the task scope: the planner dispatch anchor is
+  // deleted, while the pause flag stays sticky (carryStickyFlags).
+  ctx.admitPrompt("p1", { text: "actually, one more thing" }, "")
+  await dispatchExpect(ctx, "p1", "plan-reviewer", promptWithFencedPlan(), true)
+  assert.notEqual(
+    planText(ctx.journaler, ctx.currentProjectDir("p1"), "fix-x.md"),
+    null,
+    "the recovery dispatch's fenced plan reached the store before the block",
+  )
+})
+
+test("planUserReview off: the echo still ingests and the dispatch proceeds", async () => {
+  const { ctx } = coreWith({})
+  await dispatchExpect(ctx, "p1", "plan-reviewer", promptWithFencedPlan(), false)
+  assert.notEqual(
+    planText(ctx.journaler, ctx.currentProjectDir("p1"), "fix-x.md"),
+    null,
+    "the echo does not depend on the pause being armed",
+  )
+})
+
+test("planUserReview: a repeated recovery echo re-record is idempotent, never a second row", async () => {
+  const { ctx } = coreWith(reviewOn())
+  ctx.admitPrompt("p1", { text: "plan it" }, "")
+  await dispatchExpect(ctx, "p1", "planner", "plan it", false)
+  ctx.admitPrompt("p1", { text: "actually, one more thing" }, "")
+  await dispatchExpect(ctx, "p1", "plan-reviewer", promptWithFencedPlan(), true)
+  await dispatchExpect(ctx, "p1", "plan-reviewer", promptWithFencedPlan(), true)
+  const rows = ctx.journaler.store
+    .approvalsForProject(ctx.journaler.harness, projectScope(ctx.currentProjectDir("p1")))
+    .filter((r) => r.name === "fix-x.md")
+  assert.equal(rows.length, 1, "the supersede rule keeps one row per name")
+})
+
+test("planUserReview: an internal echo error journals and the dispatch still blocks", async () => {
+  const { ctx, metricsDir } = coreWith(reviewOn())
+  ctx.admitPrompt("p1", { text: "plan it" }, "")
+  await dispatchExpect(ctx, "p1", "planner", "plan it", false)
+  ctx.admitPrompt("p1", { text: "actually, one more thing" }, "")
+  // A hostile plan-name read: only the echo's candidate resolution fails,
+  // so the echo journals and falls through and the pause still blocks.
+  ;(ctx.gates as unknown as Record<string, unknown>).promptPlanNames = (): string[] => {
+    throw new Error("names down")
+  }
+  await dispatchExpect(ctx, "p1", "plan-reviewer", promptWithFencedPlan(), true)
+  const errors = entriesOf(metricsDir, "error")
+  assert.ok(
+    errors.some((r) => String(r.error).includes("plan echo:")),
+    "the echo error is journaled",
+  )
 })
