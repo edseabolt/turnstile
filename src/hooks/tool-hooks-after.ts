@@ -31,6 +31,11 @@ import { toolLoopSuspendedMessage } from "../gates/gate-messages.ts"
 import type { TurnstileContext } from "./hooks-core.ts"
 import type { MarkerEvent, ToolHookEvent, ToolResult } from "../util/types.ts"
 
+/** Drop reason: the delivered planner output was empty. */
+export const PLANNER_DROP_EMPTY = "empty output"
+/** Drop reason: the delivered planner output carried no plan shape. */
+export const PLANNER_DROP_PLANLESS = "no plan-shaped body"
+
 /**
  * The ordering invariant for the once-per-scope surface blocks: every block
  * is PREPENDED, and each call prepends above everything the earlier calls
@@ -212,8 +217,8 @@ export function recordPlannerPlanDelivery(
   output: string,
 ): { recorded: boolean; reason?: string; mirrored?: boolean; mirrorError?: string } {
   try {
-    if (output === "") return dropPlannerDelivery(ctx, child, "empty output")
-    if (!carriesPlanShape(output)) return dropPlannerDelivery(ctx, child, "no plan-shaped body")
+    if (output === "") return dropPlannerDelivery(ctx, child, PLANNER_DROP_EMPTY)
+    if (!carriesPlanShape(output)) return dropPlannerDelivery(ctx, child, PLANNER_DROP_PLANLESS)
     const parent = ctx.ledger.parentOf(child)
     const candidates = [...new Set(ctx.plannerPlanTarget.get(parent) ?? [])]
     const name = resolvePlanRowName(

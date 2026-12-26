@@ -22,7 +22,11 @@ import {
 } from "./delivery.ts"
 import { decisionEntry, reviewerEnsembleEntry } from "../gates/gates-common.ts"
 import { isReviewerAgent } from "../config/reviewers.ts"
-import { recordPlannerPlanDelivery } from "./tool-hooks-after.ts"
+import {
+  PLANNER_DROP_EMPTY,
+  PLANNER_DROP_PLANLESS,
+  recordPlannerPlanDelivery,
+} from "./tool-hooks-after.ts"
 import { entriesForSession } from "../journal/db-read.ts"
 import { closeEpochInTx } from "../journal/db-journaler.ts"
 import { applyRetention } from "../journal/retention.mjs"
@@ -705,17 +709,26 @@ function handlePermissionReplied(ctx: TurnstileContext, properties: EventPropert
  * shape-admitted recorder the foreground delivery uses, deduped per child:
  * a replayed durable inbox event re-parses to zero first-sight marker
  * events, so without this set the recorder would re-run and re-journal a
- * draft entry. First sight records and marks the child; a replay is a
- * no-op. Fail-open: the recorder journals its own errors.
+ * draft entry. The mark lands after the recorder returns and only on a
+ * recorded or definitive-drop outcome (`empty output`, `no plan-shaped
+ * body`), so a non-definitive drop (no resolvable plan name, a caught
+ * error) leaves the child open for a corrected delivery. Fail-open: the
+ * recorder journals its own errors.
  * @param ctx The shared per-setup context.
  * @param childID The planner child's session ID.
  * @param text The completion text.
  */
 function recordPlannerSyntheticPlan(ctx: TurnstileContext, childID: string, text: string): void {
   if (ctx.plannerSyntheticRecorded.has(childID)) return
-  ctx.plannerSyntheticRecorded.add(childID)
-  ctx.boundDispatches()
   const result = recordPlannerPlanDelivery(ctx, childID, text)
+  if (
+    result.recorded ||
+    result.reason === PLANNER_DROP_EMPTY ||
+    result.reason === PLANNER_DROP_PLANLESS
+  ) {
+    ctx.plannerSyntheticRecorded.add(childID)
+    ctx.boundDispatches()
+  }
   if (!result.recorded && result.reason !== undefined) {
     // Set-once, mirroring the foreground arm: the first drop's reason wins
     // until the parent's next context draft consumes it.

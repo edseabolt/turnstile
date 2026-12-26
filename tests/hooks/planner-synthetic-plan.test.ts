@@ -188,6 +188,111 @@ test("a recorded synthetic completion mirrors the plan into .opencode/plans/", a
   }
 })
 
+/**
+ * Boots the plugin like {@link boot}, but in caller-supplied fixed
+ * directories so a second boot over the same dirs simulates a plugin
+ * re-boot (cross-process replay) against the same journal database and
+ * project scope.
+ */
+async function bootIn(
+  project: string,
+  metricsDir: string,
+): Promise<{
+  h: FakeHost
+  restore: () => void
+}> {
+  const prev = process.cwd()
+  process.chdir(project)
+  const h = makeFakeHost()
+  const setup = turnstile(h.host, {
+    env: isolatedEnv(metricsDir),
+    config: { home: metricsDir, alwaysEnforce: true },
+  })
+  const dispose = (await setup(h.host)) as () => void
+  return {
+    h,
+    restore: (): void => {
+      dispose()
+      process.chdir(prev)
+    },
+  }
+}
+
+test("a corrected second delivery after a no-plan-name drop records the row", async () => {
+  const { h, metricsDir, project, restore } = await boot()
+  try {
+    // Plan-shaped (canonical no-decomposition declaration) with no `# `
+    // heading and no dispatch candidates: the name resolves to nothing, a
+    // non-definitive drop that must leave the child open for a corrected
+    // delivery.
+    await pushPlannerCompletion(
+      h,
+      "c1",
+      "No decomposition: 1 file, 2 independently testable outcomes.\n",
+      "inb-1",
+    )
+    await waitUntil(() =>
+      journalEntries(metricsDir).some(
+        (l) => l.type === "error" && String(l.error).includes("no plan name"),
+      ),
+    )
+    assert.deepEqual(planRows(metricsDir, project), [])
+    await pushPlannerCompletion(h, "c1", PLAN_TEXT, "inb-2")
+    await waitUntil(() => planRows(metricsDir, project).length === 1)
+    const rows = planRows(metricsDir, project)
+    assert.equal(rows.length, 1)
+    assert.equal(rows[0]!.name, "feature-x.md")
+    assert.equal(rows[0]!.plan, PLAN_TEXT)
+  } finally {
+    restore()
+  }
+})
+
+test("an empty synthetic completion still marks the child definitively", async () => {
+  const { h, metricsDir, project, restore } = await boot()
+  try {
+    await pushPlannerCompletion(h, "c1", "", "inb-1")
+    await waitUntil(() =>
+      journalEntries(metricsDir).some(
+        (l) => l.type === "error" && String(l.error).includes("empty output"),
+      ),
+    )
+    // A definitive drop marks the child: a later valid delivery is a
+    // dedup no-op and records nothing.
+    await pushPlannerCompletion(h, "c1", PLAN_TEXT, "inb-2")
+    assert.deepEqual(planRows(metricsDir, project), [])
+  } finally {
+    restore()
+  }
+})
+
+test("a cross-process replay re-records idempotently and preserves scheme and createdAt", async () => {
+  const project = tmpDir()
+  const metricsDir = tmpDir()
+  const prev = process.cwd()
+  try {
+    const first = await bootIn(project, metricsDir)
+    await pushPlannerCompletion(first.h, "c1", PLAN_TEXT, "inb-1")
+    await waitUntil(() => planRows(metricsDir, project).length === 1)
+    const before = planRows(metricsDir, project)[0]!
+    first.restore()
+    // Re-boot over the same dirs: the fresh process re-delivers the same
+    // durable completion; recordDraftPlan's idempotent upsert keeps the
+    // row's scheme and createdAt.
+    const second = await bootIn(project, metricsDir)
+    await pushPlannerCompletion(second.h, "c1", PLAN_TEXT, "inb-1")
+    await waitUntil(() => planRows(metricsDir, project).length === 1)
+    second.restore()
+    const rows = planRows(metricsDir, project)
+    assert.equal(rows.length, 1, "still exactly one row")
+    assert.equal(rows[0]!.scheme, before.scheme)
+    assert.equal(rows[0]!.createdAt, before.createdAt)
+    assert.equal(rows[0]!.plan, PLAN_TEXT)
+  } finally {
+    process.chdir(prev)
+  }
+})
+
 test("a failed plan mirror surfaces through the parent warning latch", async () => {
   const { h, metricsDir, project, restore } = await boot()
   try {

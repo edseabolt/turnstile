@@ -324,7 +324,12 @@ test("tool-hooks-before.ts exposes the before hook body", async () => {
  */
 test("tool-hooks-after.ts exposes the after hook body", async () => {
   const mod = await import("../../src/hooks/tool-hooks-after.ts")
-  assert.deepEqual(Object.keys(mod).sort(), ["recordPlannerPlanDelivery", "toolHooksAfter"])
+  assert.deepEqual(Object.keys(mod).sort(), [
+    "PLANNER_DROP_EMPTY",
+    "PLANNER_DROP_PLANLESS",
+    "recordPlannerPlanDelivery",
+    "toolHooksAfter",
+  ])
 })
 
 /**
