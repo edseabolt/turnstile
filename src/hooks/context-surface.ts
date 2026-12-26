@@ -20,7 +20,7 @@ import {
 import { formatConfigWarnings, formatObserveSummary } from "../config/config.ts"
 import { observeSummaryEntry } from "../gates/gates-common.ts"
 import { formatPostureLine, newState, type PostureMode } from "../state/state.ts"
-import { intentNudge } from "../policy/policy.ts"
+import { intentNudge, plannerDropNudge } from "../policy/policy.ts"
 import { asSessionID } from "./delivery.ts"
 
 /**
@@ -60,6 +60,8 @@ export interface ContextSurfaceState {
   flags: ContextSurfaceFlags
   /** The pending intent nudges, consumed one-shot into the context draft. */
   intentNudgePending: Map<string, import("../dispatch/intent.ts").IntentKind>
+  /** The pending planner-drop reasons, consumed one-shot into the context draft. */
+  plannerDropPending: Map<string, string>
   /**
    * The pending live-posture arms (see `src/hooks/posture.ts`), consumed
    * one-shot into the context draft after a journaled gate-state transition.
@@ -239,6 +241,31 @@ function appendContextNudgeBody(
     st.journaler.journal({ type: "error", sessionID: sid, error: `intent nudge: ${e}` })
   }
 }
+/**
+ * Consumes the parent's pending planner-drop warning into a context draft's
+ * system array (one-shot, mirroring {@link appendContextNudgeBody}): the
+ * reason the planner recorder dropped the child's plan, so the parent never
+ * presents an unrecorded plan as ready. The pending entry is consumed before
+ * the append; a throwing append journals `type:"error"` and never throws or
+ * retries.
+ * @param st The context-surface state.
+ * @param sid The draft's resolved parent session id.
+ * @param draft The usable context-hook draft.
+ */
+function appendPlannerDropBody(
+  st: ContextSurfaceState,
+  sid: string,
+  draft: UsableRequestDraft,
+): void {
+  const reason = st.plannerDropPending.get(sid)
+  if (reason === undefined) return
+  st.plannerDropPending.delete(sid)
+  try {
+    appendSystemText(draft.system, plannerDropNudge(reason))
+  } catch (e) {
+    st.journaler.journal({ type: "error", sessionID: sid, error: `planner drop: ${e}` })
+  }
+}
 
 /**
  * Consumes the parent's pending posture into a context draft's system array
@@ -319,6 +346,7 @@ function injectContextPolicyBody(st: ContextSurfaceState, draft: GenerateDraft):
     }
   }
   appendContextNudgeBody(st, sid, draft)
+  appendPlannerDropBody(st, sid, draft)
 }
 
 /**

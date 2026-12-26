@@ -125,6 +125,7 @@ test("plans-store.ts exposes the store helpers and scan-cache factory", async ()
     "PLANNER_DELIVERY_DROPPED",
     "activePlan",
     "carriesDecomposition",
+    "carriesPlanShape",
     "createPlansScanCache",
     "decompositionHeadingIndex",
     "ingestMissingDraftPlan",

@@ -204,6 +204,25 @@ export function intentNudge(kind: IntentKind): string {
     `reviewer approval. If this is not implementation work, ignore this reminder.`
   )
 }
+/**
+ * Builds the one-shot orchestrator warning for a dropped planner plan: the
+ * parent's next injected context carries it (the OpenCode context draft, or
+ * the Claude Code `admitPrompt` additional context), so an unrecorded plan
+ * is never presented as ready. Host-shared: this module is the single prose
+ * source for both hosts' surfacing channels. The prose deliberately quotes
+ * no marker syntax (no waiver/gate/approval literals), keeping the
+ * marker-drift validated source set unchanged.
+ * @param reason The recorder's drop reason.
+ * @returns The warning text injected ahead of the parent's context.
+ */
+export function plannerDropNudge(reason: string): string {
+  return (
+    `[turnstile] planner plan NOT recorded (${reason}): do not present the plan as ready. ` +
+    `Re-dispatch the planner, or carry the full plan in the plan-reviewer dispatch prompt ` +
+    `(a ## Decomposition block, or the canonical No decomposition line for a below-trigger plan) ` +
+    `so it records.`
+  )
+}
 
 /**
  * Builds the plan-impact advisory for one classified parent tool call,

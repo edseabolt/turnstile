@@ -128,3 +128,43 @@ test("a replayed planner synthetic completion for a recorded child is a no-op", 
     restore()
   }
 })
+test("a dropped synthetic completion queues a one-shot parent warning", async () => {
+  const { h, metricsDir, project, restore } = await boot()
+  try {
+    // Two shapeless completions for the same child: the dedup runs the
+    // recorder once, so the parent's pending map holds one entry.
+    await pushPlannerCompletion(h, "c1", "prose only, no plan", "inb-1")
+    await pushPlannerCompletion(h, "c1", "more prose, still no plan", "inb-2")
+    await waitUntil(() =>
+      journalEntries(metricsDir).some(
+        (l) => l.type === "error" && String(l.error).includes("planner plan delivery dropped"),
+      ),
+    )
+    assert.deepEqual(planRows(metricsDir, project), [])
+    const drops = journalEntries(metricsDir).filter(
+      (l) => l.type === "error" && String(l.error).includes("planner plan delivery dropped"),
+    )
+    assert.equal(drops.length, 1, "the dedup keeps the recorder to one run")
+    const { callSession } = await import("../support/helpers.ts")
+    const draft = (): Record<string, any> => ({
+      sessionID: "p1",
+      system: [{ type: "text", text: "base" }],
+    })
+    const first = draft()
+    await callSession(h, "context", first)
+    assert.match(
+      first.system.map((b: { text?: unknown }) => String(b?.text ?? "")).join("\n"),
+      /planner plan NOT recorded \(no plan-shaped body\)/,
+    )
+    const second = draft()
+    await callSession(h, "context", second)
+    assert.ok(
+      !second.system
+        .map((b: { text?: unknown }) => String(b?.text ?? ""))
+        .join("\n")
+        .includes("planner plan NOT recorded"),
+    )
+  } finally {
+    restore()
+  }
+})

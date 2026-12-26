@@ -715,7 +715,13 @@ function recordPlannerSyntheticPlan(ctx: TurnstileContext, childID: string, text
   if (ctx.plannerSyntheticRecorded.has(childID)) return
   ctx.plannerSyntheticRecorded.add(childID)
   ctx.boundDispatches()
-  recordPlannerPlanDelivery(ctx, childID, text)
+  const result = recordPlannerPlanDelivery(ctx, childID, text)
+  if (!result.recorded && result.reason !== undefined) {
+    // Set-once, mirroring the foreground arm: the first drop's reason wins
+    // until the parent's next context draft consumes it.
+    const parent = ctx.ledger.parentOf(childID)
+    if (!ctx.plannerDropPending.has(parent)) ctx.plannerDropPending.set(parent, result.reason)
+  }
 }
 
 /**

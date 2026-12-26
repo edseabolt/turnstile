@@ -27,7 +27,7 @@ import {
 } from "../../gates/plan-gate-status.ts"
 import type { PlansScan } from "../../gates/plans-store.ts"
 import { ingestMissingDraftPlan } from "../../gates/plans-store.ts"
-import { ccPolicyHeadFor } from "../../policy/policy.ts"
+import { ccPolicyHeadFor, plannerDropNudge } from "../../policy/policy.ts"
 import { plansCacheFor, plansPort, soleDecomposedPlan, type CcApprovalStore } from "./profile.ts"
 import { CONFIGURED_AGENT_NAMES, type ClaudeCodePayload } from "./shim.ts"
 import type { CcRow } from "./state-cycle.ts"
@@ -60,6 +60,13 @@ export interface CcAdmissionState {
   waiverStages: string[] | null
   /** True once the policy head has been injected this session. */
   policyInjected: boolean
+  /**
+   * The pending planner-drop warning (the reason the planner recorder gave),
+   * replayed last-wins from the `planner-drop` rows and cleared (to "") by
+   * the admission's one-shot consumption; "" and undefined both read as no
+   * pending warning.
+   */
+  plannerDropPending?: string
   /** The unwaived reviewer dispatch count so far (the ensemble counter). */
   reviewerDispatches: number
   /**
@@ -393,9 +400,27 @@ export function admitPrompt(
   const notice = captureApprovalBody(text, state, deps, rows)
   captureWaiverBody(text, state, deps, rows)
   capturePlanReviewBody(text, state, deps, rows)
-  const parts = [head, notice].filter((s) => s !== undefined)
+  const drop = consumePlannerDropBody(state, rows)
+  const parts = [head, notice, drop].filter((s) => s !== undefined)
   const context = parts.length > 0 ? parts.join("\n\n") : undefined
   return context === undefined ? { rows } : { rows, context }
+}
+/**
+ * Consumes the session's pending planner-drop warning one-shot: a non-empty
+ * latch yields the shared warning prose (`plannerDropNudge`, the single
+ * prose source both hosts inject) and queues the clear row, so the replay
+ * marks the warning delivered exactly once. An empty or unset latch yields
+ * undefined and queues nothing.
+ * @param state The session state (the latch is read and cleared).
+ * @param rows The admission's row list (the clear row is appended).
+ * @returns The warning text, or undefined when nothing is pending.
+ */
+function consumePlannerDropBody(state: CcAdmissionState, rows: CcRow[]): string | undefined {
+  const reason = state.plannerDropPending
+  state.plannerDropPending = ""
+  if (reason === undefined || reason === "") return undefined
+  rows.push({ type: "planner-drop", reason: "" })
+  return plannerDropNudge(reason)
 }
 
 /**

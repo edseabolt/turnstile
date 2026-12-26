@@ -13,7 +13,7 @@ import { isMarkerContracted, isReviewerAgent } from "../config/reviewers.ts"
 import { agentFromDeliveryEvent } from "../dispatch/child-registration.ts"
 import { dispatchStampKey } from "../dispatch/dispatch-guard.ts"
 import {
-  carriesDecomposition,
+  carriesPlanShape,
   PLANNER_DELIVERY_DROPPED,
   recordDraftPlan,
   resolvePlanRowName,
@@ -167,49 +167,48 @@ async function attributePlanDelivery(
     return
   }
   if (effectiveAgent === ctx.config.agents.planner) {
-    recordPlannerPlanDelivery(ctx, child, output)
+    const result = recordPlannerPlanDelivery(ctx, child, output)
+    if (!result.recorded && result.reason !== undefined) {
+      // Set-once: the first drop's reason wins until the parent's next
+      // context draft consumes it (the synthetic arm dedupes per child).
+      const parent = ctx.ledger.parentOf(child)
+      if (!ctx.plannerDropPending.has(parent)) ctx.plannerDropPending.set(parent, result.reason)
+    }
   }
 }
 
 /**
  * Records a delivered planner result as a plan-store draft row (the
  * production write path for planner-produced plans). The delivery is
- * shape-admitted: only a text carrying the `## Decomposition` marker
- * records,
+ * shape-admitted: only a text carrying the plan shape (`carriesPlanShape`:
+ * the `## Decomposition` marker, or the canonical no-decomposition
+ * declaration a below-trigger plan carries) records,
  * so a background-dispatch notification or other planless delivery journals
  * a one-line drop row and records nothing. The row name resolves through the
  * shared rule ({@link resolvePlanRowName}): the plan's first `# ` heading
  * owns it, a dispatch prompt's `*.md` candidate only when it agrees with the
  * heading or already names an existing row, else the single candidate; a
  * delivery with no resolvable name is dropped with a one-line journal row
- * (observability only). Fail-open: any error journals and never touches the
- * delivery. Exported for the fail-open test, which drives the guard with a
- * hostile context.
+ * (observability only). The call result reports the outcome (`recorded`,
+ * with the drop `reason`), so the caller can surface a drop to the parent.
+ * Fail-open: any error journals and never touches the delivery. Exported
+ * for the fail-open test, which drives the guard with a hostile context.
  * @param ctx The shared per-setup context.
  * @param child The planner's child session ID (resolved to its parent for
  *     the dispatch candidates and the project scope).
  * @param output The delivered plan text.
+ * @returns `recorded: true`, or `recorded: false` with the drop reason
+ *     (`empty output`, `no plan-shaped body`, `no plan name`, or the caught
+ *     error's text).
  */
 export function recordPlannerPlanDelivery(
   ctx: TurnstileContext,
   child: string,
   output: string,
-): void {
+): { recorded: boolean; reason?: string } {
   try {
-    if (output === "") {
-      ctx.journaler.journal({
-        type: "error",
-        error: `${PLANNER_DELIVERY_DROPPED} empty output for child ${child}`,
-      })
-      return
-    }
-    if (!carriesDecomposition(output)) {
-      ctx.journaler.journal({
-        type: "error",
-        error: `${PLANNER_DELIVERY_DROPPED} no plan-shaped body for child ${child}`,
-      })
-      return
-    }
+    if (output === "") return dropPlannerDelivery(ctx, child, "empty output")
+    if (!carriesPlanShape(output)) return dropPlannerDelivery(ctx, child, "no plan-shaped body")
     const parent = ctx.ledger.parentOf(child)
     const candidates = [...new Set(ctx.plannerPlanTarget.get(parent) ?? [])]
     const name = resolvePlanRowName(
@@ -218,17 +217,34 @@ export function recordPlannerPlanDelivery(
       candidates,
       output,
     )
-    if (name === "") {
-      ctx.journaler.journal({
-        type: "error",
-        error: `${PLANNER_DELIVERY_DROPPED} no plan name for child ${child}`,
-      })
-      return
-    }
+    if (name === "") return dropPlannerDelivery(ctx, child, "no plan name")
     recordDraftPlan(ctx.journaler, ctx.currentProjectDir(parent), name, output)
+    return { recorded: true }
   } catch (e) {
-    ctx.journaler.journal({ type: "error", error: `planner plan delivery: ${e}` })
+    const reason = String(e)
+    ctx.journaler.journal({ type: "error", error: `planner plan delivery: ${reason}` })
+    return { recorded: false, reason }
   }
+}
+/**
+ * Journals one planner delivery's drop row (the shared reason wording, one
+ * journal search finds both hosts' drops) and reports the drop to the
+ * caller. Never throws.
+ * @param ctx The shared per-setup context.
+ * @param child The planner's child session ID.
+ * @param reason The drop reason (the row's text after the shared prefix).
+ * @returns The drop report.
+ */
+function dropPlannerDelivery(
+  ctx: TurnstileContext,
+  child: string,
+  reason: string,
+): { recorded: boolean; reason: string } {
+  ctx.journaler.journal({
+    type: "error",
+    error: `${PLANNER_DELIVERY_DROPPED} ${reason} for child ${child}`,
+  })
+  return { recorded: false, reason }
 }
 
 /**

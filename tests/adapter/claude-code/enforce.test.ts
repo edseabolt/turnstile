@@ -951,6 +951,7 @@ describe("enforcement wiring: review gate", () => {
     assert.deepEqual(stateRows(store, "sess-1"), [
       { type: "stop", agent: "requirements" },
       { type: "stop", agent: "planner" },
+      { type: "planner-drop", reason: "no plan-shaped body" },
       { type: "stop", agent: "executor" },
       { type: "stop", agent: "debugger" },
     ])
@@ -1302,6 +1303,44 @@ describe("enforcement wiring: planner plan capture", () => {
     assert.deepEqual(telemetry, [
       { type: "error", error: "planner plan delivery dropped: no plan-shaped body" },
     ])
+  })
+  test("a shapeless planner stop arms a one-shot parent warning on the next prompt", () => {
+    const { deps, store } = makeDeps()
+    // The policy head injects first, so the warned prompt's context isolates
+    // the drop warning.
+    runHookWithState(promptPayload("start"), deps)
+    runHookWithState(childStopPayload("prose only, no heading", "planner"), deps)
+    const warned = runHookWithState(promptPayload("continue"), deps)
+    assert.ok(warned.action === "allow" && typeof warned.context === "string")
+    assert.match(warned.context, /planner plan NOT recorded \(no plan-shaped body\)/)
+    assert.ok(!warned.context.includes("Pipeline order:"), "the head latch holds")
+    // One-shot: the consumption queued the clear row, so the replayed state
+    // warns no more (the next prompt carries no context at all).
+    assert.deepEqual(runHookWithState(promptPayload("continue"), deps), { action: "allow" })
+    assert.deepEqual(
+      stateRows(store, "sess-1").filter((r) => r.type === "planner-drop"),
+      [
+        { type: "planner-drop", reason: "no plan-shaped body" },
+        { type: "planner-drop", reason: "" },
+      ],
+    )
+  })
+  test("a declaration-bearing planner stop records its plan and arms no warning", () => {
+    const { deps, store } = makeDeps()
+    runHookWithState(promptPayload("start"), deps)
+    const declaration =
+      "# Below Trigger\n\nNo decomposition: 3 files, 2 independently testable outcomes (below trigger).\n"
+    assert.deepEqual(runHookWithState(childStopPayload(declaration, "planner"), deps), {
+      action: "allow",
+    })
+    const rows = planRows(deps, store)
+    assert.equal(rows.length, 1)
+    assert.equal(rows[0]!.plan, declaration)
+    assert.deepEqual(
+      stateRows(store, "sess-1").filter((r) => r.type === "planner-drop"),
+      [],
+    )
+    assert.deepEqual(runHookWithState(promptPayload("continue"), deps), { action: "allow" })
   })
   test("a plan-shaped planner delivery with no resolvable name journals the name drop", () => {
     const { deps, store, telemetry } = makeDeps()
@@ -2531,5 +2570,26 @@ describe("production deps factory", () => {
     } finally {
       restoreHome(prev)
     }
+  })
+})
+describe("enforcement wiring: planner-drop replay leniency", () => {
+  test("a replayed planner-drop row with a non-string reason restores an empty latch", () => {
+    const { deps } = makeDeps()
+    seedRows(deps.store, "sess-1", [{ type: "planner-drop", reason: 42 }])
+    // The lenient arm restores "" (a no-op latch), so the prompt carries no
+    // drop warning and queues no clear row.
+    const out = runHookWithState(promptPayload("continue"), deps)
+    assert.equal(out.action, "allow")
+    assert.ok(
+      !(
+        out.action === "allow" &&
+        typeof out.context === "string" &&
+        out.context.includes("planner plan NOT recorded")
+      ),
+    )
+    assert.deepEqual(
+      stateRows(deps.store, "sess-1").filter((r) => r.type === "planner-drop"),
+      [{ type: "planner-drop", reason: 42 }],
+    )
   })
 })

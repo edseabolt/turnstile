@@ -15,6 +15,14 @@ VERDICT: APPROVE crit=3 high=1 med=0 low=0
 QUESTION: should chunk 3 use worker pools or a queue?
 ```
 
+A planner plan with no chunks carries the canonical no-decomposition
+declaration instead of a `## Decomposition` block; the plan-shape gate
+admits either:
+
+```text
+No decomposition: 3 files, 2 independently testable outcomes (below trigger).
+```
+
 A `GATE: FAIL tests=… passed=… failed=…` un-greens an earlier PASS
 (latest-wins), and a `VERDICT: BLOCK crit=… high=… med=… low=…` sends the
 plan back to the planner. An executor `QUESTION:` pauses the pipeline for

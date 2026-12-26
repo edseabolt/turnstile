@@ -427,8 +427,9 @@ export interface GateLedger {
  * Upper bound on a replayed VERDICT marker string (a real marker fits
  *  well under this; anything longer is hostile padding). */
 const MAX_REPLAY_MARKER_LEN = 512
-/** Upper bound on a replayed plan file name (a path-free file name). */
-const MAX_REPLAY_NAME_LEN = 128
+/** Upper bound on a replayed plan file name (a path-free file name).
+ *  Exported for the plan store, whose derived names must fit the same cap. */
+export const MAX_REPLAY_NAME_LEN = 128
 /** Upper bound on a replayed plan-store signature string. */
 const MAX_REPLAY_SIG_LEN = 4096
 /** sha256 hex: the shape of a journaled per-plan content key. */

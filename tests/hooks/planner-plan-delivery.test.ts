@@ -477,3 +477,137 @@ test("a decorated streamed plan-reviewer verdict journals canonical marker text"
     restore()
   }
 })
+test("a below-trigger plan declaring no decomposition records without a drop row", async () => {
+  const { h, metricsDir, project, restore } = await boot()
+  try {
+    await h.pushEvent({
+      type: "session.created",
+      data: { sessionID: "c1", parentID: "p1", agent: "planner" },
+    })
+    const declaration =
+      "# Below Trigger\n\nSmall delta.\n\nNo decomposition: 3 files, 2 independently testable outcomes (below trigger).\n"
+    await callTool(h, "execute.after", {
+      tool: "task",
+      sessionID: "c1",
+      input: { agent: "planner" },
+      result: { output: declaration },
+    })
+    const rows = planRows(metricsDir, project)
+    assert.equal(rows.length, 1)
+    assert.equal(rows[0]!.name, "below-trigger.md")
+    assert.equal(rows[0]!.scheme, "draft")
+    assert.equal(rows[0]!.plan, declaration)
+    const drops = journalEntries(metricsDir).filter(
+      (l) => l.type === "error" && String(l.error).includes("planner plan delivery dropped"),
+    )
+    assert.deepEqual(drops, [])
+    // A recorded plan queues no parent warning: the context draft stays clean.
+    const d = { sessionID: "p1", system: [{ type: "text", text: "base" }] }
+    await callSession(h, "context", d)
+    const texts = d.system.map((b: { text?: unknown }) => String(b?.text ?? "")).join("\n")
+    assert.ok(!texts.includes("planner plan NOT recorded"))
+  } finally {
+    restore()
+  }
+})
+test("a dropped planner delivery queues a one-shot parent warning", async () => {
+  const { h, metricsDir, project, restore } = await boot()
+  try {
+    await h.pushEvent({
+      type: "session.created",
+      data: { sessionID: "c1", parentID: "p1", agent: "planner" },
+    })
+    await callTool(h, "execute.after", {
+      tool: "task",
+      sessionID: "c1",
+      input: { agent: "planner" },
+      result: { output: "prose only, no heading or declaration" },
+    })
+    assert.deepEqual(planRows(metricsDir, project), [])
+    const draft = (): Record<string, any> => ({
+      sessionID: "p1",
+      system: [{ type: "text", text: "base" }],
+    })
+    const first = draft()
+    await callSession(h, "context", first)
+    const firstText = first.system.map((b: { text?: unknown }) => String(b?.text ?? "")).join("\n")
+    assert.match(firstText, /planner plan NOT recorded \(no plan-shaped body\)/)
+    // One-shot: the second draft carries no drop text.
+    const second = draft()
+    await callSession(h, "context", second)
+    const secondText = second.system
+      .map((b: { text?: unknown }) => String(b?.text ?? ""))
+      .join("\n")
+    assert.ok(!secondText.includes("planner plan NOT recorded"))
+  } finally {
+    restore()
+  }
+})
+test("the planner recorder reports its drop reasons without throwing", () => {
+  const journaled: Record<string, unknown>[] = []
+  const base = {
+    plannerPlanTarget: new Map(),
+    currentProjectDir: () => "/p",
+    journaler: { journal: (row: Record<string, unknown>) => void journaled.push(row) },
+  }
+  const dropping = {
+    ...base,
+    ledger: { parentOf: () => "p1" },
+  } as unknown as TurnstileContext
+  assert.deepEqual(recordPlannerPlanDelivery(dropping, "c1", ""), {
+    recorded: false,
+    reason: "empty output",
+  })
+  assert.deepEqual(recordPlannerPlanDelivery(dropping, "c1", "just prose"), {
+    recorded: false,
+    reason: "no plan-shaped body",
+  })
+  assert.deepEqual(recordPlannerPlanDelivery(dropping, "c1", "## Decomposition\n- chunk\n"), {
+    recorded: false,
+    reason: "no plan name",
+  })
+  const hostile = {
+    ledger: {
+      parentOf: () => {
+        throw new Error("boom")
+      },
+    },
+    plannerPlanTarget: new Map(),
+    journaler: { journal: (row: Record<string, unknown>) => void journaled.push(row) },
+  } as unknown as TurnstileContext
+  const caught = recordPlannerPlanDelivery(hostile, "c1", PLAN_TEXT)
+  assert.equal(caught.recorded, false)
+  assert.match(String(caught.reason), /boom/)
+  assert.doesNotThrow(() => recordPlannerPlanDelivery(hostile, "c1", PLAN_TEXT))
+  assert.equal(journaled.at(-1)!.type, "error")
+})
+test("a throwing planner-drop append journals and never throws", async () => {
+  const { h, metricsDir, restore } = await boot()
+  try {
+    await h.pushEvent({
+      type: "session.created",
+      data: { sessionID: "c1", parentID: "p1", agent: "planner" },
+    })
+    await callTool(h, "execute.after", {
+      tool: "task",
+      sessionID: "c1",
+      input: { agent: "planner" },
+      result: { output: "prose only, no heading or declaration" },
+    })
+    // A frozen system array makes the append throw; the surface journals the
+    // failure and the hook still resolves.
+    const frozen = {
+      sessionID: "p1",
+      system: Object.freeze([{ type: "text", text: "base" }]) as unknown as any[],
+    }
+    await callSession(h, "context", frozen)
+    assert.ok(
+      journalEntries(metricsDir).some(
+        (l) => l.type === "error" && String(l.error).startsWith("planner drop:"),
+      ),
+      "planner drop append failure journaled",
+    )
+  } finally {
+    restore()
+  }
+})

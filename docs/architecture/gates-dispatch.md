@@ -73,16 +73,25 @@ delivery write sets. A row stamped exactly at the anchor admits.
 
 On a freshness miss, the gate ingests the dispatch prompt's plan echo as
 the side-effect write (`ingestPlanEcho` in `src/gates/plans-store.ts`) and
-re-reads the scan. Only a fenced code block carrying the
-`## Decomposition` marker ingests, so a planless prompt records nothing.
+re-reads the scan. Only a fenced code block carrying the plan shape (the
+`## Decomposition` marker, or the canonical no-decomposition declaration)
+ingests, so a planless prompt records nothing.
 A just-written echo row admits; a stale same-named row the prompt merely
 names never does.
 
 The mechanical delivery write is shape-admitted too
 (`recordPlannerPlanDelivery` in `src/hooks/tool-hooks-after.ts`): a
-planner result is recorded only when its text carries the
-`## Decomposition` marker. A background-dispatch notification or other
-planless delivery journals a drop row and records nothing.
+planner result is recorded only when its text carries the plan shape
+(`carriesPlanShape`: the `## Decomposition` marker, or the canonical
+line-start `No decomposition: N files, M independently testable outcomes`
+declaration a below-trigger plan carries instead of chunks). A
+background-dispatch notification or other planless delivery journals a
+drop row and records nothing. A dropped delivery also arms a one-shot
+parent warning: the parent's next injected context carries
+`[turnstile] planner plan NOT recorded (<reason>)` (the pending map on the
+OpenCode context draft, `appendPlannerDropBody`; the replayed
+`planner-drop` row on the Claude Code `admitPrompt` additional context),
+so an unrecorded plan is never presented as ready.
 
 Row names resolve through one rule (`resolvePlanRowName` in
 `src/gates/plans-store.ts`): the plan's first heading owns the name. A

@@ -12,8 +12,14 @@
 import { createHash } from "node:crypto"
 import type { JournalStore } from "../journal/store.ts"
 import type { ApprovalRow } from "../journal/store.ts"
-import { projectScope, sanitizePlanKey, sanitizePlanName } from "../state/ledger.ts"
+import {
+  MAX_REPLAY_NAME_LEN,
+  projectScope,
+  sanitizePlanKey,
+  sanitizePlanName,
+} from "../state/ledger.ts"
 import { planSpecRegion } from "./plan-region.ts"
+import { NO_DECOMPOSITION_RE } from "../markers/markers.ts"
 /**
  * The port the plan store reads and writes through: the Journaler shape's
  * members it needs (structural, so the Claude Code adapter can bind one
@@ -457,7 +463,7 @@ export function resolvePlanRowName(
 function strictIngestionBody(text: string): string | null {
   const fenced = echoBody(text)
   if (fenced !== null) return fenced
-  return carriesDecomposition(text) ? text : null
+  return carriesPlanShape(text) ? text : null
 }
 
 /**
@@ -490,6 +496,8 @@ export function ingestStrictDraftPlan(
 }
 /** A fenced code block: an info string line, then the body captured whole. */
 const FENCED_BLOCK_RE = /```[^\n]*\n([\s\S]*?)```/g
+/** The extension every derived plan row name carries. */
+const PLAN_NAME_EXTENSION = ".md"
 /** Line-start H1 form of the plan-structure heading. */
 const H1_DECOMPOSITION_RE = /^# Decomposition(?:\s|$)/m
 /**
@@ -519,12 +527,12 @@ export function decompositionHeadingIndex(text: string): number {
  * substring rule, including inside a fence or a sentence), or a line-start
  * `# Decomposition` heading (the level a planner delivery may use). A
  * deeper heading (H3+) admits only when the H2 literal occurs inside it,
- * as the substring rule already admits. The
- * marker check resolves through here for the row scan
- * ({@link scanFromRows}), the row-name rule ({@link resolvePlanRowName}),
- * the strict verdict-path ingestion ({@link ingestStrictDraftPlan}), and
- * the sole-row approval fallback (`solePlanRowFallback` in
- * `src/dispatch/plan-verdict.ts`).
+ * as the substring rule already admits. The recordable-plan admission
+ * resolves through {@link carriesPlanShape}, which adds the canonical
+ * no-decomposition declaration arm; this predicate remains the row scan's
+ * (`scanFromRows`) chunk-marker rule, the row-name rule
+ * ({@link resolvePlanRowName}), and the sole-row approval fallback
+ * (`solePlanRowFallback` in `src/dispatch/plan-verdict.ts`).
  * @param body The candidate plan text.
  * @returns True when the body carries the marker.
  */
@@ -532,20 +540,37 @@ export function carriesDecomposition(body: string): boolean {
   return decompositionHeadingIndex(body) !== -1
 }
 /**
+ * Whether a body carries a recordable plan shape: the Decomposition heading
+ * ({@link carriesDecomposition}) or the canonical line-start
+ * `No decomposition: N files, M independently testable outcomes` declaration
+ * (`NO_DECOMPOSITION_RE`) a below-trigger plan carries instead of chunks.
+ * The one admission predicate for both hosts' planner recorders and both
+ * ingestion paths (`strictIngestionBody`, `ingestionBody`); deliberately
+ * not the row scan's `decomp` rule ({@link scanFromRows}), so a
+ * declaration-only plan never enters the chunk-citation gate.
+ * @param body The candidate plan text.
+ * @returns True when the body is plan-shaped.
+ */
+export function carriesPlanShape(body: string): boolean {
+  return carriesDecomposition(body) || NO_DECOMPOSITION_RE.test(body)
+}
+/**
  * Picks the strongest plan shape in a text: a fenced block carrying
  * `## Decomposition` wins (the same scan {@link echoBody} runs, so an early
  * fence carrying only a bare heading or a snippet comment can never shadow a
  * real plan later in the same text); otherwise the whole text when it
- * carries the marker; otherwise a fence-free text with an ATX heading (a
- * planner-style bare plan prompt). A fenced text with no marker anywhere
- * yields null: its fences are snippets, not plans.
+ * carries the plan shape ({@link carriesPlanShape}: the heading, or the
+ * canonical no-decomposition declaration a below-trigger plan carries);
+ * otherwise a fence-free text with an ATX heading (a planner-style bare
+ * plan prompt). A fenced text with no marker anywhere yields null: its
+ * fences are snippets, not plans.
  * @param text The ingestion text.
  * @returns The body to record, or null when nothing is plan-shaped.
  */
 function ingestionBody(text: string): string | null {
   const fenced = echoBody(text)
   if (fenced !== null) return fenced
-  if (carriesDecomposition(text)) return text
+  if (carriesPlanShape(text)) return text
   if (!text.includes("```") && looksLikePlanBody(text)) return text
   return null
 }
@@ -563,9 +588,13 @@ function looksLikePlanBody(body: string): boolean {
  * Derives a plan row name from a delivered plan's first `# ` heading: the
  * heading text slugged (lowercased, non-name characters collapsed to `-`,
  * trimmed) with the `.md` extension, then validated through the same name
- * alphabet every row name passes. Fenced code blocks are skipped, so a
- * fenced snippet's `# ` comment line is never taken for the plan's title.
- * Used when a planner delivery names no
+ * alphabet every row name passes. The slug is truncated to fit the row-name
+ * length cap (`MAX_REPLAY_NAME_LEN`, minus the extension) so a long heading
+ * still derives a valid name instead of dropping; the truncation re-trims
+ * the slug's trailing separator characters, keeping the result
+ * deterministic and inside the name alphabet. Fenced code blocks are
+ * skipped, so a fenced snippet's `# ` comment line is never taken for the
+ * plan's title. Used when a planner delivery names no
  * plan file: the plan still needs a stable row identity.
  * @param text The delivered plan text.
  * @returns The derived name, or `""` when no heading yields a valid name.
@@ -579,7 +608,9 @@ export function planNameFromHeading(text: string): string {
     .toLowerCase()
     .replace(/[^a-z0-9._-]+/g, "-")
     .replace(/^[-.]+|[-.]+$/g, "")
-  return slug === "" ? "" : sanitizePlanName(`${slug}.md`)
+    .slice(0, MAX_REPLAY_NAME_LEN - PLAN_NAME_EXTENSION.length)
+    .replace(/[-.]+$/g, "")
+  return slug === "" ? "" : sanitizePlanName(`${slug}${PLAN_NAME_EXTENSION}`)
 }
 /**
  * Resolves the plan a task is working against: the most recently updated
