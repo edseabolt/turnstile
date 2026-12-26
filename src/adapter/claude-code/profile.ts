@@ -15,11 +15,13 @@ import { BlockError } from "../../gates/gates.ts"
 import {
   bindingForScan,
   issueNumberPlanMatches,
+  promptPlanNames,
   referencedPlans,
 } from "../../gates/plan-gate-status.ts"
 import {
   carriesPlanShape,
   createPlansScanCache,
+  ingestPlanEcho,
   PLANNER_DELIVERY_DROPPED,
   resolvePlanRowName,
   type PlansScan,
@@ -109,6 +111,9 @@ export interface PlanGateDeps {
   hasPlanVerdict: boolean
   /** The dispatch prompt text ("" when the payload carries none). */
   prompt: string
+  /** The storage port holding the Claude Code journal families (the
+   * admission-time plan echo's plan-store port binds from it). */
+  store: JournalStore
   /**
    * True while the user plan-review pause is pending (the plan-reviewer
    * block arm); absent or false leaves the arm inert.
@@ -346,8 +351,27 @@ function planGateDecision(deps: PlanGateDeps): GateVerdict {
   // The user plan-review pause: while pending, the plan-reviewer dispatch is
   // blocked until the user's own prompt carries an accept or reject literal
   // (fail-toward-strict, consistent with the plan-approval gate it precedes).
-  if (deps.targetAgent === "plan-reviewer" && deps.planReviewPending === true) {
-    throw new BlockError(planReviewPendingMessage(deps), "plan-gate")
+  if (deps.targetAgent === "plan-reviewer") {
+    // Admission-time echo: the prompt's fenced plan records before any
+    // deliberate block, so a recovery dispatch blocked by the pending pause
+    // still lands its plan row (the OpenCode dispatch guard's same
+    // unconditional echo). Wrapped fail-open: an echo fault journals and
+    // falls through to the pause check, so the deliberate block still fires
+    // (planGate's outer catch would allow any non-BlockError, which would
+    // turn the fail-toward-strict pause into an allow).
+    try {
+      ingestPlanEcho(plansPort(deps), deps.projectDir, promptPlanNames(deps.prompt), deps.prompt)
+    } catch (e) {
+      try {
+        deps.journalTelemetry({ type: "error", error: `claude-code plan echo: ${String(e)}` })
+      } catch {
+        // The seam is the error reporter; a seam that throws has nowhere
+        // safer to report to, so the row's loss stays silent (fail-open).
+      }
+    }
+    if (deps.planReviewPending === true) {
+      throw new BlockError(planReviewPendingMessage(deps), "plan-gate")
+    }
   }
   // Executor-scoped: the plan-reviewer (and any other stage) must be
   // dispatchable while the gate is red, or the approval could never be

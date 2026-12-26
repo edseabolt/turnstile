@@ -32,6 +32,7 @@ import type {
 } from "../../../src/adapter/claude-code/profile.ts"
 import { createPlansScanCache, scanFromRows } from "../../../src/gates/plans-store.ts"
 import { recordDraftPlan, type PlansStorePort } from "../../../src/gates/plans-store.ts"
+import { projectScope } from "../../../src/journal/project-scope.mjs"
 import type { OpenedDatabase } from "../../../src/journal/db.ts"
 import type { HarnessEvent } from "../../../src/adapter/core.ts"
 import { stageNamesOf } from "../../../src/adapter/claude-code/shim.ts"
@@ -40,6 +41,7 @@ import type { EnforceDeps } from "../../../src/adapter/claude-code/enforce.ts"
 import { defaultConfig } from "../../../src/config/config.ts"
 import { migrationMetaKey } from "../../../src/journal/migrate-prune.ts"
 import { closeDatabase, openDatabase } from "../../../src/journal/db.ts"
+import type { JournalStore } from "../../../src/journal/store.ts"
 import { openWritableConfigStore, writeUserConfigRow } from "../../../src/journal/config-store.ts"
 import {
   resolveCcConfig,
@@ -158,6 +160,7 @@ function planDeps(
     targetAgent,
     hasPlanVerdict,
     prompt,
+    store: fx.db.store,
     journalTelemetry: () => {},
   }
 }
@@ -251,6 +254,73 @@ describe("plan gate", () => {
     const fx = track(makePlansStore("# Plan\n\nNo decomposition here.\n"))
     const verdict = planGate(dispatchEvent("Agent"), planDeps(fx))
     assert.deepEqual(verdict, { action: "allow" })
+  })
+
+  test("the admission-time echo records the prompt's plan before the pending block", () => {
+    const fx = track(makePlansStore("## Decomposition\n"))
+    const prompt = "review it\n```md\n# Fix x\n\n## Decomposition\n\n- chunk-1\n```\n"
+    const deps = { ...planDeps(fx, "", "plan-reviewer", false, prompt), planReviewPending: true }
+    assert.equal(planGate(dispatchEvent("Task"), deps).action, "block")
+    assert.notEqual(
+      fx.port.store
+        .approvalsForProject("claude-code", projectScope(fx.projectDir))
+        .find((r) => r.name === "fix-x.md"),
+      undefined,
+      "the echo landed before the deliberate block",
+    )
+  })
+
+  test("a hostile plan store fails the echo open and the pending block still fires", () => {
+    const fx = track(makePlansStore("## Decomposition\n"))
+    const prompt = "review it\n```md\n# Fix z\n\n## Decomposition\n\n- chunk-1\n```\n"
+    const rows: ShimTelemetryRow[] = []
+    // A deps whose storage port cannot even be read: the echo's port bind
+    // throws, the echo journals and falls through, and the deliberate
+    // pause block still fires (the outer catch must never turn it into an
+    // allow).
+    const deps: PlanGateDeps = {
+      ...planDeps(fx, "", "plan-reviewer", false, prompt),
+      planReviewPending: true,
+      journalTelemetry: (r) => rows.push(r),
+      get store(): JournalStore {
+        throw new Error("hostile store")
+      },
+    }
+    assert.equal(planGate(dispatchEvent("Task"), deps).action, "block")
+    assert.ok(
+      rows.some((r) => r.type === "error" && String(r.error).startsWith("claude-code plan echo: ")),
+      "the echo fault is journaled",
+    )
+  })
+
+  test("a hostile telemetry seam fails the echo open and the pending block still fires", () => {
+    const fx = track(makePlansStore("## Decomposition\n"))
+    const prompt = "review it\n```md\n# Fix w\n\n## Decomposition\n\n- chunk-1\n```\n"
+    const deps: PlanGateDeps = {
+      ...planDeps(fx, "", "plan-reviewer", false, prompt),
+      planReviewPending: true,
+      journalTelemetry: () => {
+        throw new Error("hostile seam")
+      },
+    }
+    assert.equal(planGate(dispatchEvent("Task"), deps).action, "block")
+  })
+
+  test("the admission-time echo records a plan-reviewer prompt that is not blocked", () => {
+    const fx = track(makePlansStore("## Decomposition\n"))
+    const prompt = "review it\n```md\n# Fix y\n\n## Decomposition\n\n- chunk-1\n```\n"
+    assert.deepEqual(
+      planGate(dispatchEvent("Task"), planDeps(fx, "", "plan-reviewer", false, prompt)),
+      {
+        action: "allow",
+      },
+    )
+    assert.notEqual(
+      fx.port.store
+        .approvalsForProject("claude-code", projectScope(fx.projectDir))
+        .find((r) => r.name === "fix-y.md"),
+      undefined,
+    )
   })
 
   test("allows a plan-reviewer dispatch while the gate is red (executor-scoped)", () => {

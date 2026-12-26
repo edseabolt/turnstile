@@ -15,6 +15,8 @@ import { dispatchStampKey } from "../dispatch/dispatch-guard.ts"
 import {
   carriesPlanShape,
   PLANNER_DELIVERY_DROPPED,
+  mirrorPlanFile,
+  plansDirFor,
   recordDraftPlan,
   resolvePlanRowName,
 } from "../gates/plans-store.ts"
@@ -190,22 +192,25 @@ async function attributePlanDelivery(
  * heading or already names an existing row, else the single candidate; a
  * delivery with no resolvable name is dropped with a one-line journal row
  * (observability only). The call result reports the outcome (`recorded`,
- * with the drop `reason`), so the caller can surface a drop to the parent.
+ * with the drop `reason`), so the caller can surface a drop to the parent,
+ * and the mirror outcome (`mirrored`, `mirrorError`) for the
+ * `.opencode/plans/` mirror write.
  * Fail-open: any error journals and never touches the delivery. Exported
  * for the fail-open test, which drives the guard with a hostile context.
  * @param ctx The shared per-setup context.
  * @param child The planner's child session ID (resolved to its parent for
  *     the dispatch candidates and the project scope).
  * @param output The delivered plan text.
- * @returns `recorded: true`, or `recorded: false` with the drop reason
- *     (`empty output`, `no plan-shaped body`, `no plan name`, or the caught
- *     error's text).
+ * @returns `recorded: true` with the mirror outcome (`mirrored`, and
+ *     `mirrorError` when the mirror write failed), or `recorded: false`
+ *     with the drop reason (`empty output`, `no plan-shaped body`, `no plan
+ *     name`, or the caught error's text).
  */
 export function recordPlannerPlanDelivery(
   ctx: TurnstileContext,
   child: string,
   output: string,
-): { recorded: boolean; reason?: string } {
+): { recorded: boolean; reason?: string; mirrored?: boolean; mirrorError?: string } {
   try {
     if (output === "") return dropPlannerDelivery(ctx, child, "empty output")
     if (!carriesPlanShape(output)) return dropPlannerDelivery(ctx, child, "no plan-shaped body")
@@ -219,7 +224,15 @@ export function recordPlannerPlanDelivery(
     )
     if (name === "") return dropPlannerDelivery(ctx, child, "no plan name")
     recordDraftPlan(ctx.journaler, ctx.currentProjectDir(parent), name, output)
-    return { recorded: true }
+    const mirror = mirrorPlanFile(
+      ctx.journaler,
+      plansDirFor(ctx.currentProjectDir(parent)),
+      name,
+      output,
+    )
+    return mirror.written
+      ? { recorded: true, mirrored: true }
+      : { recorded: true, mirrored: false, mirrorError: mirror.error }
   } catch (e) {
     const reason = String(e)
     ctx.journaler.journal({ type: "error", error: `planner plan delivery: ${reason}` })
