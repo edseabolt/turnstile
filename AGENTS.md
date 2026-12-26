@@ -301,8 +301,11 @@ stated feature; devDependencies are tooling only.)
   (bounding them is a separate decision).
 - With `trace: false` the trace store is never written; the journal
   database's entries are the audit trail and always write.
-- Executor dispatch blocking scans `.opencode/plans/*.md` in the project dir
-  for `## Decomposition`; plans there are load-bearing, not scratch files.
+- Executor dispatch blocking resolves the plan through the DB-backed plan
+  store (`src/gates/plans-store.ts`), the single source for plan text;
+  recorded plans are load-bearing, not scratch files. (`.opencode/plans/`
+  remains a repo-local convention where drafted plan files may sit, not a
+  config key or a scan target.)
   A below-trigger plan recorded with the canonical `No decomposition:`
   declaration (no `## Decomposition` block) is load-bearing too: it
   satisfies the presence gate and never enters the chunk-citation gate.

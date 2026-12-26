@@ -91,7 +91,6 @@ export const CANONICAL_QUESTION_MARKER = "QUESTION: <text>"
 
 /** Line-start no-decomposition declaration: a below-trigger plan's shape marker. */
 // prettier-ignore
-// prettier-ignore
 export const NO_DECOMPOSITION_RE = /^No decomposition: \d+ files?, \d+ independently testable outcomes/m
 /**
  * Canonical example matching the default NO_DECOMPOSITION_RE: the exact
