@@ -22,7 +22,11 @@ import {
 } from "../support/helpers.ts"
 import { closeDatabase, openDatabase } from "../../src/journal/db.ts"
 import { projectScope } from "../../src/journal/project-scope.mjs"
+import { stripSyntheticEnvelope } from "../../src/hooks/delivery.ts"
 const PLAN_TEXT = "# Feature X\n\nBuild the thing.\n\n## Decomposition\n\n- step one\n"
+const ENVELOPE_OPEN =
+  '<background-result kind="subagent" sessionID="ses_x" state="completed" description="d">\n'
+const ENVELOPE_CLOSE = "</background-result>\n"
 /**
  * Boots the plugin on a fake host in a temp metrics dir with the process
  * cwd moved to a temp project (the plan store resolves against the cwd
@@ -321,4 +325,51 @@ test("a failed plan mirror surfaces through the parent warning latch", async () 
   } finally {
     restore()
   }
+})
+
+test("a background planner's envelope-wrapped completion records the bare plan", async () => {
+  const { h, metricsDir, project, restore } = await boot()
+  try {
+    const wrapped = ENVELOPE_OPEN + PLAN_TEXT + "\n" + ENVELOPE_CLOSE
+    await pushPlannerCompletion(h, "c1", wrapped, "inb-w")
+    await waitUntil(() => planRows(metricsDir, project).length === 1)
+    const rows = planRows(metricsDir, project)
+    assert.equal(rows[0]!.name, "feature-x.md", "the plan's own heading owns the row name")
+    assert.equal(rows[0]!.plan, PLAN_TEXT, "both tag lines are stripped from the recorded body")
+  } finally {
+    restore()
+  }
+})
+
+test("a truncated envelope keeps the plan body", async () => {
+  const { h, metricsDir, project, restore } = await boot()
+  try {
+    await pushPlannerCompletion(h, "c1", ENVELOPE_OPEN + PLAN_TEXT, "inb-t")
+    await waitUntil(() => planRows(metricsDir, project).length === 1)
+    const rows = planRows(metricsDir, project)
+    assert.equal(rows[0]!.name, "feature-x.md", "the name resolves from the bare heading")
+    assert.equal(rows[0]!.plan, PLAN_TEXT, "the body survives the missing closing tag")
+  } finally {
+    restore()
+  }
+})
+
+test("an envelope with an empty body drops as empty output", async () => {
+  const { h, metricsDir, project, restore } = await boot()
+  try {
+    await pushPlannerCompletion(h, "c1", ENVELOPE_OPEN + "\n" + ENVELOPE_CLOSE, "inb-e")
+    await waitUntil(() =>
+      journalEntries(metricsDir).some(
+        (l) => l.type === "error" && String(l.error).includes("empty output"),
+      ),
+    )
+    assert.deepEqual(planRows(metricsDir, project), [], "no row records for an empty body")
+  } finally {
+    restore()
+  }
+})
+
+test("a closing tag without an opening tag passes through verbatim", () => {
+  const text = "# Plan\n\nbody\n\n</background-result>\n"
+  assert.equal(stripSyntheticEnvelope(text), text)
 })
