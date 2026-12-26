@@ -10,6 +10,8 @@
  * read/write fails open (a database error journals and reads as absent).
  */
 import { createHash } from "node:crypto"
+import * as fs from "node:fs"
+import * as path from "node:path"
 import type { JournalStore } from "../journal/store.ts"
 import type { ApprovalRow } from "../journal/store.ts"
 import {
@@ -35,6 +37,25 @@ export interface PlansStorePort {
 }
 /** The scheme tag of a recorded-but-unapproved plan row. */
 export const DRAFT_SCHEME = "draft"
+/**
+ * The repo-local plans directory convention where the pipeline mirrors
+ * recorded planner plans. A relative convention, not a config key: resolve
+ * it against the project directory with {@link plansDirFor} (the process
+ * working directory is not assumed to be the project root). The plan store
+ * itself stays the single plan source, and no config surface carries this
+ * path.
+ */
+export const PLANS_DIR = ".opencode/plans/"
+/**
+ * Resolves the repo-local plans directory against a project directory: the
+ * single join point for the {@link PLANS_DIR} convention, so both hosts'
+ * mirror writes land under the project regardless of the process cwd.
+ * @param projectDir The current project directory.
+ * @returns The plans directory path under that project.
+ */
+export function plansDirFor(projectDir: string): string {
+  return path.join(projectDir, PLANS_DIR)
+}
 /**
  * What one plan-store scan establishes for both plan gates: the same shape
  * the plan-store scan used to build, now derived from the project's plan
@@ -266,6 +287,52 @@ export function recordDraftPlan(
   } catch (e) {
     journalPlansUnreadable(journaler, e)
     return false
+  }
+}
+/**
+ * Journals one mirror drop row (the shared `plan-mirror` prefix, one journal
+ * search finds both hosts' mirror failures) and returns the failure report.
+ * Never throws.
+ * @param journaler The telemetry writer.
+ * @param error The drop reason (the message after the shared prefix).
+ * @returns The failure report.
+ */
+function mirrorDrop(journaler: PlansStorePort, error: string): { written: false; error: string } {
+  journaler.journal({ type: "error", error: `plan-mirror: ${error}` })
+  return { written: false, error }
+}
+/**
+ * Mirrors one recorded plan row to the repo-local plans directory: writes
+ * `<plansDir>/<name>.md` (creating the directory on first write) so a
+ * recorded plan has a durable, human-readable artifact beside the store
+ * row. The name is normalized through the row-name rule, so the file name
+ * matches the row name exactly. Fail-open: a missing name, a missing
+ * directory, or any filesystem error journals a `plan-mirror` drop row and
+ * returns the outcome, never throws.
+ * @param journaler The telemetry writer (the fail-open drop rows).
+ * @param plansDir The plans directory to mirror into (see {@link PLANS_DIR}).
+ * @param name The plan row name (path-free; normalized here).
+ * @param body The plan text to write.
+ * @returns Whether the file landed, with the drop reason on failure.
+ */
+export function mirrorPlanFile(
+  journaler: PlansStorePort,
+  plansDir: string,
+  name: string,
+  body: string,
+): { written: true } | { written: false; error: string } {
+  const n = normalizePlanName(name)
+  if (n === "") return mirrorDrop(journaler, "no plan name")
+  if (plansDir === "") return mirrorDrop(journaler, "no plans dir")
+  try {
+    fs.mkdirSync(plansDir, { recursive: true })
+    // The normalized name already carries the `.md` extension (the row-name
+    // rule); only the length-cap fallback form can lack it.
+    const file = n.endsWith(".md") ? n : `${n}.md`
+    fs.writeFileSync(path.join(plansDir, file), body)
+    return { written: true }
+  } catch (e) {
+    return mirrorDrop(journaler, String(e))
   }
 }
 /**

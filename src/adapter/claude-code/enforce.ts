@@ -48,7 +48,7 @@ import {
   type ReviewCapture,
   type ReviewGateDeps,
 } from "./profile.ts"
-import { recordDraftPlan } from "../../gates/plans-store.ts"
+import { mirrorPlanFile, plansDirFor, recordDraftPlan } from "../../gates/plans-store.ts"
 import {
   loadCcState,
   type CcRow,
@@ -502,6 +502,7 @@ function planGateDepsOf(
     targetAgent: subagentTypeOf(payload, deps.stageNames),
     hasPlanVerdict: state.hasPlanVerdict,
     prompt: dispatchPromptOf(payload),
+    store: deps.store,
     planReviewPending: state.planReviewPending,
     planReviewAcceptMarker: deps.config.planReviewAcceptMarker,
     planReviewRejectMarker: deps.config.planReviewRejectMarker,
@@ -1083,15 +1084,32 @@ function flushPendingApprovals(deps: EnforceDeps, state: CcSessionState): void {
  * discipline as {@link flushPendingApprovals}: inside the unit the port's
  * failure-path journals would nest a second immediate transaction). A cycle
  * that failed never reaches this drain, so its pending drafts drop with its
- * rolled-back rows. Guarded per row: a port fault journals one error row
- * and never escapes enforcement.
+ * rolled-back rows. Each landed row is mirrored to the repo-local plans
+ * directory under the project dir ({@link plansDirFor}); a mirror failure
+ * journals its own `plan-mirror` row through the same port and persists a
+ * `planner-drop` row, so the parent's next prompt carries the warning (the
+ * same latch a dropped draft rides). Guarded per row: a port fault journals
+ * one error row and never escapes enforcement.
  * @param deps The enforcement deps (the plan-store port and the project scope).
  * @param state The session state (the pending draft queue is read).
+ * @param persistDrop Persists one `planner-drop` row post-commit (the
+ *     parent-visible warning latch; see {@link persistPlannerDropRow}).
  */
-function flushPendingDraftPlans(deps: EnforceDeps, state: CcSessionState): void {
+function flushPendingDraftPlans(
+  deps: EnforceDeps,
+  state: CcSessionState,
+  persistDrop: (reason: string) => void,
+): void {
   for (const p of state.pendingDraftPlans) {
     try {
-      recordDraftPlan(plansPort(deps), deps.projectDir, p.name, p.body)
+      const recorded = recordDraftPlan(plansPort(deps), deps.projectDir, p.name, p.body)
+      // The mirror rides the recorded row: a row that did not land leaves no
+      // file behind, so the artifact never claims a store row it lacks.
+      if (!recorded) continue
+      const mirror = mirrorPlanFile(plansPort(deps), plansDirFor(deps.projectDir), p.name, p.body)
+      if (!mirror.written) {
+        persistPlannerDrop(deps, persistDrop, `plan mirror failed: ${mirror.error}`)
+      }
     } catch (e) {
       try {
         deps.journalTelemetry({ type: "error", error: `planner plan flush: ${String(e)}` })
@@ -1101,6 +1119,53 @@ function flushPendingDraftPlans(deps: EnforceDeps, state: CcSessionState): void 
       }
     }
   }
+}
+/**
+ * Records one planner-drop warning for a mirror failure: the telemetry row
+ * (the diagnosable copy) plus the persisted `planner-drop` row (the
+ * parent-visible latch). Guarded: a fault journals and never escapes the
+ * flush.
+ * @param deps The enforcement deps (the telemetry seam).
+ * @param persistDrop The post-commit row persister.
+ * @param reason The drop reason.
+ */
+function persistPlannerDrop(
+  deps: EnforceDeps,
+  persistDrop: (reason: string) => void,
+  reason: string,
+): void {
+  try {
+    deps.journalTelemetry({ type: "error", error: `planner-drop: ${reason}` })
+    persistDrop(reason)
+  } catch (e) {
+    try {
+      deps.journalTelemetry({ type: "error", error: `planner-drop persist: ${String(e)}` })
+    } catch {
+      // The seam is the error reporter; a seam that throws has nowhere
+      // safer to report to, so the row's loss stays silent (fail-open).
+    }
+  }
+}
+/**
+ * Persists one `planner-drop` row through a follow-up state cycle: the
+ * post-commit flush runs after the enforcement cycle committed, so a
+ * parent-visible warning can only ride its own cycle (the admission replay
+ * restores the latch from the row, last-wins). Fail-open: a cycle that
+ * cannot run drops the warning; the telemetry row already recorded it.
+ * @param payload The host payload (the cycle's identity source).
+ * @param deps The enforcement deps (the storage port).
+ * @param sessionKey The session family key.
+ * @param reason The drop reason.
+ */
+function persistPlannerDropRow(
+  payload: ClaudeCodePayload,
+  deps: EnforceDeps,
+  sessionKey: string,
+  reason: string,
+): void {
+  runStateCycle(deps.store, sessionKey, cycleOptsOf(payload, deps, sessionKey), () => [
+    { type: "planner-drop", reason },
+  ])
 }
 /**
  * Journals the state cycle's overrun: a cycle that could not run within the
@@ -1207,7 +1272,9 @@ function enforceWithState(
     return ALLOW
   }
   flushPendingApprovals(deps, state)
-  flushPendingDraftPlans(deps, state)
+  flushPendingDraftPlans(deps, state, (reason) =>
+    persistPlannerDropRow(payload, deps, sessionKey, reason),
+  )
   return state.verdict
 }
 

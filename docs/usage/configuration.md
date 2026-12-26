@@ -25,6 +25,9 @@ Copying the example is safe as-is: its `agents.bareOutput: []` IS the code
 default in effect, because the loader re-derives the list when it resolves to
 an empty one.
 
+`.opencode/plans/` is the repo-local plans-directory convention where the
+pipeline mirrors recorded planner plans; it is not a config key.
+
 The example also carries `gateMarker` / `verdictMarker` verbatim so you can
 see the format; leave them alone unless you are intentionally changing the
 marker syntax (the shipped subagent definitions emit the canonical markers).
