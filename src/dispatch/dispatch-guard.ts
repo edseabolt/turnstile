@@ -59,6 +59,10 @@ export interface DispatchGuardState {
   /** Parent → plan file names from its latest planner dispatch (the
    *  delivered plan's row-name candidates). */
   plannerPlanTarget: Map<string, string[]>
+  /** Parent → the reviewer-dispatch attempt counter the decision-time
+   *  recheck bumps and passes into the promotion (each refused attempt
+   *  re-reads the journal fallback). */
+  reviewerDispatchAttempts: Map<string, number>
   /** Parent → Date.now() of its latest planner dispatch attempt (the
    *  planner-plan presence gate's freshness anchor). */
   plannerDispatchAt: Map<string, number>
@@ -73,6 +77,10 @@ export interface DispatchGuardState {
   boundTargets(): void
   /** Evicts oldest per-plan maintenance counters past the cap. */
   boundMaintenanceCounts(): void
+  /** Evicts the task-window stamps and the decision-time fallback maps (the
+   *  attempt counter and the memo) past the shared cap, so the two fallback
+   *  maps always evict together. */
+  boundTaskWindows(): void
   /** Journals one task/subagent dispatch entry (the canonical copy). */
   recordDispatch(
     sessionID: string,
@@ -95,7 +103,7 @@ export interface DispatchGuardState {
   /** Journals one engagement transition row. */
   journalEngagement(sessionID: string, engaged: boolean, reason: EngagementReason): void
   /** Re-evaluates evidence correlation for a parent with a pending PASS. */
-  promoteOnEvidence(parent: string): void
+  promoteOnEvidence(parent: string, attempt: number): void
   /** Builds the attribution diagnostic for a gate-unverified refusal. */
   evidenceSearch(sid: string): import("../gates/gates.ts").EvidenceSearch
   /** Resolves the project directory via session.get, caching per session. */
@@ -297,11 +305,31 @@ function consumePlanGrantBody(st: DispatchGuardState, sessionID: string, agent: 
 }
 
 /**
+ * Bumps the parent's reviewer-dispatch attempt counter and returns it: the
+ * attempt number the decision-time journal fallback scopes its
+ * once-per-attempt memo with (each refused dispatch attempt re-reads; a
+ * same-attempt retry does not). Bounded through the shared task-window
+ * bound, so the attempt counter and the fallback memo always evict
+ * together.
+ * @param st The dispatch-guard state.
+ * @param sessionID The dispatching parent session.
+ * @returns The bumped attempt number (1 on the parent's first dispatch).
+ */
+function nextReviewerAttempt(st: DispatchGuardState, sessionID: string): number {
+  const attempt = (st.reviewerDispatchAttempts.get(sessionID) ?? 0) + 1
+  st.reviewerDispatchAttempts.set(sessionID, attempt)
+  st.boundTaskWindows()
+  return attempt
+}
+
+/**
  * Decision-time re-check for a reviewer dispatch: edges may have resolved
  * since the last promotion opportunity (a session.get lookup, a stream
  * event); re-runs the correlation against the fully resolved ledger at the
- * exact moment of enforcement, then lets the guard name what it searched
- * when it refuses.
+ * exact moment of enforcement, repairing from the shared journal when the
+ * in-memory maps hold neither the child's execution nor its edge (another
+ * instance journaled them after this instance booted), then lets the guard
+ * name what it searched when it refuses.
  * @param st The dispatch-guard state.
  * @param sessionID The dispatching session ID.
  */
@@ -310,7 +338,7 @@ function reviewerDecisionRecheckBody(
   sessionID: string,
   agent: string,
 ): void {
-  st.promoteOnEvidence(sessionID)
+  st.promoteOnEvidence(sessionID, nextReviewerAttempt(st, sessionID))
   st.gates.guardReviewerDispatch(sessionID, st.ledger, agent, st.evidenceSearch(sessionID))
 }
 

@@ -539,7 +539,10 @@ function correlateBashEvidence(
       exit,
     })
   }
-  ctx.promoteOnEvidence(ctx.ledger.parentOf(obsSid))
+  // Attempt 0: the delivery path shares the attempt-0 memo (one repair read
+  // per memo state; the reviewer-dispatch recheck re-arms it per refused
+  // attempt).
+  ctx.promoteOnEvidence(ctx.ledger.parentOf(obsSid), 0)
 }
 
 /**

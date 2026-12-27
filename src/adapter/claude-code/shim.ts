@@ -187,6 +187,23 @@ export interface PlanBindingRow {
 }
 
 /**
+ * Telemetry row: one SubagentStop's child→parent attribution linkage, shaped
+ * like the OpenCode journal's `child-edge` row so the shared journal
+ * attributes the adapter's journaled child executions to the parent task.
+ * Attribution telemetry only: the minimal profile consumes no evidence
+ * correlation.
+ */
+export interface ChildEdgeRow {
+  type: "child-edge"
+  /** The sanitized child leg key (the row's session family). */
+  sessionID: string
+  /** The parent session key the stop's session resolved to. */
+  parent: string
+  /** The resolved pipeline stage the child ran as. */
+  agent: string
+}
+
+/**
  * Every row the shim can journal (telemetry, usage capture, and cursor state).
  */
 export type ShimTelemetryRow =
@@ -202,6 +219,7 @@ export type ShimTelemetryRow =
   | EvidenceObservedRow
   | EvidenceCaptureSkipRow
   | PlanBindingRow
+  | ChildEdgeRow
 
 /**
  * Host-facing seams the shim depends on. Injected so tests observe journaling

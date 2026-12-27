@@ -492,6 +492,37 @@ test("readEntries limit caps the result and tailPerFamily keeps the last N per f
   }
 })
 
+test("readEntries newest flips the limit to keep the newest rows in append order", () => {
+  const { opened, dir } = openedStore()
+  try {
+    for (const n of [1, 2, 3, 4, 5]) {
+      seedEntry(opened.store, {
+        harness: "oc",
+        family: "f",
+        ts: `2026-01-0${n}T00:00:00.000Z`,
+        type: "x",
+        payload: JSON.stringify({ n }),
+      })
+    }
+    // Without `newest` the limit keeps the oldest rows; with it the newest
+    // survive, still returned oldest-first.
+    assert.deepEqual(
+      opened.store.readEntries({ limit: 2 }).map((r) => JSON.parse(r.payload).n as number),
+      [1, 2],
+    )
+    assert.deepEqual(
+      opened.store
+        .readEntries({ limit: 2, newest: true })
+        .map((r) => JSON.parse(r.payload).n as number),
+      [4, 5],
+    )
+    // `newest` without a limit bounds nothing, like `limit` alone.
+    assert.equal(opened.store.readEntries({ newest: true }).length, 5)
+  } finally {
+    cleanup(opened, dir)
+  }
+})
+
 test("countEntries counts all rows and rows matching a type filter", () => {
   const { opened, dir } = openedStore()
   try {

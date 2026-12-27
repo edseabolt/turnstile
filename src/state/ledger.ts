@@ -191,6 +191,16 @@ export interface GateLedger {
    */
   reseedEdges(): Array<{ child: string; parent: string; agent: string }>
   /**
+   * Applies one journaled child→parent edge without journaling (the
+   * decision-time journal fallback's repair; a repair must not re-append the
+   * row it folded). LRU-capped like a live registration; marks the parent
+   * live.
+   * @param sessionID The child session ID.
+   * @param parentID The parent session ID.
+   * @param agent The child's resolved emitter agent, or "" when unresolved.
+   */
+  restoreEdge(sessionID: string, parentID: string, agent?: string): void
+  /**
    * Evidence hits restored by the boot replay's `evidence` fold (last-wins
    * journaled timestamp per session over the replay tail), pending the wiring
    * layer's restore into the evidence tracker (`restoreHit`). Like
@@ -1009,7 +1019,7 @@ function foldPlan(entry: Record<string, unknown>, maps: ReplayMaps, sessionID: s
  *     entry.
  * @returns The agent name, or `""` when unattributed.
  */
-function sanitizeReplayAgent(agent: unknown): string {
+export function sanitizeReplayAgent(agent: unknown): string {
   if (typeof agent !== "string" || agent.length > MAX_REPLAY_AGENT_LEN) return ""
   return agent
 }
@@ -1423,7 +1433,7 @@ const MAX_REPLAY_EVIDENCE_TS_LEN = 64
  * @param ts The raw `ts` field of a replayed `evidence` row.
  * @returns The sanitized epoch-ms timestamp (0 when unusable).
  */
-function sanitizeReplayEvidenceTs(ts: unknown): number {
+export function sanitizeReplayEvidenceTs(ts: unknown): number {
   if (typeof ts === "number") {
     if (!Number.isFinite(ts) || ts < 0) return 0
     return Math.floor(ts)
@@ -3119,14 +3129,32 @@ function ledgerEdgeViews(
   | "childToParent"
   | "parentOf"
   | "setParent"
+  | "restoreEdge"
   | "reseedEdges"
   | "markParent"
   | "isParent"
   | "lastParent"
 > {
-  const { childToParent, markParent, isParent, lastParent, parentOf, setParent, reseedEdges } =
-    registry
-  return { childToParent, parentOf, setParent, reseedEdges, markParent, isParent, lastParent }
+  const {
+    childToParent,
+    markParent,
+    isParent,
+    lastParent,
+    parentOf,
+    setParent,
+    restoreEdge,
+    reseedEdges,
+  } = registry
+  return {
+    childToParent,
+    parentOf,
+    setParent,
+    restoreEdge,
+    reseedEdges,
+    markParent,
+    isParent,
+    lastParent,
+  }
 }
 
 /**

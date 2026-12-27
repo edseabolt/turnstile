@@ -28,6 +28,7 @@ import type { GateVerdict } from "../../../src/adapter/core.ts"
 import { appendChainedRowsInTx } from "../../../src/journal/db-journaler.ts"
 import type { JournalStore } from "../../../src/journal/store.ts"
 import {
+  journalChildEdgeRow,
   resolveStopAgent,
   runHookWithState,
   statTranscript,
@@ -42,6 +43,7 @@ import {
 import { createApprovalStore, projectScope } from "../../../src/state/ledger.ts"
 import { stageNamesOf, type ClaudeCodePayload } from "../../../src/adapter/claude-code/shim.ts"
 import type { ShimTelemetryRow } from "../../../src/adapter/claude-code/shim.ts"
+import { sanitizeSessionKey } from "../../../src/adapter/claude-code/identity.ts"
 import { defaultConfig } from "../../../src/config/config.ts"
 import type { TurnstileConfig } from "../../../src/util/types.ts"
 import { defaultDeps } from "../../../claude-code/bin/turnstile-hook.ts"
@@ -147,6 +149,17 @@ function childStopPayload(
 /** A Stop payload for the parent session. */
 function stopPayload(extra: Record<string, unknown> = {}): Record<string, unknown> {
   return { hook_event_name: "Stop", session_id: "sess-1", ...extra }
+}
+
+/**
+ * The child-edge telemetry row an attributed SubagentStop journals (first
+ * attribution only): the sanitized leg keyed under the parent session.
+ * @param legPath The raw `agent_transcript_path` the stop carried.
+ * @param agent The resolved stage the child ran as.
+ * @returns The expected telemetry row.
+ */
+function childEdge(legPath: string, agent: string): ShimTelemetryRow {
+  return { type: "child-edge", sessionID: sanitizeSessionKey(legPath), parent: "sess-1", agent }
 }
 
 /** One DB-backed plan-store fixture: a temp database and a project dir. */
@@ -844,6 +857,65 @@ describe("enforcement wiring: review gate", () => {
     ])
   })
 
+  test("an attributed stop journals one child-edge telemetry row", () => {
+    const { deps, telemetry } = makeDeps()
+    assert.deepEqual(
+      runHookWithState(
+        childStopPayload(GATE_PASS, "test-runner", { agent_transcript_path: "/tmp/c.jsonl" }),
+        deps,
+      ),
+      { action: "allow" },
+    )
+    assert.deepEqual(telemetry[0], childEdge("/tmp/c.jsonl", "test-runner"))
+  })
+
+  test("a re-fired stop journals no second child-edge row", () => {
+    const { deps, telemetry } = makeDeps()
+    const leg = { agent_transcript_path: "/tmp/c.jsonl" }
+    runHookWithState(childStopPayload(GATE_PASS, "test-runner", leg), deps)
+    runHookWithState(childStopPayload("no marker", "test-runner", leg), deps)
+    assert.equal(
+      telemetry.filter((r) => r.type === "child-edge").length,
+      1,
+      "first attribution only",
+    )
+  })
+
+  test("a non-stage agent stop journals no child-edge row", () => {
+    const { deps, telemetry } = makeDeps()
+    runHookWithState(
+      childStopPayload("no marker", "nobody", { agent_transcript_path: "/tmp/c.jsonl" }),
+      deps,
+    )
+    assert.deepEqual(
+      telemetry.filter((r) => r.type === "child-edge"),
+      [],
+    )
+  })
+
+  test("an unattributed stop journals no child-edge row", () => {
+    const { deps, telemetry } = makeDeps()
+    runHookWithState(childStopPayload(GATE_PASS, "test-runner"), deps)
+    assert.deepEqual(
+      telemetry.filter((r) => r.type === "child-edge"),
+      [],
+    )
+  })
+
+  test("a stop payload with no session identity journals no child-edge row", () => {
+    const { deps, telemetry } = makeDeps()
+    // Direct seam: the live entry derives the session key before any gate
+    // runs, so the no-identity guard is reachable only here.
+    journalChildEdgeRow(
+      { hook_event_name: "SubagentStop" },
+      deps,
+      "test-runner",
+      "/tmp/c.jsonl",
+      false,
+    )
+    assert.deepEqual(telemetry, [])
+  })
+
   test("a stop relaying the latest child credit's marker journals the relay row and no duplicate credit", () => {
     // Each runHookWithState call is its own state cycle over the same store,
     // so the relay match comes from replayed rows, not in-process memory.
@@ -859,7 +931,10 @@ describe("enforcement wiring: review gate", () => {
       { type: "stop", agent: "test-runner", leg: "/tmp/c.jsonl" },
       { type: "gate-credit", marker: GATE_PASS, leg: "/tmp/c.jsonl" },
     ])
-    assert.deepEqual(telemetry, [{ type: "stop-credit-relay", kind: "gate", outcome: "relayed" }])
+    assert.deepEqual(telemetry, [
+      childEdge("/tmp/c.jsonl", "test-runner"),
+      { type: "stop-credit-relay", kind: "gate", outcome: "relayed" },
+    ])
   })
 
   test("a marker-less stop after a bare child result allows; a prompt injects the policy once", () => {
@@ -968,7 +1043,10 @@ describe("enforcement wiring: review gate", () => {
     runHookWithState(childStopPayload(GATE_PASS, "test-runner", leg), deps)
     const refire = runHookWithState(childStopPayload("no marker", "test-runner", leg), deps)
     assert.deepEqual(refire, { action: "allow" })
-    assert.deepEqual(telemetry, [{ type: "leg-already-credited", leg: "/tmp/child.jsonl" }])
+    assert.deepEqual(telemetry, [
+      childEdge("/tmp/child.jsonl", "test-runner"),
+      { type: "leg-already-credited", leg: "/tmp/child.jsonl" },
+    ])
     assert.deepEqual(stateRows(store, "sess-1"), [
       { type: "stop", agent: "test-runner", leg: "/tmp/child.jsonl" },
       { type: "gate-credit", marker: GATE_PASS, leg: "/tmp/child.jsonl" },
@@ -995,6 +1073,7 @@ describe("enforcement wiring: review gate", () => {
     )
     assert.deepEqual(refire, { action: "allow" })
     assert.deepEqual(telemetry, [
+      childEdge("/tmp/child.jsonl", "test-runner"),
       // The recognition row precedes the parse, whose fallback decision is
       // journaled before it finds no readable channel.
       { type: "leg-already-credited", leg: "/tmp/child.jsonl" },
@@ -1014,7 +1093,10 @@ describe("enforcement wiring: review gate", () => {
       { type: "gate-credit", marker: GATE_PASS, leg: "/tmp/child.jsonl" },
       { type: "stop", agent: "test-runner", leg: "/tmp/child.jsonl" },
     ])
-    assert.deepEqual(telemetry, [{ type: "leg-already-credited", leg: "/tmp/child.jsonl" }])
+    assert.deepEqual(telemetry, [
+      childEdge("/tmp/child.jsonl", "test-runner"),
+      { type: "leg-already-credited", leg: "/tmp/child.jsonl" },
+    ])
   })
 
   test("a fresh leg of the same stage earns no credit row after another leg was credited", () => {
@@ -1096,6 +1178,7 @@ describe("enforcement wiring: review gate", () => {
     const refire = runHookWithState(childStopPayload("no marker", "plan-reviewer", leg), deps)
     assert.deepEqual(refire, { action: "allow" })
     assert.deepEqual(telemetry, [
+      childEdge("/tmp/child.jsonl", "plan-reviewer"),
       { type: "capture-fallback", reason: "no payload output" },
       // The store holds no plan rows, so the credited verdict binds nothing
       // and the unbound binding is journaled.
@@ -1136,6 +1219,7 @@ describe("enforcement wiring: review gate", () => {
     )
     assert.deepEqual(refire, { action: "allow" })
     assert.deepEqual(telemetry, [
+      childEdge("/tmp/child.jsonl", "plan-reviewer"),
       { type: "capture-fallback", reason: "no payload output" },
       { type: "plan-binding", reason: "unbound", candidates: [], issues: [], plan: "" },
       { type: "leg-already-credited", leg: "/tmp/child.jsonl" },
@@ -1170,6 +1254,7 @@ describe("enforcement wiring: review gate", () => {
     )
     assert.deepEqual(refire, { action: "allow" })
     assert.deepEqual(telemetry, [
+      childEdge("/tmp/child.jsonl", "plan-reviewer"),
       { type: "plan-binding", reason: "unbound", candidates: [], issues: [], plan: "" },
       { type: "leg-already-credited", leg: "/tmp/child.jsonl" },
       { type: "plan-binding", reason: "unbound", candidates: [], issues: [], plan: "" },
@@ -1204,7 +1289,10 @@ describe("enforcement wiring: review gate", () => {
       deps,
     )
     assert.deepEqual(refire, { action: "allow" })
-    assert.deepEqual(telemetry, [{ type: "leg-already-credited", leg: "/tmp/child.jsonl" }])
+    assert.deepEqual(telemetry, [
+      childEdge("/tmp/child.jsonl", "test-runner"),
+      { type: "leg-already-credited", leg: "/tmp/child.jsonl" },
+    ])
     assert.deepEqual(stateRows(store, "sess-1"), [
       { type: "stop", agent: "test-runner", leg: "/tmp/child.jsonl" },
       {
@@ -1232,7 +1320,10 @@ describe("enforcement wiring: review gate", () => {
       deps,
     )
     assert.deepEqual(refire, { action: "allow" })
-    assert.deepEqual(telemetry, [{ type: "leg-already-credited", leg: "/tmp/child.jsonl" }])
+    assert.deepEqual(telemetry, [
+      childEdge("/tmp/child.jsonl", "test-runner"),
+      { type: "leg-already-credited", leg: "/tmp/child.jsonl" },
+    ])
     assert.deepEqual(stateRows(store, "sess-1"), [
       { type: "stop", agent: "test-runner", leg: "/tmp/child.jsonl" },
       { type: "gate-credit", marker: GATE_PASS, leg: "/tmp/child.jsonl" },
@@ -1399,7 +1490,10 @@ describe("enforcement wiring: planner plan capture", () => {
     // leg's stop still records the draft; the store keeps one row.
     assert.equal(planRows(deps, store).length, 1)
     assert.equal(stateRows(store, "sess-1").filter((r) => r.type === "gate-credit").length, 1)
-    assert.deepEqual(telemetry, [{ type: "leg-already-credited", leg: "/tmp/child.jsonl" }])
+    assert.deepEqual(telemetry, [
+      childEdge("/tmp/child.jsonl", "planner"),
+      { type: "leg-already-credited", leg: "/tmp/child.jsonl" },
+    ])
   })
   test("a dropped planner delivery journals a visible drop row", () => {
     const { deps, store, telemetry } = makeDeps()
@@ -1599,6 +1693,7 @@ describe("enforcement wiring: planner plan capture", () => {
     // standard drop row; it never blocks the stop.
     assert.equal(planRows(deps, store).length, 1)
     assert.deepEqual(telemetry, [
+      childEdge("/tmp/p.jsonl", "planner"),
       { type: "error", error: "planner plan delivery dropped: no plan-shaped body" },
     ])
   })
@@ -1626,6 +1721,7 @@ describe("enforcement wiring: planner plan capture", () => {
     )
     assert.equal(planRows(deps, store).length, 1)
     assert.deepEqual(telemetry, [
+      childEdge("/tmp/p.jsonl", "planner"),
       { type: "error", error: "planner plan delivery dropped: no plan name" },
     ])
   })
@@ -1660,6 +1756,8 @@ describe("enforcement wiring: planner plan capture", () => {
       ],
     )
     assert.deepEqual(telemetry, [
+      childEdge("/tmp/a.jsonl", "planner"),
+      childEdge("/tmp/b.jsonl", "planner"),
       { type: "error", error: "planner plan delivery dropped: no plan-shaped body" },
     ])
   })
@@ -1799,6 +1897,7 @@ describe("enforcement wiring: fail-open paths", () => {
       { action: "allow" },
     )
     assert.deepEqual(telemetry, [
+      childEdge("/tmp/child.jsonl", "plan-reviewer"),
       { type: "capture-fallback", reason: "no payload output" },
       // The store holds no plan rows, so the credited verdict binds nothing
       // and the unbound binding is journaled.
@@ -1899,6 +1998,7 @@ describe("enforcement wiring: fail-open paths", () => {
       },
     ])
     assert.deepEqual(telemetry, [
+      childEdge("/tmp/c.jsonl", "plan-reviewer"),
       // The child result's credit binds the sole decomposed plan through the
       // fallback (no plan-reviewer dispatch journaled candidates), so the
       // fallback binding is journaled before the stop's relay row.
@@ -2016,7 +2116,10 @@ describe("enforcement wiring: fail-open paths", () => {
     assert.deepEqual(runHookWithState(stopPayload({ output: `\`${GATE_PASS}\`` }), deps), {
       action: "allow",
     })
-    assert.deepEqual(telemetry, [{ type: "stop-credit-relay", kind: "gate", outcome: "relayed" }])
+    assert.deepEqual(telemetry, [
+      childEdge("/tmp/c.jsonl", "test-runner"),
+      { type: "stop-credit-relay", kind: "gate", outcome: "relayed" },
+    ])
   })
 
   test("a hostile credit row never becomes the stop relay's target", () => {

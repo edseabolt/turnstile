@@ -45,7 +45,7 @@ export function deriveSessionKey(payload: ClaudeCodePayload): string | null {
  * @param raw The raw identity string (non-empty).
  * @returns The sanitized key.
  */
-function sanitizeSessionKey(raw: string): string {
+export function sanitizeSessionKey(raw: string): string {
   return raw.replace(/[^A-Za-z0-9._-]/g, "_").slice(0, 64)
 }
 

@@ -227,6 +227,38 @@ test("reseedChildEdges fail-open: a throwing ledger journals the error and repor
   assert.ok(entries.some((e) => e.type === "error" && String(e.error).startsWith("reseed:")))
 })
 
+// ── decision-time edge repair (restoreEdge) ─────────────────────────────────
+
+test("restoreEdge applies the edge and agent without journaling a child-edge row", () => {
+  const dir = tmpDir()
+  const ledger = ledgerOverJournalerRows(dir, { replayTailLines: 200 })
+  ledger.restoreEdge("c1", "p1", "test-runner")
+  assert.equal(ledger.childToParent.get("c1"), "p1")
+  assert.equal(ledger.parentOf("c1"), "p1")
+  // A repair must not re-append the row it folded.
+  assert.equal(journalEntries(dir).filter((e) => e.type === "child-edge").length, 0)
+  // markParent ran: the repaired parent's bucket is registered as live.
+  assert.equal(ledger.isParent("p1"), true)
+})
+
+test("restoreEdge upgrades the emitter agent and caps like a live registration", () => {
+  const dir = tmpDir()
+  const ledger = ledgerOverJournalerRows(dir, { replayTailLines: 200, maxSessions: 64 })
+  ledger.restoreEdge("c1", "p1")
+  // An empty agent writes nothing into the emitter-agent map...
+  ledger.restoreEdge("c1", "p1", "test-runner")
+  // ...and an upgraded agent lands without journaling.
+  assert.equal(
+    journalEntries(dir).filter((e) => e.type === "child-edge").length,
+    0,
+    "an agent upgrade through the repair path stays silent",
+  )
+  // The cap discipline matches a live registration: flooding past the cap
+  // evicts the oldest edges instead of growing unbounded.
+  for (let i = 0; i < 100; i++) ledger.restoreEdge(`c${i}`, `p${i}`)
+  assert.ok(ledger.childToParent.size <= 64)
+})
+
 // ── setup wiring ─────────────────────────────────────────────────────────────
 
 test("setup re-seeds before hooks register and stamps the heartbeat", async () => {

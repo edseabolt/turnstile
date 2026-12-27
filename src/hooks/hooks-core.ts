@@ -15,6 +15,7 @@ import { loadConfig } from "../config/config.ts"
 import { openRuntimeConfigStore } from "../journal/config-store.ts"
 import { sha256Hex16 } from "../journal/chain.ts"
 import { createJournalerForConfig, type Journaler } from "../journal/journal.ts"
+import { journalEvidenceFor } from "../journal/evidence-fallback.ts"
 import { runStartupGuards } from "../journal/startup-guards.ts"
 import {
   compileMarkerRegex,
@@ -371,8 +372,12 @@ export interface TurnstileContext {
   resolveProjectDir(sessionID: string): Promise<string>
   /** Resolves and caches the parent of a child session via the host API. */
   resolveParent(sessionID: string | undefined): Promise<void>
-  /** Re-evaluates evidence correlation for a parent with a pending PASS. */
-  promoteOnEvidence(parent: string): void
+  /** Re-evaluates evidence correlation for a parent with a pending PASS.
+   *  The `attempt` argument scopes the decision-time journal fallback's
+   *  per-attempt memo: at most one repair read per parent per memo state,
+   *  and each refused dispatch attempt re-arms one more (the delivery/event
+   *  promotion opportunities pass 0; see {@link repairEvidenceOnce}). */
+  promoteOnEvidence(parent: string, attempt: number): void
   /** Builds the attribution diagnostic for a gate-unverified refusal. */
   evidenceSearch(sid: string): EvidenceSearch
   /** Resolves the read-budget key (parent or self) for a session. */
@@ -570,6 +575,12 @@ interface CoreState {
    *  planner-plan presence gate's freshness anchor). */
   plannerDispatchAt: Map<string, number>
   taskWindows: Map<string, number>
+  /** Parent → the last dispatch attempt the decision-time journal fallback
+   *  already tried (the once-per-attempt memo; see {@link repairEvidenceOnce}). */
+  journalFallbackTried: Map<string, number>
+  /** Parent → the reviewer-dispatch attempt counter the decision-time recheck
+   *  bumps and passes into the promotion (each refused attempt re-reads). */
+  reviewerDispatchAttempts: Map<string, number>
   planGateAsks: Map<string, { sessionID: string; recordedAt: number; plan?: string }>
   maxTrackedPlanAsks: number
   awaitingPlanAsk: Map<string, number>
@@ -731,7 +742,7 @@ interface CoreState {
   /** See {@link hasLiveHandsOnAsk}. */
   hasLiveHandsOnAsk(sid: string): boolean
   /** See {@link promoteOnEvidence}. */
-  promoteOnEvidence(parent: string): void
+  promoteOnEvidence(parent: string, attempt: number): void
   /** See {@link evidenceSearch}. */
   evidenceSearch(sid: string): EvidenceSearch
   /** See {@link readBudgetKey}. */
@@ -1062,6 +1073,8 @@ function boundTargets(st: CoreState): void {
 
 function boundTaskWindows(st: CoreState): void {
   evictTo(st.taskWindows, st.maxTrackedLookups)
+  evictTo(st.journalFallbackTried, st.maxTrackedLookups)
+  evictTo(st.reviewerDispatchAttempts, st.maxTrackedLookups)
 }
 
 function boundPlanAsks(st: CoreState): void {
@@ -1171,26 +1184,95 @@ function hasLiveHandsOnAsk(st: CoreState, sid: string): boolean {
   return latchHasLive(handsOnAskMaps(st), sid)
 }
 
-function promoteOnEvidence(st: CoreState, parent: string): void {
+/**
+ * Promotes a pending unverified PASS now that its evidence correlates: flips
+ * the bucket's gate flag, journals the verified promotion row, and stamps
+ * the task-complete boundary.
+ * @param st The core state.
+ * @param parent The parent session ID.
+ * @param ps The parent's bucket (its `unverifiedPass` is cleared).
+ */
+function promoteGatePass(st: CoreState, parent: string, ps: GateState): void {
+  ps.hasGatePass = true
+  ps.unverifiedPass = ""
+  st.journaler.journal({
+    type: "gate",
+    sessionID: parent,
+    result: "PASS",
+    event: "promoted",
+    verified: true,
+    mode: st.config.gateEvidence,
+    ...(ps.taskFingerprint !== "" ? { fp: ps.taskFingerprint } : {}),
+  })
+  // The gate's green flip is the task's completion boundary:
+  // the flip journals its task-complete companion row and stamps the
+  // retire, so the next admitted prompt starts a fresh scope.
+  st.markTaskComplete(parent, ps)
+  st.journaler.traceEvent("test-runner", "gate", "GATE: PASS promoted on evidence", parent)
+}
+
+/**
+ * Runs the decision-time journal fallback at most once per (parent, attempt):
+ * reads the journaled child edges naming the parent and the in-window exit-0
+ * executions (another plugin instance or a reload journaled them after this
+ * instance booted, so the in-memory maps hold neither), restores them into
+ * the ledger's edge map and the evidence tracker, and reports whether
+ * anything was restored. The memo (`journalFallbackTried`) makes a retried
+ * same-attempt call skip the read, so each refused dispatch attempt triggers
+ * at most one bounded read; a new attempt (the next refused dispatch)
+ * re-reads and admits once the evidence has landed.
+ * @param st The core state.
+ * @param parent The parent session ID.
+ * @param window The parent's task window (epoch ms; 0 bounds nothing).
+ * @param attempt The dispatch attempt number the caller is deciding.
+ * @returns True when the journal yielded hits (the caller re-checks `has`).
+ */
+function repairEvidenceOnce(
+  st: CoreState,
+  parent: string,
+  window: number,
+  attempt: number,
+): boolean {
+  if (st.journalFallbackTried.get(parent) === attempt) return false
+  st.journalFallbackTried.set(parent, attempt)
+  // One shared bound for both fallback maps (the memo and the attempt
+  // counter), so cap pressure can never evict them asymmetrically.
+  st.boundTaskWindows()
+  const { edges, hits } = journalEvidenceFor(
+    st.journaler.store,
+    st.journaler.harness,
+    parent,
+    window,
+  )
+  if (hits.length === 0) return false
+  for (const e of edges) st.ledger.restoreEdge(e.child, parent, e.agent)
+  for (const h of hits) st.evidence.restoreHit(h.session, h.ts)
+  return true
+}
+
+/**
+ * Re-evaluates evidence correlation for a parent with a pending unverified
+ * PASS: when the in-memory tracker cannot correlate, the decision-time
+ * journal fallback repairs from the shared journal once per attempt before
+ * the promotion runs (see {@link repairEvidenceOnce}). The read fires only
+ * while a PASS sits unverified and the in-memory check has already failed;
+ * otherwise the observe path never reads. The delivery/event promotion
+ * opportunities pass attempt 0 (the memo dedupes same-attempt retries, and
+ * each refused dispatch attempt re-arms one more read); the
+ * reviewer-dispatch recheck passes its per-parent attempt counter, so a
+ * blocked premature dispatch followed by the test-runner's evidence landing
+ * admits the retry.
+ * @param st The core state.
+ * @param parent The parent session ID.
+ * @param attempt The dispatch attempt number (0 for the delivery/event paths).
+ */
+function promoteOnEvidence(st: CoreState, parent: string, attempt: number): void {
   const ps = st.ledger.peek(parent)
-  if (ps && ps.unverifiedPass && st.evidence.has(parent, st.taskWindows.get(parent) ?? 0)) {
-    ps.hasGatePass = true
-    ps.unverifiedPass = ""
-    st.journaler.journal({
-      type: "gate",
-      sessionID: parent,
-      result: "PASS",
-      event: "promoted",
-      verified: true,
-      mode: st.config.gateEvidence,
-      ...(ps.taskFingerprint !== "" ? { fp: ps.taskFingerprint } : {}),
-    })
-    // The gate's green flip is the task's completion boundary:
-    // the flip journals its task-complete companion row and stamps the
-    // retire, so the next admitted prompt starts a fresh scope.
-    st.markTaskComplete(parent, ps)
-    st.journaler.traceEvent("test-runner", "gate", "GATE: PASS promoted on evidence", parent)
-  }
+  if (!ps || ps.unverifiedPass === "") return
+  const window = st.taskWindows.get(parent) ?? 0
+  if (!st.evidence.has(parent, window) && !repairEvidenceOnce(st, parent, window, attempt)) return
+  if (!st.evidence.has(parent, window)) return
+  promoteGatePass(st, parent, ps)
 }
 
 function evidenceSearch(st: CoreState, sid: string): EvidenceSearch {
@@ -2393,6 +2475,17 @@ function buildCoreTaskWindowMaps(st: CoreState): void {
   // join (fail-open, documented). Capped via boundTaskWindows, the same
   // eviction idiom as boundDispatches.
   st.taskWindows = new Map<string, number>()
+
+  // Parent → the last dispatch attempt the decision-time journal fallback
+  // already tried for (see repairEvidenceOnce): the once-per-attempt memo
+  // that bounds the fallback to one journal read per refused dispatch
+  // attempt. Capped via boundTaskWindows, the same eviction idiom.
+  st.journalFallbackTried = new Map<string, number>()
+
+  // Parent → the reviewer-dispatch attempt counter the decision-time recheck
+  // bumps and passes into the promotion (each refused attempt re-reads the
+  // journal fallback). Capped via boundTaskWindows, the same eviction idiom.
+  st.reviewerDispatchAttempts = new Map<string, number>()
 
   // ── concern modules (10b) ─────────────────────────────────────────────────
   // The dispatch-guard, bash-write-guard, and prompt-admission concerns live
