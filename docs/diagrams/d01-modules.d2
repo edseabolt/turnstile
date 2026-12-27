@@ -58,6 +58,7 @@ core: "src/ — one concern per boundary" {
   journal: "journal.ts\nJournaler seam + createJournalerForConfig\n(home resolvers, DB open)"
   summary: "summary.ts\nsession-end summary counting + one-line\nformatting over parsed entries (pure)"
   dbread: "db-read.ts\nread surface over the storage port:\nentriesForSession shapes stored rows\ninto the parsed entries consumers\nread (fail-open)"
+  evidencefallback: "journal/evidence-fallback.ts\ndecision-time journal evidence\nfallback: the fail-open read folding\njournaled child-edge rows and\nin-window evidence rows for the\nreviewer-dispatch gate's repair\n(journalEvidenceFor)"
   policy: "policy.ts\norchestratorPolicyFor prose\nbuilt from resolved config"
   scratch: "scratch.ts\nisScratchTarget: temp-dir write/edit\nexemption predicate (zero-governance)"
   intent: "intent.ts\nclassifyIntent: implementation-intent\nsignals vs deliberate non-intent"
@@ -260,6 +261,10 @@ core.hooksevents -> core.summary
 core.eventstreamhandlers -> core.dbread
 core.dbread -> core.storeport: "type-only"
 core.dbread -> core.journal: "type-only"
+core.hookscore -> core.evidencefallback
+core.evidencefallback -> core.storeport: "type-only"
+core.evidencefallback -> core.ledger: "type-only"
+core.evidencefallback -> core.dbjournaler: "type-only"
 core.summary -> core.journal: "type-only"
 core.hookssession -> core.hookscore: "type-only"
 core.hookspermission -> core.hookscore: "type-only"

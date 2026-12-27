@@ -53,3 +53,18 @@ The `planReviewAsk` config key is shared across hosts, but the Claude Code
 adapter implements no ask surface for it: with the key on, Claude Code
 keeps the passive-marker flow. The full ask semantics live in
 [features.md](../usage/features.md), the canonical home for the feature.
+
+## Child attribution rows
+
+The minimal profile has no reviewer-dispatch evidence gate: the review
+gate earns credit from markers and never blocks a stop, so the OpenCode
+gate-unverified refusal (#673's gate) has no Claude Code counterpart. What
+the adapter contributes to the same attribution chain is the parent
+linkage: when a SubagentStop attributes a pipeline child leg (the
+dispatch-queue resolution), the adapter journals one OpenCode-shaped
+`child-edge` telemetry row (`sessionID` = the sanitized child leg,
+`parent` = the session key, `agent` = the resolved stage), first
+attribution only. The row is replay-inert state (unknown row types fold
+nothing) and makes the adapter's journaled Bash evidence rows attributable
+to the parent task in the shared journal, for the evidence CLI and any
+future evidence-consuming surface.
