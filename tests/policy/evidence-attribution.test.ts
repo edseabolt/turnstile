@@ -606,7 +606,7 @@ test("the fallback reads at most once per attempt and a new attempt re-reads", (
   const promoted = () =>
     journalEntries(dir).filter((l) => l.type === "gate" && l.event === "promoted")
   // Attempt 1: the repair restores the edge and the degraded hit, but the
-  // correlation still fails (0 predates the window) — no promotion.
+  // correlation still fails (0 predates the window), so no promotion.
   ctx.promoteOnEvidence("p1", 1)
   assert.equal(promoted().length, 0)
   // A good evidence row lands; the same attempt is a memo hit (no re-read).

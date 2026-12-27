@@ -19,15 +19,17 @@ every stage).
 Decision-time journal fallback: when a pending unverified PASS cannot
 correlate against the in-memory evidence tracker (another plugin instance
 or a reload journaled the child's execution and edge after this instance
-booted), the promotion path reads the journal once per refused dispatch
-attempt (`journalEvidenceFor` in `src/journal/evidence-fallback.ts`).
+booted), the promotion path repairs from the journal
+(`journalEvidenceFor` in `src/journal/evidence-fallback.ts`).
 Journaled `child-edge` rows naming the parent restore their edges
 (`restoreEdge`, never re-journaled); in-window `evidence` rows for the
 parent or those children restore into the tracker (`restoreHit`). A
 repaired correlation promotes the PASS exactly like a live one. The read
 is fail-open (a database failure repairs nothing and the refusal stands)
-and bounded per refused attempt, so the hot observe path never reads and
-a blocked dispatch gains at most one bounded read.
+and bounded: at most one repair read per parent per memo state, and each
+refused dispatch attempt re-arms one more. The observe path reads only
+while an unverified PASS is pending and the in-memory check has already
+failed, so a blocked dispatch gains at most one bounded read.
 
 ## Plan approval
 

@@ -14,12 +14,16 @@ import { REPLAY_SESSION_RE } from "./db-journaler.ts"
 import { sanitizeReplayAgent, sanitizeReplayEvidenceTs } from "../state/ledger.ts"
 import type { EntryRow, JournalStore } from "./store.ts"
 
-/** Upper bound on the `child-edge` rows one fallback read folds (edges are
- * few; the bound keeps a hostile tail from ballooning the read). */
-const MAX_EDGE_ROWS = 1000
+/** Upper bound on the `child-edge` rows one fallback read folds. The read
+ * takes the NEWEST rows matching the filter (the `newest` filter flag) and
+ * truncates from their oldest end, so a journal holding more rows than the
+ * bound still folds the current parent's recent rows; the bound only keeps
+ * a hostile tail from ballooning the read. */
+export const MAX_EDGE_ROWS = 1000
 
-/** Upper bound on the `evidence` rows one fallback read folds. */
-const MAX_EVIDENCE_ROWS = 500
+/** Upper bound on the `evidence` rows one fallback read folds (the same
+ * newest-tail semantics as {@link MAX_EDGE_ROWS}). */
+export const MAX_EVIDENCE_ROWS = 500
 
 /** The journaled state one fallback read folded, ready to restore into the
  * ledger's edge map and the evidence tracker. */
@@ -70,7 +74,12 @@ function foldEdges(
   parent: string,
 ): Array<{ child: string; agent: string }> {
   const agents = new Map<string, string>()
-  for (const row of store.readEntries({ harness, type: "child-edge", limit: MAX_EDGE_ROWS })) {
+  for (const row of store.readEntries({
+    harness,
+    type: "child-edge",
+    limit: MAX_EDGE_ROWS,
+    newest: true,
+  })) {
     if (row.sessionID === null || !REPLAY_SESSION_RE.test(row.sessionID)) continue
     const entry = payloadOf(row)
     if (entry === null || entry.parent !== parent) continue
@@ -105,6 +114,7 @@ function foldHits(
     type: "evidence",
     since: sinceIso,
     limit: MAX_EVIDENCE_ROWS,
+    newest: true,
   })) {
     const entry = payloadOf(row)
     if (entry === null || entry.event !== "observed" || entry.exit !== 0) continue

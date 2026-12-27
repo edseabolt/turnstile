@@ -77,6 +77,10 @@ export interface DispatchGuardState {
   boundTargets(): void
   /** Evicts oldest per-plan maintenance counters past the cap. */
   boundMaintenanceCounts(): void
+  /** Evicts the task-window stamps and the decision-time fallback maps (the
+   *  attempt counter and the memo) past the shared cap, so the two fallback
+   *  maps always evict together. */
+  boundTaskWindows(): void
   /** Journals one task/subagent dispatch entry (the canonical copy). */
   recordDispatch(
     sessionID: string,
@@ -304,7 +308,9 @@ function consumePlanGrantBody(st: DispatchGuardState, sessionID: string, agent: 
  * Bumps the parent's reviewer-dispatch attempt counter and returns it: the
  * attempt number the decision-time journal fallback scopes its
  * once-per-attempt memo with (each refused dispatch attempt re-reads; a
- * same-attempt retry does not). Bounded like the other per-parent maps.
+ * same-attempt retry does not). Bounded through the shared task-window
+ * bound, so the attempt counter and the fallback memo always evict
+ * together.
  * @param st The dispatch-guard state.
  * @param sessionID The dispatching parent session.
  * @returns The bumped attempt number (1 on the parent's first dispatch).
@@ -312,7 +318,7 @@ function consumePlanGrantBody(st: DispatchGuardState, sessionID: string, agent: 
 function nextReviewerAttempt(st: DispatchGuardState, sessionID: string): number {
   const attempt = (st.reviewerDispatchAttempts.get(sessionID) ?? 0) + 1
   st.reviewerDispatchAttempts.set(sessionID, attempt)
-  evictTo(st.reviewerDispatchAttempts, st.config.maxSessions)
+  st.boundTaskWindows()
   return attempt
 }
 
@@ -320,9 +326,9 @@ function nextReviewerAttempt(st: DispatchGuardState, sessionID: string): number 
  * Decision-time re-check for a reviewer dispatch: edges may have resolved
  * since the last promotion opportunity (a session.get lookup, a stream
  * event); re-runs the correlation against the fully resolved ledger at the
- * exact moment of enforcement — repairing from the shared journal when the
+ * exact moment of enforcement, repairing from the shared journal when the
  * in-memory maps hold neither the child's execution nor its edge (another
- * instance journaled them after this instance booted) — then lets the guard
+ * instance journaled them after this instance booted), then lets the guard
  * name what it searched when it refuses.
  * @param st The dispatch-guard state.
  * @param sessionID The dispatching session ID.

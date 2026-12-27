@@ -3,13 +3,23 @@
  * helper reads the journaled `child-edge` rows naming the parent (last-wins
  * per child, hostile keys and agents degraded) and the in-window exit-0
  * `evidence` rows for the parent or those edge children, and fails open (a
- * throwing store or a hostile parent folds nothing).
+ * throwing store or a hostile parent folds nothing). A real-store test pins
+ * the newest-tail read: rows past the fold caps never hide the current
+ * parent's rows.
  */
 
 import assert from "node:assert/strict"
+import * as fs from "node:fs"
+import * as os from "node:os"
+import * as path from "node:path"
 import { test } from "node:test"
 
-import { journalEvidenceFor } from "../../src/journal/evidence-fallback.ts"
+import {
+  journalEvidenceFor,
+  MAX_EDGE_ROWS,
+  MAX_EVIDENCE_ROWS,
+} from "../../src/journal/evidence-fallback.ts"
+import { openDatabase } from "../../src/journal/db.ts"
 import type { EntryFilter, EntryRow, JournalStore } from "../../src/journal/store.ts"
 
 /** An ISO stamp comfortably after the epoch-bound windows the tests use. */
@@ -46,8 +56,10 @@ function row(
 
 /**
  * Builds a storage-port stub over canned rows, honoring the filter fields
- * the fold helper passes (`harness`, `type`, `since`, `limit`) the same way
- * the SQLite port does (lexicographic ISO `since`, append order).
+ * the fold helper passes (`harness`, `type`, `since`, `limit`, `newest`) the
+ * same way the SQLite port does (lexicographic ISO `since`, append order;
+ * `limit` keeps the OLDEST rows unless `newest` is set, which keeps the
+ * newest).
  * @param rows The canned rows, oldest-first.
  * @returns The stub store.
  */
@@ -60,7 +72,8 @@ function storeWith(rows: EntryRow[]): JournalStore {
           (filter?.type === undefined || r.type === filter.type) &&
           (filter?.since === undefined || r.ts >= filter.since),
       )
-      return filter?.limit === undefined ? matched : matched.slice(-filter.limit)
+      if (filter?.limit === undefined) return matched
+      return filter.newest === true ? matched.slice(-filter.limit) : matched.slice(0, filter.limit)
     },
   } as unknown as JournalStore
 }
@@ -164,4 +177,72 @@ test("journalEvidenceFor returns the empty fold when the store throws", () => {
     },
   } as unknown as JournalStore
   assert.deepEqual(journalEvidenceFor(store, "opencode", "p1", 0), { edges: [], hits: [] })
+})
+
+/**
+ * Appends rows through the real SQLite store in one write unit. Rows are
+ * plain inserts (the fold parses payloads and never verifies the chain).
+ * @param store The real store to insert through.
+ * @param rows The rows to append, in append order.
+ */
+function seedRealRows(
+  store: JournalStore,
+  rows: Array<{ type: string; sessionID: string; payload: Record<string, unknown> }>,
+): void {
+  store.withImmediateWrite((tx) => {
+    for (const r of rows) {
+      tx.insertEntry({
+        harness: "opencode",
+        family: r.sessionID,
+        ts: TS,
+        type: r.type,
+        sessionID: r.sessionID,
+        payload: JSON.stringify({ ...r.payload, ts: TS }),
+        prevHash: "",
+        hash: "",
+      })
+    }
+  })
+}
+
+test("journalEvidenceFor reads the newest tail: rows past the caps never hide the current parent", () => {
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), "turnstile-fallback-tail-"))
+  const opened = openDatabase(path.join(dir, "t.db"))
+  try {
+    const store = opened.store
+    const rows = []
+    for (let i = 0; i < MAX_EDGE_ROWS; i++) {
+      rows.push({
+        type: "child-edge",
+        sessionID: `old-child-${i}`,
+        payload: { type: "child-edge", sessionID: `old-child-${i}`, parent: `old-parent-${i}` },
+      })
+    }
+    for (let i = 0; i < MAX_EVIDENCE_ROWS; i++) {
+      rows.push({
+        type: "evidence",
+        sessionID: `old-child-${i}`,
+        payload: { type: "evidence", sessionID: `old-child-${i}`, event: "observed", exit: 0 },
+      })
+    }
+    rows.push(
+      {
+        type: "child-edge",
+        sessionID: "c1",
+        payload: { type: "child-edge", sessionID: "c1", parent: "p1", agent: "reviewer" },
+      },
+      {
+        type: "evidence",
+        sessionID: "c1",
+        payload: { type: "evidence", sessionID: "c1", event: "observed", exit: 0 },
+      },
+    )
+    seedRealRows(store, rows)
+    const folded = journalEvidenceFor(store, "opencode", "p1", 0)
+    assert.deepEqual(folded.edges, [{ child: "c1", agent: "reviewer" }])
+    assert.deepEqual(folded.hits, [{ session: "c1", ts: Date.parse(TS) }])
+  } finally {
+    opened.close()
+    fs.rmSync(dir, { recursive: true, force: true })
+  }
 })

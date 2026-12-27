@@ -374,10 +374,9 @@ export interface TurnstileContext {
   resolveParent(sessionID: string | undefined): Promise<void>
   /** Re-evaluates evidence correlation for a parent with a pending PASS.
    *  The `attempt` argument scopes the decision-time journal fallback's
-   *  once-per-attempt memo: the reviewer-dispatch recheck passes its
-   *  per-parent attempt counter (each refused attempt re-reads), while the
-   *  delivery/event promotion opportunities pass 0 (one repair read per
-   *  parent per process; see {@link repairEvidenceOnce}). */
+   *  per-attempt memo: at most one repair read per parent per memo state,
+   *  and each refused dispatch attempt re-arms one more (the delivery/event
+   *  promotion opportunities pass 0; see {@link repairEvidenceOnce}). */
   promoteOnEvidence(parent: string, attempt: number): void
   /** Builds the attribution diagnostic for a gate-unverified refusal. */
   evidenceSearch(sid: string): EvidenceSearch
@@ -1236,7 +1235,9 @@ function repairEvidenceOnce(
 ): boolean {
   if (st.journalFallbackTried.get(parent) === attempt) return false
   st.journalFallbackTried.set(parent, attempt)
-  evictTo(st.journalFallbackTried, st.maxTrackedLookups)
+  // One shared bound for both fallback maps (the memo and the attempt
+  // counter), so cap pressure can never evict them asymmetrically.
+  st.boundTaskWindows()
   const { edges, hits } = journalEvidenceFor(
     st.journaler.store,
     st.journaler.harness,
@@ -1253,13 +1254,14 @@ function repairEvidenceOnce(
  * Re-evaluates evidence correlation for a parent with a pending unverified
  * PASS: when the in-memory tracker cannot correlate, the decision-time
  * journal fallback repairs from the shared journal once per attempt before
- * the promotion runs (see {@link repairEvidenceOnce}). The read never fires
- * on the hot observe path: it only runs while a PASS sits unverified and the
- * in-memory check has already failed. The delivery/event promotion
- * opportunities pass attempt 0 (their repair is deduped to once per parent
- * per process); the reviewer-dispatch recheck passes its per-parent attempt
- * counter, so a blocked premature dispatch followed by the test-runner's
- * evidence landing admits the retry.
+ * the promotion runs (see {@link repairEvidenceOnce}). The read fires only
+ * while a PASS sits unverified and the in-memory check has already failed;
+ * otherwise the observe path never reads. The delivery/event promotion
+ * opportunities pass attempt 0 (the memo dedupes same-attempt retries, and
+ * each refused dispatch attempt re-arms one more read); the
+ * reviewer-dispatch recheck passes its per-parent attempt counter, so a
+ * blocked premature dispatch followed by the test-runner's evidence landing
+ * admits the retry.
  * @param st The core state.
  * @param parent The parent session ID.
  * @param attempt The dispatch attempt number (0 for the delivery/event paths).

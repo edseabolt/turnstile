@@ -202,8 +202,10 @@ function likePattern(query) {
 
 /**
  * Builds the entries query for one filter: the shared predicates, the
- * per-family tail as a window-function rank when requested, and the result
- * order (global id ascending, which is per-family sequence order too).
+ * per-family tail as a window-function rank when requested, the newest-tail
+ * wrap when `newest` is set (the limit then truncates from the oldest end
+ * of the newest window), and the result order (global id ascending, which
+ * is per-family sequence order too).
  * @param {Record<string, unknown>} [filter] The port entry filter.
  * @returns {{ sql: string, params: unknown[] }} The query and bind values.
  */
@@ -218,6 +220,18 @@ function readEntriesQuery(filter) {
       filter,
       [...params, tail],
     )
+  }
+  // The newest-tail read: a descending inner select takes the newest rows
+  // (the limit binds inside it), the ascending outer select restores
+  // append order, so a capped read truncates from the oldest end of the
+  // window instead of dropping the newest rows entirely.
+  if (filter?.newest === true) {
+    const inner = withLimit(
+      `SELECT ${ENTRY_COLUMNS} FROM entries${whereSql(where)} ORDER BY id DESC`,
+      filter,
+      params,
+    )
+    return { sql: `SELECT ${ENTRY_COLUMNS} FROM (${inner.sql}) ORDER BY id`, params: inner.params }
   }
   return withLimit(
     `SELECT ${ENTRY_COLUMNS} FROM entries${whereSql(where)} ORDER BY id`,
