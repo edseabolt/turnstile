@@ -53,8 +53,11 @@ export function isInactive(counts: SessionSummaryCounts): boolean {
  * marker row; it is still excluded by the same filter, and the resulting
  * undercount is accepted, not compensated here); dispatch entries stamped
  * `blocked:true` count premature dispatches blocked; gate `WAIVED` entries
- * count waivers; `loop-suspended` entries count loop suspensions. Pure;
- * throws nothing.
+ * count waivers; `loop-suspended` entries count loop suspensions. Telemetry
+ * rows (`tool-cycle`, `evidence`, the capture-skip rows, and the other
+ * audit-only types) are deliberately not folded: the summary counts
+ * user-visible activity, and the internal counters those rows carry have no
+ * summary surface. Pure; throws nothing.
  * @param entries The parsed journal entries, oldest-first.
  * @param sessionID The session the counts are derived for.
  * @returns The counts for that session.

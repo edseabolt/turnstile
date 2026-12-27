@@ -182,6 +182,28 @@ export interface EvidenceCaptureSkipRow {
 }
 
 /**
+ * Telemetry row: one observed tool call counted by the adapter's tool-loop
+ * guard (the journal-backed cycle counter the latch decision reads). The
+ * hashed target never carries path or command text.
+ */
+export interface ToolCycleRow {
+  type: "tool-cycle"
+  /** The session family key the row counts under. */
+  sessionID: string
+  /** The tool name. */
+  tool: string
+  /** The sha256-16 normalized target hash. */
+  target: string
+}
+
+/** Telemetry row: a PostToolUse payload the tool-loop guard skipped. */
+export interface ToolLoopSkipRow {
+  type: "tool-loop-skip"
+  /** Why the guard skipped the payload. */
+  reason: "no-session-identity"
+}
+
+/**
  * Telemetry row recording why a plan approval bound the way it did: appended
  * when the binding resolved through a fallback or resolved nothing (a
  * candidates- or issue-bound approval journals nothing new). Mirrors the
@@ -232,6 +254,8 @@ export type ShimTelemetryRow =
   | StopCreditRelayRow
   | EvidenceObservedRow
   | EvidenceCaptureSkipRow
+  | ToolCycleRow
+  | ToolLoopSkipRow
   | PlanBindingRow
   | ChildEdgeRow
 

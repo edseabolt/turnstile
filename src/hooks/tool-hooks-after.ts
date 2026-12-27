@@ -26,7 +26,12 @@ import { observeToolEvent } from "./surface-selfcheck.ts"
 import { provOverrideEntry } from "../journal/decision-ledger.ts"
 import { sha256Hex16 } from "../journal/chain.ts"
 import { QUESTION_RE, findAgentMarkerNearMisses, parseQuestionMarker } from "../markers/markers.ts"
-import { describeToolTarget, normalizeToolTarget } from "../policy/loop-guard.ts"
+import {
+  describeToolTarget,
+  evaluateToolLoop,
+  normalizeToolTarget,
+  toolLoopSuspensionRows,
+} from "../policy/loop-guard.ts"
 import { toolLoopSuspendedMessage } from "../gates/gate-messages.ts"
 import type { TurnstileContext } from "./hooks-core.ts"
 import type { MarkerEvent, ToolHookEvent, ToolResult } from "../util/types.ts"
@@ -620,13 +625,37 @@ function afterWriteEdit(ctx: TurnstileContext, event: ToolHookEvent): void {
 }
 
 /**
+ * Rewrites a suspended call's result into the synthetic suspension failure
+ * and stamps the metadata the suspended-read skip keys off. An absent result
+ * is left absent (the rows still journal).
+ * @param event The host execute.after tool-hook payload (mutated in place).
+ * @param tool The tool name.
+ * @param count The cycle count to name in the message.
+ * @param threshold The configured threshold.
+ */
+function rewriteToolLoopResult(
+  event: ToolHookEvent,
+  tool: string,
+  count: number,
+  threshold: number,
+): void {
+  if (!event.result) return
+  event.result.output = toolLoopSuspendedMessage(tool, count, threshold)
+  const meta = (event.result.metadata ??= {})
+  ;(meta as Record<string, unknown>)["turnstile"] = "loop-suspended"
+}
+
+/**
  * The tool-kind loop guard: counts identical tool calls (tool name + hash of
  * the arguments) per calling session and, past `loopGuard.tool.threshold`,
  * rewrites the call's result into a synthetic failure so the agent
- * experiences a failure and breaks the cycle. Task/subagent deliveries never
- * reach this body (their loops are the dispatch caps' and the gate/verdict
- * guards' domain). Fail-open: any internal error journals `type:"error"` and
- * returns: the real result stands and nothing throws out of execute.after.
+ * experiences a failure and breaks the cycle. The suspension latches per
+ * (session, tool, target): a target already suspended re-issues the message
+ * but is not re-counted and journals no further rows. Task/subagent
+ * deliveries never reach this body (their loops are the dispatch caps' and
+ * the gate/verdict guards' domain). Fail-open: any internal error journals
+ * `type:"error"` and returns: the real result stands and nothing throws out
+ * of execute.after.
  * @param ctx The shared per-setup context.
  * @param event The host execute.after tool-hook payload (mutated in place on
  *     a suspension).
@@ -638,41 +667,36 @@ function guardToolLoop(ctx: TurnstileContext, event: ToolHookEvent): void {
     if (sid === "") return
     const tool = String(event.tool)
     const target = normalizeToolTarget(tool, event.input ?? {})
-    const count = ctx.loopGuard.recordCycle("tool", sid, {
-      target,
-      text: describeToolTarget(tool),
-      count: 0,
-    })
     const threshold = ctx.config.loopGuard.tool.threshold
+    const prior = ctx.loopGuard.cycleFor("tool", sid, target)
     // The threshold-th identical call still delivers its real result; the
-    // next one is suspended.
-    if (count <= threshold) return
-    ctx.journaler.journal({
-      type: "loop-suspended",
-      sessionID: sid,
-      kind: "tool",
-      tool,
-      target,
-      cycles: count,
-      threshold,
-    })
-    // Uniform block-reason journaling: every enforcement block carries a
-    // `blocked` row with a machine-readable reason (the shape the status/stats
-    // reason folds accept), so the reason breakdown counts this suspension too.
-    ctx.journaler.journal({
-      type: "blocked",
-      sessionID: sid,
-      tool,
-      reason: "tool-loop-suspended",
-      kind: "tool",
-      target,
-      cycles: count,
-      threshold,
-    })
-    if (!event.result) return
-    event.result.output = toolLoopSuspendedMessage(tool, count, threshold)
-    const meta = (event.result.metadata ??= {})
-    ;(meta as Record<string, unknown>)["turnstile"] = "loop-suspended"
+    // next one is suspended. A latched target is not re-counted.
+    const count =
+      prior !== null && prior.count > threshold
+        ? prior.count
+        : ctx.loopGuard.recordCycle("tool", sid, {
+            target,
+            text: describeToolTarget(tool),
+            count: 0,
+          })
+    const decision = evaluateToolLoop(prior, count, threshold)
+    if (decision.action !== "suspend") return
+    if (!decision.latched) {
+      // Uniform block-reason journaling: every enforcement block carries a
+      // `blocked` row with a machine-readable reason (the shape the
+      // status/stats reason folds accept), so the reason breakdown counts
+      // this suspension too.
+      for (const row of toolLoopSuspensionRows({
+        sessionID: sid,
+        tool,
+        target,
+        count: decision.count,
+        threshold,
+      })) {
+        ctx.journaler.journal(row)
+      }
+    }
+    rewriteToolLoopResult(event, tool, decision.count, threshold)
   } catch (e) {
     ctx.journaler.journal({
       type: "error",

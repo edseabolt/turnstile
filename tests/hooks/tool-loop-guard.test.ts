@@ -290,3 +290,48 @@ test("tool loop guard: counters are per calling session", async () => {
     dispose()
   }
 })
+
+/** A latched target re-issues the suspension message but is not re-counted
+ *  and journals no further rows (the latch: the noise stops, the steering
+ *  keeps flowing). */
+test("tool loop guard: a latched target re-issues the message without new rows", async () => {
+  const { h, dispose, metricsDir } = await bootLoop()
+  try {
+    await fireBash(h, "p1", "npm test")
+    await fireBash(h, "p1", "npm test")
+    const first = await fireBash(h, "p1", "npm test")
+    assert.ok(String(first.result.output).startsWith("[turnstile] loop suspended:"))
+    for (let i = 0; i < 3; i++) {
+      const event = await fireBash(h, "p1", "npm test")
+      assert.ok(String(event.result.output).startsWith("[turnstile] loop suspended:"))
+      assert.equal(event.result.metadata.turnstile, "loop-suspended")
+    }
+    assert.equal(journalEntries(metricsDir).filter((e) => e.type === "blocked").length, 1)
+    assert.equal(journalEntries(metricsDir).filter((e) => e.type === "loop-suspended").length, 1)
+  } finally {
+    dispose()
+  }
+})
+
+/** A latched target with an absent result suppresses the rows and never
+ *  fabricates a result (the same absent-result contract as the first
+ *  suspension). */
+test("tool loop guard: a latched target with an absent result stays absent", async () => {
+  const { h, dispose, metricsDir } = await bootLoop()
+  try {
+    const event: Record<string, any> = {
+      tool: "bash",
+      sessionID: "p1",
+      input: { command: "npm test" },
+    }
+    for (let i = 0; i < 3; i++) await callTool(h, "execute.after", event)
+    assert.equal(event.result, undefined)
+    assert.equal(journalEntries(metricsDir).filter((e) => e.type === "loop-suspended").length, 1)
+    for (let i = 0; i < 3; i++) await callTool(h, "execute.after", event)
+    assert.equal(event.result, undefined)
+    assert.equal(journalEntries(metricsDir).filter((e) => e.type === "loop-suspended").length, 1)
+    assert.equal(journalEntries(metricsDir).filter((e) => e.type === "blocked").length, 1)
+  } finally {
+    dispose()
+  }
+})

@@ -17,6 +17,13 @@ result is rewritten into a synthetic `[turnstile] loop suspended:` failure
 (journaled `loop-suspended` + `blocked`, reason `tool-loop-suspended`, kind
 `tool`) so the model experiences a failure and breaks the cycle.
 
+The tool suspension latches per session, tool, and target: later identical
+calls get the suspension message again but are not re-counted and write no
+further rows. The OpenCode guard counts in memory; the Claude Code adapter
+counts via journaled `tool-cycle` rows and latches on the prior `blocked`
+row; both share the decision (`evaluateToolLoop`, the suspension-row
+builders) in `src/policy/loop-guard.ts`.
+
 The `test` kind counts same-target `GATE: FAIL` cycles
 per task (snapshot semantics: the first FAIL's hashed target anchors the
 series, evidence growth between FAILs stays on it) and blocks executor
