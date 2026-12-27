@@ -13,12 +13,15 @@ import { test } from "node:test"
 import assert from "node:assert/strict"
 
 import { turnstile } from "../../opencode/turnstile.ts"
+import { createHooksCore } from "../../src/hooks/hooks-core.ts"
 import {
   callSession,
   callTool,
   isolatedEnv,
   journalEntries,
   makeFakeHost,
+  seedJournal,
+  seedRawPayloads,
   tmpDir,
   waitUntil,
   type FakeHost,
@@ -26,12 +29,15 @@ import {
 
 const PASS = "GATE: PASS tests=3 passed=3 failed=0"
 
-/** Boots the plugin over a fake host with a temp metrics dir. */
+/** Boots the plugin over a fake host with a temp metrics dir. When
+ *  `opts.metricsDir` is given, the boot reuses that dir (the shared-home
+ *  second-instance scenarios). */
 async function boot(opts?: {
   gateEvidence?: "enforce" | "flag" | "off"
   sessionRecords?: Map<string, any>
+  metricsDir?: string
 }): Promise<{ h: FakeHost; dispose: () => void; metricsDir: string }> {
-  const metricsDir = tmpDir()
+  const metricsDir = opts?.metricsDir ?? tmpDir()
   const h = makeFakeHost({ sessionRecords: opts?.sessionRecords })
   const setup = turnstile(h.host, {
     env: isolatedEnv(metricsDir),
@@ -475,4 +481,140 @@ test("flag and off modes: the new re-check triggers never flip or mint state", a
     )
     dispose()
   }
+})
+
+// ── decision-time journal fallback (#673) ────────────────────────────────────
+
+/** The #673 scenario: a second live plugin instance over the same journal
+ *  home observes the child's test execution and journals its child→parent
+ *  edge after the deciding instance booted, so the deciding instance's
+ *  in-memory maps hold neither. The reviewer dispatch's decision-time
+ *  fallback reads the shared journal, restores the edge and the in-window
+ *  execution, and admits the dispatch without a waiver. */
+test("a second instance's journaled child execution verifies the deciding instance's pending PASS", async () => {
+  const metricsDir = tmpDir()
+  const a = await boot({ metricsDir })
+  const b = await boot({ metricsDir })
+  await callSession(a.h, "prompt", { sessionID: "p1", text: "run the pipeline" })
+  // Instance B (not the deciding instance A) observes the run and journals
+  // the edge; A's in-memory maps never see either.
+  await callTool(b.h, "execute.after", {
+    tool: "bash",
+    sessionID: "c1",
+    input: { command: "npm test" },
+    result: { metadata: { exit: 0 } },
+  })
+  await resolveEdgeViaCreated(b.h, "c1", "p1", metricsDir)
+  await callTool(a.h, "execute.after", {
+    tool: "task",
+    sessionID: "p1",
+    input: { agent: "test-runner" },
+    result: { output: `${PASS}\nrest` },
+  })
+  assert.equal(
+    journalEntries(metricsDir).find((l) => l.type === "gate" && l.result === "PASS")?.verified,
+    false,
+    "A holds the PASS unverified: neither the run nor the edge is in its memory",
+  )
+  // The dispatch must NOT throw: the fallback repairs from the journal.
+  await callTool(a.h, "execute.before", {
+    tool: "task",
+    sessionID: "p1",
+    input: { agent: "reviewer", prompt: "review it" },
+  })
+  const promo = journalEntries(metricsDir).find((l) => l.type === "gate" && l.event === "promoted")
+  assert.equal(promo?.verified, true, "the journaled evidence promotes the PASS")
+  a.dispose()
+  b.dispose()
+})
+
+/** The attempt sequence: a premature reviewer dispatch is refused with the
+ *  byte-identical gate-unverified message; the child's execution and edge
+ *  journal afterward; the retry is a new attempt, so the fallback re-reads
+ *  the journal, repairs, and admits. */
+test("a blocked premature reviewer dispatch admits on retry once the child's evidence lands", async () => {
+  const metricsDir = tmpDir()
+  const a = await boot({ metricsDir })
+  const b = await boot({ metricsDir })
+  await callSession(a.h, "prompt", { sessionID: "p1", text: "run the pipeline" })
+  await callTool(a.h, "execute.after", {
+    tool: "task",
+    sessionID: "p1",
+    input: { agent: "test-runner" },
+    result: { output: `${PASS}\nrest` },
+  })
+  // First attempt: nothing is journaled yet, so the refusal stands unchanged.
+  await assert.rejects(
+    () =>
+      callTool(a.h, "execute.before", {
+        tool: "task",
+        sessionID: "p1",
+        input: { agent: "reviewer", prompt: "review it" },
+      }),
+    (e: Error) =>
+      e.message ===
+      "BLOCKED by turnstile: reviewer dispatch without gate evidence: a GATE: PASS " +
+        "was recorded without a journaled successful test-command execution for this " +
+        "session (searched p1; journaled test executions: none). " +
+        "Run the test-runner subagent first, or obtain an explicit user waiver " +
+        "(a user prompt this task must contain the literal marker 'USER WAIVER:' followed by the user's words).",
+  )
+  // The child's execution and edge journal afterward (the foreign instance).
+  await callTool(b.h, "execute.after", {
+    tool: "bash",
+    sessionID: "c1",
+    input: { command: "npm test" },
+    result: { metadata: { exit: 0 } },
+  })
+  await resolveEdgeViaCreated(b.h, "c1", "p1", metricsDir)
+  // The retry is a new attempt: the fallback re-reads, repairs, and admits.
+  await callTool(a.h, "execute.before", {
+    tool: "task",
+    sessionID: "p1",
+    input: { agent: "reviewer", prompt: "review it" },
+  })
+  const promo = journalEntries(metricsDir).find((l) => l.type === "gate" && l.event === "promoted")
+  assert.equal(promo?.verified, true, "the retry admits and promotes")
+  a.dispose()
+  b.dispose()
+})
+
+/** The fallback memo: one journal read per (parent, attempt). A repair that
+ *  restores only a degraded (out-of-window) hit leaves the PASS unverified;
+ *  a same-attempt retry does not re-read even after a good row lands; the
+ *  next attempt re-reads, repairs, and promotes. */
+test("the fallback reads at most once per attempt and a new attempt re-reads", () => {
+  const dir = tmpDir()
+  const ctx = createHooksCore({ env: isolatedEnv(dir) })
+  // A window strictly after the degraded hit's restored timestamp (0) but at
+  // or before the seeded rows' column stamps, so the raw row passes the
+  // read's window filter while its hostile payload timestamp degrades to 0.
+  ctx.taskWindows.set("p1", Date.parse("2025-06-01T00:00:00.000Z"))
+  // Post-boot seeds: an edge naming p1, and an evidence row whose payload ts
+  // is hostile (raw-seeded; the journaler API always stamps a usable ts).
+  seedJournal(dir, [{ type: "child-edge", sessionID: "c1", parent: "p1", agent: "test-runner" }])
+  seedRawPayloads(dir, "c1", [
+    JSON.stringify({
+      type: "evidence",
+      sessionID: "c1",
+      event: "observed",
+      exit: 0,
+      ts: "not-a-stamp",
+    }),
+  ])
+  ctx.ledger.state("p1").unverifiedPass = PASS
+  const promoted = () =>
+    journalEntries(dir).filter((l) => l.type === "gate" && l.event === "promoted")
+  // Attempt 1: the repair restores the edge and the degraded hit, but the
+  // correlation still fails (0 predates the window) — no promotion.
+  ctx.promoteOnEvidence("p1", 1)
+  assert.equal(promoted().length, 0)
+  // A good evidence row lands; the same attempt is a memo hit (no re-read).
+  seedJournal(dir, [{ type: "evidence", sessionID: "c1", event: "observed", exit: 0 }])
+  ctx.promoteOnEvidence("p1", 1)
+  assert.equal(promoted().length, 0, "a same-attempt retry does not re-read")
+  // A new attempt re-reads: the good row repairs the correlation and promotes.
+  ctx.promoteOnEvidence("p1", 2)
+  assert.equal(promoted().length, 1)
+  assert.equal(promoted()[0]!.verified, true)
 })

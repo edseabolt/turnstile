@@ -54,7 +54,7 @@ export interface ParentResolutionState {
   /** Tool policy (session-move telemetry). */
   toolPolicy: ToolPolicy
   /** Re-evaluates evidence correlation for a parent with a pending PASS. */
-  promoteOnEvidence(parent: string): void
+  promoteOnEvidence(parent: string, attempt: number): void
 }
 
 /**
@@ -271,7 +271,9 @@ function applyResolvedRecord(
   seedEmitterBody(st, sessionID, agentName)
   if (parentID !== "") {
     st.ledger.setParent(sessionID, parentID, agentName)
-    st.promoteOnEvidence(parentID)
+    // Attempt 0: this resolution path's fallback repair is deduped to once
+    // per parent per process (the reviewer-dispatch recheck owns re-reading).
+    st.promoteOnEvidence(parentID, 0)
     st.failedLookups.delete(sessionID)
   } else {
     // Record present but parent-less: negatively cached (a stable signal).

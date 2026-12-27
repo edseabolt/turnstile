@@ -172,8 +172,9 @@ function handleSessionCreated(ctx: TurnstileContext, properties: EventProperties
   if (typeof properties.parentID === "string") {
     ctx.ledger.setParent(sid, properties.parentID, agent)
     // Back-fill: a background child's edge often lands after
-    // its evidence and claim were recorded.
-    ctx.promoteOnEvidence(properties.parentID)
+    // its evidence and claim were recorded. Attempt 0: this event path's
+    // fallback repair is deduped to once per parent per process.
+    ctx.promoteOnEvidence(properties.parentID, 0)
   } else {
     // Root sessions are live parents; the edge branch above is
     // covered by setParent marking the parent.

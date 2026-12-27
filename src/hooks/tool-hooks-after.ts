@@ -539,7 +539,9 @@ function correlateBashEvidence(
       exit,
     })
   }
-  ctx.promoteOnEvidence(ctx.ledger.parentOf(obsSid))
+  // Attempt 0: the delivery path's fallback repair is deduped to once per
+  // parent per process (the reviewer-dispatch recheck owns re-reading).
+  ctx.promoteOnEvidence(ctx.ledger.parentOf(obsSid), 0)
 }
 
 /**
