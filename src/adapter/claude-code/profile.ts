@@ -553,9 +553,9 @@ export interface ReviewGateDeps {
  * @returns The enforcement verdict.
  */
 export function reviewGate(capture: ReviewCapture, deps: ReviewGateDeps): GateVerdict {
-  const result = captureText(capture, deps)
-  if (result.channel !== "text") return unreadableVerdict(capture, deps)
-  emitMarkerFindings(markerFindings(result.text), deps)
+  const text = captureResultText(captureText(capture, deps))
+  if (text === null) return unreadableVerdict(capture, deps)
+  emitMarkerFindings(markerFindings(text), deps)
   return ALLOW
 }
 
@@ -579,20 +579,37 @@ function unreadableVerdict(capture: ReviewCapture, deps: ReviewGateDeps): GateVe
 /**
  * The tagged capture-text result: the resolved text, a leg transcript path
  * that does not stat (the host named a transcript file that does not
- * exist), or no readable channel.
+ * exist; the final-message text rides along for the consumers' policies),
+ * or no readable channel.
  */
 export type CaptureTextResult =
   | { channel: "text"; text: string }
-  | { channel: "missing-leg"; path: string }
+  | { channel: "missing-leg"; path: string; finalText: string | null }
   | { channel: "unreadable" }
+
+/**
+ * The text a capture result carries for the marker parse: the resolved
+ * text, or the final-message text a missing-leg capture kept (the marker
+ * parse proceeds on it exactly as it did before the missing-leg channel
+ * existed). Null when nothing readable rides the result.
+ * @param result The capture result.
+ * @returns The text to parse, or null.
+ */
+function captureResultText(result: CaptureTextResult): string | null {
+  if (result.channel === "text") return result.text
+  if (result.channel === "missing-leg") return result.finalText
+  return null
+}
 
 /**
  * Resolves the text the marker parse runs over: the payload output when it
  * is a single message within the size band, else the transcript's final
  * assistant message (never the whole transcript, so a marker in an earlier
  * message cannot false-PASS), else the payload's `last_assistant_message`
- * final-text channel. A transcript path that does not stat resolves to the
- * missing-leg channel (the row is journaled in the transcript channel); a
+ * final-text channel. A transcript path that does not stat journals the
+ * missing-leg row in the transcript channel and resolves the missing-leg
+ * channel, carrying the final-message text so each consumer applies its
+ * own policy (the review gate parses it, the planner capture skips); a
  * failed transcript read is journaled and falls through to the
  * final-message channel; the unreadable channel when no channel resolves.
  * @param capture The capture to read.
@@ -618,9 +635,10 @@ function captureText(
  * Resolves the transcript channel: null before any telemetry when the
  * capture names no path, else the journaled fallback decision followed by
  * the stat check (a path that does not stat journals the
- * `leg-transcript-missing` row and resolves the missing-leg channel without
- * a read), else the final assistant message read (a failed or empty read
- * journals and yields null, falling through to the final-message channel).
+ * `leg-transcript-missing` row and resolves the missing-leg channel
+ * without a read, carrying the final-message text), else the final
+ * assistant message read (a failed or empty read journals and yields
+ * null, falling through to the final-message channel).
  * @param capture The capture to read.
  * @param texts The normalized payload-output texts (the fallback reason).
  * @param deps The review-gate deps.
@@ -638,7 +656,7 @@ function transcriptText(
   if (deps.transcriptStat(transcriptPath) === null) {
     const path = transcriptPath.slice(0, 200)
     deps.journalTelemetry({ type: "leg-transcript-missing", path })
-    return { channel: "missing-leg", path }
+    return { channel: "missing-leg", path, finalText: finalMessageText(capture) }
   }
   try {
     const text = deps.readFinalAssistantMessage(transcriptPath)
@@ -834,9 +852,9 @@ export function refireMarkerEffects(
   deps: ReviewGateDeps,
   credited: { kind: "gate" | "verdict"; marker: string },
 ): void {
-  const result = captureText(capture, deps)
-  if (result.channel !== "text") return
-  const findings = markerFindings(result.text).filter(
+  const text = captureResultText(captureText(capture, deps))
+  if (text === null) return
+  const findings = markerFindings(text).filter(
     (finding) =>
       (finding.result !== "PASS" && finding.result !== "APPROVE") ||
       !matchesCredit(finding.kind, finding.marker, credited),
