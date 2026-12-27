@@ -98,6 +98,13 @@ export interface LedgerRegistry {
   parentOf(sessionID: string | undefined): string
   /** Records a resolved child→parent edge, journaling new-or-changed ones. */
   setParent(sessionID: string, parentID: string, agent?: string): void
+  /**
+   * Applies one journaled child→parent edge without journaling (the
+   * decision-time journal fallback's repair; a repair must not re-append the
+   * row it folded). LRU-capped like a live registration; marks the parent
+   * live.
+   */
+  restoreEdge(sessionID: string, parentID: string, agent?: string): void
   /** Re-applies the replay-restored edges without journaling. */
   reseedEdges(): Array<{ child: string; parent: string; agent: string }>
   /** Drops the registered children's verdict evidence and clears counters. */
@@ -262,6 +269,33 @@ function registrySetParent(
 }
 
 /**
+ * Applies one journaled child→parent edge without journaling: the
+ * decision-time journal fallback's repair. A repair must not re-append the
+ * row it folded (the row is already in the journal; re-appending it would
+ * grow the journal on every refused attempt, the same rule the boot
+ * re-seed's no-journaling follows). No already-has guard: the apply is
+ * idempotent, and an upgraded agent (a hostile-or-empty journaled agent
+ * replaced by a resolved one) lands through the same path. Each restored
+ * edge marks its parent live and is LRU-capped like a live registration.
+ * @param st The registry state.
+ * @param sessionID The child session ID.
+ * @param parentID The parent session ID.
+ * @param agent The child's resolved emitter agent, or "" when unresolved.
+ */
+function registryRestoreEdge(
+  st: RegistryState,
+  sessionID: string,
+  parentID: string,
+  agent: string,
+): void {
+  st.childToParent.set(sessionID, parentID)
+  cap(st.childToParent, st.maxSessions)
+  if (agent !== "" && st.edgeAgents.get(sessionID) !== agent) st.edgeAgents.set(sessionID, agent)
+  cap(st.edgeAgents, st.maxSessions)
+  registryMarkParent(st, parentID)
+}
+
+/**
  * Re-applies the child→parent edges restored by the boot replay's
  * `child-edge` fold (last-wins per child over the replay tail), rebuilding
  * the in-memory map after a plugin reload without journaling (a re-seed
@@ -335,6 +369,8 @@ export function createLedgerRegistry(deps: LedgerRegistryDeps): LedgerRegistry {
     parentOf: (sessionID) => registryParentOf(st, sessionID),
     setParent: (sessionID, parentID, agent = "") =>
       registrySetParent(st, sessionID, parentID, agent),
+    restoreEdge: (sessionID, parentID, agent = "") =>
+      registryRestoreEdge(st, sessionID, parentID, agent),
     reseedEdges: () => registryReseedEdges(st),
     releaseChildren: (sessionID) => registryReleaseChildren(st, sessionID),
   }
