@@ -111,7 +111,7 @@ test("journalEvidenceFor drops a hostile parent without reading", () => {
   const reads: EntryFilter[] = []
   const store = storeWith([])
   const wrapped: JournalStore = {
-    readEntries: (filter) => {
+    readEntries: (filter?: EntryFilter) => {
       reads.push(filter ?? {})
       return store.readEntries(filter)
     },
