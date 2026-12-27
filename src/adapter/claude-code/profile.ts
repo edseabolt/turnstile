@@ -39,6 +39,7 @@ import {
 } from "../../markers/markers.ts"
 import { ALLOW } from "../core.ts"
 import type { GateVerdict, HarnessEvent } from "../core.ts"
+import type { TranscriptStat } from "./identity.ts"
 import type { ShimTelemetryRow } from "./shim.ts"
 
 /** The largest child payload band parsed directly: 30 KB in bytes. */
@@ -514,6 +515,11 @@ export interface ReviewGateDeps {
    * that is not a non-empty string.
    */
   readFinalAssistantMessage(transcriptPath: string): string | null
+  /**
+   * Stats a transcript file, or null when the file does not exist or is
+   * unreadable.
+   */
+  transcriptStat(transcriptPath: string): TranscriptStat | null
   /** Records earned credit for one marker (the gate's or a reviewer's). */
   recordCredit(kind: "gate" | "verdict", marker: string): void
   /** Journals one relayed or captured BLOCK verdict (a valid, credit-free verdict row). */
@@ -538,14 +544,16 @@ export interface ReviewGateDeps {
  * (the plan gate stays red). The gate never blocks a stop: the Stop hook
  * fires for the parent session's own stop, the parent has no marker of its
  * own, and the anti-fabrication rule forbids it writing one, so plan-approval
- * enforcement stays at the dispatch gate. On a child surface an unreadable
+ * enforcement stays at the dispatch gate. A capture whose leg transcript
+ * path does not stat takes the same unreadable verdict path (the verdict
+ * semantics are unchanged); on a child surface an unreadable
  * capture is a re-prompt block; on a stop it allows.
  * @param capture The capture to enforce.
  * @param deps The review-gate deps.
  * @returns The enforcement verdict.
  */
 export function reviewGate(capture: ReviewCapture, deps: ReviewGateDeps): GateVerdict {
-  const text = captureText(capture, deps)
+  const text = captureResultText(captureText(capture, deps))
   if (text === null) return unreadableVerdict(capture, deps)
   emitMarkerFindings(markerFindings(text), deps)
   return ALLOW
@@ -569,49 +577,90 @@ function unreadableVerdict(capture: ReviewCapture, deps: ReviewGateDeps): GateVe
 }
 
 /**
+ * The tagged capture-text result: the resolved text, a leg transcript path
+ * that does not stat (the host named a transcript file that does not
+ * exist; the final-message text rides along for the consumers' policies),
+ * or no readable channel.
+ */
+export type CaptureTextResult =
+  | { channel: "text"; text: string }
+  | { channel: "missing-leg"; path: string; finalText: string | null }
+  | { channel: "unreadable" }
+
+/**
+ * The text a capture result carries for the marker parse: the resolved
+ * text, or the final-message text a missing-leg capture kept (the marker
+ * parse proceeds on it exactly as it did before the missing-leg channel
+ * existed). Null when nothing readable rides the result.
+ * @param result The capture result.
+ * @returns The text to parse, or null.
+ */
+function captureResultText(result: CaptureTextResult): string | null {
+  if (result.channel === "text") return result.text
+  if (result.channel === "missing-leg") return result.finalText
+  return null
+}
+
+/**
  * Resolves the text the marker parse runs over: the payload output when it
  * is a single message within the size band, else the transcript's final
  * assistant message (never the whole transcript, so a marker in an earlier
  * message cannot false-PASS), else the payload's `last_assistant_message`
- * final-text channel. A failed transcript read is journaled and falls
- * through to the final-message channel; null when no channel resolves.
+ * final-text channel. A transcript path that does not stat journals the
+ * missing-leg row in the transcript channel and resolves the missing-leg
+ * channel, carrying the final-message text so each consumer applies its
+ * own policy (the review gate parses it, the planner capture skips); a
+ * failed transcript read is journaled and falls through to the
+ * final-message channel; the unreadable channel when no channel resolves.
  * @param capture The capture to read.
  * @param deps The review-gate deps.
- * @returns The capture text, or null when no channel is readable.
+ * @returns The tagged capture result.
  */
 function captureText(
   capture: ReviewCapture,
-  deps: Pick<ReviewGateDeps, "readFinalAssistantMessage" | "journalTelemetry">,
-): string | null {
+  deps: Pick<ReviewGateDeps, "readFinalAssistantMessage" | "journalTelemetry" | "transcriptStat">,
+): CaptureTextResult {
   const texts = normalizeOutput(capture.output)
   if (texts.length === 1 && Buffer.byteLength(texts[0]!, "utf8") <= CC_CAPTURE_MAX_BYTES) {
-    return texts[0]!
+    return { channel: "text", text: texts[0]! }
   }
   const fromTranscript = transcriptText(capture, texts, deps)
   if (fromTranscript !== null) return fromTranscript
-  return finalMessageText(capture)
+  const fromFinal = finalMessageText(capture)
+  if (fromFinal !== null) return { channel: "text", text: fromFinal }
+  return { channel: "unreadable" }
 }
 
 /**
  * Resolves the transcript channel: null before any telemetry when the
  * capture names no path, else the journaled fallback decision followed by
- * the final assistant message read (a failed read journals its error and
- * yields null).
+ * the stat check (a path that does not stat journals the
+ * `leg-transcript-missing` row and resolves the missing-leg channel
+ * without a read, carrying the final-message text), else the final
+ * assistant message read (a failed or empty read journals and yields
+ * null, falling through to the final-message channel).
  * @param capture The capture to read.
  * @param texts The normalized payload-output texts (the fallback reason).
  * @param deps The review-gate deps.
- * @returns The transcript's final assistant message, or null.
+ * @returns The transcript channel's result, or null when the capture names
+ *     no path or the transcript yielded nothing.
  */
 function transcriptText(
   capture: ReviewCapture,
   texts: string[],
-  deps: Pick<ReviewGateDeps, "readFinalAssistantMessage" | "journalTelemetry">,
-): string | null {
+  deps: Pick<ReviewGateDeps, "readFinalAssistantMessage" | "journalTelemetry" | "transcriptStat">,
+): CaptureTextResult | null {
   const transcriptPath = typeof capture.transcriptPath === "string" ? capture.transcriptPath : ""
   if (transcriptPath === "") return null
   deps.journalTelemetry({ type: "capture-fallback", reason: captureFallbackReason(texts) })
+  if (deps.transcriptStat(transcriptPath) === null) {
+    const path = transcriptPath.slice(0, 200)
+    deps.journalTelemetry({ type: "leg-transcript-missing", path })
+    return { channel: "missing-leg", path, finalText: finalMessageText(capture) }
+  }
   try {
-    return deps.readFinalAssistantMessage(transcriptPath)
+    const text = deps.readFinalAssistantMessage(transcriptPath)
+    return text === null ? null : { channel: "text", text }
   } catch (e) {
     deps.journalTelemetry({
       type: "error",
@@ -646,22 +695,29 @@ function finalMessageText(capture: ReviewCapture): string | null {
  * name) journals a `planner plan delivery dropped` error row naming the
  * reason (the `PLANNER_DELIVERY_DROPPED` prefix, the same wording the
  * OpenCode delivery path journals, so one journal search finds both hosts'
- * drops) and reports it. Never throws, never blocks: the caller queues a
- * recorded draft for the post-commit flush and a drop for the parent's
- * next-prompt warning.
+ * drops) and reports it. A missing-leg capture (the payload-named leg
+ * transcript does not stat) reports the skip outcome with no journaling
+ * beyond the row the transcript channel already wrote: a missing file says
+ * nothing about the planner, so no drop is recorded. Never throws, never
+ * blocks: the caller queues a recorded draft for the post-commit flush, a
+ * drop for the parent's next-prompt warning, and a skip for nothing.
  * @param capture The review capture (the plan-text channels).
  * @param candidates The plan names the planner's dispatch prompt named.
  * @param projectDir The current project directory (the scope key).
  * @param deps The capture and plan-store seams.
- * @returns The recorded draft (name and body), or the drop reason.
+ * @returns The recorded draft (name and body), the drop reason, or the
+ *     skip outcome.
  */
 export function capturePlannerPlan(
   capture: ReviewCapture,
   candidates: string[],
   projectDir: string,
-  deps: Pick<ReviewGateDeps, "readFinalAssistantMessage" | "journalTelemetry"> & CcPlansPortDeps,
-): { name: string; body: string } | { dropped: string } {
-  const text = captureText(capture, deps)
+  deps: Pick<ReviewGateDeps, "readFinalAssistantMessage" | "journalTelemetry" | "transcriptStat"> &
+    CcPlansPortDeps,
+): { name: string; body: string } | { dropped: string } | { skipped: true } {
+  const result = captureText(capture, deps)
+  if (result.channel === "missing-leg") return { skipped: true }
+  const text = result.channel === "text" ? result.text : null
   if (text === null) {
     deps.journalTelemetry({ type: "error", error: `${PLANNER_DELIVERY_DROPPED} unreadable output` })
     return { dropped: "unreadable output" }
@@ -796,7 +852,7 @@ export function refireMarkerEffects(
   deps: ReviewGateDeps,
   credited: { kind: "gate" | "verdict"; marker: string },
 ): void {
-  const text = captureText(capture, deps)
+  const text = captureResultText(captureText(capture, deps))
   if (text === null) return
   const findings = markerFindings(text).filter(
     (finding) =>

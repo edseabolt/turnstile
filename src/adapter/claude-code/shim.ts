@@ -89,6 +89,19 @@ export interface CaptureFallbackRow {
   reason: string
 }
 
+/**
+ * Telemetry row recorded when a capture's leg transcript path does not
+ * stat. Any stat error journals the row (the stat seam reports null
+ * without an error code), so a path that exists but cannot be stat'd
+ * (permissions, a non-directory component) is recorded here too; the
+ * distinction is carried by the row, not the error class.
+ */
+export interface LegTranscriptMissingRow {
+  type: "leg-transcript-missing"
+  /** The payload-named transcript path that does not exist (capped at 200 chars). */
+  path: string
+}
+
 /** Telemetry row recorded when a verdict row fails validation at the applier. */
 export interface InvalidVerdictRow {
   type: "invalid-verdict"
@@ -211,6 +224,7 @@ export type ShimTelemetryRow =
   | LockOverrunRow
   | ShimErrorRow
   | CaptureFallbackRow
+  | LegTranscriptMissingRow
   | InvalidVerdictRow
   | CcTokenUsageRow
   | CcUsageCursorRow

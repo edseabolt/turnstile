@@ -646,6 +646,12 @@ function capturePlannerDelivery(
   journalChildEdgeRow(payload, deps, agent, leg, seen)
   if (agent !== deps.config.agents.planner) return agent
   const draft = capturePlannerPlan(capture, candidates, deps.projectDir, deps)
+  if ("skipped" in draft) {
+    // A payload-named leg transcript that does not stat says nothing about
+    // the planner: no drop row, no warning latch, and the real completion
+    // records later (latest-wins re-capture).
+    return agent
+  }
   if ("dropped" in draft) {
     // The drop rides a replayable row: the CC hook is one process per hook
     // call, so the parent's next-prompt warning must survive the restart
@@ -741,6 +747,7 @@ function reviewGateSeams(
   const isStop = capture.isStop === true
   return {
     readFinalAssistantMessage: deps.readFinalAssistantMessage,
+    transcriptStat: deps.transcriptStat,
     recordCredit: (kind, marker) => recordCredit(kind, marker, isStop, leg, deps, state),
     recordBlockVerdict: (marker) => {
       state.newRows.push({ type: "verdict", marker, ...(leg === null ? {} : { leg }) })

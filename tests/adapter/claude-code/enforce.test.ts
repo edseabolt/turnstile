@@ -86,6 +86,7 @@ function makeDeps(opts?: {
   plans?: PlansFixture
   store?: JournalStore
   readFinalAssistantMessage?: (p: string) => string | null
+  transcriptStat?: (p: string) => { size: number; mtimeMs: number } | null
   config?: Partial<TurnstileConfig>
   projectDir?: string
   approvals?: CcApprovalStore
@@ -113,7 +114,7 @@ function makeDeps(opts?: {
       (() => {
         return null
       }),
-    transcriptStat: () => ({ size: 10, mtimeMs: 1 }),
+    transcriptStat: opts?.transcriptStat ?? (() => ({ size: 10, mtimeMs: 1 })),
     lockBudgetMs: 5000,
     config,
     stageNames: stageNamesOf(config),
@@ -1574,6 +1575,89 @@ describe("enforcement wiring: planner plan capture", () => {
       { type: "error", error: "planner plan delivery dropped: no plan name" },
     ])
   })
+  test("a planner stop whose leg transcript path does not stat skips the capture", () => {
+    const { deps, store, telemetry } = makeDeps({
+      transcriptStat: (p) => (p === "/tmp/ghost.jsonl" ? null : { size: 10, mtimeMs: 1 }),
+    })
+    runHookWithState(dispatchPayload("planner"), deps)
+    // The attributed planner stop re-prompts (the review gate's unreadable
+    // verdict semantics are unchanged); the capture itself skips: no plan
+    // row, no drop row, no error row, and the missing-leg telemetry only.
+    const verdict = runHookWithState(
+      childStopPayload(undefined, "planner", { agent_transcript_path: "/tmp/ghost.jsonl" }),
+      deps,
+    )
+    assert.equal(verdict.action, "block")
+    assert.equal(planRows(deps, store).length, 0)
+    assert.deepEqual(
+      stateRows(store, "sess-1").filter((r) => r.type === "planner-drop"),
+      [],
+    )
+    assert.deepEqual(
+      telemetry.filter((r) => r.type === "error"),
+      [],
+    )
+    for (const row of telemetry) {
+      if (row.type === "leg-transcript-missing") assert.equal(row.path, "/tmp/ghost.jsonl")
+    }
+    assert.ok(telemetry.some((r) => r.type === "leg-transcript-missing"))
+  })
+
+  test("a missing-leg planner stop arms no parent warning on the next prompt", () => {
+    const { deps, store } = makeDeps({ transcriptStat: () => null })
+    runHookWithState(promptPayload("start"), deps)
+    runHookWithState(
+      childStopPayload(undefined, "planner", { agent_transcript_path: "/tmp/ghost.jsonl" }),
+      deps,
+    )
+    assert.deepEqual(runHookWithState(promptPayload("continue"), deps), { action: "allow" })
+    assert.deepEqual(
+      stateRows(store, "sess-1").filter((r) => r.type === "planner-drop"),
+      [],
+    )
+  })
+
+  test("a missing leg transcript path invalidates the capture even with planless final text", () => {
+    const { deps, store, telemetry } = makeDeps({ transcriptStat: () => null })
+    runHookWithState(dispatchPayload("planner"), deps)
+    runHookWithState(
+      childStopPayload(undefined, "planner", {
+        agent_transcript_path: "/tmp/ghost.jsonl",
+        last_assistant_message: "prose only, no heading",
+      }),
+      deps,
+    )
+    assert.equal(planRows(deps, store).length, 0)
+    // The capture and the review gate each resolve the transcript channel
+    // once, so the missing-leg row appears once per captureText call.
+    assert.deepEqual(
+      telemetry.filter((r) => r.type === "leg-transcript-missing"),
+      [
+        { type: "leg-transcript-missing", path: "/tmp/ghost.jsonl" },
+        { type: "leg-transcript-missing", path: "/tmp/ghost.jsonl" },
+      ],
+    )
+    assert.deepEqual(
+      telemetry.filter((r) => r.type === "error"),
+      [],
+    )
+  })
+
+  test("a child result with a missing leg transcript re-prompts and journals the row", () => {
+    const { deps, telemetry } = makeDeps({ transcriptStat: () => null })
+    runHookWithState(dispatchPayload("executor"), deps)
+    const verdict = runHookWithState(
+      childStopPayload(undefined, "executor", { agent_transcript_path: "/tmp/ghost.jsonl" }),
+      deps,
+    )
+    assert.equal(verdict.action, "block")
+    if (verdict.action === "block") assert.match(verdict.message, /Emit the required marker/)
+    assert.deepEqual(
+      telemetry.filter((r) => r.type === "leg-transcript-missing"),
+      [{ type: "leg-transcript-missing", path: "/tmp/ghost.jsonl" }],
+    )
+  })
+
   test("a re-fired planner SubagentStop records no second draft", () => {
     const { deps, store } = makeDeps()
     runHookWithState(dispatchPayload("planner"), deps)
