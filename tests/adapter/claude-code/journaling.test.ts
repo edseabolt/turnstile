@@ -58,7 +58,7 @@ function makeJournaler(): Journaler {
 
 /** Applier deps recording credits and telemetry rows. */
 function applierDeps(): VerdictApplierDeps &
-  Pick<ReviewGateDeps, "recordBlockVerdict"> & {
+  Pick<ReviewGateDeps, "recordBlockVerdict" | "transcriptStat"> & {
     credits: Array<{ kind: string; marker: string }>
     rows: ShimTelemetryRow[]
   } {
@@ -80,6 +80,7 @@ function applierDeps(): VerdictApplierDeps &
     journalTelemetry(row) {
       state.rows.push(row)
     },
+    transcriptStat: () => ({ size: 10, mtimeMs: 1 }),
   }
 }
 

@@ -18,6 +18,7 @@ import { BlockError } from "../../../src/gates/gates.ts"
 import {
   CC_CAPTURE_MAX_BYTES,
   boundVerdictApproval,
+  capturePlannerPlan,
   finalAssistantMessage,
   planGate,
   plansPort,
@@ -187,6 +188,7 @@ function reviewDeps(overrides: Partial<ReviewGateDeps> = {}): ReviewGateDeps & {
       return state.rows
     },
     readFinalAssistantMessage: () => null,
+    transcriptStat: () => ({ size: 10, mtimeMs: 1 }),
     recordCredit(kind, marker) {
       state.credits.push({ kind, marker })
     },
@@ -1125,6 +1127,66 @@ describe("CLI block mapping", () => {
   })
 })
 
+describe("missing leg transcript capture", () => {
+  test("a missing leg transcript path re-prompts and journals the row without a read", () => {
+    const deps = reviewDeps({
+      transcriptStat: () => null,
+      readFinalAssistantMessage: () => {
+        throw new Error("must not read a missing transcript")
+      },
+    })
+    const capture: ReviewCapture = {
+      output: "x".repeat(CC_CAPTURE_MAX_BYTES + 1),
+      transcriptPath: "/tmp/ghost.jsonl",
+    }
+    const verdict = reviewGate(capture, deps)
+    assert.equal(verdict.action, "block")
+    if (verdict.action === "block") assert.match(verdict.message, /Emit the required marker/)
+    assert.deepEqual(deps.rows, [
+      { type: "capture-fallback", reason: "oversized payload output" },
+      { type: "leg-transcript-missing", path: "/tmp/ghost.jsonl" },
+    ])
+  })
+  test("a missing leg transcript path allows on a stop surface", () => {
+    const deps = reviewDeps({ transcriptStat: () => null })
+    assert.deepEqual(reviewGate({ transcriptPath: "/tmp/ghost.jsonl", isStop: true }, deps), {
+      action: "allow",
+    })
+    assert.deepEqual(deps.rows, [
+      { type: "capture-fallback", reason: "no payload output" },
+      { type: "leg-transcript-missing", path: "/tmp/ghost.jsonl" },
+    ])
+  })
+  test("a missing leg transcript path allows an unattributed stop", () => {
+    const deps = reviewDeps({ transcriptStat: () => null, unreadableAllow: true })
+    assert.deepEqual(reviewGate({ transcriptPath: "/tmp/ghost.jsonl" }, deps), {
+      action: "allow",
+    })
+  })
+  test("a missing leg transcript path skips the planner capture without a drop row", () => {
+    const fx = track(makePlansStore(""))
+    const rows: ShimTelemetryRow[] = []
+    const result = capturePlannerPlan(
+      { transcriptPath: "/tmp/ghost.jsonl", finalMessage: "prose only, no heading" },
+      [],
+      fx.projectDir,
+      {
+        store: fx.db.store,
+        journalTelemetry: (row) => rows.push(row),
+        readFinalAssistantMessage: () => null,
+        transcriptStat: () => null,
+      },
+    )
+    // The missing leg beats the planless final-text channel: the capture
+    // skips before any shape evaluation, and the only rows are the
+    // transcript channel's own.
+    assert.deepEqual(result, { skipped: true })
+    assert.deepEqual(rows, [
+      { type: "capture-fallback", reason: "no payload output" },
+      { type: "leg-transcript-missing", path: "/tmp/ghost.jsonl" },
+    ])
+  })
+})
 describe("Claude Code config resolution", () => {
   test("the project directory falls back to the working directory", () => {
     const dir = makeTempDir()
