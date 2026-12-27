@@ -63,6 +63,17 @@ export interface LoopGuard {
   clearKind(kind: LoopKind, sessionID: string): void
   /** The live cycle for the session and kind, or null when uncounted. */
   cycle(kind: LoopKind, sessionID: string): LoopCycle | null
+  /**
+   * The live cycle for one specific target, or null when that target is
+   * uncounted for the session and kind. The per-target lookup the tool-loop
+   * latch reads: a cycle whose count is past the threshold latches the
+   * target (no re-count, no further suspension rows).
+   * @param kind The loop kind to look up under.
+   * @param sessionID The counting session.
+   * @param target The normalized target hash.
+   * @returns The live cycle, or null when uncounted.
+   */
+  cycleFor(kind: LoopKind, sessionID: string, target: string): LoopCycle | null
 }
 
 /** The per-kind store: session → target hash → live cycle. */
@@ -250,5 +261,79 @@ export function createLoopGuard(config: TurnstileConfig): LoopGuard {
       // always exists.
       return targets.values().next().value as LoopCycle
     },
+    cycleFor: (kind, sessionID, target) => stores[kind].get(sessionID)?.get(target) ?? null,
   }
+}
+
+/** The tool-loop guard's decision for one observed call: pass, or suspend
+ * (either the first suspension or a latched re-issue). */
+export type ToolLoopDecision =
+  { action: "pass" } | { action: "suspend"; latched: boolean; count: number; threshold: number }
+
+/**
+ * The shared tool-loop latch decision, consumed by both harnesses: the
+ * OpenCode guard (in-memory counter) and the Claude Code adapter
+ * (journal-backed counter). A prior cycle already past the threshold is the
+ * latch hit: the caller must not re-count and must not journal further
+ * suspension rows. Otherwise a recorded count past the threshold is the
+ * first suspension. Pure: no message rendering, no journaling.
+ * @param prior The target's live cycle before this call, or null when
+ *     uncounted.
+ * @param recorded The count after this call's record (the prior count when
+ *     latched, since a latched call is not re-counted).
+ * @param threshold The configured tool threshold.
+ * @returns The decision for this call.
+ */
+export function evaluateToolLoop(
+  prior: LoopCycle | null,
+  recorded: number,
+  threshold: number,
+): ToolLoopDecision {
+  if (prior !== null && prior.count > threshold) {
+    return { action: "suspend", latched: true, count: prior.count, threshold }
+  }
+  if (recorded > threshold) {
+    return { action: "suspend", latched: false, count: recorded, threshold }
+  }
+  return { action: "pass" }
+}
+
+/**
+ * Builds the two suspension rows both harnesses journal on a first tool-loop
+ * suspension: the `loop-suspended` row, then the uniform `blocked` row with
+ * the machine-readable reason the status/stats reason folds accept. One
+ * place owns the row shapes and the reason string, so the harnesses emit
+ * byte-identical rows.
+ * @param input The suspension facts (session, tool, hashed target, count at
+ *     suspension, configured threshold).
+ * @returns The rows to journal, in order.
+ */
+export function toolLoopSuspensionRows(input: {
+  sessionID: string
+  tool: string
+  target: string
+  count: number
+  threshold: number
+}): Array<Record<string, unknown>> {
+  return [
+    {
+      type: "loop-suspended",
+      sessionID: input.sessionID,
+      kind: "tool",
+      tool: input.tool,
+      target: input.target,
+      cycles: input.count,
+      threshold: input.threshold,
+    },
+    {
+      type: "blocked",
+      sessionID: input.sessionID,
+      tool: input.tool,
+      reason: "tool-loop-suspended",
+      kind: "tool",
+      target: input.target,
+      cycles: input.count,
+      threshold: input.threshold,
+    },
+  ]
 }

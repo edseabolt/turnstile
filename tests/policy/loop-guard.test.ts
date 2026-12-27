@@ -14,9 +14,11 @@ import {
   describeReviewTarget,
   describeTarget,
   describeToolTarget,
+  evaluateToolLoop,
   normalizeReviewTarget,
   normalizeTarget,
   normalizeToolTarget,
+  toolLoopSuspensionRows,
   type LoopCycle,
 } from "../../src/policy/loop-guard.ts"
 
@@ -173,4 +175,76 @@ test("a zero session cap empties the stores", () => {
 test("normalizeToolTarget treats nullish args as an empty object", () => {
   assert.equal(normalizeToolTarget("bash", undefined), normalizeToolTarget("bash", {}))
   assert.equal(normalizeToolTarget("bash", null), normalizeToolTarget("bash", {}))
+})
+
+/** cycleFor returns the live cycle for one target, null when uncounted. */
+test("cycleFor returns the per-target cycle or null", () => {
+  const lg = createLoopGuard({ ...defaultConfig({}) })
+  assert.equal(lg.cycleFor("tool", "c1", "t"), null)
+  lg.recordCycle("tool", "c1", mk("t"))
+  assert.equal(lg.cycleFor("tool", "c1", "t")?.count, 1)
+  assert.equal(lg.cycleFor("tool", "c1", "other"), null)
+  assert.equal(lg.cycleFor("tool", "c2", "t"), null)
+})
+
+/** evaluateToolLoop passes at or below the threshold. */
+test("evaluateToolLoop passes at or below the threshold", () => {
+  assert.deepEqual(evaluateToolLoop(null, 8, 8), { action: "pass" })
+  assert.deepEqual(evaluateToolLoop({ target: "t", text: "x", count: 3 }, 4, 8), {
+    action: "pass",
+  })
+})
+
+/** evaluateToolLoop suspends the first time the recorded count passes. */
+test("evaluateToolLoop suspends on the first past-threshold count", () => {
+  assert.deepEqual(evaluateToolLoop(null, 9, 8), {
+    action: "suspend",
+    latched: false,
+    count: 9,
+    threshold: 8,
+  })
+})
+
+/** evaluateToolLoop latches a prior suspension without re-counting. */
+test("evaluateToolLoop latches a prior suspension without re-counting", () => {
+  assert.deepEqual(evaluateToolLoop({ target: "t", text: "x", count: 9 }, 9, 8), {
+    action: "suspend",
+    latched: true,
+    count: 9,
+    threshold: 8,
+  })
+})
+
+/** toolLoopSuspensionRows emits the loop-suspended row then the blocked row. */
+test("toolLoopSuspensionRows emits the two suspension rows in order", () => {
+  assert.deepEqual(
+    toolLoopSuspensionRows({
+      sessionID: "s1",
+      tool: "bash",
+      target: "abc123",
+      count: 9,
+      threshold: 8,
+    }),
+    [
+      {
+        type: "loop-suspended",
+        sessionID: "s1",
+        kind: "tool",
+        tool: "bash",
+        target: "abc123",
+        cycles: 9,
+        threshold: 8,
+      },
+      {
+        type: "blocked",
+        sessionID: "s1",
+        tool: "bash",
+        reason: "tool-loop-suspended",
+        kind: "tool",
+        target: "abc123",
+        cycles: 9,
+        threshold: 8,
+      },
+    ],
+  )
 })

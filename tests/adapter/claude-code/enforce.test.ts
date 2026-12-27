@@ -44,6 +44,7 @@ import { createApprovalStore, projectScope } from "../../../src/state/ledger.ts"
 import { stageNamesOf, type ClaudeCodePayload } from "../../../src/adapter/claude-code/shim.ts"
 import type { ShimTelemetryRow } from "../../../src/adapter/claude-code/shim.ts"
 import { sanitizeSessionKey } from "../../../src/adapter/claude-code/identity.ts"
+import { normalizeToolTarget } from "../../../src/policy/loop-guard.ts"
 import { defaultConfig } from "../../../src/config/config.ts"
 import type { TurnstileConfig } from "../../../src/util/types.ts"
 import { defaultDeps } from "../../../claude-code/bin/turnstile-hook.ts"
@@ -2732,6 +2733,12 @@ describe("enforcement wiring: bash-run evidence routing", () => {
     )
     assert.deepEqual(verdict, { action: "allow" })
     assert.deepEqual(telemetry, [
+      {
+        type: "tool-cycle",
+        sessionID: "sess-1",
+        tool: "Bash",
+        target: normalizeToolTarget("Bash", { command: "npm test" }),
+      },
       { type: "evidence", sessionID: "sess-1", event: "observed", exit: 0 },
     ])
     assert.deepEqual(stateRows(store, "sess-1"), [])
@@ -2753,7 +2760,58 @@ describe("enforcement wiring: bash-run evidence routing", () => {
     )
     assert.deepEqual(verdict, { action: "allow" })
     assert.deepEqual(telemetry, [
+      {
+        type: "tool-cycle",
+        sessionID: "sess-1",
+        tool: "Bash",
+        target: normalizeToolTarget("Bash", { command: "npm test" }),
+      },
       { type: "evidence-capture-skip", reason: "no-exit-in-tool-response" },
+    ])
+  })
+
+  test("a latched tool-loop target blocks the PostToolUse before the evidence arm", () => {
+    // The prior suspension row latches the target: the block verdict returns
+    // before the evidence arm runs (no evidence row, no state cycle), and the
+    // latch itself writes nothing new.
+    const { deps, store, telemetry } = makeDeps()
+    seedRows(store, "sess-1", [
+      {
+        type: "blocked",
+        sessionID: "sess-1",
+        tool: "Bash",
+        reason: "tool-loop-suspended",
+        kind: "tool",
+        target: normalizeToolTarget("Bash", { command: "npm test" }),
+        cycles: 9,
+        threshold: 8,
+      },
+    ])
+    const verdict = runHookWithState(
+      {
+        hook_event_name: "PostToolUse",
+        session_id: "sess-1",
+        tool_name: "Bash",
+        tool_input: { command: "npm test" },
+        tool_response: { exit: 0, stdout: `done\n${GATE_PASS}` },
+      },
+      deps,
+    )
+    assert.equal(verdict.action, "block")
+    assert.ok(
+      verdict.action === "block" && verdict.message.startsWith("[turnstile] loop suspended:"),
+    )
+    assert.deepEqual(telemetry, [])
+    assert.deepEqual(stateRows(store, "sess-1"), [
+      {
+        type: "blocked",
+        tool: "Bash",
+        reason: "tool-loop-suspended",
+        kind: "tool",
+        target: normalizeToolTarget("Bash", { command: "npm test" }),
+        cycles: 9,
+        threshold: 8,
+      },
     ])
   })
 })

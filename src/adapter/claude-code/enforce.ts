@@ -67,6 +67,7 @@ import {
 } from "./shim.ts"
 import { harvestTokenUsage } from "./usage.ts"
 import { observeBashRun } from "./evidence.ts"
+import { observeToolLoop } from "./tool-loop.ts"
 
 /**
  * The host-facing seams enforcement needs beyond the shim's: which journal
@@ -1365,10 +1366,11 @@ export function runHookWithState(payload: ClaudeCodePayload, deps: EnforceDeps):
 
 /**
  * The enforcement body {@link runHookWithState} wraps: short-circuit,
- * translation, then either the Bash-run evidence arm (a PostToolUse payload:
- * state-free observation, no write transaction, and never the review gate a
- * SubagentStop's tool-after envelope would reach) or the state-backed profile
- * gates.
+ * translation, then either the tool-loop arm followed by the Bash-run
+ * evidence arm (a PostToolUse payload: the tool-loop arm may block; the
+ * evidence arm is state-free observation, no write transaction, and never
+ * the review gate a SubagentStop's tool-after envelope would reach) or the
+ * state-backed profile gates.
  * @param payload The host payload (lenient at the wire).
  * @param deps The enforcement deps.
  * @returns The enforcement verdict.
@@ -1389,6 +1391,8 @@ function enforceHook(payload: ClaudeCodePayload, deps: EnforceDeps): GateVerdict
     event.phase === "after" &&
     payload.hook_event_name === "PostToolUse"
   ) {
+    const loop = observeToolLoop(payload, deps)
+    if (loop.action !== "allow") return loop
     return observeBashRun(payload, deps)
   }
   return enforceWithState(payload, event, deps)

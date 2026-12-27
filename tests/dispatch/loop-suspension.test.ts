@@ -177,6 +177,7 @@ test("loop observation: a throwing loopGuard journals an error fail-open", () =>
     clearTaskScoped: (): void => {},
     clearKind: (): void => {},
     cycle: () => null,
+    cycleFor: () => null,
   }
   const { st, rows } = makeState(config, createEvidenceTracker(config, identityParent), throwing)
   parse(st, "GATE: FAIL tests=1 passed=0 failed=1\n", 10)
