@@ -27,6 +27,7 @@ import {
   deriveSessionKey,
   identityCycleOpts,
   lifecycleSourceOf,
+  sanitizeSessionKey,
   transcriptFingerprint,
   type TranscriptStat,
 } from "./identity.ts"
@@ -578,10 +579,43 @@ function reviewEvent(
   return reviewGate(capture, seams)
 }
 /**
+ * Journals the child→parent attribution linkage for an attributed SubagentStop
+ * as one OpenCode-shaped `child-edge` telemetry row (the same channel the
+ * Bash evidence capture uses), first attribution only: a re-fired stop (a leg
+ * the state has already seen), a non-stage agent, an unattributed stop, and a
+ * payload with no session identity journal nothing. Attribution telemetry
+ * only: the minimal profile consumes no evidence correlation, so the row
+ * exists to make the adapter's journaled child executions attributable to the
+ * parent task in the shared journal (the evidence CLI and any future
+ * evidence-consuming surface). Exported as a test seam (like
+ * {@link resolveStopAgent}): the live entry derives the session key before
+ * any gate runs, so the no-identity guard is reachable only directly.
+ * @param payload The host payload (the stop's session identity).
+ * @param deps The enforcement deps (the stage-name set, the telemetry seam).
+ * @param agent The resolved stage the child ran as.
+ * @param leg The payload's child leg key (`childKeyOf`), null when
+ *     unattributed.
+ * @param seen Whether the stop's leg was already seen (a re-fired stop).
+ */
+export function journalChildEdgeRow(
+  payload: ClaudeCodePayload,
+  deps: EnforceDeps,
+  agent: string,
+  leg: string | null,
+  seen: boolean,
+): void {
+  if (leg === null || seen || !deps.stageNames.has(agent)) return
+  const parent = deriveSessionKey(payload)
+  if (parent === null) return
+  deps.journalTelemetry({ type: "child-edge", sessionID: sanitizeSessionKey(leg), parent, agent })
+}
+
+/**
  * The SubagentStop capture arm: attributes the stop's child stage (the
  * payload's `agent_type` when it names a configured stage, else the
  * dispatch-time record), journals the `stop` row that consumes the
- * attribution-queue entry, and when the resolved agent is the planner
+ * attribution-queue entry, journals the child→parent attribution row (first
+ * attribution only), and when the resolved agent is the planner
  * captures the delivered plan as a draft queued for the post-commit flush.
  * Runs before the re-fire recognition, so a planner stop whose leg already
  * earned credit still records its draft. A leg the state has already seen
@@ -606,9 +640,10 @@ function capturePlannerDelivery(
   state: CcSessionState,
 ): string {
   const leg = childKeyOf(payload)
-  const { agent, candidates } = resolveStopAgent(payload, deps, state)
+  const { agent, candidates, seen } = resolveStopAgent(payload, deps, state)
   state.newRows.push({ type: "stop", agent, ...(leg === null ? {} : { leg }) })
   if (leg !== null) state.consumedStopLegs.add(leg)
+  journalChildEdgeRow(payload, deps, agent, leg, seen)
   if (agent !== deps.config.agents.planner) return agent
   const draft = capturePlannerPlan(capture, candidates, deps.projectDir, deps)
   if ("dropped" in draft) {
