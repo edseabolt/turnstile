@@ -81,7 +81,14 @@ shape-admitted recorder the foreground delivery uses (a plan carries no
 markers, so this arm runs before the replay dedup early return and is
 deduped per child instead; the dispatch-time placeholder delivery for a
 background planner stays a journaled drop — the completion path is
-authoritative). The plan-store presence gate's dispatch stamp survives a
+authoritative). The parsed completion text is bare: the host wraps a
+background completion in a `background-result` delivery envelope (an opening
+`<background-result ...>` tag line and a closing `</background-result>` tag
+line), and the synthetic-completion parser strips both tag lines before any
+consumer (planner plan recording, plan-reviewer verdict attribution, reviewer
+credit, marker parsing) reads the text. Stripping is removal, never dropping:
+text with no envelope passes through unchanged, and a truncated delivery keeps
+its body. The plan-store presence gate's dispatch stamp survives a
 reset-at-capture approval (a mid-task scope rebuild) and is cleared only by
 a new-prompt admission reset, including the continuation/carry arm; on
 2.0.22-2.0.28 the event does

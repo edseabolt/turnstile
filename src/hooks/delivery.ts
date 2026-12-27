@@ -250,13 +250,39 @@ export function promptTextOf(properties: PromptHookProperties | undefined): stri
   return ""
 }
 
+/** The host delivery envelope's opening tag line (opencode >= 2.0.29). */
+const BACKGROUND_RESULT_OPEN_RE = /^<background-result\b[^\n]*>\n?/
+/** The host delivery envelope's closing tag line. */
+const BACKGROUND_RESULT_CLOSE_RE = /\n<\/background-result>\s*$/
+
+/**
+ * Removes the host's background-result delivery envelope from a synthetic
+ * completion's text: the opening tag line when the text starts with it, and
+ * the closing tag line only when an opening tag was removed (a pairing rule,
+ * so a plan that merely quotes the closing tag is never mangled). Removal,
+ * never dropping: text with no envelope passes through unchanged, and a
+ * truncated delivery (opening tag without a closing one) keeps its body. The
+ * closing tag is expected on its own line at the end of the text, so a host
+ * shape change shows up as an unstripped tag rather than a mangled plan.
+ * @param text The synthetic completion's payload text.
+ * @returns The bare completion text.
+ */
+export function stripSyntheticEnvelope(text: string): string {
+  const opened = BACKGROUND_RESULT_OPEN_RE.test(text)
+  const body = opened ? text.replace(BACKGROUND_RESULT_OPEN_RE, "") : text
+  return opened ? body.replace(BACKGROUND_RESULT_CLOSE_RE, "") : body
+}
+
 /**
  * The child, agent, and text of a synthetic subagent-completion inbox item:
  * the background delivery arm of `session.inbox.enqueued` (opencode ≥ 2.0.29).
  * A synthetic item qualifies when its metadata names the subagent source and
  * a child session ID, and its payload text is a string; anything else (a
  * user/compaction/move item, a non-subagent synthetic, a missing child ID, or
- * a non-string text) is not a subagent completion and returns undefined.
+ * a non-string text) is not a subagent completion and returns undefined. The
+ * returned text is bare: the host's `background-result` delivery envelope is
+ * stripped here, so every synthetic consumer reads the same bytes a
+ * foreground delivery carries.
  * @param item The raw inbox item from the event properties.
  * @returns The child ID, the metadata agent ("" when absent), and the
  *     completion text, or undefined when the item is not a subagent
@@ -280,7 +306,11 @@ export function syntheticCompletionOf(
   const agent = it.payload.metadata.agent
   if (typeof childID !== "string" || childID === "") return undefined
   if (typeof it.payload.text !== "string") return undefined
-  return { childID, agent: typeof agent === "string" ? agent : "", text: it.payload.text }
+  return {
+    childID,
+    agent: typeof agent === "string" ? agent : "",
+    text: stripSyntheticEnvelope(it.payload.text),
+  }
 }
 
 /**

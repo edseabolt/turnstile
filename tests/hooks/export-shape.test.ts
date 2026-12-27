@@ -205,6 +205,7 @@ test("delivery.ts exposes only the delivery helpers and key tables at runtime", 
     "promptTextOf",
     "readRecordString",
     "shapeOf",
+    "stripSyntheticEnvelope",
     "structuredPartsOf",
     "syntheticCompletionOf",
   ])
