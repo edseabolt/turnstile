@@ -37,11 +37,13 @@ the reject literal also clears the approved plan and the policy-injection
 latch (the task-retire analog). Waivers do not bypass the pause.
 
 Before the block fires, the plan gate runs the OpenCode dispatch guard's
-recovery-gap admission-time echo (`ingestPlanEcho` over the dispatch
-prompt), so a dispatch blocked by the pending pause still records its
-fenced plan row. The echo is wrapped fail-open: an echo fault journals a
-`claude-code plan echo` row and falls through, so the deliberate block
-still fires. A flushed planner
+recovery-gap admission-time echo over the dispatch prompt: the echo decision
+(the fenced `## Decomposition` body and its row name) resolves inside the
+state cycle, and the row write queues for the post-commit flush, because the
+plan store's write opens its own immediate transaction and cannot run nested
+inside the cycle's write unit. The echo decision is wrapped fail-open: a
+fault journals a `claude-code plan echo` row and falls through, so the
+deliberate block still fires. A flushed planner
 draft also mirrors to the repo-local plans directory (`.opencode/plans/`,
 resolved under the session's project dir) after its store row lands; a
 mirror failure journals a `plan-mirror` row, persists a `planner-drop`
