@@ -65,6 +65,7 @@ function freshState(overrides: Partial<CcAdmissionState> = {}): CcAdmissionState
     planReviewCandidates: [],
     planReviewIssues: [],
     pendingApprovals: [],
+    pendingPlanIngestions: [],
     ...overrides,
   }
 }
@@ -317,6 +318,28 @@ describe("prompt admission: approval capture", () => {
     admitPrompt(promptPayload("PLAN APPROVED:"), state, deps)
     assert.deepEqual(state.pendingApprovals, [])
     assert.deepEqual(approvals.records, [])
+  })
+
+  test("an approval prompt carrying an unrecorded plan queues its ingestion and binds", () => {
+    // An empty store: the carried decomposed plan has no row, so the capture
+    // queues the ingestion and overlays the binding scan with it. The
+    // unfenced plan rides the whole-text ingestion arm: the queued body is
+    // the whole prompt.
+    const { deps } = makeDeps()
+    const state = freshState()
+    const text = "PLAN APPROVED: fix.md\n\n## Decomposition\n\n- c\n"
+    admitPrompt(promptPayload(text), state, deps)
+    assert.deepEqual(state.pendingPlanIngestions, [{ name: "fix.md", body: text }])
+    assert.equal(state.approvedPlan, "fix.md")
+  })
+
+  test("an approval naming a rowless plan with a bodyless text queues nothing", () => {
+    // The named plan has no row and the prompt carries no plan-shaped body:
+    // the ingestion decision is null, so the queue stays empty.
+    const { deps } = makeDeps()
+    const state = freshState()
+    admitPrompt(promptPayload("PLAN APPROVED: ghost.md"), state, deps)
+    assert.deepEqual(state.pendingPlanIngestions, [])
   })
 
   test("an ambiguous issue number binds nothing and the prompt carries the notice", () => {

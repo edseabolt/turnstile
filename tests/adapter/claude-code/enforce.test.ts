@@ -2269,6 +2269,16 @@ function dispatchPayload(agent: string): ClaudeCodePayload {
   }
 }
 
+/** A PreToolUse Task dispatch carrying a custom prompt for the given agent. */
+function dispatchPromptPayload(agent: string, prompt: string): ClaudeCodePayload {
+  return {
+    hook_event_name: "PreToolUse",
+    session_id: "sess-1",
+    tool_name: "Task",
+    tool_input: { subagent_type: agent, prompt },
+  }
+}
+
 /** The agents block configuring both shipped reviewer names for the ensemble. */
 function bothReviewers(): TurnstileConfig["agents"] {
   return { ...defaultConfig({}).agents, reviewerSet: ["reviewer", "reviewer2"] }
@@ -2448,6 +2458,112 @@ describe("enforcement wiring: human approval and waiver admission", () => {
       stateRows(store, "sess-1").filter((r) => r.type === "waiver"),
       [{ type: "waiver", stages: ["executor"] }],
     )
+  })
+})
+
+describe("enforcement wiring: deferred plan ingestion", () => {
+  /** The plan rows recorded for the deps' project scope. */
+  function planRows(store: JournalStore, projectDir: string): ApprovalRow[] {
+    return store.approvalsForProject("claude-code", projectScope(projectDir))
+  }
+
+  test("an approval prompt carrying an externally supplied decomposed plan records the row and binds first statement", () => {
+    // An empty store: the plan is named and carried by the approval prompt
+    // itself, so the ingestion must land through the post-commit flush (a
+    // nested write inside the cycle's write unit would fail silently) and
+    // the approval must still bind on the first statement.
+    const { deps, telemetry, store } = makeDeps()
+    const plan = "## Decomposition\n\n- chunk-1\n"
+    runHookWithState(promptPayload(`PLAN APPROVED: fix-plan.md\n\n${plan}`), deps)
+    const row = planRows(store, deps.projectDir).find((r) => r.name === "fix-plan.md")
+    assert.ok(row, "the plan row landed")
+    assert.ok(row.plan?.includes("chunk-1"), "the row carries the plan body")
+    assert.deepEqual(
+      telemetry.filter(
+        (r) => r.type === "error" && String(r.error).includes("plan store unreadable"),
+      ),
+      [],
+      "no transaction-nesting error was journaled",
+    )
+    // The bound approval greens the executor dispatch naming the plan.
+    assert.deepEqual(
+      runHookWithState(dispatchPromptPayload("executor", "proceed with fix-plan.md"), deps),
+      { action: "allow" },
+    )
+  })
+
+  test("a blocked plan-reviewer dispatch still lands its echoed plan row", () => {
+    const { deps, store } = makeDeps({ config: { planUserReview: true } })
+    runHookWithState(dispatchPayload("planner"), deps)
+    const prompt = "review it\n```md\n# Fix plan\n\n## Decomposition\n\n- chunk-1\n```\n"
+    const verdict = runHookWithState(planReviewerDispatch(prompt), deps)
+    assert.equal(verdict.action, "block", "the plan-review pause still fires")
+    assert.ok(
+      planRows(store, deps.projectDir).some((r) => r.name === "fix-plan.md"),
+      "the echoed plan row landed post-commit",
+    )
+  })
+
+  test("a planless plan-reviewer dispatch records no plan row", () => {
+    const { deps, store } = makeDeps({ config: { planUserReview: true } })
+    runHookWithState(dispatchPayload("planner"), deps)
+    assert.equal(runHookWithState(planReviewerDispatch("p"), deps).action, "block")
+    assert.equal(planRows(store, deps.projectDir).length, 0)
+  })
+
+  test("a failed cycle drops its queued plan ingestions", () => {
+    const { deps, store } = makeDeps()
+    // The write unit commits, then faults: the cycle returns null, so the
+    // queued ingestion drops with the rolled-back rows.
+    const real = deps.store.withImmediateWrite.bind(deps.store)
+    const broken: EnforceDeps = {
+      ...deps,
+      store: {
+        ...deps.store,
+        withImmediateWrite: (fn) => {
+          real(fn)
+          throw new Error("post-commit fault")
+        },
+      },
+    }
+    assert.equal(
+      runHookWithState(promptPayload("PLAN APPROVED: fix.md\n\n## Decomposition\n\n- c\n"), broken)
+        .action,
+      "allow",
+    )
+    assert.equal(planRows(store, deps.projectDir).length, 0, "no plan row landed")
+  })
+
+  test("a hostile telemetry seam cannot escape the plan ingestion flush", () => {
+    // The plan-store reads fail (so the flush's write faults) and the
+    // error-reporting seam throws too: the flush swallows both and the
+    // verdict stands.
+    const real = makeStore()
+    const store = new Proxy(real, {
+      get(target, prop, receiver) {
+        if (prop === "approvalsForProject") {
+          return () => {
+            throw new Error("disk gone")
+          }
+        }
+        return Reflect.get(target, prop, receiver)
+      },
+    })
+    const { deps } = makeDeps({ store: store as JournalStore })
+    let seamThrows = 0
+    const broken: EnforceDeps = {
+      ...deps,
+      journalTelemetry: () => {
+        seamThrows += 1
+        throw new Error("sink down")
+      },
+    }
+    assert.equal(
+      runHookWithState(promptPayload("PLAN APPROVED: fix.md\n\n## Decomposition\n\n- c\n"), broken)
+        .action,
+      "allow",
+    )
+    assert.ok(seamThrows > 0, "the flush attempted its error row through the seam")
   })
 })
 

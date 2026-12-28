@@ -21,7 +21,7 @@ import {
 import {
   carriesPlanShape,
   createPlansScanCache,
-  ingestPlanEcho,
+  planEchoTarget,
   PLANNER_DELIVERY_DROPPED,
   resolvePlanRowName,
   type PlansScan,
@@ -126,6 +126,11 @@ export interface PlanGateDeps {
   planReviewRejectMarker?: string
   /** Appends one telemetry row to the family-wide telemetry sink (telemetry.jsonl). */
   journalTelemetry(row: ShimTelemetryRow): void
+  /**
+   * Queues one decided plan ingestion for the caller's post-commit flush
+   * (the plan store's write cannot run nested inside the cycle's write unit).
+   */
+  queueIngestion(target: { name: string; body: string }): void
 }
 
 /**
@@ -353,15 +358,23 @@ function planGateDecision(deps: PlanGateDeps): GateVerdict {
   // blocked until the user's own prompt carries an accept or reject literal
   // (fail-toward-strict, consistent with the plan-approval gate it precedes).
   if (deps.targetAgent === "plan-reviewer") {
-    // Admission-time echo: the prompt's fenced plan records before any
-    // deliberate block, so a recovery dispatch blocked by the pending pause
-    // still lands its plan row (the OpenCode dispatch guard's same
-    // unconditional echo). Wrapped fail-open: an echo fault journals and
-    // falls through to the pause check, so the deliberate block still fires
-    // (planGate's outer catch would allow any non-BlockError, which would
-    // turn the fail-toward-strict pause into an allow).
+    // Admission-time echo: the prompt's fenced plan is decided (body and row
+    // name) before any deliberate block and queued for the post-commit
+    // flush, so a recovery dispatch blocked by the pending pause still lands
+    // its plan row (the OpenCode dispatch guard's same unconditional echo;
+    // the write itself cannot run inside the cycle's write unit). Wrapped
+    // fail-open: an echo fault journals and falls through to the pause
+    // check, so the deliberate block still fires (planGate's outer catch
+    // would allow any non-BlockError, which would turn the
+    // fail-toward-strict pause into an allow).
     try {
-      ingestPlanEcho(plansPort(deps), deps.projectDir, promptPlanNames(deps.prompt), deps.prompt)
+      const target = planEchoTarget(
+        plansPort(deps),
+        deps.projectDir,
+        promptPlanNames(deps.prompt),
+        deps.prompt,
+      )
+      if (target !== null) deps.queueIngestion(target)
     } catch (e) {
       try {
         deps.journalTelemetry({ type: "error", error: `claude-code plan echo: ${String(e)}` })
