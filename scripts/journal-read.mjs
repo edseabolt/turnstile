@@ -110,26 +110,34 @@ export function isExplicitHome(env) {
 }
 
 /**
- * Resolves the turnstile home the journal database lives in: an absolute
- * `TURNSTILE_HOME` wins, then an absolute config `home`, then the deprecated
- * absolute `TURNSTILE_METRICS_DIR`, then an absolute legacy config
- * `metricsDir`, then the default home. Mirrors the runtime env/file layering
- * in src/config/config.ts. Exported for the migration engine and for
+ * Resolves the turnstile home the journal database lives in, env-only: an
+ * absolute `TURNSTILE_HOME` wins, then the deprecated absolute
+ * `TURNSTILE_METRICS_DIR`, then the default home. The chain never consults
+ * the config file because a config `home` is a validation error the runtime
+ * strips on load (dropPinnedHome in src/config/config.ts), so honoring it
+ * here once sent a config-file-home upgrader's history into a database the
+ * plugin never opens. Exported for the migration engine and for
  * scripts/db.mjs's open, which resolve the same home.
  * @param {Record<string, string | undefined>} env The process environment.
- * @param {Record<string, unknown> | undefined} [config] The parsed config
- *     file; the caller's config file is read when omitted.
  * @returns {string} The absolute turnstile home.
  */
-export function resolveHome(env, config = loadConfigFile(env)) {
+export function resolveHome(env) {
   const abs = (v) => (typeof v === "string" && path.isAbsolute(v) ? v : undefined)
-  const file = (key) =>
-    config && typeof config[key] === "string" && config[key] ? config[key] : undefined
-  return (
-    abs(env.TURNSTILE_HOME) ??
-    abs(file("home")) ??
-    abs(env.TURNSTILE_METRICS_DIR) ??
-    abs(file("metricsDir")) ??
-    defaultMetricsDir(env)
-  )
+  return abs(env.TURNSTILE_HOME) ?? abs(env.TURNSTILE_METRICS_DIR) ?? defaultMetricsDir(env)
+}
+
+/**
+ * The config-file home the runtime refuses to honor, exposed as a
+ * migration-discovery root only: legacy journals written there by a
+ * pre-0.20 install must convert into the runtime home's database. An
+ * absolute config `home` wins, then an absolute config `metricsDir`;
+ * relative values and absent keys yield null.
+ * @param {Record<string, string | undefined>} env The process environment.
+ * @returns {string | null} The absolute config-file home, or null.
+ */
+export function configFileHome(env) {
+  const abs = (v) => (typeof v === "string" && path.isAbsolute(v) && v ? v : undefined)
+  const config = loadConfigFile(env)
+  if (config === null) return null
+  return abs(config.home) ?? abs(config.metricsDir) ?? null
 }

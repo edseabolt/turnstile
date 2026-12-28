@@ -134,14 +134,12 @@ function fileEpochEntriesOf(config) {
  * Fail-open: a missing table, an unopenable file, or an unparseable row
  * degrades to the file layer exactly as before.
  * @param {NodeJS.ProcessEnv} env The process environment.
- * @param {Record<string, unknown> | null} config The parsed config file (it
- *     may name the home the database lives in).
  * @returns {Record<string, unknown> | null} The DB-layer patch (one parsed
  *     value per row, keyed by the row key), or null when the layer is empty
  *     or unreadable.
  */
-function readDbConfigLayer(env, config) {
-  const dbPath = path.join(resolveHome(env, config), DATABASE_FILE_NAME)
+function readDbConfigLayer(env) {
+  const dbPath = path.join(resolveHome(env), DATABASE_FILE_NAME)
   if (!fs.existsSync(dbPath)) return null
   let db
   try {
@@ -171,8 +169,8 @@ function readDbConfigLayer(env, config) {
  * Resolves the turnstile home, tail bound, reviewer agent name, epoch-close
  * cadence, and retention bounds the read surfaces share. The home resolves
  * through
- * journal-read.mjs's `resolveHome` (mirroring config.ts's env → file →
- * default layering). The other keys resolve through the layered config the
+ * journal-read.mjs's `resolveHome` (the env-only chain, the runtime's
+ * rule). The other keys resolve through the layered config the
  * loader defines: the DB config layer replaces the user config file once
  * populated, and a DB layer with no rows or an unreadable database fails
  * open to the file layer. Surfaces that don't need a value simply ignore it.
@@ -184,10 +182,10 @@ function readDbConfigLayer(env, config) {
  */
 export function resolveConfig(env, tailFlag) {
   const config = loadConfigFile(env)
-  const dbLayer = readDbConfigLayer(env, config)
+  const dbLayer = readDbConfigLayer(env)
   const effective = dbLayer ?? config ?? {}
   return {
-    home: resolveHome(env, config),
+    home: resolveHome(env),
     tailLines: tailFlag ?? resolveReplayTailLines(effective.replayTailLines),
     reviewerAgent: fileReviewerOf(effective) || DEFAULT_REVIEWER_AGENT,
     epochEntries: fileEpochEntriesOf(effective),

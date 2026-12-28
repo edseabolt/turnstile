@@ -380,11 +380,12 @@ test("honors a configured replayTailLines from the config file when the env is u
   try {
     writeTailJournal(dir)
     const cfgPath = join(cfgDir, "turnstile.json")
-    // A config file with `replayTailLines: 3` resolves both metricsDir and the
-    // tail bound, so only the last three entries aggregate.
-    writeFileSync(cfgPath, JSON.stringify({ metricsDir: dir, replayTailLines: 3 }))
+    // The env pins the home (the only home channel the runtime honors), and
+    // the file's tail bound still applies, so only the last three entries
+    // aggregate.
+    writeFileSync(cfgPath, JSON.stringify({ replayTailLines: 3 }))
     const res = spawnSync(process.execPath, [statusScript, "--json"], {
-      env: { ...process.env, TURNSTILE_HOME: "", TURNSTILE_CONFIG: cfgPath },
+      env: { ...process.env, TURNSTILE_HOME: dir, TURNSTILE_CONFIG: cfgPath },
       encoding: "utf8",
     })
     assert.equal(code(res), 0)
@@ -407,10 +408,11 @@ test("an invalid config replayTailLines falls back silently to the default tail"
     writeTailJournal(dir)
     const cfgPath = join(cfgDir, "turnstile.json")
     // Zero is not a positive integer, so it is rejected and the fallback (silent —
-    // the script journals nothing) keeps the default 2000-line tail.
-    writeFileSync(cfgPath, JSON.stringify({ metricsDir: dir, replayTailLines: 0 }))
+    // the script journals nothing) keeps the default 2000-line tail. The env
+    // pins the home; the config file carries the invalid tail bound only.
+    writeFileSync(cfgPath, JSON.stringify({ replayTailLines: 0 }))
     const res = spawnSync(process.execPath, [statusScript, "--json"], {
-      env: { ...process.env, TURNSTILE_HOME: "", TURNSTILE_CONFIG: cfgPath },
+      env: { ...process.env, TURNSTILE_HOME: dir, TURNSTILE_CONFIG: cfgPath },
       encoding: "utf8",
     })
     assert.equal(code(res), 0)

@@ -24,6 +24,19 @@ the usage error verbatim; never retry blind.
   root or config file); re-runs skip recorded sources, so an interrupted
   run recovers by re-running.
 
+## Config-file home upgraders
+
+A `home` key in the config file is a validation error the runtime never
+honors. Migration targets the runtime home (`TURNSTILE_HOME` or the
+default) regardless, and scans the config-file home as a legacy root:
+journals found there convert into the runtime home's `turnstile.db`, and
+`--prune` (explicit confirmation only) deletes them there. Never point
+`--home` at the config-file home to "fix" a guard block; that recreates
+the split-brain this note describes. A user who already ran an older
+migrate may have rows stranded in a database under the config-file home:
+check for `<config-home>/turnstile.db` and re-run migrate from the legacy
+files rather than declaring history lost.
+
 ## Run order
 
 1. Always start with a dry run and show the user the would-convert list:

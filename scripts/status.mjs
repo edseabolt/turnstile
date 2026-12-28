@@ -337,9 +337,10 @@ function resolveConfigBlock(env) {
 /**
  * Resolves the replay tail bound and observe period the status surface uses.
  * The home resolves through the shared chain (journal-fold.mjs's
- * `resolveConfig`: TURNSTILE_HOME → config home → deprecated
- * TURNSTILE_METRICS_DIR → legacy default); the config file is re-read here
- * for the observe period (fail-open, same as the tail bound).
+ * `resolveConfig`: env-only, `TURNSTILE_HOME` then the deprecated
+ * `TURNSTILE_METRICS_DIR` then the default, the runtime's rule); the config
+ * file is re-read here for the observe period (fail-open, same as the tail
+ * bound).
  * @param {NodeJS.ProcessEnv} env The process environment.
  * @returns {{ home: string, tailLines: number, observeSessions: number }}
  *     The resolved values.

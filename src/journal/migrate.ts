@@ -43,6 +43,7 @@ import {
 } from "./migrate-prune.ts"
 import type { ConfigConversionStamp, PruneReport } from "./migrate-prune.ts"
 import {
+  configFileHome,
   isExplicitHome,
   legacyDefaultMetricsDir,
   loadConfigFile,
@@ -394,13 +395,41 @@ function treeSources(root: string, flatHarness: string | null): LegacySource[] {
 }
 
 /**
+ * Builds the legacy discovery roots in the fixed resolution order: the
+ * resolved home (with the old explicit flat layout only when the home is
+ * explicit), the config-file home the runtime refuses to honor (a
+ * pre-0.20 install's journals live there; it is explicit by construction),
+ * the pre-upgrade default tree, and the pre-rename default tree. The one
+ * root list discovery walks and the prune pass consumes.
+ * @param home The resolved turnstile home.
+ * @param env Environment for the config-file home and the legacy default
+ *     trees.
+ * @param explicit Whether the home came from an explicit source.
+ * @returns The roots, each with the harness for its flat files (null when
+ *     the layout has none).
+ */
+function legacyDiscoveryRoots(
+  home: string,
+  env: Record<string, string | undefined>,
+  explicit: boolean,
+): Array<{ root: string; flat: string | null }> {
+  const fileHome = configFileHome(env)
+  return [
+    { root: home, flat: explicit ? "opencode" : null },
+    ...(fileHome !== null ? [{ root: fileHome, flat: "opencode" }] : []),
+    { root: oldDefaultMetricsDir(env), flat: "opencode" },
+    { root: legacyDefaultMetricsDir(env), flat: "opencode" },
+  ]
+}
+
+/**
  * Discovers the migratable legacy sources: the manifest applied to each
  * legacy root in the fixed resolution order (resolved home, with the old
- * explicit flat layout only when the home is explicit; then the
- * pre-upgrade default tree; then the pre-rename default tree), plus the
- * user config file as a {@link ConfigSource} when it exists, so a
- * config-only install trips the migration guard. A path appearing as two
- * roots is visited once.
+ * explicit flat layout only when the home is explicit; then the config-file
+ * home the runtime refuses to honor; then the pre-upgrade default tree;
+ * then the pre-rename default tree), plus the user config file as a
+ * {@link ConfigSource} when it exists, so a config-only install trips the
+ * migration guard. A path appearing as two roots is visited once.
  * @param home The resolved turnstile home.
  * @param env Environment for the legacy default trees, explicit-source
  *     detection, and the config file path.
@@ -414,14 +443,9 @@ export function discoverLegacySources(
   env: Record<string, string | undefined>,
   explicit: boolean = isExplicitHome(env),
 ): DiscoveredSource[] {
-  const roots: Array<{ root: string; flat: string | null }> = [
-    { root: home, flat: explicit ? "opencode" : null },
-    { root: oldDefaultMetricsDir(env), flat: "opencode" },
-    { root: legacyDefaultMetricsDir(env), flat: "opencode" },
-  ]
   const seen = new Set<string>()
   const sources: DiscoveredSource[] = []
-  for (const r of roots) {
+  for (const r of legacyDiscoveryRoots(home, env, explicit)) {
     if (seen.has(r.root)) continue
     seen.add(r.root)
     sources.push(...treeSources(r.root, r.flat))
@@ -1996,6 +2020,8 @@ function configFilePath(env: Record<string, string | undefined>): string | null 
  * @param configPath The config file path, or null when absent.
  * @param env Environment for the config read.
  * @param prune Whether the `--prune` pass runs after a clean verify.
+ * @param explicit Whether the home was set explicitly (an explicit `--home`
+ *     override or an explicit home env var), as discovery resolved it.
  * @returns The migration report.
  */
 function liveMigrate(
@@ -2004,6 +2030,7 @@ function liveMigrate(
   configPath: string | null,
   env: Record<string, string | undefined>,
   prune: boolean,
+  explicit: boolean,
 ): MigrateReport {
   const opened = openDatabase(path.join(home, DATABASE_FILE_NAME))
   try {
@@ -2016,7 +2043,16 @@ function liveMigrate(
       config,
       totals: totalsOf(reports, config),
       verify,
-      prune: livePruneSection(opened.store, home, env, sources, configPath, prune, verify),
+      prune: livePruneSection(
+        opened.store,
+        home,
+        env,
+        sources,
+        configPath,
+        prune,
+        verify,
+        explicit,
+      ),
     }
   } finally {
     opened.close()
@@ -2034,6 +2070,8 @@ function liveMigrate(
  * @param configPath The config file path, or null when absent.
  * @param enabled Whether `--prune` was passed.
  * @param verify The run's post-conversion verify summary.
+ * @param explicit Whether the home was set explicitly (an explicit `--home`
+ *     override or an explicit home env var), as discovery resolved it.
  * @returns The prune section, or null.
  */
 function livePruneSection(
@@ -2044,6 +2082,7 @@ function livePruneSection(
   configPath: string | null,
   enabled: boolean,
   verify: { ok: boolean; broken: string[] },
+  explicit: boolean,
 ): PruneReport | null {
   if (!enabled) return null
   if (!verify.ok) {
@@ -2057,7 +2096,7 @@ function livePruneSection(
       errors: [],
     }
   }
-  return runPrunePass(store, home, env, sources, configPath, false)
+  return runPrunePass(store, home, env, sources, configPath, false, explicit)
 }
 
 /**
@@ -2067,9 +2106,12 @@ function livePruneSection(
  * files are already gone), and the discovered source paths plus the config
  * path.
  * @param home The resolved home.
- * @param env Environment for the legacy default trees.
+ * @param env Environment for the config-file home and the legacy default
+ *     trees.
  * @param sources The discovered journal sources.
  * @param configPath The config file path, or null when absent.
+ * @param explicit Whether the home was set explicitly (an explicit `--home`
+ *     override or an explicit home env var), as discovery resolved it.
  * @returns The roots and the discovered paths.
  */
 function pruneInputs(
@@ -2077,8 +2119,9 @@ function pruneInputs(
   env: Record<string, string | undefined>,
   sources: readonly LegacySource[],
   configPath: string | null,
+  explicit: boolean,
 ): { roots: string[]; discoveredPaths: string[] } {
-  const roots = [...new Set([home, oldDefaultMetricsDir(env), legacyDefaultMetricsDir(env)])]
+  const roots = [...new Set(legacyDiscoveryRoots(home, env, explicit).map((r) => r.root))]
   const discoveredPaths = new Set(sources.map((s) => s.path))
   if (configPath !== null) discoveredPaths.add(configPath)
   return { roots, discoveredPaths: [...discoveredPaths] }
@@ -2093,6 +2136,8 @@ function pruneInputs(
  * @param sources The discovered journal sources.
  * @param configPath The config file path, or null when absent.
  * @param dryRun True when the pass lists instead of deletes.
+ * @param explicit Whether the home was set explicitly (an explicit `--home`
+ *     override or an explicit home env var), as discovery resolved it.
  * @returns The prune report.
  */
 function runPrunePass(
@@ -2102,8 +2147,9 @@ function runPrunePass(
   sources: readonly LegacySource[],
   configPath: string | null,
   dryRun: boolean,
+  explicit: boolean,
 ): PruneReport {
-  const { roots, discoveredPaths } = pruneInputs(home, env, sources, configPath)
+  const { roots, discoveredPaths } = pruneInputs(home, env, sources, configPath, explicit)
   const plan = collectPrunePlan(store, roots, configPath, discoveredPaths)
   return applyPrune(plan, { dryRun, home, roots })
 }
@@ -2278,6 +2324,8 @@ function convertConfigMeta(
  * @param configPath The config file path, or null when absent.
  * @param env Environment for the config read.
  * @param prune Whether the `--prune` listing is built.
+ * @param explicit Whether the home was set explicitly (an explicit `--home`
+ *     override or an explicit home env var), as discovery resolved it.
  * @returns The dry-run report.
  */
 function dryRunReport(
@@ -2286,12 +2334,15 @@ function dryRunReport(
   configPath: string | null,
   env: Record<string, string | undefined>,
   prune: boolean,
+  explicit: boolean,
 ): MigrateReport {
   const dbPath = path.join(home, DATABASE_FILE_NAME)
   const opened = isRegularFile(dbPath) ? openDatabase(dbPath, { readOnly: true }) : null
   try {
     const store = opened?.store ?? null
-    const pruneSection = prune ? runPrunePass(store, home, env, sources, configPath, true) : null
+    const pruneSection = prune
+      ? runPrunePass(store, home, env, sources, configPath, true, explicit)
+      : null
     return dryRunAgainst(sources, configPath, env, store, pruneSection)
   } finally {
     opened?.close()
@@ -2500,8 +2551,8 @@ export async function migrateHome(options: MigrateOptions = {}): Promise<Migrate
   const journalSources = sources.filter((s): s is LegacySource => s.kind !== "config")
   const ordered = orderForConversion(journalSources)
   return options.dryRun === true
-    ? dryRunReport(home, ordered, configPath, env, options.prune === true)
-    : liveMigrate(home, ordered, configPath, env, options.prune === true)
+    ? dryRunReport(home, ordered, configPath, env, options.prune === true, explicit)
+    : liveMigrate(home, ordered, configPath, env, options.prune === true, explicit)
 }
 
 /**
