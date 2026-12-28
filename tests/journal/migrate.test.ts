@@ -83,12 +83,14 @@ function writeLegacy(home: string, rel: string, lines: string[]): string {
 }
 /**
  * Creates a fixture for a config-file-home install: a temp directory whose
- * config file pins an absolute `home` (the key the runtime strips on load),
- * with no `TURNSTILE_HOME` so the runtime home resolves to `<base>/.turnstile`,
- * and the legacy default trees pointed at an empty XDG dir.
+ * config file pins an absolute home via the given key (the key the runtime
+ * strips on load), with no `TURNSTILE_HOME` so the runtime home resolves to
+ * `<base>/.turnstile`, and the legacy default trees pointed at an empty XDG
+ * dir.
+ * @param key The config key carrying the absolute home.
  * @returns The config-file home, the runtime home, and the isolated env.
  */
-function configHomeFixture(): {
+function configHomeFixture(key: "home" | "metricsDir" = "home"): {
   fileHome: string
   runtimeHome: string
   env: Record<string, string>
@@ -98,7 +100,7 @@ function configHomeFixture(): {
   const config = path.join(base, "config.json")
   fs.mkdirSync(fileHome, { recursive: true })
   fs.mkdirSync(path.join(base, "xdg"), { recursive: true })
-  fs.writeFileSync(config, JSON.stringify({ home: fileHome }))
+  fs.writeFileSync(config, JSON.stringify({ [key]: fileHome }))
   return {
     fileHome,
     runtimeHome: path.join(base, ".turnstile"),
@@ -1415,6 +1417,25 @@ test("migrate with a config-file home targets the runtime home, not the file hom
 })
 test("a config-file home's legacy journals trip the guard and convert for both harnesses", async () => {
   const { fileHome, runtimeHome, env } = configHomeFixture()
+  writeLegacy(fileHome, "opencode/turnstile.jsonl", [
+    row("2026-01-01T10:00:00.000Z", { type: "gate" }),
+  ])
+  writeLegacy(fileHome, "claude-code/turnstile.jsonl", [
+    row("2026-01-01T11:00:00.000Z", { type: "gate" }),
+  ])
+  assert.throws(() => runStartupGuards(defaultConfig(env), env), /existing file journal detected/)
+  await migrateHome({ env })
+  assert.equal(runStartupGuards(defaultConfig(env), env), null)
+  const db = openMigrated(runtimeHome)
+  try {
+    const harnesses = new Set(db.store.readEntries().map((e) => e.harness))
+    assert.deepEqual([...harnesses].sort(), ["claude-code", "opencode"])
+  } finally {
+    closeDatabase(db)
+  }
+})
+test("a config metricsDir home's legacy journals trip the guard and convert for both harnesses", async () => {
+  const { fileHome, runtimeHome, env } = configHomeFixture("metricsDir")
   writeLegacy(fileHome, "opencode/turnstile.jsonl", [
     row("2026-01-01T10:00:00.000Z", { type: "gate" }),
   ])

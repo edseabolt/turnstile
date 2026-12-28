@@ -161,6 +161,12 @@ describe("script default-turnstile-home copies", () => {
         HOME: sandbox,
         TURNSTILE_METRICS_DIR: join(sandbox, "alias"),
       },
+      {
+        TURNSTILE_CONFIG: noUserConfig,
+        HOME: sandbox,
+        TURNSTILE_HOME: join(sandbox, "pinned-both"),
+        TURNSTILE_METRICS_DIR: join(sandbox, "alias-both"),
+      },
     ]
     for (const env of shapes) {
       assert.equal(journalRead.resolveHome(env), resolveDbHome(loadConfig(env).config, env))
