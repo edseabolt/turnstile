@@ -509,6 +509,9 @@ function planGateDepsOf(
     planReviewAcceptMarker: deps.config.planReviewAcceptMarker,
     planReviewRejectMarker: deps.config.planReviewRejectMarker,
     journalTelemetry: deps.journalTelemetry,
+    queueIngestion: (target) => {
+      state.pendingPlanIngestions.push(target)
+    },
   }
 }
 
@@ -1085,6 +1088,7 @@ function freshCcState(): CcSessionState {
     planReviewCandidates: [],
     planReviewIssues: [],
     pendingApprovals: [],
+    pendingPlanIngestions: [],
     dispatchQueue: [],
     consumedStopLegs: new Set<string>(),
     pendingDraftPlans: [],
@@ -1113,6 +1117,34 @@ function flushPendingApprovals(deps: EnforceDeps, state: CcSessionState): void {
     } catch (e) {
       try {
         deps.journalTelemetry({ type: "error", error: `approval flush: ${String(e)}` })
+      } catch {
+        // The seam is the error reporter; a seam that throws has nowhere
+        // safer to report to, so the row's loss stays silent (fail-open).
+      }
+    }
+  }
+}
+
+/**
+ * Drains the cycle's queued plan ingestion writes through the plan-store
+ * port, after the cycle's write unit committed (the same post-commit
+ * discipline as {@link flushPendingApprovals}: {@link recordDraftPlan} opens
+ * its own immediate transaction and cannot run nested inside the cycle's
+ * write unit). A cycle that failed never reaches this drain, so its queued
+ * ingestions drop with its rolled-back rows. No mirror: the externally
+ * supplied plans these rows carry are not planner deliveries. Guarded per
+ * row (mirroring the deferred-telemetry flush): a port fault journals one
+ * error row and never escapes enforcement.
+ * @param deps The enforcement deps (the plan-store port and the project scope).
+ * @param state The session state (the pending ingestion queue is read).
+ */
+function flushPendingPlanIngestions(deps: EnforceDeps, state: CcSessionState): void {
+  for (const p of state.pendingPlanIngestions) {
+    try {
+      recordDraftPlan(plansPort(deps), deps.projectDir, p.name, p.body)
+    } catch (e) {
+      try {
+        deps.journalTelemetry({ type: "error", error: `plan ingestion flush: ${String(e)}` })
       } catch {
         // The seam is the error reporter; a seam that throws has nowhere
         // safer to report to, so the row's loss stays silent (fail-open).
@@ -1294,8 +1326,9 @@ function runCcStateCycle(
  * from an advisory pre-cycle load (the cycle re-loads inside its write unit;
  * the race only affects the rare clear/fork epoch bump). Fail-open: no
  * session key or a cycle that cannot run allows. On a committed cycle the
- * queued durable approval writes flush post-commit; a failed cycle drops
- * them with its rolled-back rows.
+ * post-commit tail flushes the queued plan ingestion writes, then the queued
+ * durable approval writes, then the queued planner draft writes; a failed
+ * cycle drops them all with its rolled-back rows.
  * @param payload The host payload (lenient at the wire).
  * @param event The translated harness event.
  * @param deps The enforcement deps.
@@ -1314,6 +1347,7 @@ function enforceWithState(
     journalCycleOverrun(deps, error)
     return ALLOW
   }
+  flushPendingPlanIngestions(deps, state)
   flushPendingApprovals(deps, state)
   flushPendingDraftPlans(deps, state, (reason) =>
     persistPlannerDropRow(payload, deps, sessionKey, reason),

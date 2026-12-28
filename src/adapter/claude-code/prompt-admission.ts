@@ -26,7 +26,7 @@ import {
   referencedPlans,
 } from "../../gates/plan-gate-status.ts"
 import type { PlansScan } from "../../gates/plans-store.ts"
-import { ingestMissingDraftPlan } from "../../gates/plans-store.ts"
+import { missingDraftTarget, scanWithDraftRows } from "../../gates/plans-store.ts"
 import { ccPolicyHeadFor, plannerDropNudge } from "../../policy/policy.ts"
 import { plansCacheFor, plansPort, soleDecomposedPlan, type CcApprovalStore } from "./profile.ts"
 import { CONFIGURED_AGENT_NAMES, type ClaudeCodePayload } from "./shim.ts"
@@ -88,6 +88,12 @@ export interface CcAdmissionState {
    * cannot run inside the cycle's write unit).
    */
   pendingApprovals: { name: string; key: string; provenance: "human" | "reviewer" }[]
+  /**
+   * The externally supplied plan ingestions this cycle decided, queued for the
+   * post-commit flush (recordDraftPlan opens its own immediate transaction and
+   * cannot run nested inside the cycle's write unit).
+   */
+  pendingPlanIngestions: { name: string; body: string }[]
 }
 
 /** The outcome of one admission: rows to persist and optional injected context. */
@@ -238,9 +244,42 @@ function recordBoundApproval(
 }
 
 /**
+ * Decides the prompt's raw plan-name candidates against the plan store and
+ * queues the missing rows for the post-commit flush: a plan supplied outside
+ * the planner (named and carried by the approval prompt itself) lands in the
+ * store by flush time, and the caller overlays its binding scan with the
+ * queued drafts. A name with an existing row is left untouched, and a name
+ * whose text carries no plan-shaped body queues nothing. Read-only here: the
+ * write cannot run inside the cycle's write unit.
+ * @param deps The admission deps (the plan-store port binds from them).
+ * @param state The session state (the queue is appended).
+ * @param names The raw plan names the prompt mentions.
+ * @param text The prompt text the plans are carried in.
+ * @returns The queued drafts (also appended to the state's queue).
+ */
+function queueApprovalIngestions(
+  deps: AdmissionDeps,
+  state: CcAdmissionState,
+  names: string[],
+  text: string,
+): { name: string; body: string }[] {
+  const queued: { name: string; body: string }[] = []
+  for (const name of names) {
+    const decision = missingDraftTarget(plansPort(deps), deps.projectDir, name, text)
+    if (decision !== null && decision.status === "record") {
+      const target = { name: decision.name, body: decision.body }
+      state.pendingPlanIngestions.push(target)
+      queued.push(target)
+    }
+  }
+  return queued
+}
+
+/**
  * The human plan-approval capture: on the approval marker the prompt's raw
  * plan-name candidates are ingested first (a plan supplied outside the
- * planner lands in the store before binding), then the plan name binds into
+ * planner is queued for the post-commit flush and the binding scan is
+ * overlaid with it), then the plan name binds into
  * the session state and an APPROVE row journals. A prompt
  * binding nothing (zero or multiple candidates at every binding rule)
  * records the unbound-approval flag, journals the row with `plan: ""` plus
@@ -267,13 +306,13 @@ function captureApprovalBody(
     const names = [...new Set(promptPlanNames(text))]
     // Pre-bind ingestion from the RAW prompt names (unfiltered by the scan):
     // a plan supplied outside the planner (named and carried by the approval
-    // prompt itself) lands in the store first, so the binding below resolves
-    // against a scan that already holds it. A name with an existing row is
-    // left untouched.
-    for (const name of names) {
-      ingestMissingDraftPlan(plansPort(deps), deps.projectDir, name, text)
-    }
-    const scan = plansCacheFor(deps).get(deps.projectDir)
+    // prompt itself) is queued for the post-commit flush (the plan store's
+    // write cannot run nested inside the cycle's write unit), and the binding
+    // scan below is overlaid with the queued drafts so the approval still
+    // binds on the first statement. A name with an existing row is left
+    // untouched.
+    const ingested = queueApprovalIngestions(deps, state, names, text)
+    const scan = scanWithDraftRows(plansCacheFor(deps).get(deps.projectDir), ingested)
     const plan = boundPlanName(text, scan)
     if (plan !== "") {
       recordBoundApproval(plan, state, rows, scan)

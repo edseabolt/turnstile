@@ -151,7 +151,8 @@ function planDeps(
   hasPlanVerdict = false,
   prompt = "",
   unboundApproval = false,
-): PlanGateDeps {
+): PlanGateDeps & { queued: { name: string; body: string }[] } {
+  const queued: { name: string; body: string }[] = []
   return {
     plans: createPlansScanCache(fx.port),
     approvedPlan,
@@ -164,6 +165,10 @@ function planDeps(
     prompt,
     store: fx.db.store,
     journalTelemetry: () => {},
+    queueIngestion: (target) => {
+      queued.push(target)
+    },
+    queued,
   }
 }
 
@@ -259,17 +264,20 @@ describe("plan gate", () => {
     assert.deepEqual(verdict, { action: "allow" })
   })
 
-  test("the admission-time echo records the prompt's plan before the pending block", () => {
+  test("the admission-time echo queues the decided plan before the pending block", () => {
     const fx = track(makePlansStore("## Decomposition\n"))
     const prompt = "review it\n```md\n# Fix x\n\n## Decomposition\n\n- chunk-1\n```\n"
     const deps = { ...planDeps(fx, "", "plan-reviewer", false, prompt), planReviewPending: true }
     assert.equal(planGate(dispatchEvent("Task"), deps).action, "block")
-    assert.notEqual(
+    assert.deepEqual(deps.queued, [
+      { name: "fix-x.md", body: "# Fix x\n\n## Decomposition\n\n- chunk-1\n" },
+    ])
+    assert.equal(
       fx.port.store
         .approvalsForProject("claude-code", projectScope(fx.projectDir))
         .find((r) => r.name === "fix-x.md"),
       undefined,
-      "the echo landed before the deliberate block",
+      "the gate queues the row; the caller's flush writes it",
     )
   })
 
@@ -309,21 +317,15 @@ describe("plan gate", () => {
     assert.equal(planGate(dispatchEvent("Task"), deps).action, "block")
   })
 
-  test("the admission-time echo records a plan-reviewer prompt that is not blocked", () => {
+  test("the admission-time echo queues a plan-reviewer prompt that is not blocked", () => {
     const fx = track(makePlansStore("## Decomposition\n"))
     const prompt = "review it\n```md\n# Fix y\n\n## Decomposition\n\n- chunk-1\n```\n"
-    assert.deepEqual(
-      planGate(dispatchEvent("Task"), planDeps(fx, "", "plan-reviewer", false, prompt)),
-      {
-        action: "allow",
-      },
-    )
-    assert.notEqual(
-      fx.port.store
-        .approvalsForProject("claude-code", projectScope(fx.projectDir))
-        .find((r) => r.name === "fix-y.md"),
-      undefined,
-    )
+    const deps = planDeps(fx, "", "plan-reviewer", false, prompt)
+    assert.deepEqual(planGate(dispatchEvent("Task"), deps), {
+      action: "allow",
+    })
+    assert.equal(deps.queued.length, 1)
+    assert.equal(deps.queued[0]!.name, "fix-y.md")
   })
 
   test("allows a plan-reviewer dispatch while the gate is red (executor-scoped)", () => {

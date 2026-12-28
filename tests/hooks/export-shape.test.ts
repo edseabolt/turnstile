@@ -134,7 +134,9 @@ test("plans-store.ts exposes the store helpers and scan-cache factory", async ()
     "ingestStrictDraftPlan",
     "journalPlansUnreadable",
     "mirrorPlanFile",
+    "missingDraftTarget",
     "planBodyKeys",
+    "planEchoTarget",
     "planNameFromHeading",
     "planText",
     "plansDirFor",
@@ -142,6 +144,7 @@ test("plans-store.ts exposes the store helpers and scan-cache factory", async ()
     "recordDraftPlan",
     "resolvePlanRowName",
     "scanFromRows",
+    "scanWithDraftRows",
     "specKeyOf",
   ])
 })

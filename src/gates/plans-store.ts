@@ -157,6 +157,55 @@ function newestUpdatedAtOf(rows: ApprovalRow[]): string | null {
   return newest
 }
 /**
+ * Overlays a plan-store scan with not-yet-recorded draft rows: the queued
+ * drafts of a deferred ingestion (the write flushes after the caller's
+ * transaction commits) join the scan so a same-cycle binding decision sees
+ * them. Each draft (name normalized through the row-name rule) is added to
+ * `texts`, `fileKeys`, `wholeFileKeys`, and `decomp` when its body carries
+ * the `## Decomposition` marker; the merged `names` list is re-sorted (the
+ * same order {@link scanFromRows} builds, so `decompFile` stays the first
+ * sorted decomposed plan) and `key` and `decompFile` are recomputed from the
+ * merged maps. `newestUpdatedAt` is deliberately left unchanged: the queued
+ * row is not yet in the store, so freshness surfaces must not see it.
+ * @param scan The scan built from the store's current rows.
+ * @param drafts The queued drafts (name and body) to overlay.
+ * @returns The overlaid scan, or `scan` unchanged when `drafts` is empty.
+ */
+export function scanWithDraftRows(
+  scan: PlansScan,
+  drafts: { name: string; body: string }[],
+): PlansScan {
+  if (drafts.length === 0) return scan
+  const texts = new Map(scan.texts)
+  const fileKeys = new Map(scan.fileKeys)
+  const wholeFileKeys = new Map(scan.wholeFileKeys)
+  const decomp = new Set(scan.decomp)
+  for (const d of drafts) {
+    // The queue only holds decided targets, whose names the decision rules
+    // already normalized; a hostile name here would pollute the maps, so the
+    // callers' decision contracts are the guard.
+    const n = normalizePlanName(d.name)
+    texts.set(n, d.body)
+    fileKeys.set(n, specKeyOf(d.body))
+    wholeFileKeys.set(n, wholeKeyOf(d.body))
+    if (carriesDecomposition(d.body)) decomp.add(n)
+  }
+  const names = [...new Set([...scan.names, ...texts.keys()])].sort()
+  return {
+    key: [...fileKeys]
+      .map(([n, k]) => `${n}:${k}`)
+      .sort()
+      .join(","),
+    names,
+    decomp,
+    fileKeys,
+    wholeFileKeys,
+    texts,
+    decompFile: names.find((n) => decomp.has(n)) ?? null,
+    newestUpdatedAt: scan.newestUpdatedAt,
+  }
+}
+/**
  * The mutable cache cell owned by one `createPlansScanCache` instance: the
  * last scan keyed by the project's row signature (names + `updated_at`
  * pairs), or null before the first scan. A hit returns the cached scan
@@ -336,6 +385,40 @@ export function mirrorPlanFile(
   }
 }
 /**
+ * The read-only ingestion decision for a user-provided plan at an
+ * approval/binding site, split from {@link ingestMissingDraftPlan} so a
+ * caller that cannot write in-unit (the Claude Code state cycle's write
+ * unit) can still decide and queue the write for its post-commit flush.
+ */
+export type MissingDraftDecision =
+  { status: "exists"; name: string } | { status: "record"; name: string; body: string }
+/**
+ * Decides whether a user-provided plan needs recording, without writing:
+ * `exists` when the named plan already has a row (the caller leaves it
+ * untouched), `record` with the ingestion body when the row is missing and
+ * the text carries a plan shape ({@link ingestionBody}), null when the name
+ * is invalid or the text has no plan-shaped body (an approval prompt is
+ * never recorded as the plan's content). Pure with reads: no store write.
+ * @param journaler The telemetry writer (its storage port reads the rows).
+ * @param projectDir The current project directory (the scope key).
+ * @param name The plan name the prompt names.
+ * @param text The text the plan is carried in (the ingestion body).
+ * @returns The decision.
+ */
+export function missingDraftTarget(
+  journaler: PlansStorePort,
+  projectDir: string,
+  name: string,
+  text: string,
+): MissingDraftDecision | null {
+  const n = normalizePlanName(name)
+  if (n === "") return null
+  if (planText(journaler, projectDir, n) !== null) return { status: "exists", name: n }
+  const body = ingestionBody(text)
+  return body === null ? null : { status: "record", name: n, body }
+}
+
+/**
  * Ingests a user-provided plan at an approval/binding site: when the named
  * plan has no row yet, its text (the prompt or dispatch text that carries
  * it) is recorded as a draft, so a plan supplied outside the planner is in
@@ -343,7 +426,10 @@ export function mirrorPlanFile(
  * is left untouched. The ingestion body is the strongest plan shape in the
  * text ({@link ingestionBody}); a text with no plan-shaped body ingests
  * nothing, so an approval prompt is never recorded as the plan's content.
- * Fail-open (see {@link recordDraftPlan}).
+ * The decision is exported as {@link missingDraftTarget} for callers that
+ * must queue the write outside their own transaction; the write here never
+ * runs inside a caller's immediate transaction. Fail-open (see
+ * {@link recordDraftPlan}).
  * @param journaler The telemetry writer.
  * @param projectDir The current project directory (the scope key).
  * @param name The plan name the prompt names.
@@ -356,11 +442,10 @@ export function ingestMissingDraftPlan(
   name: string,
   text: string,
 ): boolean {
-  const n = normalizePlanName(name)
-  if (n === "") return false
-  if (planText(journaler, projectDir, n) !== null) return true
-  const body = ingestionBody(text)
-  return body === null ? false : recordDraftPlan(journaler, projectDir, n, body)
+  const decision = missingDraftTarget(journaler, projectDir, name, text)
+  if (decision === null) return false
+  if (decision.status === "exists") return true
+  return recordDraftPlan(journaler, projectDir, decision.name, decision.body)
 }
 
 /**
@@ -412,6 +497,36 @@ export function planBodyKeys(text: string): string[] {
 }
 
 /**
+ * Decides the plan echo a dispatch prompt carries, without writing: the
+ * fenced `## Decomposition` block ({@link echoBody}) resolved to its row
+ * name under the shared rule ({@link resolvePlanRowName}), or null when the
+ * prompt carries no fenced plan block or no row name resolves. Split from
+ * {@link ingestPlanEcho} so a caller that cannot write in-unit (the Claude
+ * Code state cycle's write unit) can queue the write for its post-commit
+ * flush. There is NO candidate-row-existence short-circuit here: the
+ * freshness-miss caller re-records, so the decided target always writes and
+ * an identical re-record of a stale same-named row refreshes its
+ * `updatedAt`.
+ * @param journaler The telemetry writer (its storage port reads the rows).
+ * @param projectDir The current project directory (the scope key).
+ * @param candidates The plan names the dispatch prompt names (may be empty).
+ * @param text The dispatch prompt text the plan is carried in.
+ * @returns The decided row name and body, or null when nothing echoes.
+ */
+export function planEchoTarget(
+  journaler: PlansStorePort,
+  projectDir: string,
+  candidates: string[],
+  text: string,
+): { name: string; body: string } | null {
+  const body = echoBody(text)
+  if (body === null) return null
+  const name = resolvePlanRowName(journaler, projectDir, candidates, body)
+  if (name === "") return null
+  return { name, body }
+}
+
+/**
  * Ingests a plan echoed in a dispatch prompt at dispatch time: the
  * planner-plan presence gate's side-effect write on a freshness miss. There
  * is NO candidate-row-existence short-circuit: the caller admits by
@@ -423,7 +538,10 @@ export function planBodyKeys(text: string): string[] {
  * rule ({@link resolvePlanRowName}). A prompt with no fenced plan block
  * ingests nothing and reports
  * false, so a planless dispatch prompt can never pollute the store through
- * this path. Fail-open (see {@link recordDraftPlan}).
+ * this path. The decision is exported as {@link planEchoTarget} for callers
+ * that must queue the write outside their own transaction; the write here
+ * never runs inside a caller's immediate transaction. Fail-open (see
+ * {@link recordDraftPlan}).
  * @param journaler The telemetry writer.
  * @param projectDir The current project directory (the scope key).
  * @param candidates The plan names the dispatch prompt names (may be empty).
@@ -436,11 +554,9 @@ export function ingestPlanEcho(
   candidates: string[],
   text: string,
 ): boolean {
-  const body = echoBody(text)
-  if (body === null) return false
-  const name = resolvePlanRowName(journaler, projectDir, candidates, body)
-  if (name === "") return false
-  return recordDraftPlan(journaler, projectDir, name, body)
+  const target = planEchoTarget(journaler, projectDir, candidates, text)
+  if (target === null) return false
+  return recordDraftPlan(journaler, projectDir, target.name, target.body)
 }
 
 /**
