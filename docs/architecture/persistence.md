@@ -32,11 +32,10 @@ carve-out protecting referenced rows (see
 machinery no longer sets any bound. `replayTailLines` (default 2000)
 bounds the boot window.
 The standalone `evidence` emitter is the one external writer: each
-artifact write appends one chained `event:"emit"` row, records one
+artifact write appends one chained `event:"emit"` row and records one
 content-addressed bundle row in the `evidence` table (record-stamped in the
-same write unit), and mirrors the artifact to
-`sessions/<parentID>/evidence.json` beside the session's sink
-(best-effort, fail-open).
+same write unit). No files are written under the turnstile home; the
+database's `evidence` table is the only store of emitted bundles.
 
 On restart, `replayGatePasses` (`src/state/ledger.ts`) reads each
 family's tail through the storage port (`readEntries` with

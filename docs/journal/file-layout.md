@@ -41,11 +41,6 @@ files anymore; the migration converts them (see [migration](migration.md)),
 and [rotation](rotation.md) describes the files, their rotation bounds, and
 their archives.
 
-- **`sessions/<parentID>/evidence.json`**: the local evidence mirror written
-  by the standalone `evidence` emitter on every `--out` artifact write
-  (best-effort): the same bytes as the committed artifact, co-located with
-  the producing session's sink for audit.
-
 - **`turnstile.db`**: the journal database (the one SQLite database per
   turnstile home, at the home root; see [the chain doc](chain.md)). The
   session-state anchor store lives here as the `anchors` table, written

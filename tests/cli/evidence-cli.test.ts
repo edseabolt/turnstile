@@ -33,7 +33,7 @@
  *
  * Fixtures are seeded into the temp home's SQLite journal database through
  * the real journaler (tests/support/helpers.ts); the script is read-only
- * except for the emit row and the artifact and mirror writes.
+ * except for the emit row and the artifact write.
  */
 
 import * as crypto from "node:crypto"
@@ -2307,51 +2307,6 @@ test("evidence: an explicit task with rows only in another session exits 2", () 
   }
 })
 
-test("evidence: --out mirrors the artifact beside the session sink", () => {
-  // docstring: a task artifact written with --out is mirrored to
-  // sessions/<sid>/evidence.json with the same bytes; a degraded document
-  // mirrors nothing.
-  const dir = metricsDir()
-  try {
-    seedJournal(dir, greenTask("sp-mir"))
-    const p = join(dir, "e.json")
-    const res = runEvidence(dir, ["--task", "sp-mir", "--out", p])
-    assert.equal(code(res), 0, `stderr: ${res.stderr}`)
-    const mirror = join(dir, "opencode", "sessions", "sp-mir", "evidence.json")
-    assert.equal(readFileSync(mirror, "utf8"), readFileSync(p, "utf8"), "same bytes")
-    // A degraded (noTask) document mirrors nothing.
-    const p2 = join(dir, "e2.json")
-    runEvidence(dir, ["--task", "latest", "--out", p2])
-    assert.equal(code(res), 0)
-    assert.equal(
-      existsSync(join(dir, "opencode", "sessions", "latest")),
-      false,
-      "no mirror for noTask",
-    )
-  } finally {
-    rmSync(dir, { recursive: true, force: true })
-  }
-})
-
-test("evidence: a failed mirror write degrades to a stderr note with exit 0", () => {
-  // docstring: the mirror is best-effort — an unwritable sessions path writes
-  // one stderr note and the artifact is still emitted successfully.
-  const dir = metricsDir()
-  try {
-    seedJournal(dir, greenTask("sp-mir2"))
-    // A file where the mirror directory must be created blocks mkdir.
-    mkdirSync(join(dir, "opencode", "sessions"), { recursive: true })
-    writeFileSync(join(dir, "opencode", "sessions", "sp-mir2"), "not a dir")
-    const p = join(dir, "e.json")
-    const res = runEvidence(dir, ["--task", "sp-mir2", "--out", p])
-    assert.equal(code(res), 0, "the exit code is unaffected")
-    assert.match(res.stderr, /could not mirror the artifact/)
-    assert.ok(existsSync(p), "the artifact itself was still written")
-  } finally {
-    rmSync(dir, { recursive: true, force: true })
-  }
-})
-
 test("evidence: generatedAt is the emit wall-clock, not the epoch", () => {
   // docstring: the task document's generatedAt records when the artifact was
   // emitted, so it parses as ISO-8601 and sits within a minute of the run.
@@ -2702,8 +2657,8 @@ test("evidence: a Claude Code waiver row counts into the waiver total", () => {
 
 test("evidence: an emit for a CC task lands in the task's family under the CC harness", () => {
   // docstring: a CC task's emit row is appended to the task's own family,
-  // stamped with the task rows' harness (claude-code), and the artifact
-  // mirrors under the OpenCode sessions dir (the one mirror location).
+  // stamped with the task rows' harness (claude-code), and no artifact copy
+  // is written under the turnstile home.
   const dir = metricsDir()
   try {
     seedJournalHarness(dir, ccGreenTask("cc-1"), "claude-code")
@@ -2727,14 +2682,42 @@ test("evidence: an emit for a CC task lands in the task's family under the CC ha
     }
     assert.equal(
       existsSync(join(dir, "opencode", "sessions", "cc-1", "evidence.json")),
-      true,
-      "the mirror lands in the OpenCode sessions dir",
+      false,
+      "no artifact copy is written under the turnstile home",
     )
     assert.equal(
       code(runEvidence(dir, ["--validate", out])),
       0,
       "the emitted CC artifact passes --validate",
     )
+  } finally {
+    rmSync(dir, { recursive: true, force: true })
+  }
+})
+
+test("evidence: an emit writes no files under the turnstile home (OpenCode)", () => {
+  // docstring: the database's evidence table is the only store of emitted
+  // bundles, so a task emit creates no sessions directory under the home.
+  const dir = metricsDir()
+  try {
+    seedJournal(dir, greenTask("sp-nomirror"))
+    const res = runEvidence(dir, ["--task", "sp-nomirror", "--out", join(dir, "e.json")])
+    assert.equal(code(res), 0, `stderr: ${res.stderr}`)
+    assert.equal(existsSync(join(dir, "opencode", "sessions")), false, "no sessions dir")
+  } finally {
+    rmSync(dir, { recursive: true, force: true })
+  }
+})
+
+test("evidence: an emit writes no files under the turnstile home (Claude Code)", () => {
+  // docstring: the database's evidence table is the only store of emitted
+  // bundles, so a CC task emit creates no sessions directory under the home.
+  const dir = metricsDir()
+  try {
+    seedJournalHarness(dir, ccGreenTask("cc-nomirror"), "claude-code")
+    const res = runEvidence(dir, ["--task", "cc-nomirror", "--out", join(dir, "e.json")])
+    assert.equal(code(res), 0, `stderr: ${res.stderr}`)
+    assert.equal(existsSync(join(dir, "opencode", "sessions")), false, "no sessions dir")
   } finally {
     rmSync(dir, { recursive: true, force: true })
   }

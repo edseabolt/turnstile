@@ -1018,46 +1018,15 @@ function basePath(p) {
 }
 
 /**
- * Mirrors the artifact JSON to `<mirrorDir>/<sessionID>/evidence.json` beside
- * the family the emit actually used (the OpenCode family's sessions dir, or
- * the Claude Code adapter's dedicated evidence directory), so the published
- * bytes are co-located with the journal that produced them. Best-effort and
- * fail-open: a failure writes one stderr note and never affects the exit
- * code.
- * @param {string | null} mirrorDir The family directory to mirror under, or
- *     null when the emit append failed (the mirror is skipped: an artifact
- *     must never land in a family tree its emit row did not reach).
- * @param {string} sessionID The task's parent session ID.
- * @param {Record<string, unknown>} doc The document to mirror.
- */
-function mirrorArtifact(mirrorDir, sessionID, doc) {
-  if (mirrorDir === null) return
-  try {
-    const mirror = path.join(mirrorDir, sessionID, "evidence.json")
-    fs.mkdirSync(path.dirname(mirror), { recursive: true })
-    fs.writeFileSync(mirror, JSON.stringify(doc, null, 2) + "\n")
-  } catch (e) {
-    process.stderr.write(
-      `evidence: could not mirror the artifact: ${e instanceof Error ? e.message : String(e)}\n`,
-    )
-  }
-}
-
-/**
  * Writes the document per `--out`/`--format`, creating the destination
  * directory. For a `.json` out path the sibling `.md` is written too (the
- * posted body); otherwise only the requested format is written. A task
- * document (`task !== null`) is additionally mirrored beside the family the
- * emit used; a degraded document mirrors nothing.
+ * posted body); otherwise only the requested format is written.
  * @param {string} out The `--out` path.
  * @param {string} format The `--format` value.
  * @param {Record<string, unknown>} doc The document to write.
- * @param {string | null} mirrorDir The family directory to mirror under, or
- *     null to skip the mirror (the emit append failed).
- * @param {string | null} sessionID The task's parent session ID, or null.
  * @returns {Promise<number>} The process exit code (0 written, 1 on failure).
  */
-async function writeOut(out, format, doc, mirrorDir, sessionID) {
+async function writeOut(out, format, doc) {
   try {
     const dir = path.dirname(out)
     fs.mkdirSync(dir, { recursive: true })
@@ -1070,7 +1039,6 @@ async function writeOut(out, format, doc, mirrorDir, sessionID) {
       const text = format === "json" ? JSON.stringify(doc, null, 2) + "\n" : render(doc) + "\n"
       fs.writeFileSync(out, text)
     }
-    if (doc.task !== null && sessionID !== null) mirrorArtifact(mirrorDir, sessionID, doc)
     return 0
   } catch (e) {
     process.stderr.write(`cannot write ${out}: ${e instanceof Error ? e.message : String(e)}\n`)
@@ -1088,17 +1056,16 @@ async function writeOut(out, format, doc, mirrorDir, sessionID) {
  * is still emitted (without a fresh `emittedAt`).
  * @param {object | null} db The opened journal database (null when the open
  *     failed: the emit is skipped, the artifact still renders).
- * @param {string} home The turnstile home (the mirror target's base).
+ * @param {string} home The turnstile home.
  * @param {string} sessionID The task's parent session ID.
  * @param {number} epochEntries The configured epoch-close cadence.
  * @param {string | null} harness The task rows' harness data key (resolved
  *     once by the caller and shared with the bundle row; null skips the
  *     append).
- * @returns {string | null} The mirror directory the emit used, or null when
- *     the append failed.
+ * @returns {boolean} Whether the emit row was appended.
  */
 function journalEmit(db, home, sessionID, epochEntries, harness) {
-  if (db === null || harness === null) return null
+  if (db === null || harness === null) return false
   try {
     const appended = appendChainedEntry(
       db.store,
@@ -1113,15 +1080,15 @@ function journalEmit(db, home, sessionID, epochEntries, harness) {
     )
     if (!appended) {
       process.stderr.write("evidence: could not journal the emit event\n")
-      return null
+      return false
     }
   } catch (e) {
     process.stderr.write(
       `evidence: could not journal the emit event: ${e instanceof Error ? e.message : String(e)}\n`,
     )
-    return null
+    return false
   }
-  return mirrorDirFor(home)
+  return true
 }
 
 /**
@@ -1196,17 +1163,6 @@ function recordBundleRow(db, harness, sessionID, doc) {
       `evidence: could not record the bundle row: ${e instanceof Error ? e.message : String(e)}\n`,
     )
   }
-}
-
-/**
- * Resolves the mirror directory: the OpenCode family's sessions dir under
- * the turnstile home (the artifact copy's fixed location; the database has
- * no per-tree family directories to co-locate with).
- * @param {string} home The turnstile home.
- * @returns {string} The mirror directory.
- */
-function mirrorDirFor(home) {
-  return path.join(home, "opencode", "sessions")
 }
 
 /**
@@ -1448,7 +1404,7 @@ function artifactMatchesProjection(doc, out) {
  * @returns {number} 0 when the re-affirmation row landed, 1 when it did not.
  */
 function reaffirmSkip(db, home, taskSid, epochEntries, harness) {
-  if (journalEmit(db, home, taskSid, epochEntries, harness) !== null) return 0
+  if (journalEmit(db, home, taskSid, epochEntries, harness)) return 0
   process.stderr.write(
     "evidence: the re-affirmation emit row could not be journaled " +
       "(a degraded database window); the artifact was left unchanged\n",
@@ -1576,11 +1532,11 @@ async function emitTaskWindow(flags, db, home, taskSid, window, bar, epochEntrie
         return reaffirmSkip(db, home, taskSid, epochEntries, harness)
       }
     }
-    const mirrorDir = journalEmit(db, home, taskSid, epochEntries, harness)
+    journalEmit(db, home, taskSid, epochEntries, harness)
     const reread = readTaskTree(db, taskSid)
     if (reread.entries.length > 0) window = taskWindow(reread, taskSid, bar)
     const doc = buildDoc(window, taskSid)
-    const written = await emit(flags, doc, mirrorDir, taskSid)
+    const written = await emit(flags, doc)
     if (written === 0 && harness !== null) recordBundleRow(db, harness, taskSid, doc)
     if (written !== 0) return written
     if (volatileOnly) {
@@ -1592,7 +1548,7 @@ async function emitTaskWindow(flags, db, home, taskSid, window, bar, epochEntrie
     }
     return 0
   }
-  return emit(flags, buildDoc(window, taskSid), mirrorDirFor(home), taskSid)
+  return emit(flags, buildDoc(window, taskSid))
 }
 
 /**
@@ -1658,7 +1614,7 @@ async function emitEmitterTask(flags, db, home, emitter, bar, epochEntries) {
     // artifact with a red, task-null document. Print to stdout instead: the
     // caller sees the honest noTask signal, and the artifact file is left
     // byte-unchanged. The explicit `--task` path is untouched.
-    return emitDegraded(flags, doc, mirrorDirFor(home))
+    return emitDegraded(flags, doc)
   }
   let taskSid = emitter
   for (const e of scoped.entries) {
@@ -1754,7 +1710,7 @@ async function emitLatestTask(flags, db, home, tailLines, bar, epochEntries) {
       head: null,
       expected: bar,
     })
-    return emitDegraded(flags, doc, mirrorDirFor(home))
+    return emitDegraded(flags, doc)
   }
   const taskSid = latestTaskSession(entries)
   if (taskSid === null) {
@@ -1765,7 +1721,7 @@ async function emitLatestTask(flags, db, home, tailLines, bar, epochEntries) {
       head: headHash,
       expected: bar,
     })
-    return emitDegraded(flags, doc, mirrorDirFor(home))
+    return emitDegraded(flags, doc)
   }
   const window = taskWindow(readTaskTree(db, taskSid), taskSid, bar)
   return emitTaskWindow(flags, db, home, taskSid, window, bar, epochEntries)
@@ -1835,30 +1791,22 @@ function readGlobalTail(db, tailLines) {
  * caller sees the honest degraded signal and the artifact stays byte-unchanged.
  * @param {{ out: string | null, format: string }} flags The parsed flags.
  * @param {Record<string, unknown>} doc The degraded document.
- * @param {string} mirrorDir The family directory a task emit would mirror
- *     under (unused by a degraded document, which mirrors nothing).
  * @returns {Promise<number>} The process exit code.
  */
-async function emitDegraded(flags, doc, mirrorDir) {
-  if (flags.out !== null) return emit({ ...flags, out: null }, doc, mirrorDir, null)
-  return emit(flags, doc, mirrorDir, null)
+async function emitDegraded(flags, doc) {
+  if (flags.out !== null) return emit({ ...flags, out: null }, doc)
+  return emit(flags, doc)
 }
 
 /**
  * Prints or writes the document per the flags. `--out` writes (stdout stays
- * empty); otherwise the requested format goes to stdout. A task document
- * written with `--out` is also mirrored beside the session's sink.
+ * empty); otherwise the requested format goes to stdout.
  * @param {{ out: string | null, format: string }} flags The parsed flags.
  * @param {Record<string, unknown>} doc The document.
- * @param {string | null} mirrorDir The family directory to mirror under, or
- *     null when the emit append failed or no routing resolved (the mirror is
- *     skipped; the artifact itself still writes).
- * @param {string | null} sessionID The task's parent session ID, or null for
- *     a degraded document (which mirrors nothing).
  * @returns {Promise<number>} The process exit code.
  */
-async function emit(flags, doc, mirrorDir, sessionID) {
-  if (flags.out !== null) return writeOut(flags.out, flags.format, doc, mirrorDir, sessionID)
+async function emit(flags, doc) {
+  if (flags.out !== null) return writeOut(flags.out, flags.format, doc)
   if (flags.format === "json") {
     // Stdout only: the envelope wraps the artifact doc, whose own
     // schema/generatedAt stay inside `data`. `--out` writes keep the bare
