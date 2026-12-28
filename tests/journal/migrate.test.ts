@@ -81,6 +81,34 @@ function writeLegacy(home: string, rel: string, lines: string[]): string {
   fs.writeFileSync(p, lines.join("\n") + "\n")
   return p
 }
+/**
+ * Creates a fixture for a config-file-home install: a temp directory whose
+ * config file pins an absolute `home` (the key the runtime strips on load),
+ * with no `TURNSTILE_HOME` so the runtime home resolves to `<base>/.turnstile`,
+ * and the legacy default trees pointed at an empty XDG dir.
+ * @returns The config-file home, the runtime home, and the isolated env.
+ */
+function configHomeFixture(): {
+  fileHome: string
+  runtimeHome: string
+  env: Record<string, string>
+} {
+  const base = fs.mkdtempSync(path.join(os.tmpdir(), "turnstile-cfg-home-"))
+  const fileHome = path.join(base, "file-home")
+  const config = path.join(base, "config.json")
+  fs.mkdirSync(fileHome, { recursive: true })
+  fs.mkdirSync(path.join(base, "xdg"), { recursive: true })
+  fs.writeFileSync(config, JSON.stringify({ home: fileHome }))
+  return {
+    fileHome,
+    runtimeHome: path.join(base, ".turnstile"),
+    env: {
+      TURNSTILE_CONFIG: config,
+      HOME: base,
+      XDG_DATA_HOME: path.join(base, "xdg"),
+    },
+  }
+}
 
 /**
  * Builds one legacy journal row line with the file-world chain fields.
@@ -1368,6 +1396,67 @@ test("startup guard: TURNSTILE_SKIP_STARTUP_GUARDS=1 bypasses both guards", () =
   fs.mkdirSync(path.join(home, "turnstile.db")) // unwritable database too
   const bypass = { ...env, TURNSTILE_SKIP_STARTUP_GUARDS: "1" }
   assert.equal(runStartupGuards(defaultConfig(bypass), bypass), null)
+})
+test("migrate with a config-file home targets the runtime home, not the file home", async () => {
+  const { fileHome, runtimeHome, env } = configHomeFixture()
+  writeLegacy(path.join(env.XDG_DATA_HOME!, "opencode", "metrics"), "opencode/turnstile.jsonl", [
+    row("2026-01-01T10:00:00.000Z", { type: "gate" }),
+  ])
+  const report = await migrateHome({ env })
+  assert.ok(report.sources.length > 0)
+  assert.equal(fs.existsSync(path.join(runtimeHome, "turnstile.db")), true)
+  assert.equal(fs.existsSync(path.join(fileHome, "turnstile.db")), false)
+  const db = openMigrated(runtimeHome)
+  try {
+    assert.ok(db.store.countEntries() > 0)
+  } finally {
+    closeDatabase(db)
+  }
+})
+test("a config-file home's legacy journals trip the guard and convert for both harnesses", async () => {
+  const { fileHome, runtimeHome, env } = configHomeFixture()
+  writeLegacy(fileHome, "opencode/turnstile.jsonl", [
+    row("2026-01-01T10:00:00.000Z", { type: "gate" }),
+  ])
+  writeLegacy(fileHome, "claude-code/turnstile.jsonl", [
+    row("2026-01-01T11:00:00.000Z", { type: "gate" }),
+  ])
+  assert.throws(() => runStartupGuards(defaultConfig(env), env), /existing file journal detected/)
+  await migrateHome({ env })
+  assert.equal(runStartupGuards(defaultConfig(env), env), null)
+  const db = openMigrated(runtimeHome)
+  try {
+    const harnesses = new Set(db.store.readEntries().map((e) => e.harness))
+    assert.deepEqual([...harnesses].sort(), ["claude-code", "opencode"])
+  } finally {
+    closeDatabase(db)
+  }
+})
+test("a config home equal to the runtime home is visited once", () => {
+  const { home, env } = fixtureEnv()
+  fs.writeFileSync(env.TURNSTILE_CONFIG!, JSON.stringify({ home }))
+  writeLegacy(home, "opencode/turnstile.jsonl", [row("2026-01-01T10:00:00.000Z", { type: "gate" })])
+  const discovered = discoverLegacySources(home, env)
+  const journals = discovered.filter((s) => s.kind !== "config")
+  assert.equal(journals.length, 1)
+  assert.equal(journals[0]!.path, path.join(home, "opencode", "turnstile.jsonl"))
+})
+test("prune lists config-file-home legacy files for deletion", async () => {
+  const { fileHome, env } = configHomeFixture()
+  writeLegacy(fileHome, "opencode/turnstile.jsonl", [
+    row("2026-01-01T10:00:00.000Z", { type: "gate" }),
+  ])
+  writeLegacy(fileHome, "claude-code/turnstile.jsonl", [
+    row("2026-01-01T11:00:00.000Z", { type: "gate" }),
+  ])
+  await migrateHome({ env })
+  const report = await migrateHome({ env, dryRun: true, prune: true })
+  assert.ok(report.prune!.deleted.some((f) => f.startsWith(fileHome)))
+  assert.equal(
+    fs.existsSync(path.join(fileHome, "opencode", "turnstile.jsonl")),
+    true,
+    "a dry run deletes nothing",
+  )
 })
 
 test("degraded session re-announcement leaves the counter reset to the surfacing side", () => {

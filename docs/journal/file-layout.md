@@ -12,10 +12,11 @@ default is `~/.turnstile` (`TURNSTILE_HOME` when that env var is set to an
 absolute path). The OpenCode legacy journals nest under `<home>/opencode/`
 and the Claude Code legacy journals under `<home>/claude-code/`, flat
 inside each; both trees are migration sources only (the live journal for
-both harnesses is the database at the home root). An explicit
-config `home` value is the same parent
-home and nests identically; a relative value is ignored and the default
-applies.
+both harnesses is the database at the home root). A `home` key in the
+config file is a validation error the runtime strips; the runtime home
+resolves from `TURNSTILE_HOME` and the defaults only. The migration engine
+still scans the config-file home as a legacy discovery root, so journals a
+pre-0.20 install wrote there convert into the runtime home's database.
 
 The standalone CLI read surfaces (the `evidence`, `review`, `status`,
 `stats`, `log`, `ps`, `prov`, and `prov-views` commands) read the journal

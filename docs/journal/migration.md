@@ -15,7 +15,12 @@ opencode-turnstile migrate [--dry-run] [--home <dir>]
 
 `--dry-run` lists what would convert and writes nothing; `--home` overrides
 the turnstile home (absolute paths only, resolved as the runtime resolves
-its home when unset). The command refuses to run while a legacy process holds
+its home when unset). With no `--home`, the target home resolves exactly as
+the runtime resolves its home: `TURNSTILE_HOME`, then the deprecated
+`TURNSTILE_METRICS_DIR`, then the default. A `home` key in the config file
+never names the target; the engine scans it as a legacy root instead and
+converts what it holds into the runtime home's database. The command refuses
+to run while a legacy process holds
 a `.pidlock` pidfile with a live holder or a `.lock` mkdir mutex over a
 manifest file whose mtime is inside the lock protocol's staleness bound (a
 stale mutex is a crashed holder's leftover, stealable by the protocol, and
@@ -28,8 +33,10 @@ never blocks), and exits non-zero listing the blocking session keys.
   (`.1`, `.2`, …) and gzip archives (`archive/<name>.*.gz`). The manifest is
   applied to each legacy root in a fixed resolution order (the resolved
   home, with the old flat layout only when the home is explicit; then the
-  pre-upgrade default tree `~/.local/share/turnstile`; then the pre-rename
-  default tree `~/.local/share/opencode/metrics`). Root-level files predate
+  config-file home a `home` key in the config file names, when set; then
+  the pre-upgrade default tree `~/.local/share/turnstile`; then the
+  pre-rename default tree `~/.local/share/opencode/metrics`). Root-level
+  files predate
   family nesting and attribute to the OpenCode harness; subtree files
   attribute by directory name. Anything else on disk (notes, scratch,
   unknown files) is invisible to migration.

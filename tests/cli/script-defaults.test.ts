@@ -19,7 +19,11 @@ import * as os from "node:os"
 import { dirname, join } from "node:path"
 import { fileURLToPath } from "node:url"
 import { describe, test } from "node:test"
-import { defaultTurnstileHome as tsDefaultTurnstileHome } from "../../src/journal/journal.ts"
+import {
+  defaultTurnstileHome as tsDefaultTurnstileHome,
+  resolveDbHome,
+} from "../../src/journal/journal.ts"
+import { loadConfig } from "../../src/config/config.ts"
 import {
   defaultMetricsDir as tsDefaultMetricsDir,
   legacyDefaultMetricsDir as tsLegacyDefaultMetricsDir,
@@ -53,8 +57,10 @@ const scriptsDb = scriptsDbModule as ScriptsDb
 
 /** The script-side home/config resolvers (plain JS, imported dynamically). */
 interface JournalRead {
+  configFileHome(env: Record<string, string | undefined>): string | null
   defaultMetricsDir(env: Record<string, string | undefined>): string
   isExplicitHome(env: Record<string, string | undefined>): boolean
+  resolveHome(env: Record<string, string | undefined>): string
 }
 const journalReadPath = new URL("../../scripts/journal-read.mjs", import.meta.url).href
 const journalReadModule: unknown = await import(journalReadPath)
@@ -131,11 +137,11 @@ describe("script default-turnstile-home copies", () => {
     const env = { TURNSTILE_CONFIG: noUserConfig, TURNSTILE_METRICS_DIR: "/home/legacy" }
     assert.equal(journalFold.resolveConfig(env, null).home, "/home/legacy")
   })
-  test("the script home chain honors a config home key", () => {
+  test("the script home chain ignores a config home key", () => {
     const cfg = join(sandboxDir, "home-key.json")
     fs.writeFileSync(cfg, JSON.stringify({ home: "/home/from-config" }))
-    const env = { TURNSTILE_CONFIG: cfg }
-    assert.equal(journalFold.resolveConfig(env, null).home, "/home/from-config")
+    const env = { TURNSTILE_CONFIG: cfg, HOME: "/home/sandboxed" }
+    assert.equal(journalFold.resolveConfig(env, null).home, "/home/sandboxed/.turnstile")
   })
   test("the script home chain falls back to ~/.turnstile without XDG", () => {
     const env = {
@@ -144,6 +150,36 @@ describe("script default-turnstile-home copies", () => {
       XDG_DATA_HOME: undefined,
     }
     assert.equal(journalFold.resolveConfig(env, null).home, "/home/sandboxed/.turnstile")
+  })
+  test("resolveHome matches the loaded runtime resolution for every env shape", () => {
+    const sandbox = fs.mkdtempSync(join(os.tmpdir(), "turnstile-pair-"))
+    const shapes: Array<Record<string, string | undefined>> = [
+      { TURNSTILE_CONFIG: noUserConfig, HOME: sandbox },
+      { TURNSTILE_CONFIG: noUserConfig, HOME: sandbox, TURNSTILE_HOME: join(sandbox, "pinned") },
+      {
+        TURNSTILE_CONFIG: noUserConfig,
+        HOME: sandbox,
+        TURNSTILE_METRICS_DIR: join(sandbox, "alias"),
+      },
+    ]
+    for (const env of shapes) {
+      assert.equal(journalRead.resolveHome(env), resolveDbHome(loadConfig(env).config, env))
+    }
+  })
+  test("configFileHome reads the file home the runtime refuses to honor", () => {
+    const withHome = join(sandboxDir, "cfg-file-home.json")
+    fs.writeFileSync(withHome, JSON.stringify({ home: "/home/from-config" }))
+    assert.equal(journalRead.configFileHome({ TURNSTILE_CONFIG: withHome }), "/home/from-config")
+    const withMetrics = join(sandboxDir, "cfg-file-metrics.json")
+    fs.writeFileSync(withMetrics, JSON.stringify({ metricsDir: "/home/legacy-metrics" }))
+    assert.equal(
+      journalRead.configFileHome({ TURNSTILE_CONFIG: withMetrics }),
+      "/home/legacy-metrics",
+    )
+    const relative = join(sandboxDir, "cfg-relative-home.json")
+    fs.writeFileSync(relative, JSON.stringify({ home: "relative/home" }))
+    assert.equal(journalRead.configFileHome({ TURNSTILE_CONFIG: relative }), null)
+    assert.equal(journalRead.configFileHome({ TURNSTILE_CONFIG: noUserConfig }), null)
   })
   test("journal-read's default-home copy resolves like the canonical source", () => {
     assert.equal(journalRead.defaultMetricsDir(SANDBOX_ENV), tsDefaultTurnstileHome(SANDBOX_ENV))

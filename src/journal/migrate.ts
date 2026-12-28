@@ -43,6 +43,7 @@ import {
 } from "./migrate-prune.ts"
 import type { ConfigConversionStamp, PruneReport } from "./migrate-prune.ts"
 import {
+  configFileHome,
   isExplicitHome,
   legacyDefaultMetricsDir,
   loadConfigFile,
@@ -394,13 +395,41 @@ function treeSources(root: string, flatHarness: string | null): LegacySource[] {
 }
 
 /**
+ * Builds the legacy discovery roots in the fixed resolution order: the
+ * resolved home (with the old explicit flat layout only when the home is
+ * explicit), the config-file home the runtime refuses to honor (a
+ * pre-0.20 install's journals live there; it is explicit by construction),
+ * the pre-upgrade default tree, and the pre-rename default tree. The one
+ * root list discovery walks and the prune pass consumes.
+ * @param home The resolved turnstile home.
+ * @param env Environment for the config-file home and the legacy default
+ *     trees.
+ * @param explicit Whether the home came from an explicit source.
+ * @returns The roots, each with the harness for its flat files (null when
+ *     the layout has none).
+ */
+function legacyDiscoveryRoots(
+  home: string,
+  env: Record<string, string | undefined>,
+  explicit: boolean,
+): Array<{ root: string; flat: string | null }> {
+  const fileHome = configFileHome(env)
+  return [
+    { root: home, flat: explicit ? "opencode" : null },
+    ...(fileHome !== null ? [{ root: fileHome, flat: "opencode" }] : []),
+    { root: oldDefaultMetricsDir(env), flat: "opencode" },
+    { root: legacyDefaultMetricsDir(env), flat: "opencode" },
+  ]
+}
+
+/**
  * Discovers the migratable legacy sources: the manifest applied to each
  * legacy root in the fixed resolution order (resolved home, with the old
- * explicit flat layout only when the home is explicit; then the
- * pre-upgrade default tree; then the pre-rename default tree), plus the
- * user config file as a {@link ConfigSource} when it exists, so a
- * config-only install trips the migration guard. A path appearing as two
- * roots is visited once.
+ * explicit flat layout only when the home is explicit; then the config-file
+ * home the runtime refuses to honor; then the pre-upgrade default tree;
+ * then the pre-rename default tree), plus the user config file as a
+ * {@link ConfigSource} when it exists, so a config-only install trips the
+ * migration guard. A path appearing as two roots is visited once.
  * @param home The resolved turnstile home.
  * @param env Environment for the legacy default trees, explicit-source
  *     detection, and the config file path.
@@ -414,14 +443,9 @@ export function discoverLegacySources(
   env: Record<string, string | undefined>,
   explicit: boolean = isExplicitHome(env),
 ): DiscoveredSource[] {
-  const roots: Array<{ root: string; flat: string | null }> = [
-    { root: home, flat: explicit ? "opencode" : null },
-    { root: oldDefaultMetricsDir(env), flat: "opencode" },
-    { root: legacyDefaultMetricsDir(env), flat: "opencode" },
-  ]
   const seen = new Set<string>()
   const sources: DiscoveredSource[] = []
-  for (const r of roots) {
+  for (const r of legacyDiscoveryRoots(home, env, explicit)) {
     if (seen.has(r.root)) continue
     seen.add(r.root)
     sources.push(...treeSources(r.root, r.flat))
@@ -2067,7 +2091,8 @@ function livePruneSection(
  * files are already gone), and the discovered source paths plus the config
  * path.
  * @param home The resolved home.
- * @param env Environment for the legacy default trees.
+ * @param env Environment for the config-file home and the legacy default
+ *     trees.
  * @param sources The discovered journal sources.
  * @param configPath The config file path, or null when absent.
  * @returns The roots and the discovered paths.
@@ -2078,7 +2103,9 @@ function pruneInputs(
   sources: readonly LegacySource[],
   configPath: string | null,
 ): { roots: string[]; discoveredPaths: string[] } {
-  const roots = [...new Set([home, oldDefaultMetricsDir(env), legacyDefaultMetricsDir(env)])]
+  const roots = [
+    ...new Set(legacyDiscoveryRoots(home, env, isExplicitHome(env)).map((r) => r.root)),
+  ]
   const discoveredPaths = new Set(sources.map((s) => s.path))
   if (configPath !== null) discoveredPaths.add(configPath)
   return { roots, discoveredPaths: [...discoveredPaths] }
