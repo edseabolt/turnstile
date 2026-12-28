@@ -1,7 +1,8 @@
 /**
  * @fileoverview Plan-store tests: the row-to-scan derivation (textless-row
  * and hostile-name skips, sorted names, decomposition detection, the empty
- * sentinel key), the scan cache's signature fast path and invalidation
+ * sentinel key), the queued-draft overlay over a scan, the scan cache's
+ * signature fast path and invalidation
  * branches (row change, project switch), the draft recorder's supersede and
  * fail-open paths, the pre-bind ingestion's no-rewrite rule, and the
  * active-plan, plan-text, and signature readers (including their fail-open
@@ -34,6 +35,7 @@ import {
   recordDraftPlan,
   resolvePlanRowName,
   scanFromRows,
+  scanWithDraftRows,
   specKeyOf,
   type PlansStorePort,
 } from "../../src/gates/plans-store.ts"
@@ -161,6 +163,41 @@ test("plans-store: scanFromRows on no rows keys the empty sentinel", () => {
   assert.equal(scan.names.length, 0)
   assert.equal(scan.decompFile, null)
   assert.equal(scan.newestUpdatedAt, null)
+})
+
+test("plans-store: scanWithDraftRows returns the scan unchanged for an empty queue", () => {
+  const scan = scanFromRows([row({ key: "k1", name: "plan.md", plan: PLAN })])
+  assert.equal(scanWithDraftRows(scan, []), scan)
+})
+
+test("plans-store: scanWithDraftRows overlays a decomposed draft into the scan", () => {
+  const scan = scanFromRows([row({ key: "k1", name: "z-plan.md", plan: PLAN })])
+  const draft = { name: "a-plan", body: "# A Plan\n\n## Decomposition\n\n- chunk-1\n" }
+  const merged = scanWithDraftRows(scan, [draft])
+  // The extension-less draft name lands under its .md form, and the merged
+  // names list is re-sorted.
+  assert.deepEqual(merged.names, ["a-plan.md", "z-plan.md"])
+  assert.deepEqual([...merged.decomp].sort(), ["a-plan.md", "z-plan.md"])
+  assert.equal(merged.decompFile, "a-plan.md", "the first sorted decomposed plan owns decompFile")
+  assert.equal(merged.texts.get("a-plan.md"), draft.body)
+  assert.equal(merged.fileKeys.get("a-plan.md"), specKeyOf(draft.body))
+  // The key signature is recomputed over the merged maps.
+  assert.deepEqual(merged.key.split(",").sort(), [
+    `a-plan.md:${specKeyOf(draft.body)}`,
+    `z-plan.md:${specKeyOf(PLAN)}`,
+  ])
+  // The queued row is not yet in the store, so freshness must not see it.
+  assert.equal(merged.newestUpdatedAt, scan.newestUpdatedAt)
+})
+
+test("plans-store: scanWithDraftRows joins a non-decomposed draft without decomp", () => {
+  const scan = scanFromRows([row({ key: "k1", name: "base.md", plan: "# Base\nplain text\n" })])
+  const draft = { name: "notes.md", body: "# Supplied Plan\n\nDo the thing.\n" }
+  const merged = scanWithDraftRows(scan, [draft])
+  assert.deepEqual(merged.names, ["base.md", "notes.md"])
+  assert.deepEqual([...merged.decomp], [], "the draft never enters decomp")
+  assert.equal(merged.decompFile, null, "no decomposed plan, no decompFile")
+  assert.equal(merged.texts.get("notes.md"), draft.body)
 })
 
 test("plans-store: a rows-signature hit returns the cached scan without rehashing", () => {
