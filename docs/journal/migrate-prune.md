@@ -36,16 +36,22 @@ exit codes stay: `0` on a clean run, `1` on a thrown failure (nothing
 ran), `2` on a usage error, `3` on a broken verify (the prune runs
 nothing), and `4` when the prune completed with per-path errors.
 
-The pass trusts the meta stamps as of the migration run. A config file
-edited or recreated after its conversion is deleted as recorded by a later
-`--prune`, because the run that would re-read it reports `already` and
-skips conversion: re-run `migrate` first whenever the config changed since
-its conversion, and treat `--dry-run --prune` as the pre-flight. For the
-same reason, a home stamped by an engine version that recorded no
-generation paths lists only the recorded current file on a dry run; the
-live run backfills the generation paths first and may delete more than
-that listing showed. Run `migrate` once before `--dry-run --prune` on such
-a home and the listing is complete.
+The pass trusts the meta stamps as of the migration run, and checks them
+against the file at deletion time: a recorded journal source whose size or
+modification time no longer matches the fingerprint its stamp recorded is
+never deleted (the stamp attests what the converter read, so a mismatch
+means the file holds rows the database has not seen); it is listed under
+`kept`, and a plain `migrate` run converts its new rows first. A config
+file edited or recreated after its conversion is deleted as recorded by a
+later `--prune`, because the config conversion runs once and its stamp
+carries no fingerprint: re-run `migrate` first whenever the config changed
+since its conversion, and treat `--dry-run --prune` as the pre-flight. For
+the same reason, a home stamped by an engine version that recorded no
+generation paths or no content fingerprints lists only the recorded
+current file on a dry run; the live run backfills the generation paths and
+the fingerprints first and may delete more than that listing showed. Run
+`migrate` once before `--dry-run --prune` on such a home and the listing
+is complete.
 
 After a prune, the deprecated `TURNSTILE_METRICS_DIR` alias resolves to an
 empty home and every read through it fails open; the pre-rename default
