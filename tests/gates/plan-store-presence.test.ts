@@ -3,9 +3,10 @@
  * plan-reviewer dispatch when a planner ran in the current task scope but
  * no plan row reached the plan store after the planner dispatch. Covers the
  * freshness-first admit arm (a row recorded at or after the planner
- * dispatch, the `>=` boundary included; a fenced plan echo ingested as the
- * side-effect write on a freshness miss, refreshing a stale same-named
- * row), the block (reason, journal row, exact key set, blocked dispatch
+ * dispatch, the `>=` boundary included; a fenced plan echo ingested
+ * unconditionally at the plan-reviewer dispatch, superseding a named
+ * existing row in place), the block (reason, journal row, exact key set,
+ * blocked dispatch
  * stamp; a stale row the prompt merely names never admits), the pollution
  * probes (planless prose records nothing), the fail-open arms (an
  * unreadable plan store; an internal gate error), the no-planner
