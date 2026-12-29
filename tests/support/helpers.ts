@@ -571,6 +571,21 @@ export function tmpDir(prefix = "turnstile-test-"): string {
 }
 
 /**
+ * Creates a project directory whose realpath differs from its lexical form
+ * (a symlink inside a temp dir), so the canonical and legacy scope tokens are
+ * distinct on every platform: a plain temp dir carries two tokens only where
+ * the temp path itself is a symlink alias (macOS /var to /private/var), and a
+ * Linux temp dir does not.
+ * @returns The symlinked project directory path.
+ */
+export function symlinkedProjectDir(): string {
+  const dir = tmpDir()
+  const link = path.join(dir, "project")
+  fs.symlinkSync(dir, link)
+  return link
+}
+
+/**
  * Mangles the `entries` table of an already-initialized journal database
  * down to two columns (a hand-corrupted database): the version stamp still
  * says this build, so the table-shape guard at open refuses the file with

@@ -16,7 +16,7 @@ import * as path from "node:path"
 
 import { createLedgerForConfig, type GateLedger } from "../../src/state/ledger.ts"
 import { defaultConfig } from "../../src/config/config.ts"
-import { journalEntries, testJournaler, tmpDir } from "../support/helpers.ts"
+import { journalEntries, symlinkedProjectDir, testJournaler, tmpDir } from "../support/helpers.ts"
 import type { Journaler } from "../../src/journal/journal.ts"
 import type { ApprovalRow } from "../../src/journal/store.ts"
 
@@ -345,7 +345,7 @@ test("a fresh install probes absent without journaling", () => {
  *  dir yields). */
 test("a failed probe read fails open with one journaled error", () => {
   const metricsDir = tmpDir()
-  const project = tmpDir()
+  const project = symlinkedProjectDir()
   const journaler = testJournaler(metricsDir)
   const ledger = bootWith(journaler)
   const realGet = journaler.store.getApproval.bind(journaler.store)

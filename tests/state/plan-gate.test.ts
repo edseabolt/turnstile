@@ -41,6 +41,7 @@ import {
   removeDraftPlan,
   seedDraftPlans,
   seedJournal as seedJournalEntries,
+  symlinkedProjectDir,
   tmpDir,
   waitUntil,
   type FakeHost,
@@ -108,21 +109,6 @@ function scopeOf(projectDir: string): string {
     .update(fs.realpathSync(path.resolve(projectDir)))
     .digest("hex")
     .slice(0, 16)
-}
-
-/**
- * Creates a project directory whose realpath differs from its lexical form
- * (a symlink inside a temp dir), so the canonical and legacy scope tokens
- * are distinct on every platform: a plain temp dir carries two tokens only
- * where the temp path itself is a symlink alias (macOS /var → /private/var),
- * and a Linux temp dir does not.
- * @returns The symlinked project directory path.
- */
-function symlinkedProjectDir(): string {
-  const dir = tmpDir()
-  const link = path.join(dir, "project")
-  fs.symlinkSync(dir, link)
-  return link
 }
 
 /**
