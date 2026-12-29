@@ -19,7 +19,12 @@ import { DatabaseSync } from "node:sqlite"
 import { turnstile } from "../../opencode/turnstile.ts"
 import { createGates, type Gates } from "../../src/gates/gates.ts"
 import { defaultConfig } from "../../src/config/config.ts"
-import type { GateLedger } from "../../src/state/ledger.ts"
+import {
+  createApprovalStore,
+  legacyProjectScope,
+  projectScope,
+  type GateLedger,
+} from "../../src/state/ledger.ts"
 import { planSpecRegion } from "../../src/gates/plan-region.ts"
 import { plansSignature } from "../../src/gates/plans-store.ts"
 import { openDatabase } from "../../src/journal/db.ts"
@@ -36,6 +41,7 @@ import {
   removeDraftPlan,
   seedDraftPlans,
   seedJournal as seedJournalEntries,
+  symlinkedProjectDir,
   tmpDir,
   waitUntil,
   type FakeHost,
@@ -3162,6 +3168,170 @@ test("plan gate: a legacy whole-file-keyed record covers an unchanged plan and i
   assert.equal(rekeys[0]!.reason, "durable-key-scheme")
   assert.equal(rekeys[0]!.from, wholeKey)
   assert.equal(rekeys[0]!.to, specKey)
+})
+
+/**
+ * A sidecar-migrated record keyed under the pre-canonicalization scope token
+ * (the lexical resolve, no realpath) still covers a plan on a directory
+ * whose realpath differs: the probe's scope fallback finds it, the default
+ * probe transparently re-keys it to the canonical scope, the legacy row is
+ * deleted, and one `plan-rekey` row records the scope move.
+ */
+test("plan gate: a record under the legacy scope token is re-keyed to the canonical scope", () => {
+  const metricsDir = tmpDir()
+  const dir = symlinkedProjectDir()
+  const body = "# P\n\n## Decomposition\n\n- chunk-1\n"
+  const { specKey, wholeKey } = planKeys(body)
+  const legacyScope = legacyProjectScope(dir)
+  const canonical = projectScope(dir)
+  assert.notEqual(legacyScope, canonical, "the temp dir's realpath differs from its lexical form")
+  testJournaler(metricsDir).store.upsertApproval({
+    harness: "opencode",
+    project: legacyScope,
+    key: specKey,
+    name: "plan.md",
+    scheme: "spec",
+    updatedAt: "2026-01-01T00:00:00.000Z",
+    createdAt: "2026-01-01T00:00:00.000Z",
+    plan: null,
+    provenance: null,
+  })
+  const ledger = ledgerOverJournalerRows(metricsDir)
+  assert.equal(ledger.planApprovalState("plan.md", specKey, wholeKey, dir, "p1"), "live")
+  assert.equal(storedRecord(metricsDir, canonical, specKey)?.scheme, "spec")
+  assert.equal(storedRecord(metricsDir, legacyScope, specKey), null, "the legacy row moved")
+  const rekeys = journalEntries(metricsDir).filter((e) => e.type === "plan-rekey")
+  assert.equal(rekeys.length, 1, "one plan-rekey row")
+  assert.equal(rekeys[0]!.sessionID, "p1")
+  assert.equal(rekeys[0]!.plan, "plan.md")
+  assert.equal(rekeys[0]!.reason, "durable-project-scope")
+  assert.equal(rekeys[0]!.from, legacyScope)
+  assert.equal(rekeys[0]!.to, canonical)
+})
+
+/**
+ * A sidecar-migrated record keyed under the legacy scope token by its
+ * whole-file key (the untagged pre-spec-region shape) composes both
+ * normalizations into one re-key: the record lands under the canonical scope
+ * tagged spec at the plan's current spec-region key, and the journaled row
+ * records the scope move.
+ */
+test("plan gate: a legacy-scope whole-file-keyed record re-keys scope and key in one write", () => {
+  const metricsDir = tmpDir()
+  const dir = symlinkedProjectDir()
+  const body = "# P\n\n## Decomposition\n\n- chunk-1\n"
+  const { specKey, wholeKey } = planKeys(body)
+  const legacyScope = legacyProjectScope(dir)
+  const canonical = projectScope(dir)
+  testJournaler(metricsDir).store.upsertApproval({
+    harness: "opencode",
+    project: legacyScope,
+    key: wholeKey,
+    name: "plan.md",
+    scheme: null,
+    updatedAt: "2026-01-01T00:00:00.000Z",
+    createdAt: "2026-01-01T00:00:00.000Z",
+    plan: null,
+    provenance: null,
+  })
+  const ledger = ledgerOverJournalerRows(metricsDir)
+  assert.equal(ledger.planApprovalState("plan.md", specKey, wholeKey, dir, "p1"), "live")
+  assert.equal(storedRecord(metricsDir, canonical, specKey)?.scheme, "spec")
+  assert.equal(storedRecord(metricsDir, legacyScope, wholeKey), null, "the legacy row moved")
+  const rekeys = journalEntries(metricsDir).filter((e) => e.type === "plan-rekey")
+  assert.equal(rekeys.length, 1, "one plan-rekey row for the scope move")
+  assert.equal(rekeys[0]!.reason, "durable-project-scope")
+  assert.equal(rekeys[0]!.from, legacyScope)
+  assert.equal(rekeys[0]!.to, canonical)
+})
+
+/**
+ * Fail-open: a scope re-key whose persist fails leaves the legacy-scope row
+ * in place and the verdict stays live (the content match was real). The
+ * store stub is scope-aware: it serves the seeded row only for the legacy
+ * scope token, so the canonical probes miss and the fallback (and its
+ * failing re-key write) is genuinely exercised.
+ */
+test("plan gate: a scope re-key whose persist fails leaves the legacy row and stays live", () => {
+  const dir = symlinkedProjectDir()
+  const body = "# P\n\n## Decomposition\n\n- chunk-1\n"
+  const { specKey, wholeKey } = planKeys(body)
+  const legacyScope = legacyProjectScope(dir)
+  const seededRow = {
+    harness: "opencode",
+    project: legacyScope,
+    key: specKey,
+    name: "plan.md",
+    scheme: "spec",
+    updatedAt: "2026-01-01T00:00:00.000Z",
+    createdAt: "2026-01-01T00:00:00.000Z",
+    plan: null,
+    provenance: null,
+  }
+  const errors: unknown[] = []
+  const store = {
+    getApproval: (_h: string, project: string, key: string) =>
+      project === legacyScope && key === specKey ? seededRow : null,
+    upsertApproval: () => {
+      throw new Error("boom")
+    },
+  }
+  const ledger = createApprovalStore({
+    journaler: { journal: (e) => errors.push(e), store: store as never, harness: "opencode" },
+    approvedPlans: new Map(),
+  })
+  assert.equal(ledger.planApprovalState("plan.md", specKey, wholeKey, dir, "p1"), "live")
+  assert.equal(
+    store.getApproval("opencode", legacyScope, specKey),
+    seededRow,
+    "the legacy row stayed in place",
+  )
+  assert.equal(errors.length, 1, "the persist failure was journaled")
+})
+
+/**
+ * Read-only probe (`rekey: false`, the Claude Code plan gate's mode): a
+ * record under the legacy scope token reports `live`, the probe remembers it
+ * under its own scope, and nothing is written. A later probe with edited
+ * keys then reads `stale-key` off the legacy-scope cache entry.
+ */
+test("plan gate: a legacy-scope record reads live without writes under rekey false", () => {
+  const metricsDir = tmpDir()
+  const dir = symlinkedProjectDir()
+  const body = "# P\n\n## Decomposition\n\n- chunk-1\n"
+  const { specKey, wholeKey } = planKeys(body)
+  const legacyScope = legacyProjectScope(dir)
+  const canonical = projectScope(dir)
+  testJournaler(metricsDir).store.upsertApproval({
+    harness: "opencode",
+    project: legacyScope,
+    key: specKey,
+    name: "plan.md",
+    scheme: "spec",
+    updatedAt: "2026-01-01T00:00:00.000Z",
+    createdAt: "2026-01-01T00:00:00.000Z",
+    plan: null,
+    provenance: null,
+  })
+  const ledger = ledgerOverJournalerRows(metricsDir)
+  assert.equal(
+    ledger.planApprovalState("plan.md", specKey, wholeKey, dir, "p1", { rekey: false }),
+    "live",
+  )
+  assert.equal(
+    storedRecord(metricsDir, legacyScope, specKey)?.scheme,
+    "spec",
+    "the legacy row stayed put",
+  )
+  assert.equal(storedRecord(metricsDir, canonical, specKey), null, "nothing was written")
+  assert.equal(journalEntries(metricsDir).filter((e) => e.type === "plan-rekey").length, 0)
+  // The read-only probe remembered the record under the legacy scope, so an
+  // edited plan (neither key matches) reads stale-key, not absent.
+  const edited = planKeys("# P revised\n\n## Decomposition\n\n- chunk-1\n")
+  assert.equal(
+    ledger.planApprovalState("plan.md", edited.specKey, edited.wholeKey, dir, "p1"),
+    "stale-key",
+  )
 })
 
 /**

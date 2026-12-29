@@ -18,7 +18,7 @@ import { createHash } from "node:crypto"
 
 import { defaultConfig } from "../../src/config/config.ts"
 import { createLedgerForConfig, type GateLedger } from "../../src/state/ledger.ts"
-import { journalChainRows, testJournaler, tmpDir } from "../support/helpers.ts"
+import { journalChainRows, symlinkedProjectDir, testJournaler, tmpDir } from "../support/helpers.ts"
 import type { Journaler } from "../../src/journal/journal.ts"
 
 /**
@@ -134,18 +134,20 @@ test("replay-error rows are chained", () => {
  *  absent (the non-durable wall then applies). */
 test("the approval-ledger probe-failed row is chained", () => {
   const metricsDir = tmpDir()
+  const project = symlinkedProjectDir()
   const journaler = testJournaler(metricsDir, { epochEntries: 8 })
   breakStoreMethod(journaler, "getApproval")
   const base = defaultConfig({})
   const ledger = createLedgerForConfig({ ...base, home: metricsDir }, journaler)
-  const verdict = ledger.planApprovalState("plan.md", keyOf("a"), keyOf("b"), metricsDir, "p1")
+  const verdict = ledger.planApprovalState("plan.md", keyOf("a"), keyOf("b"), project, "p1")
   assert.equal(verdict, "absent", "the unreadable store reads as absent")
   const errors = sharedRows(metricsDir).filter(
     (e) => e.type === "error" && String(e.error).startsWith("approval ledger: probe failed"),
   )
   // The probe tries both candidate content keys (spec key, then legacy
-  // whole-file key); each read failure journals its own row.
-  assert.equal(errors.length, 2, "one probe-failed row per candidate key")
+  // whole-file key), each across every scope token the project covers (the
+  // symlinked temp dir yields two); each read failure journals its own row.
+  assert.equal(errors.length, 4, "one probe-failed row per candidate key per scope token")
   assertChained(errors[0]!, "probe-failed row")
 })
 

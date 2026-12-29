@@ -43,7 +43,10 @@ commits in the database `approvals` table (project-scoped, content-keyed),
 the same record the OpenCode adapter writes, and the plan gate probes that
 record read-only: a `live` record greens a dispatch whose prompt names the
 plan even after a restart has aged the session credit out of the replay
-window. An `absent` record changes nothing, so session-scoped approvals
+window. A record stored under the project's pre-canonicalization scope
+token (a sidecar-migrated or pre-upgrade row) binds through the probe's
+scope fallback, so a project directory reached through a symlink keeps its
+migrated approval. An `absent` record changes nothing, so session-scoped approvals
 keep their old behavior. The verdict credit still carries an unattributed
 form: when the candidates and the sole-plan fallback both resolve nothing,
 the credit binds no name and no key, and the gate greens on the credit

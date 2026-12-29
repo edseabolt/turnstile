@@ -18,7 +18,11 @@ import { closeDatabase, openDatabase, upgradeSchema } from "../../src/journal/db
 import { CORE_TABLE_COLUMNS, SCHEMA_VERSION } from "../../src/journal/schema.mjs"
 import { assertTableShapes } from "../../src/journal/shape-guard.mjs"
 import { SCOPE_REKEY_NOTICE_KEY, UPGRADE_STEPS } from "../../src/journal/schema-upgrade.mjs"
-import { projectScope } from "../../src/journal/project-scope.mjs"
+import {
+  legacyProjectScope,
+  projectScope,
+  projectScopes,
+} from "../../src/journal/project-scope.mjs"
 import { projectScope as ledgerProjectScope } from "../../src/state/ledger.ts"
 
 /** The repo-root status script path (spawned, never imported). */
@@ -443,6 +447,25 @@ test("the shared project scope matches the ledger's derivation, including symlin
     }
     // A symlinked alias and its target key one scope (the realpath fold).
     assert.equal(projectScope(link), projectScope(dir))
+  } finally {
+    fs.rmSync(dir, { recursive: true, force: true })
+  }
+})
+
+test("projectScopes covers the legacy token only when the realpath differs", () => {
+  // The read paths probe the legacy (pre-canonicalization) token as a
+  // fallback: the pair collapses to the canonical token alone when the
+  // directory's realpath already equals its lexical resolve, and carries
+  // both tokens when a symlink separates them (macOS /var → /private/var
+  // and symlinked project dirs).
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), "turnstile-scope-test-"))
+  try {
+    const real = fs.realpathSync(dir)
+    assert.deepEqual(projectScopes(real), [projectScope(real)])
+    const link = path.join(dir, "link")
+    fs.symlinkSync(dir, link)
+    assert.deepEqual(projectScopes(link), [projectScope(link), legacyProjectScope(link)])
+    assert.notEqual(projectScope(link), legacyProjectScope(link))
   } finally {
     fs.rmSync(dir, { recursive: true, force: true })
   }

@@ -19,6 +19,7 @@ import type { ApprovalRow, JournalStore } from "../../src/journal/store.ts"
 import {
   DRAFT_SCHEME,
   activePlan,
+  approvalRowsForProject,
   carriesDecomposition,
   carriesPlanShape,
   createPlansScanCache,
@@ -41,7 +42,7 @@ import {
 } from "../../src/gates/plans-store.ts"
 import { CANONICAL_NO_DECOMPOSITION } from "../../src/markers/markers.ts"
 import { PROGRESS_HEADER } from "../../src/gates/plan-region.ts"
-import { projectScope } from "../../src/state/ledger.ts"
+import { legacyProjectScope, projectScope } from "../../src/state/ledger.ts"
 
 const PLAN = [
   PROGRESS_HEADER,
@@ -61,6 +62,19 @@ const PLAN = [
 /** Creates a scratch directory for one test's database file. */
 function scratchDir(): string {
   return fs.mkdtempSync(path.join(os.tmpdir(), "plans-store-"))
+}
+
+/**
+ * Creates a project directory whose realpath differs from its lexical form
+ * (a symlink inside a scratch dir), so the canonical and legacy scope
+ * tokens are distinct and the dual-scope reads have two tokens to cover.
+ * @returns The symlinked project directory path.
+ */
+function symlinkedDir(): string {
+  const dir = scratchDir()
+  const link = path.join(dir, "project")
+  fs.symlinkSync(dir, link)
+  return link
 }
 
 /** Opens a real database store over a fresh temp file, closed at process exit. */
@@ -337,6 +351,73 @@ test("plans-store: an identical re-record keeps the existing row's scheme", () =
     assert.equal(rows.length, 1)
     assert.equal(rows[0]!.scheme, "spec", "the approval scheme survived the re-record")
     assert.equal(rows[0]!.createdAt, approved.createdAt, "createdAt survived the re-record")
+  } finally {
+    closeDatabase(opened)
+  }
+})
+
+test("plans-store: approvalRowsForProject appends the legacy-scope rows the canonical read misses", () => {
+  const { port, opened } = openedStore()
+  try {
+    const link = symlinkedDir()
+    recordDraftPlan(port, link, "plan.md", PLAN)
+    const legacy = legacyProjectScope(link)
+    port.store.upsertApproval(
+      row({ project: legacy, key: "k-legacy", name: "migrated.md", scheme: "spec", plan: null }),
+    )
+    const rows = approvalRowsForProject(port, link)
+    assert.deepEqual(
+      rows.map((r) => r.project),
+      [projectScope(link), legacy],
+    )
+  } finally {
+    closeDatabase(opened)
+  }
+})
+
+test("plans-store: approvalRowsForProject drops a legacy-scope row whose key the canonical side holds", () => {
+  const { port, opened } = openedStore()
+  try {
+    const link = symlinkedDir()
+    const canonical = projectScope(link)
+    recordDraftPlan(port, link, "plan.md", PLAN)
+    const key = port.store.approvalsForProject("test", canonical)[0]!.key
+    port.store.upsertApproval(
+      row({ project: legacyProjectScope(link), key, name: "plan.md", scheme: "spec", plan: null }),
+    )
+    const rows = approvalRowsForProject(port, link)
+    assert.equal(rows.length, 1, "the shared identity collapsed to one row")
+    assert.equal(rows[0]!.project, canonical, "the canonical side won the identity")
+  } finally {
+    closeDatabase(opened)
+  }
+})
+
+test("plans-store: approvalRowsForProject dedupes a token-blind store stub's duplicate rows", () => {
+  const port: PlansStorePort = {
+    harness: "test",
+    store: {
+      approvalsForProject: () => [row({ key: "k1" }), row({ key: "k1", name: "dupe.md" })],
+    } as unknown as JournalStore,
+    journal: () => {},
+  }
+  assert.equal(approvalRowsForProject(port, "/p").length, 1)
+})
+
+test("plans-store: a re-record preserves a migrated legacy-scope approval and deletes the residue", () => {
+  const { port, opened } = openedStore()
+  try {
+    const link = symlinkedDir()
+    const canonical = projectScope(link)
+    const legacy = legacyProjectScope(link)
+    port.store.upsertApproval(
+      row({ project: legacy, key: specKeyOf(PLAN), name: "plan.md", scheme: "spec", plan: null }),
+    )
+    assert.equal(recordDraftPlan(port, link, "plan.md", PLAN), true)
+    const canonicalRow = port.store.approvalsForProject("test", canonical).at(-1)!
+    assert.equal(canonicalRow.scheme, "spec", "the migrated approval survived the re-record")
+    assert.equal(canonicalRow.plan, PLAN)
+    assert.equal(port.store.approvalsForProject("test", legacy).length, 0, "no legacy residue")
   } finally {
     closeDatabase(opened)
   }

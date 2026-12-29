@@ -9,12 +9,13 @@
  */
 
 import assert from "node:assert/strict"
-import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from "node:fs"
+import { mkdirSync, mkdtempSync, rmSync, symlinkSync, writeFileSync } from "node:fs"
 import { tmpdir } from "node:os"
 import { join } from "node:path"
 import { PassThrough, Writable } from "node:stream"
 import { after, describe, test } from "node:test"
 import { BlockError } from "../../../src/gates/gates.ts"
+import { createApprovalStore } from "../../../src/state/ledger.ts"
 import {
   CC_CAPTURE_MAX_BYTES,
   boundVerdictApproval,
@@ -32,9 +33,9 @@ import type {
   ReviewCapture,
   ReviewGateDeps,
 } from "../../../src/adapter/claude-code/profile.ts"
-import { createPlansScanCache, scanFromRows } from "../../../src/gates/plans-store.ts"
+import { createPlansScanCache, scanFromRows, specKeyOf } from "../../../src/gates/plans-store.ts"
 import { recordDraftPlan, type PlansStorePort } from "../../../src/gates/plans-store.ts"
-import { projectScope } from "../../../src/journal/project-scope.mjs"
+import { legacyProjectScope, projectScope } from "../../../src/journal/project-scope.mjs"
 import type { OpenedDatabase } from "../../../src/journal/db.ts"
 import type { HarnessEvent } from "../../../src/adapter/core.ts"
 import { stageNamesOf } from "../../../src/adapter/claude-code/shim.ts"
@@ -84,6 +85,25 @@ function makePlansStore(planBody: string, name = "plan-a.md"): PlansFixture {
   recordDraftPlan(port, dir, name, planBody)
   return { port, projectDir: dir, db }
 }
+/**
+ * Creates a plan-store fixture whose project directory is a symlink to its
+ * own scratch dir, so the canonical and legacy scope tokens are distinct on
+ * every platform (a plain temp dir carries two tokens only where the temp
+ * path itself is a symlink alias, as on macOS).
+ * @param planBody The plan file body to record as a draft.
+ * @param name The plan file name to record.
+ * @returns The fixture, with the symlinked path as its project dir.
+ */
+function makeSymlinkedPlansStore(planBody: string, name = "plan-a.md"): PlansFixture {
+  const dir = makeTempDir()
+  const link = join(dir, "project")
+  symlinkSync(dir, link)
+  const db = openDatabase(join(dir, "turnstile.db"), { busyTimeoutMs: 50 })
+  const port: PlansStorePort = { harness: "test", store: db.store, journal: () => {} }
+  recordDraftPlan(port, link, name, planBody)
+  return { port, projectDir: link, db }
+}
+
 /** Creates a plan-store fixture holding one decomposed plan per given name. */
 function makeMultiDecompStore(...names: string[]): PlansFixture {
   const dir = makeTempDir()
@@ -422,6 +442,43 @@ describe("plan gate", () => {
     // The probe ran read-only against the prompt-named plan: the rekey opt
     // is off, so no write can nest inside the cycle's write unit.
     assert.deepEqual(approvals.probes, [{ name: "b.md", opts: { rekey: false } }])
+  })
+
+  test("a sidecar-migrated approval under the legacy scope greens the prompt-named plan", () => {
+    // The record sits under the project's pre-canonicalization scope token
+    // (the lexical resolve, no realpath), the shape a sidecar migration or a
+    // pre-upgrade database holds: the probe's scope fallback must bind it
+    // read-only (the rekey opt is off inside the hook cycle's write unit).
+    const fx = track(makeSymlinkedPlansStore("## Decomposition\n"))
+    const key = specKeyOf("## Decomposition\n")
+    const legacy = legacyProjectScope(fx.projectDir)
+    fx.db.store.upsertApproval({
+      harness: "test",
+      project: legacy,
+      key,
+      name: "plan-a.md",
+      scheme: "spec",
+      updatedAt: "2026-01-01T00:00:00.000Z",
+      createdAt: "2026-01-01T00:00:00.000Z",
+      plan: null,
+      provenance: null,
+    })
+    const approvals = createApprovalStore({
+      journaler: { journal: () => {}, store: fx.db.store, harness: "test" },
+      approvedPlans: new Map(),
+    })
+    const deps = { ...planDeps(fx), prompt: "implement plan-a.md", approvals }
+    assert.deepEqual(planGate(dispatchEvent("Agent"), deps), { action: "allow" })
+    assert.equal(
+      fx.db.store.getApproval("test", legacy, key)?.scheme,
+      "spec",
+      "the probe wrote nothing: the row stayed under the legacy scope",
+    )
+    assert.equal(
+      fx.db.store.getApproval("test", projectScope(fx.projectDir), key)?.scheme,
+      "draft",
+      "the canonical side still holds only the recorded draft",
+    )
   })
 
   test("a prompt naming a stale approved plan stays red", () => {
