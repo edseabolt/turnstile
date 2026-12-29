@@ -21,8 +21,11 @@ the usage error verbatim; never retry blind.
 - The legacy config file's keys become config-table rows with
   `layer = 'migrated'`.
 - A run stamps a `migration:<path>` meta row per migrated source (legacy
-  root or config file); re-runs skip recorded sources, so an interrupted
-  run recovers by re-running.
+  root or config file), recording each file's size and mtime when it is
+  converted; re-runs skip a recorded source only while the file is
+  unchanged, so an interrupted run recovers by re-running, and rows a
+  still-open legacy session appended after an earlier conversion convert
+  on the next migrate run.
 
 ## Config-file home upgraders
 

@@ -14,7 +14,10 @@
  * files are deleted only by the explicit `--prune` pass (`migrate-prune.ts`),
  * which removes exactly the sources the meta rows record as converted, after
  * the same run's verify folds clean. Idempotency lives in `meta` rows keyed
- * `migration:<root>`; a source recorded there is skipped on a re-run. The
+ * `migration:<root>`; a source recorded there is skipped on a re-run only
+ * while its content is unchanged since the stamp (the stamp carries the size
+ * and mtime fingerprint captured before the converter read the file), so a
+ * source that grew after its stamp re-runs and the existing rows dedup. The
  * engine refuses to run while a legacy process holds a pidfile or lock over a
  * manifest file.
  */
@@ -33,15 +36,24 @@ import { absentAnchoredRefs, familyLabel, foldAllFamilies } from "./verify.ts"
 import { isKnownConfigKey } from "./config-store.ts"
 import {
   applyPrune,
+  captureFingerprints,
   collectPrunePlan,
-  completedSources,
+  emptyMigrationStamp,
+  fingerprintsMatch,
   formatPruneLines,
   migrationMetaKey,
+  readMigrationStamp,
+  sourceFingerprint,
   stampConfigMeta,
   stampMigrationMeta,
   thrownReason,
 } from "./migrate-prune.ts"
-import type { ConfigConversionStamp, PruneReport } from "./migrate-prune.ts"
+import type {
+  ConfigConversionStamp,
+  MigrationStamp,
+  PruneReport,
+  SourceFingerprint,
+} from "./migrate-prune.ts"
 import {
   configFileHome,
   isExplicitHome,
@@ -2155,43 +2167,52 @@ function runPrunePass(
 }
 
 /**
- * Reads a root's already-migrated source paths from its `meta` row, once per
- * run: the returned set is cached and accumulates the paths this run
- * converts, so the meta stamp is rewritten with the full set after each
- * source (see {@link stampMigrationMeta}).
+ * Reads a root's recorded migration stamp once per run: the returned stamp is
+ * cached and accumulates the paths and fingerprints this run converts, so the
+ * meta stamp is rewritten with the full state after each source (see
+ * {@link stampMigrationMeta}).
  * @param store The storage port to read through.
  * @param cache The run's per-root cache (mutated on a first read).
  * @param root The legacy root.
- * @returns The root's completed-source set.
+ * @returns The root's cached stamp.
  */
-function completedSourcesCached(
+function migrationStampCached(
   store: JournalStore,
-  cache: Map<string, Set<string>>,
+  cache: Map<string, MigrationStamp>,
   root: string,
-): Set<string> {
-  let completed = cache.get(root)
-  if (completed === undefined) {
-    completed = completedSources(store, root)
-    cache.set(root, completed)
+): MigrationStamp {
+  let stamp = cache.get(root)
+  if (stamp === undefined) {
+    stamp = readMigrationStamp(store, root)
+    cache.set(root, stamp)
   }
-  return completed
+  return stamp
 }
 
 /**
  * Whether a meta-recorded source is skipped on a re-run: every kind but
- * approvals. The approvals sidecar re-runs because its per-record dedup (a
- * stored row with the same name and scheme counts as a duplicate, see
+ * approvals, and only when the file's content is unchanged since the stamp.
+ * The approvals sidecar re-runs because its per-record dedup (a stored row
+ * with the same name and scheme counts as a duplicate, see
  * {@link approvalRecordStored}) makes the conversion idempotent, and skipping
  * it would strand records the sidecar gained after its home's migration run
  * (a ledger version that still wrote the sidecar while entries lived in the
  * database leaves exactly that window): the meta stamp would hide them from
  * every later run and the plan gate would re-block them as never approved.
+ * The content check compares the stamp's fingerprint against a fresh stat, so
+ * a source that grew after its stamp (a still-open legacy session appended
+ * rows) re-runs and the database's existing rows dedup; a legacy path-only
+ * stamp reads as unverified and re-runs once, which is the recovery path for
+ * a home whose rows were appended after an older engine's conversion.
  * @param source The candidate source.
- * @param completed The root's recorded source paths.
- * @returns True when the source is recorded and its kind skips on a re-run.
+ * @param stamp The root's recorded migration stamp.
+ * @returns True when the source is recorded, its kind skips on a re-run, and
+ *     its content is unchanged since the stamp.
  */
-function recordedAndSkippable(source: LegacySource, completed: Set<string>): boolean {
-  return source.kind !== "approvals" && completed.has(source.path)
+function recordedAndSkippable(source: LegacySource, stamp: MigrationStamp): boolean {
+  if (source.kind === "approvals") return false
+  if (!stamp.paths.has(source.path)) return false
+  return fingerprintsMatch(stamp.fps.get(source.path), sourceFingerprint(source.path))
 }
 
 /**
@@ -2211,48 +2232,70 @@ function recordedAndSkippable(source: LegacySource, completed: Set<string>): boo
 function migrateAllRoots(store: JournalStore, sources: LegacySource[]): SourceReport[] {
   const seen = new Set<string>()
   const epochRoots: EpochRootMap = new Map()
-  const completedByRoot = new Map<string, Set<string>>()
+  const stamps = new Map<string, MigrationStamp>()
   const reports: SourceReport[] = []
   for (const source of sources) {
-    const completed = completedSourcesCached(store, completedByRoot, source.root)
-    if (recordedAndSkippable(source, completed)) {
+    const stamp = migrationStampCached(store, stamps, source.root)
+    if (recordedAndSkippable(source, stamp)) {
       reports.push({ ...emptyReport(source), already: true })
       // A stamp written before generations were recorded names only the
       // current file: union the generations in and re-stamp (purely
       // additive, idempotent) so a later prune deletes them too.
-      if (unionGenerations(completed, source.generations)) {
-        stampMigrationMeta(store, source.root, completed)
+      if (unionGenerations(stamp, source.generations)) {
+        stampMigrationMeta(store, source.root, stamp.paths, stamp.fps)
       }
       continue
     }
+    // The fingerprints are captured BEFORE the converter reads the files, so
+    // the stamp attests the file state the conversion actually read: an
+    // append landing in any later window leaves the recorded size below the
+    // file's current size, and the next skip or prune decision mismatches.
+    const fps = captureFingerprints([source.path, ...source.generations])
     reports.push(convertSource(store, source, seen, epochRoots))
-    completed.add(source.path)
-    // The row is rewritten from the cache per source, so every generation
-    // path must join the cache before the stamp: a later source's stamp
-    // would otherwise drop the earlier sources' generation paths.
-    for (const g of source.generations) completed.add(g)
-    stampMigrationMeta(store, source.root, completed)
+    stampConvertedSource(stamp, source, fps)
+    stampMigrationMeta(store, source.root, stamp.paths, stamp.fps)
   }
   return reports
 }
 
 /**
- * Unions a source's generation paths into a root's completed set.
- * @param completed The root's recorded source paths (mutated).
+ * Records a converted source's paths and their pre-read fingerprints in its
+ * root's cached stamp: the current file plus every generation path (the row
+ * is rewritten from the cache per source, so every generation path must join
+ * the cache before the stamp, or a later source's stamp would drop the
+ * earlier sources' generation paths). A path whose capture failed stays
+ * path-only, which reads as unverified next run.
+ * @param stamp The root's cached stamp (mutated).
+ * @param source The converted source.
+ * @param fps The pre-read fingerprints captured for the source's files.
+ */
+function stampConvertedSource(
+  stamp: MigrationStamp,
+  source: LegacySource,
+  fps: ReadonlyMap<string, SourceFingerprint>,
+): void {
+  stamp.paths.add(source.path)
+  for (const g of source.generations) stamp.paths.add(g)
+  for (const [p, fp] of fps) stamp.fps.set(p, fp)
+}
+
+/**
+ * Unions a source's generation paths into a root's cached stamp, capturing
+ * each newly added path's fingerprint at skip time (nothing reads the file
+ * there, so the stat is safe; a path that cannot be statted stays
+ * path-only).
+ * @param stamp The root's cached stamp (mutated).
  * @param generations The source's generation paths.
- * @returns True when the set gained at least one path (a legacy stamp that
+ * @returns True when the stamp gained at least one path (a legacy stamp that
  *     recorded only the current file), false when everything was already
  *     recorded.
  */
-function unionGenerations(completed: Set<string>, generations: readonly string[]): boolean {
-  let added = false
-  for (const g of generations) {
-    if (!completed.has(g)) {
-      completed.add(g)
-      added = true
-    }
-  }
-  return added
+function unionGenerations(stamp: MigrationStamp, generations: readonly string[]): boolean {
+  const fresh = generations.filter((g) => !stamp.paths.has(g))
+  if (fresh.length === 0) return false
+  for (const g of fresh) stamp.paths.add(g)
+  for (const [p, fp] of captureFingerprints(fresh)) stamp.fps.set(p, fp)
+  return true
 }
 
 /**
@@ -2376,13 +2419,11 @@ function dryRunAgainst(
 ): MigrateReport {
   const seen = new Set<string>()
   const reports: SourceReport[] = []
-  const completedByRoot = new Map<string, Set<string>>()
+  const stamps = new Map<string, MigrationStamp>()
   for (const source of sources) {
-    const completed =
-      store === null
-        ? new Set<string>()
-        : completedSourcesCached(store, completedByRoot, source.root)
-    if (recordedAndSkippable(source, completed)) {
+    const stamp =
+      store === null ? emptyMigrationStamp() : migrationStampCached(store, stamps, source.root)
+    if (recordedAndSkippable(source, stamp)) {
       reports.push({ ...emptyReport(source), already: true })
       continue
     }

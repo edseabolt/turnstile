@@ -113,9 +113,20 @@ never blocks), and exits non-zero listing the blocking session keys.
 ## Idempotency and the verify fold
 
 The migration is idempotent through `meta` rows keyed `migration:<root>`
-(and one for the config file): a recorded source is skipped on a re-run,
-and the stamp lands after each source so an interrupted run re-runs
-only the unrecorded ones. The approvals sidecar is the one exception: it
+(and one for the config file): a recorded source is skipped on a re-run
+only when its content is unchanged since the stamp. Each stamp records,
+for every path it names, the size and modification time stat'ed
+immediately before the converter read the file, and a re-run skips a
+source only when a fresh stat matches the recorded fingerprint; a source
+that grew after its stamp (a still-open legacy session appended rows)
+re-runs, the rows the database already holds dedup, and only the new rows
+convert. A stamp written by an engine that recorded no fingerprints reads
+as unverified: the next run re-runs the source once (a no-op for
+already-converted rows) and re-stamps it with fingerprints, which is also
+the recovery path for a home whose rows were appended after an older
+engine's conversion. The stamp lands after each source so an interrupted
+run re-runs only the unrecorded ones. The approvals sidecar is the one
+exception: it
 re-runs on every migration, because its per-record dedup makes the
 conversion idempotent and skipping it would strand records the sidecar
 gained after its home's migration run: a ledger that still wrote the
@@ -125,8 +136,9 @@ plans as never approved. The re-run costs one sidecar re-read;
 records already stored count as duplicates in the report, never as new
 rows.
 
-The `--dry-run` listing consults the same meta stamps (approvals likewise
-excepted) and, when the database already exists, opens it
+The `--dry-run` listing consults the same meta stamps and the same content
+fingerprints (approvals likewise excepted) and, when the database already
+exists, opens it
 read-only (never created, never written) to seed the dedup set from its
 rows, so an already-migrated home's dry run reports `already` and the
 dedup counts the live run would produce. The report ends with a

@@ -33,6 +33,16 @@ import {
   runMigrateCli,
 } from "../../src/journal/migrate.ts"
 import { applyPrune, migrationMetaKey, thrownReason } from "../../src/journal/migrate-prune.ts"
+import {
+  captureFingerprints,
+  completedSources,
+  emptyMigrationStamp,
+  fingerprintsMatch,
+  readMigrationStamp,
+  sourceFingerprint,
+  stampMigrationMeta,
+} from "../../src/journal/migrate-prune.ts"
+import type { SourceFingerprint } from "../../src/journal/migrate-prune.ts"
 import { loadCcState } from "../../src/adapter/claude-code/state-cycle.ts"
 import { runStartupGuards } from "../../src/journal/startup-guards.ts"
 import { defaultConfig } from "../../src/config/config.ts"
@@ -161,8 +171,9 @@ function stampConfigMeta(env: Record<string, string | undefined>): void {
 }
 
 /**
- * Rewrites a root's migration meta row raw, replacing whatever the engine
- * stamped: the state a corrupted or hand-edited row leaves behind.
+ * Rewrites a root's migration meta row with the legacy path-only shape: the
+ * stamp an engine that recorded no fingerprints leaves behind, which the
+ * current engine reads as unverified.
  * @param home The fixture home (its database holds the row).
  * @param root The legacy root the row is keyed by.
  * @param paths The recorded paths to write.
@@ -174,31 +185,32 @@ function setRootMeta(home: string, root: string, paths: string[]): void {
 }
 
 /**
- * Appends paths to a root's migration meta row raw, keeping what the engine
- * stamped: the state a hand-edited row carrying extra entries leaves behind.
+ * Appends paths to a root's migration meta row, keeping the paths and
+ * fingerprints the engine stamped: the state a hand-edited row carrying
+ * extra entries leaves behind.
  * @param home The fixture home (its database holds the row).
  * @param root The legacy root the row is keyed by.
  * @param extra The paths to append.
  */
 function appendRootMeta(home: string, root: string, extra: string[]): void {
   const db = openMigrated(home)
-  const raw = db.store.getMeta(migrationMetaKey(root))
+  const stamp = readMigrationStamp(db.store, root)
+  for (const p of extra) stamp.paths.add(p)
+  stampMigrationMeta(db.store, root, stamp.paths, stamp.fps)
   closeDatabase(db)
-  const recorded: string[] = raw === null ? [] : JSON.parse(raw)
-  setRootMeta(home, root, [...recorded, ...extra])
 }
 
 /**
- * Reads a root's migration meta row as the recorded path array.
+ * Reads a root's migration meta row as the recorded path set.
  * @param home The fixture home (its database holds the row).
  * @param root The legacy root the row is keyed by.
  * @returns The recorded paths (empty when unrecorded).
  */
 function readRootMeta(home: string, root: string): string[] {
   const db = openMigrated(home)
-  const raw = db.store.getMeta(migrationMetaKey(root))
+  const paths = readMigrationStamp(db.store, root).paths
   closeDatabase(db)
-  return raw === null ? [] : JSON.parse(raw)
+  return [...paths]
 }
 
 /**
@@ -804,7 +816,10 @@ test("idempotent re-run skips meta-recorded sources and completes a partial root
   // a duplicate rather than appended a second time.
   const p1Source = path.join(home, "opencode/sessions/p1.jsonl")
   const db = openMigrated(home)
-  db.store.setMeta(`migration:${home}`, JSON.stringify([p1Source]))
+  const interrupted = emptyMigrationStamp()
+  interrupted.paths.add(p1Source)
+  for (const [p, fp] of captureFingerprints([p1Source])) interrupted.fps.set(p, fp)
+  stampMigrationMeta(db.store, home, interrupted.paths, interrupted.fps)
   closeDatabase(db)
   const third = await migrateHome({ env })
   assert.equal(third.sources.find((s) => s.family === "p1")!.already, true)
@@ -815,12 +830,230 @@ test("idempotent re-run skips meta-recorded sources and completes a partial root
   const reopened = openMigrated(home)
   try {
     assert.deepEqual(
-      JSON.parse(reopened.store.getMeta(`migration:${home}`) as string).sort(),
+      [...readMigrationStamp(reopened.store, home).paths].sort(),
       [p1Source, path.join(home, "opencode/turnstile.jsonl")].sort(),
     )
     assert.ok(foldAllFamilies(reopened.store).every((f) => f.verdict.status === "ok"))
   } finally {
     closeDatabase(reopened)
+  }
+})
+
+test("a shared journal that grew after its stamp re-runs and converts only the new rows", async () => {
+  const { home, env } = fixtureEnv()
+  const shared = writeLegacy(home, "opencode/turnstile.jsonl", [
+    row("2026-01-01T10:00:00.000Z", { type: "gate", sessionID: "p1" }),
+  ])
+  await migrateHome({ env })
+  // A still-open legacy session appends rows after the conversion stamped
+  // the meta row: the next run must re-read the file, not report `already`.
+  fs.appendFileSync(
+    shared,
+    row("2026-01-01T11:00:00.000Z", { type: "gate", sessionID: "p1" }) + "\n",
+  )
+  const second = await migrateHome({ env })
+  const report = second.sources.find((s) => s.family === "shared")!
+  assert.equal(report.already, false)
+  assert.equal(report.rows, 1)
+  assert.equal(report.duplicates, 1)
+  const db = openMigrated(home)
+  try {
+    assert.equal(db.store.countEntries({ harness: "opencode", family: "shared" }), 2)
+  } finally {
+    closeDatabase(db)
+  }
+})
+
+test("a claude-code session sink that grew after its stamp re-runs and dedups its snapshot row", async () => {
+  const { home, env } = fixtureEnv()
+  const header = {
+    sessionKey: "cc1",
+    epoch: 1,
+    transcriptFingerprint: "fp",
+    lastAppliedEventId: "cc1:1",
+    lastSequence: 1,
+    journalByteOffset: 100,
+    capabilitiesDigest: "cap",
+  }
+  const sink = writeLegacy(home, "claude-code/sessions/cc1.jsonl", [
+    JSON.stringify(header),
+    row("2026-01-01T12:00:00.000Z", { type: "gate", sessionID: "cc1", eventId: "cc1:1" }),
+  ])
+  await migrateHome({ env })
+  fs.appendFileSync(
+    sink,
+    row("2026-01-01T12:01:00.000Z", { type: "gate", sessionID: "cc1", eventId: "cc1:2" }) + "\n",
+  )
+  const second = await migrateHome({ env })
+  const report = second.sources.find((s) => s.family === "cc1")!
+  assert.equal(report.already, false)
+  assert.equal(report.rows, 1, "only the appended data row converts")
+  assert.equal(report.duplicates, 2, "the stored data row and the snapshot row dedup")
+  const db = openMigrated(home)
+  try {
+    const entries = db.store.readEntries({ harness: "claude-code", family: "cc1" })
+    assert.equal(entries.filter((e) => e.type === "gate").length, 2)
+    assert.equal(entries.filter((e) => e.type === "cc-snapshot").length, 1)
+  } finally {
+    closeDatabase(db)
+  }
+})
+
+test("a claude-code trace sink that grew after its stamp re-runs through the non-entry dedup", async () => {
+  const { home, env } = fixtureEnv()
+  const trace = writeLegacy(home, "claude-code/telemetry.jsonl", [
+    row("2026-01-01T12:00:00.000Z", { type: "error", error: "first" }),
+  ])
+  await migrateHome({ env })
+  fs.appendFileSync(
+    trace,
+    row("2026-01-01T12:01:00.000Z", { type: "error", error: "second" }) + "\n",
+  )
+  const second = await migrateHome({ env })
+  const report = second.sources.find((s) => s.kind === "trace")!
+  assert.equal(report.already, false)
+  assert.equal(report.rows, 1)
+  assert.equal(report.duplicates, 1)
+  const db = openMigrated(home)
+  try {
+    assert.equal(db.store.readTrace({ harness: "claude-code" }).length, 2)
+  } finally {
+    closeDatabase(db)
+  }
+})
+
+test("a legacy path-only stamp re-runs once and re-stamps with fingerprints", async () => {
+  const { home, env } = fixtureEnv()
+  const shared = writeLegacy(home, "opencode/turnstile.jsonl", [
+    row("2026-01-01T10:00:00.000Z", { type: "gate", sessionID: "p1" }),
+  ])
+  await migrateHome({ env })
+  // The stamp an engine that recorded no fingerprints leaves behind: the
+  // re-run is the recovery path, and it is a no-op for converted rows.
+  setRootMeta(home, home, [shared])
+  const rerun = await migrateHome({ env })
+  const report = rerun.sources.find((s) => s.family === "shared")!
+  assert.equal(report.already, false)
+  assert.equal(report.rows, 0, "the row the database already holds dedups")
+  assert.equal(report.duplicates, 1)
+  const db = openMigrated(home)
+  try {
+    assert.deepEqual([...completedSources(db.store, home)], [shared])
+    const stamp = readMigrationStamp(db.store, home)
+    assert.ok(fingerprintsMatch(stamp.fps.get(shared), sourceFingerprint(shared)))
+  } finally {
+    closeDatabase(db)
+  }
+})
+
+test("a source whose mtime changed without growing re-runs once and then skips again", async () => {
+  const { home, env } = fixtureEnv()
+  const shared = writeLegacy(home, "opencode/turnstile.jsonl", [
+    row("2026-01-01T10:00:00.000Z", { type: "gate", sessionID: "p1" }),
+  ])
+  await migrateHome({ env })
+  const st = fs.statSync(shared)
+  fs.utimesSync(shared, new Date(st.atimeMs), new Date(st.mtimeMs + 5_000))
+  const rerun = await migrateHome({ env })
+  const report = rerun.sources.find((s) => s.family === "shared")!
+  assert.equal(report.already, false)
+  assert.equal(report.rows, 0)
+  assert.equal(report.duplicates, 1)
+  // The refreshed stamp matches the touched file, so the next run skips.
+  const again = await migrateHome({ env })
+  assert.ok(again.sources.every((s) => s.already && s.rows === 0))
+})
+
+test("a new archive alongside an unchanged recorded source joins the stamp at skip time", async () => {
+  const { home, env } = fixtureEnv()
+  const shared = writeLegacy(home, "opencode/turnstile.jsonl", [
+    row("2026-01-01T10:00:00.000Z", { type: "gate", sessionID: "p1" }),
+  ])
+  await migrateHome({ env })
+  // An empty archive appears without the current file changing: the skip
+  // arm still fires, and the archive joins the stamp with its fingerprint.
+  const archiveDir = path.join(home, "opencode", "archive")
+  fs.mkdirSync(archiveDir)
+  const archive = path.join(archiveDir, "turnstile.jsonl.20260102.gz")
+  fs.writeFileSync(archive, zlib.gzipSync(Buffer.from("")))
+  const second = await migrateHome({ env })
+  const report = second.sources.find((s) => s.family === "shared")!
+  assert.equal(report.already, true)
+  const db = openMigrated(home)
+  try {
+    const stamp = readMigrationStamp(db.store, home)
+    assert.ok(stamp.paths.has(archive))
+    assert.ok(fingerprintsMatch(stamp.fps.get(archive), sourceFingerprint(archive)))
+    assert.ok(fingerprintsMatch(stamp.fps.get(shared), sourceFingerprint(shared)))
+  } finally {
+    closeDatabase(db)
+  }
+})
+
+test("the dry run predicts a grown source's re-run with the live run's counts", async () => {
+  const { home, env } = fixtureEnv()
+  const shared = writeLegacy(home, "opencode/turnstile.jsonl", [
+    row("2026-01-01T10:00:00.000Z", { type: "gate", sessionID: "p1" }),
+  ])
+  await migrateHome({ env })
+  fs.appendFileSync(
+    shared,
+    row("2026-01-01T11:00:00.000Z", { type: "gate", sessionID: "p1" }) + "\n",
+  )
+  const dry = await migrateHome({ env, dryRun: true })
+  const report = dry.sources.find((s) => s.family === "shared")!
+  assert.equal(report.already, false)
+  assert.equal(report.rows, 1)
+  assert.equal(report.duplicates, 1)
+  const live = await migrateHome({ env })
+  assert.equal(live.totals.rows, dry.totals.rows)
+  assert.equal(live.totals.duplicates, dry.totals.duplicates)
+})
+
+test("a dry-run prune keeps a source that grew after its stamp", async () => {
+  const { home, env } = fixtureEnv()
+  const shared = writeLegacy(home, "opencode/turnstile.jsonl", [
+    row("2026-01-01T10:00:00.000Z", { type: "gate", sessionID: "p1" }),
+  ])
+  await migrateHome({ env })
+  fs.appendFileSync(
+    shared,
+    row("2026-01-01T11:00:00.000Z", { type: "gate", sessionID: "p1" }) + "\n",
+  )
+  // The dry run converts nothing, so the stale stamp reaches the prune
+  // listing: the source predicts the re-run and the file is kept, on disk.
+  const report = await migrateHome({ env, dryRun: true, prune: true })
+  const listed = report.sources.find((s) => s.family === "shared")!
+  assert.equal(listed.already, false)
+  assert.deepEqual(report.prune!.kept, [path.resolve(shared)])
+  assert.equal(report.prune!.deleted.includes(path.resolve(shared)), false)
+  assert.equal(fs.existsSync(shared), true)
+})
+
+test("a live prune deletes a grown source only after the re-run converted it", async () => {
+  const { home, env } = fixtureEnv()
+  const shared = writeLegacy(home, "opencode/turnstile.jsonl", [
+    row("2026-01-01T10:00:00.000Z", { type: "gate", sessionID: "p1" }),
+  ])
+  await migrateHome({ env })
+  fs.appendFileSync(
+    shared,
+    row("2026-01-01T11:00:00.000Z", { type: "gate", sessionID: "p1" }) + "\n",
+  )
+  const report = await migrateHome({ env, prune: true })
+  const listed = report.sources.find((s) => s.family === "shared")!
+  assert.equal(listed.already, false)
+  assert.equal(listed.rows, 1)
+  // The conversion pass re-stamped the pre-read fingerprint, so the prune
+  // pass's deletion-time check matches: the file deletes only after every
+  // row it holds is in the database.
+  assert.ok(report.prune!.deleted.includes(path.resolve(shared)))
+  assert.equal(fs.existsSync(shared), false)
+  const db = openMigrated(home)
+  try {
+    assert.equal(db.store.countEntries({ harness: "opencode", family: "shared" }), 2)
+  } finally {
+    closeDatabase(db)
   }
 })
 
@@ -2134,22 +2367,122 @@ test("a re-run converts approval records the sidecar gained after its meta stamp
   assert.equal(dryApprovals.duplicates, 2)
 })
 
-test("a meta array with non-string entries records only the string paths", async () => {
+test("a stamp's non-string path entries and malformed fingerprints are filtered, and a legacy array re-runs once", async () => {
   const { home, env } = fixtureEnv()
-  writeLegacy(home, "opencode/turnstile.jsonl", [
+  const shared = writeLegacy(home, "opencode/turnstile.jsonl", [
     row("2026-01-01T10:00:00.000Z", { type: "gate", sessionID: "p1" }),
   ])
+  // An object stamp carrying a non-string path entry and a malformed
+  // fingerprint entry: both are filtered rather than poisoning the record,
+  // and a well-formed entry for an unrecorded path is kept without effect.
   const db = openMigrated(home)
   db.store.setMeta(
-    `migration:${home}`,
-    JSON.stringify([path.join(home, "opencode/turnstile.jsonl"), 5]),
+    migrationMetaKey(home),
+    JSON.stringify({
+      paths: [shared, 5],
+      fps: { [shared]: { size: "big" }, extra: { size: 1, mtimeMs: 2 } },
+    }),
   )
   closeDatabase(db)
+  const parsed = openMigrated(home)
+  const stamp = readMigrationStamp(parsed.store, home)
+  closeDatabase(parsed)
+  assert.deepEqual([...stamp.paths], [shared])
+  assert.deepEqual([...stamp.fps.keys()], ["extra"])
+  // The path is recorded but carries no usable fingerprint, so the source
+  // re-runs and converts its row.
   const report = await migrateHome({ env })
-  // The string path was recorded (the source is skipped); the non-string
-  // entry was filtered out rather than poisoning the record.
-  assert.equal(report.sources[0]!.already, true)
-  assert.equal(report.sources[0]!.rows, 0)
+  assert.equal(report.sources[0]!.already, false)
+  assert.equal(report.sources[0]!.rows, 1)
+  const restamped = openMigrated(home)
+  try {
+    const after = readMigrationStamp(restamped.store, home)
+    assert.ok(fingerprintsMatch(after.fps.get(shared), sourceFingerprint(shared)))
+  } finally {
+    closeDatabase(restamped)
+  }
+
+  // A legacy path-only array stamp reads as unverified the same way: the
+  // source re-runs once (the row the database already holds dedups) and the
+  // re-stamp carries fingerprints.
+  setRootMeta(home, home, [shared])
+  const healed = await migrateHome({ env })
+  assert.equal(healed.sources[0]!.already, false)
+  assert.equal(healed.sources[0]!.rows, 0)
+  assert.equal(healed.sources[0]!.duplicates, 1)
+  // The refreshed stamp matches, so the following run skips again.
+  const third = await migrateHome({ env })
+  assert.ok(third.sources.every((s) => s.already))
+})
+
+test("stamp values that are no object, and fps maps that are missing, null, or primitive, read as unverified", async () => {
+  const { home, env } = fixtureEnv()
+  const shared = writeLegacy(home, "opencode/turnstile.jsonl", [
+    row("2026-01-01T10:00:00.000Z", { type: "gate", sessionID: "p1" }),
+  ])
+  await migrateHome({ env })
+  const db = openMigrated(home)
+  try {
+    // A bare JSON primitive is neither array nor object: unrecorded.
+    db.store.setMeta(migrationMetaKey(home), "7")
+    let stamp = readMigrationStamp(db.store, home)
+    assert.equal(stamp.paths.size, 0)
+    assert.equal(stamp.fps.size, 0)
+    // An object stamp without an fps block parses its paths only, so the
+    // paths it names read as unverified.
+    db.store.setMeta(migrationMetaKey(home), JSON.stringify({ paths: [shared] }))
+    stamp = readMigrationStamp(db.store, home)
+    assert.deepEqual([...stamp.paths], [shared])
+    assert.equal(stamp.fps.size, 0)
+    // A null fps block and a primitive fps entry are filtered the same way.
+    db.store.setMeta(migrationMetaKey(home), JSON.stringify({ paths: [shared], fps: null }))
+    stamp = readMigrationStamp(db.store, home)
+    assert.deepEqual([...stamp.paths], [shared])
+    assert.equal(stamp.fps.size, 0)
+    db.store.setMeta(
+      migrationMetaKey(home),
+      JSON.stringify({ paths: [shared], fps: { [shared]: null } }),
+    )
+    stamp = readMigrationStamp(db.store, home)
+    assert.deepEqual([...stamp.paths], [shared])
+    assert.equal(stamp.fps.size, 0)
+  } finally {
+    closeDatabase(db)
+  }
+})
+
+test("fingerprint matching requires both sides present and equal, and a vanished file stats null", () => {
+  const home = fs.mkdtempSync(path.join(os.tmpdir(), "turnstile-fp-"))
+  const present = path.join(home, "a.jsonl")
+  fs.writeFileSync(present, "x")
+  const fp = sourceFingerprint(present)!
+  assert.equal(sourceFingerprint(path.join(home, "absent.jsonl")), null)
+  assert.equal(fingerprintsMatch(fp, fp), true)
+  assert.equal(fingerprintsMatch(undefined, fp), false, "a path-only stamp is unverified")
+  assert.equal(fingerprintsMatch(fp, null), false, "a vanished file is unverified")
+  assert.equal(fingerprintsMatch({ size: fp.size + 1, mtimeMs: fp.mtimeMs }, fp), false)
+  assert.equal(fingerprintsMatch({ size: fp.size, mtimeMs: fp.mtimeMs + 1 }, fp), false)
+  // The engine's pre-read capture skips paths that cannot be statted, so a
+  // vanished file is recorded path-only rather than poisoning the stamp.
+  const captured = captureFingerprints([present, path.join(home, "absent.jsonl")])
+  assert.deepEqual([...captured.keys()], [present])
+})
+
+test("applyPrune keeps a recorded file whose content no longer matches its stamp fingerprint", () => {
+  const home = fs.mkdtempSync(path.join(os.tmpdir(), "turnstile-prune-fp-"))
+  const changed = path.join(home, "opencode/turnstile.jsonl")
+  fs.mkdirSync(path.dirname(changed), { recursive: true })
+  fs.writeFileSync(changed, row("2026-01-01T10:00:00.000Z", { type: "gate", sessionID: "p1" }))
+  // A plan whose recorded fingerprint no longer matches the file on disk:
+  // the state an append between the conversion and prune passes leaves.
+  const stale: SourceFingerprint = { size: 1, mtimeMs: 1 }
+  const report = applyPrune(
+    { candidates: [changed], fps: new Map([[changed, stale]]), kept: [], invalid: [] },
+    { dryRun: false, home, roots: [home] },
+  )
+  assert.deepEqual(report.kept, [changed])
+  assert.equal(report.deleted.length, 0)
+  assert.equal(fs.existsSync(changed), true, "the changed file survives")
 })
 
 test("thrownReason renders an Error's message and a non-Error's string form", () => {
@@ -2559,7 +2892,7 @@ test("a config stamp that does not attest preservation keeps the config", async 
   }
 })
 
-test("a legacy path-only meta stamp gains its generations and prunes them", async () => {
+test("a legacy path-only meta stamp re-runs once, re-stamps fingerprinted, and prunes", async () => {
   const { home, env } = fixtureEnv()
   const legacy = writeLegacy(home, "opencode/turnstile.jsonl", [
     row("2026-01-01T10:00:00.000Z", { type: "gate", sessionID: "p1" }),
@@ -2568,15 +2901,28 @@ test("a legacy path-only meta stamp gains its generations and prunes them", asyn
   const gen = writeLegacy(home, "opencode/turnstile.jsonl.1", [
     row("2026-01-01T09:00:00.000Z", { type: "gate", sessionID: "p0" }),
   ])
+  await migrateHome({ env })
   setRootMeta(home, home, [legacy])
-  await migrateHome({ env })
-  // The skip arm unioned the generation into the stamp, so a prune can see it.
-  const stamped = readRootMeta(home, home)
-  assert.deepEqual(stamped, [legacy, gen])
-  // A second run: the complete stamp is already additive-complete, so the
-  // re-stamp is skipped and the row is unchanged.
-  await migrateHome({ env })
-  assert.deepEqual(readRootMeta(home, home), stamped)
+  // The path-only stamp reads as unverified, so the source re-runs (the rows
+  // the database already holds dedup) and the convert path records the
+  // generation with its fingerprint.
+  const rerun = await migrateHome({ env })
+  const shared = rerun.sources.find((s) => s.family === "shared")!
+  assert.equal(shared.already, false)
+  assert.equal(shared.rows, 0)
+  assert.equal(shared.duplicates, 2)
+  const db = openMigrated(home)
+  try {
+    const stamp = readMigrationStamp(db.store, home)
+    assert.deepEqual([...stamp.paths].sort(), [legacy, gen].sort())
+    assert.ok(fingerprintsMatch(stamp.fps.get(legacy), sourceFingerprint(legacy)))
+    assert.ok(fingerprintsMatch(stamp.fps.get(gen), sourceFingerprint(gen)))
+  } finally {
+    closeDatabase(db)
+  }
+  // The refreshed stamp matches, so the next run skips.
+  const second = await migrateHome({ env })
+  assert.ok(second.sources.every((s) => s.already))
   await migrateHome({ env, prune: true })
   assert.equal(fs.existsSync(legacy), false, "the current file pruned")
   assert.equal(fs.existsSync(gen), false, "the generation pruned")
@@ -2616,7 +2962,7 @@ test("applyPrune routes a relative candidate to the error arm, never a deletion"
   // A hand-built plan (the collector routes non-absolute paths to invalid,
   // so only a plan built by hand can carry one as a candidate).
   const report = applyPrune(
-    { candidates: ["relative/never-created.jsonl"], kept: [], invalid: [] },
+    { candidates: ["relative/never-created.jsonl"], fps: new Map(), kept: [], invalid: [] },
     { dryRun: false, home, roots: [home] },
   )
   assert.deepEqual(report.errors, [
