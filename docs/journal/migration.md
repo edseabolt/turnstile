@@ -79,6 +79,11 @@ never blocks), and exits non-zero listing the blocking session keys.
   content key, not the plan name, is the identity: same-project records whose
   plan content shares one content key collapse to one, last file order wins,
   because the approval read path verifies a plan by its content key. The
+  sidecar's `project` value is a scope token computed before the project
+  scope canonicalized through symlinks. The approval read paths probe that
+  pre-canonicalization scope of the current project directory as a fallback
+  and re-key a matched record to the current scope, so an imported approval
+  binds without a re-approval. The
   user-level config file becomes `config` rows stamped `layer = 'migrated'`;
   the home-resolving keys are ignored (the home never comes from the
   database), and keys no config-schema key bears are skipped and counted in

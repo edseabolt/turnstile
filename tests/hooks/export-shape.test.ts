@@ -125,6 +125,7 @@ test("plans-store.ts exposes the store helpers and scan-cache factory", async ()
     "PLANNER_DELIVERY_DROPPED",
     "PLANS_DIR",
     "activePlan",
+    "approvalRowsForProject",
     "carriesDecomposition",
     "carriesPlanShape",
     "createPlansScanCache",

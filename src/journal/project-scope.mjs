@@ -34,3 +34,29 @@ export function projectScope(projectDir) {
   }
   return createHash("sha256").update(dir).digest("hex").slice(0, 16)
 }
+
+/**
+ * The project scope as it was computed before the path canonicalized
+ * through symlinks: the sha256 prefix of the lexical resolve alone. Rows
+ * written before the canonicalization (sidecar-migrated approvals, rows a
+ * pre-6 schema stamp holds) sit under this token; the approval read paths
+ * probe it as a fallback so those records still bind.
+ * @param {string} projectDir The project directory to scope under.
+ * @returns {string} The 16-hex-char legacy scope token.
+ */
+export function legacyProjectScope(projectDir) {
+  return createHash("sha256").update(path.resolve(projectDir)).digest("hex").slice(0, 16)
+}
+
+/**
+ * The scope tokens a read over one project directory must cover: the
+ * canonical token first, then the legacy token when the realpath differs
+ * (deduped to the canonical token alone when it does not).
+ * @param {string} projectDir The project directory to scope under.
+ * @returns {string[]} The tokens, canonical first, no duplicates.
+ */
+export function projectScopes(projectDir) {
+  const canonical = projectScope(projectDir)
+  const legacy = legacyProjectScope(projectDir)
+  return legacy === canonical ? [canonical] : [canonical, legacy]
+}

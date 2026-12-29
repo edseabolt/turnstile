@@ -12,11 +12,12 @@
 import { createHash } from "node:crypto"
 import * as fs from "node:fs"
 import * as path from "node:path"
-import type { JournalStore } from "../journal/store.ts"
+import type { JournalStore, WriteTx } from "../journal/store.ts"
 import type { ApprovalRow } from "../journal/store.ts"
 import {
   MAX_REPLAY_NAME_LEN,
   projectScope,
+  projectScopes,
   sanitizePlanKey,
   sanitizePlanName,
 } from "../state/ledger.ts"
@@ -243,7 +244,7 @@ export function createPlansScanCache(journaler: PlansStorePort): {
   return {
     get: (projectDir) => {
       const project = projectScope(projectDir)
-      const rows = journaler.store.approvalsForProject(journaler.harness, project)
+      const rows = approvalRowsForProject(journaler, projectDir)
       const rowsSig = rowsSignature(rows)
       const cached = cell.entry
       if (cached !== null && cached.project === project && cached.rowsSig === rowsSig) {
@@ -263,6 +264,30 @@ export function createPlansScanCache(journaler: PlansStorePort): {
  */
 export function journalPlansUnreadable(journaler: PlansStorePort, e: unknown): void {
   journaler.journal({ type: "error", error: `plan store unreadable: ${e}` })
+}
+/**
+ * Reads a project's approval rows across every scope token the project
+ * directory covers: the canonical token first, then the legacy
+ * pre-canonicalization token when it differs (see `projectScopes`). A legacy
+ * token row is appended only when no canonical row carries the same content
+ * key, so the canonical side wins a shared identity and a store stub that
+ * ignores the token argument still dedupes. The binding reads route through
+ * this helper so a sidecar-migrated or pre-upgrade row binds without a
+ * re-approval; the text-bearing plan-source reads stay canonical-only
+ * (legacy rows carry no text).
+ * @param journaler The telemetry writer (its storage port reads the rows).
+ * @param projectDir The current project directory (the scope key).
+ * @returns The merged rows, canonical rows first, deduped by content key.
+ */
+export function approvalRowsForProject(
+  journaler: PlansStorePort,
+  projectDir: string,
+): ApprovalRow[] {
+  const rows = projectScopes(projectDir).flatMap((s) =>
+    journaler.store.approvalsForProject(journaler.harness, s),
+  )
+  const seen = new Set<string>()
+  return rows.filter((r) => (seen.has(r.key) ? false : (seen.add(r.key), true)))
 }
 /**
  * Normalizes a plan row name to the form every binding and scan consumer
@@ -312,31 +337,64 @@ export function recordDraftPlan(
   const key = sanitizePlanKey(specKeyOf(text))
   const project = projectScope(projectDir)
   try {
-    const rows = journaler.store.approvalsForProject(journaler.harness, project)
+    const rows = approvalRowsForProject(journaler, projectDir)
     // An identical re-record (same name, same content key) must not flip an
     // approved row back to draft: the durable approval keyed on that row's
     // scheme stays valid, so the row's scheme and creation time carry over.
     const same = rows.find((r) => r.name === n && r.key === key)
-    const superseded = rows.filter((r) => r.name === n && r.key !== key).map((r) => r.key)
+    const superseded = rows.filter((r) => r.name === n && r.key !== key)
     journaler.store.withImmediateWrite((tx) => {
-      for (const k of superseded) tx.deleteApproval(journaler.harness, project, k)
-      tx.upsertApproval({
-        harness: journaler.harness,
-        project,
-        key,
-        name: n,
-        scheme: same?.scheme ?? DRAFT_SCHEME,
-        updatedAt: new Date().toISOString(),
-        createdAt: same?.createdAt ?? new Date().toISOString(),
-        plan: text,
-        provenance: same?.provenance ?? null,
-      })
+      writeReRecordedRow(journaler, tx, project, key, n, text, same, superseded)
     })
     return true
   } catch (e) {
     journalPlansUnreadable(journaler, e)
     return false
   }
+}
+
+/**
+ * Writes one re-recorded plan row inside the caller's immediate write unit:
+ * deletes each superseded row under its own scope token (a legacy-scope row
+ * cannot survive its replacement invisibly), deletes a `same` hit that sat
+ * under the legacy token (a move, not a copy: no textless residue stays
+ * behind for the canonical-only prune filter to miss), then upserts the
+ * re-recorded row carrying the `same` hit's scheme, creation time, and
+ * provenance.
+ * @param journaler The telemetry writer (the harness value the rows key under).
+ * @param tx The immediate write transaction.
+ * @param project The canonical project scope token.
+ * @param key The re-recorded text's content key.
+ * @param name The normalized row name.
+ * @param text The plan text to store.
+ * @param same The identical-content row being re-recorded, if any.
+ * @param superseded The same-name rows under other content keys.
+ */
+function writeReRecordedRow(
+  journaler: PlansStorePort,
+  tx: WriteTx,
+  project: string,
+  key: string,
+  name: string,
+  text: string,
+  same: ApprovalRow | undefined,
+  superseded: ApprovalRow[],
+): void {
+  for (const r of superseded) tx.deleteApproval(journaler.harness, r.project, r.key)
+  if (same !== undefined && same.project !== project) {
+    tx.deleteApproval(journaler.harness, same.project, same.key)
+  }
+  tx.upsertApproval({
+    harness: journaler.harness,
+    project,
+    key,
+    name,
+    scheme: same?.scheme ?? DRAFT_SCHEME,
+    updatedAt: new Date().toISOString(),
+    createdAt: same?.createdAt ?? new Date().toISOString(),
+    plan: text,
+    provenance: same?.provenance ?? null,
+  })
 }
 /**
  * Journals one mirror drop row (the shared `plan-mirror` prefix, one journal

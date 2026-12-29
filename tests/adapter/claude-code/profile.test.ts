@@ -15,6 +15,7 @@ import { join } from "node:path"
 import { PassThrough, Writable } from "node:stream"
 import { after, describe, test } from "node:test"
 import { BlockError } from "../../../src/gates/gates.ts"
+import { createApprovalStore } from "../../../src/state/ledger.ts"
 import {
   CC_CAPTURE_MAX_BYTES,
   boundVerdictApproval,
@@ -32,9 +33,9 @@ import type {
   ReviewCapture,
   ReviewGateDeps,
 } from "../../../src/adapter/claude-code/profile.ts"
-import { createPlansScanCache, scanFromRows } from "../../../src/gates/plans-store.ts"
+import { createPlansScanCache, scanFromRows, specKeyOf } from "../../../src/gates/plans-store.ts"
 import { recordDraftPlan, type PlansStorePort } from "../../../src/gates/plans-store.ts"
-import { projectScope } from "../../../src/journal/project-scope.mjs"
+import { legacyProjectScope, projectScope } from "../../../src/journal/project-scope.mjs"
 import type { OpenedDatabase } from "../../../src/journal/db.ts"
 import type { HarnessEvent } from "../../../src/adapter/core.ts"
 import { stageNamesOf } from "../../../src/adapter/claude-code/shim.ts"
@@ -422,6 +423,43 @@ describe("plan gate", () => {
     // The probe ran read-only against the prompt-named plan: the rekey opt
     // is off, so no write can nest inside the cycle's write unit.
     assert.deepEqual(approvals.probes, [{ name: "b.md", opts: { rekey: false } }])
+  })
+
+  test("a sidecar-migrated approval under the legacy scope greens the prompt-named plan", () => {
+    // The record sits under the project's pre-canonicalization scope token
+    // (the lexical resolve, no realpath), the shape a sidecar migration or a
+    // pre-upgrade database holds: the probe's scope fallback must bind it
+    // read-only (the rekey opt is off inside the hook cycle's write unit).
+    const fx = track(makePlansStore("## Decomposition\n"))
+    const key = specKeyOf("## Decomposition\n")
+    const legacy = legacyProjectScope(fx.projectDir)
+    fx.db.store.upsertApproval({
+      harness: "test",
+      project: legacy,
+      key,
+      name: "plan-a.md",
+      scheme: "spec",
+      updatedAt: "2026-01-01T00:00:00.000Z",
+      createdAt: "2026-01-01T00:00:00.000Z",
+      plan: null,
+      provenance: null,
+    })
+    const approvals = createApprovalStore({
+      journaler: { journal: () => {}, store: fx.db.store, harness: "test" },
+      approvedPlans: new Map(),
+    })
+    const deps = { ...planDeps(fx), prompt: "implement plan-a.md", approvals }
+    assert.deepEqual(planGate(dispatchEvent("Agent"), deps), { action: "allow" })
+    assert.equal(
+      fx.db.store.getApproval("test", legacy, key)?.scheme,
+      "spec",
+      "the probe wrote nothing: the row stayed under the legacy scope",
+    )
+    assert.equal(
+      fx.db.store.getApproval("test", projectScope(fx.projectDir), key)?.scheme,
+      "draft",
+      "the canonical side still holds only the recorded draft",
+    )
   })
 
   test("a prompt naming a stale approved plan stays red", () => {

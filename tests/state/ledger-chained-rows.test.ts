@@ -144,8 +144,9 @@ test("the approval-ledger probe-failed row is chained", () => {
     (e) => e.type === "error" && String(e.error).startsWith("approval ledger: probe failed"),
   )
   // The probe tries both candidate content keys (spec key, then legacy
-  // whole-file key); each read failure journals its own row.
-  assert.equal(errors.length, 2, "one probe-failed row per candidate key")
+  // whole-file key), each across every scope token the project covers (the
+  // symlinked temp dir yields two); each read failure journals its own row.
+  assert.equal(errors.length, 4, "one probe-failed row per candidate key per scope token")
   assertChained(errors[0]!, "probe-failed row")
 })
 

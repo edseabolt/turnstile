@@ -340,7 +340,9 @@ test("a fresh install probes absent without journaling", () => {
 })
 
 /** A port read failure fails open: the probe reads absent and exactly one
- *  error is journaled per failed read. */
+ *  error is journaled per failed read (each candidate key probes every scope
+ *  token the project covers: two keys across the two tokens a symlinked temp
+ *  dir yields). */
 test("a failed probe read fails open with one journaled error", () => {
   const metricsDir = tmpDir()
   const project = tmpDir()
@@ -357,7 +359,7 @@ test("a failed probe read fails open with one journaled error", () => {
   )
   ;(journaler.store as { getApproval: unknown }).getApproval = realGet
   const errors = approvalLedgerErrors(metricsDir)
-  assert.equal(errors.length, 2, "one error per candidate key read")
+  assert.equal(errors.length, 4, "one error per candidate key read across both scope tokens")
   assert.match(errors[0]!.error, /^approval ledger: probe failed: /)
 })
 

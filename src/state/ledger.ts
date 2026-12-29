@@ -35,7 +35,11 @@ import {
 import type { StickyReleaseKind } from "../gates/gates-common.ts"
 import type { ApprovalRow, EntryRow, JournalStore } from "../journal/store.ts"
 import { verifyReplayRows } from "./replay-verify.ts"
-import { projectScope as projectScopeOf } from "../journal/project-scope.mjs"
+import {
+  legacyProjectScope as legacyProjectScopeOf,
+  projectScope as projectScopeOf,
+  projectScopes as projectScopesOf,
+} from "../journal/project-scope.mjs"
 
 /**
  * The slice of the journaler the ledger needs: the chained `journal` append
@@ -2051,6 +2055,29 @@ export function projectScope(projectDir: string): string {
 }
 
 /**
+ * The project scope as it was computed before the path canonicalized through
+ * symlinks (the shared legacy token, `src/journal/project-scope.mjs`). The
+ * approval read paths probe it as a fallback so pre-canonicalization records
+ * still bind.
+ * @param projectDir The project directory to scope under.
+ * @returns The 16-hex-char legacy scope token.
+ */
+export function legacyProjectScope(projectDir: string): string {
+  return legacyProjectScopeOf(projectDir)
+}
+
+/**
+ * The scope tokens a read over one project directory must cover: the
+ * canonical token first, then the legacy token when the realpath differs
+ * (the shared pair rule, `src/journal/project-scope.mjs`).
+ * @param projectDir The project directory to scope under.
+ * @returns The tokens, canonical first, no duplicates.
+ */
+export function projectScopes(projectDir: string): string[] {
+  return projectScopesOf(projectDir)
+}
+
+/**
  * Validates one stored approval row's columns into a durable approval record,
  * or null when a column fails its shape check (the path-free plan-name
  * alphabet, the sha256-hex key, the 16-hex-char project scope). A `scheme`
@@ -2878,7 +2905,7 @@ function rekeyApprovalRecord(
   // superseded row to delete.
   if (record.key !== key) deleteApprovalRecord(st, record.project, record.key)
   rememberApprovalRecord(st, updated)
-  journalPlanRekey(st, record, key, sessionID)
+  journalPlanRekey(st, record.name, "durable-key-scheme", record.key, key, sessionID)
 }
 
 /**
@@ -2888,15 +2915,23 @@ function rekeyApprovalRecord(
  * through the journaler (chained under tamper evidence; under per-session
  * routing it lands in the owning session's family).
  * @param st The approval-store state.
- * @param record The original (pre-rekey) record.
- * @param key The plan's current spec-region sha256 key.
+ * @param plan The re-keyed record's plan name.
+ * @param reason What the re-key normalized: `durable-key-scheme` (a
+ *     whole-file or untagged key moved to the spec scheme) or
+ *     `durable-project-scope` (a record moved from the legacy scope token to
+ *     the canonical one).
+ * @param from The identity the record re-keyed from (the content key under
+ *     the key-scheme reason, the scope token under the scope reason).
+ * @param to The identity the record re-keyed to.
  * @param sessionID The journal-row provenance; omitted (or failing the
  *     replay ID shape) leaves the field off the row.
  */
 function journalPlanRekey(
   st: ApprovalStoreState,
-  record: ApprovalRecord,
-  key: string,
+  plan: string,
+  reason: "durable-key-scheme" | "durable-project-scope",
+  from: string,
+  to: string,
   sessionID?: string,
 ): void {
   const sid =
@@ -2904,24 +2939,28 @@ function journalPlanRekey(
   st.journaler.journal({
     type: "plan-rekey",
     ...(sid !== undefined ? { sessionID: sid } : {}),
-    plan: record.name,
-    reason: "durable-key-scheme",
-    from: record.key,
-    to: key,
+    plan,
+    reason,
+    from,
+    to,
   })
 }
 
 /**
  * Probes the durable approval store for a plan: the `approvals` table is
  * read through the port under the plan's two candidate content keys (the
- * spec-region key first, then the legacy whole-file key), so a record is
- * found by what it verifies, not by the plan's name. `live` when either key
- * matches (a live legacy record is transparently re-keyed to the current
- * scheme, see `rekeyApprovalRecord`); `stale-key` when the probe found
- * nothing but this process still remembers a record for the plan's name
- * (the plan was edited after its in-process approval; across a restart the
- * cache is empty and the verdict degrades to `absent`, with enforcement
- * identical and only the diagnostic cause differing); `absent` otherwise.
+ * spec-region key first, then the legacy whole-file key), each across every
+ * scope token the project directory covers (the canonical token first, then
+ * the pre-canonicalization legacy token, see `projectScopes`), so a record
+ * is found by what it verifies, not by the plan's name. `live` when either
+ * key matches (a live legacy record is transparently re-keyed to the current
+ * scheme, see `rekeyApprovalRecord`; a record found under the legacy scope
+ * token is transparently re-keyed to the canonical scope, see
+ * `rekeyApprovalScope`); `stale-key` when the probe found nothing but this
+ * process still remembers a record for the plan's name (the plan was edited
+ * after its in-process approval; across a restart the cache is empty and the
+ * verdict degrades to `absent`, with enforcement identical and only the
+ * diagnostic cause differing); `absent` otherwise.
  * @param st The approval-store state.
  * @param name The plan file name.
  * @param key The plan's current spec-region sha256 key.
@@ -2948,26 +2987,122 @@ function planApprovalStateOf(
   const n = sanitizePlanName(name)
   const k = sanitizePlanKey(key)
   if (n === "" || k === "") return "absent"
-  const project = projectScope(projectDir)
-  const spec = readApprovalRecord(st, project, k)
+  const scopes = projectScopesOf(projectDir)
+  const canonical = scopes[0]!
+  const spec = probeApprovalRecord(st, scopes, k)
   if (spec !== null) {
-    if (spec.scheme === "spec") {
-      rememberApprovalRecord(st, spec)
+    if (spec.scope === canonical && spec.record.scheme === "spec") {
+      rememberApprovalRecord(st, spec.record)
       return "live"
     }
-    // An untagged record under the spec key normalizes to the tagged shape.
-    if (opts?.rekey !== false) rekeyApprovalRecord(st, spec, k, sessionID)
-    return "live"
+    return rekeyApprovalHit(st, spec, k, canonical, sessionID, opts)
   }
   const whole = sanitizePlanKey(wholeKey)
   if (whole !== "") {
-    const legacy = readApprovalRecord(st, project, whole)
-    if (legacy !== null) {
-      if (opts?.rekey !== false) rekeyApprovalRecord(st, legacy, k, sessionID)
-      return "live"
-    }
+    const legacy = probeApprovalRecord(st, scopes, whole)
+    if (legacy !== null) return rekeyApprovalHit(st, legacy, k, canonical, sessionID, opts)
   }
-  return st.approvedPlans.has(`${project}:${n}`) ? "stale-key" : "absent"
+  return scopes.some((s) => st.approvedPlans.has(`${s}:${n}`)) ? "stale-key" : "absent"
+}
+
+/**
+ * Reads the approval record for one content key across the project's scope
+ * tokens in order (canonical first, then the legacy token), returning the
+ * first validated hit with the token it sat under, or null when no scope
+ * holds the key.
+ * @param st The approval-store state.
+ * @param scopes The scope tokens to probe, canonical first.
+ * @param key The content key to look up.
+ * @returns The hit (record and its scope token), or null.
+ */
+function probeApprovalRecord(
+  st: ApprovalStoreState,
+  scopes: string[],
+  key: string,
+): { record: ApprovalRecord; scope: string } | null {
+  for (const scope of scopes) {
+    const record = readApprovalRecord(st, scope, key)
+    if (record !== null) return { record, scope }
+  }
+  return null
+}
+
+/**
+ * Settles one probed approval hit that is not already live in its stored
+ * shape: read-only mode (`rekey: false`) remembers the record under its own
+ * scope and reports `live` without writing; the default re-keys the hit so
+ * it sits under the canonical scope and the current spec scheme. A hit
+ * already under the canonical scope re-keys through the existing key-scheme
+ * path (`rekeyApprovalRecord`); a hit under the legacy scope token re-keys
+ * through the scope path (`rekeyApprovalScope`), composing the
+ * whole-file-to-spec key normalization into the same write when the hit
+ * carried the legacy key.
+ * @param st The approval-store state.
+ * @param hit The probed record and the scope token it sat under.
+ * @param key The plan's current spec-region sha256 key.
+ * @param canonical The project's canonical scope token.
+ * @param sessionID Optional journal-row provenance for the re-key.
+ * @param opts Optional probe mode (see {@link planApprovalStateOf}).
+ * @returns Always `live` (the content match was real).
+ */
+function rekeyApprovalHit(
+  st: ApprovalStoreState,
+  hit: { record: ApprovalRecord; scope: string },
+  key: string,
+  canonical: string,
+  sessionID?: string,
+  opts?: { rekey?: boolean },
+): "live" {
+  if (opts?.rekey === false) {
+    rememberApprovalRecord(st, hit.record)
+    return "live"
+  }
+  if (hit.scope === canonical) rekeyApprovalRecord(st, hit.record, key, sessionID)
+  else rekeyApprovalScope(st, hit.record, key, hit.scope, canonical, sessionID)
+  return "live"
+}
+
+/**
+ * Re-keys an approval record found under the project's legacy scope token to
+ * the canonical scope: upserts the record under the canonical token (tagged
+ * spec, carrying the target key so a whole-file-keyed hit composes the key
+ * normalization into the same write), deletes the superseded legacy-scope
+ * row, refreshes the probe cache, and journals one replay-inert `plan-rekey`
+ * row recording the scope move. Fail-open: a persist failure leaves the
+ * legacy row in place (the content match was real, so the verdict stays
+ * live), and the next probe retries; the error itself is journaled by
+ * `upsertApprovalRecord`.
+ * @param st The approval-store state.
+ * @param record The matched record (as stored under the legacy scope).
+ * @param key The target content key (the record's own key for a spec-key
+ *     hit, the plan's spec-region key for a whole-file-key hit).
+ * @param fromScope The legacy scope token the record sat under.
+ * @param toScope The canonical scope token to move the record to.
+ * @param sessionID Optional journal-row provenance for the re-key.
+ */
+function rekeyApprovalScope(
+  st: ApprovalStoreState,
+  record: ApprovalRecord,
+  key: string,
+  fromScope: string,
+  toScope: string,
+  sessionID?: string,
+): void {
+  const updated: ApprovalRecord & { scheme: "spec" } = {
+    name: record.name,
+    key,
+    project: toScope,
+    scheme: "spec",
+    // A re-key is not a new approval: the record's existing provenance
+    // (or absence, on a pre-provenance row) carries through.
+    provenance: record.provenance,
+  }
+  if (!upsertApprovalRecord(st, updated)) return
+  // The callers only reach this helper for a record under the legacy token,
+  // so the superseded row is always a different row than the upsert's.
+  deleteApprovalRecord(st, fromScope, record.key)
+  rememberApprovalRecord(st, updated)
+  journalPlanRekey(st, record.name, "durable-project-scope", fromScope, toScope, sessionID)
 }
 
 /**
