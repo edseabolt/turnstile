@@ -348,6 +348,101 @@ describe("plan gate", () => {
     assert.equal(deps.queued[0]!.name, "fix-y.md")
   })
 
+  test("a plan-reviewer dispatch whose embedded plan matches no stored row blocks", () => {
+    const fx = track(makePlansStore("## Decomposition\n\n- unrelated\n"))
+    // Heading-less embedded body: no row name resolves, so the echo queues
+    // nothing and the attribution guard sees embedded content no row holds.
+    const prompt = "review this\n```md\n## Decomposition\n\n- chunk-1\n```\n"
+    const deps = planDeps(fx, "", "plan-reviewer", false, prompt)
+    const verdict = planGate(dispatchEvent("Task"), deps)
+    assert.equal(verdict.action, "block")
+    assert.deepEqual(deps.queued, [], "nothing queues: no row name resolved")
+    if (verdict.action === "block") {
+      assert.match(verdict.message, /no plan row reached the/)
+      assert.equal(verdict.gate, "plan-gate")
+    }
+  })
+
+  test("the embedded-plan block skips when a stored row holds the content", () => {
+    const fx = track(makePlansStore("## Decomposition\n\n- chunk-1\n"))
+    const prompt = "review this\n```md\n## Decomposition\n\n- chunk-1\n```\n"
+    assert.deepEqual(
+      planGate(dispatchEvent("Task"), planDeps(fx, "", "plan-reviewer", false, prompt)),
+      {
+        action: "allow",
+      },
+    )
+  })
+
+  test("the attribution guard decides before the pending pause", () => {
+    const fx = track(makePlansStore("## Decomposition\n\n- unrelated\n"))
+    const prompt = "review this\n```md\n## Decomposition\n\n- chunk-1\n```\n"
+    // Both blocks are armed: the presence message wins because the guard
+    // runs before the pause check (fail-toward-strict ordering).
+    const deps = {
+      ...planDeps(fx, "", "plan-reviewer", false, prompt),
+      planReviewPending: true,
+    }
+    const verdict = planGate(dispatchEvent("Task"), deps)
+    assert.equal(verdict.action, "block")
+    if (verdict.action === "block") {
+      assert.match(verdict.message, /no plan row reached the/)
+      assert.doesNotMatch(verdict.message, /user plan review is enabled/)
+    }
+  })
+
+  test("a plan-store scan fault inside the attribution check journals and falls through", () => {
+    const fx = track(makePlansStore("## Decomposition\n"))
+    const rows: ShimTelemetryRow[] = []
+    // The scan read throws inside the guard: the non-BlockError arm
+    // journals and falls through, so the fault cannot skip the pause check
+    // below (and cannot turn the pause into an allow through the outer
+    // catch).
+    const deps: PlanGateDeps = {
+      ...planDeps(
+        fx,
+        "",
+        "plan-reviewer",
+        false,
+        "review this\n```md\n## Decomposition\n\n- chunk-1\n```\n",
+      ),
+      get plans(): ReturnType<typeof createPlansScanCache> {
+        throw new Error("hostile scan")
+      },
+      journalTelemetry: (r) => rows.push(r),
+    }
+    assert.equal(planGate(dispatchEvent("Task"), deps).action, "allow")
+    assert.ok(
+      rows.some(
+        (r) => r.type === "error" && String(r.error).startsWith("claude-code plan attribution: "),
+      ),
+      "the scan fault is journaled under the attribution stage",
+    )
+  })
+
+  test("a scan fault with a hostile telemetry seam falls through silently", () => {
+    const fx = track(makePlansStore("## Decomposition\n"))
+    // The scan read throws inside the guard and the telemetry seam throws
+    // on the fault row too: the guard's journal arm swallows the seam fault
+    // (nowhere safer to report) and the dispatch still proceeds.
+    const deps: PlanGateDeps = {
+      ...planDeps(
+        fx,
+        "",
+        "plan-reviewer",
+        false,
+        "review this\n```md\n## Decomposition\n\n- chunk-1\n```\n",
+      ),
+      get plans(): ReturnType<typeof createPlansScanCache> {
+        throw new Error("hostile scan")
+      },
+      journalTelemetry: () => {
+        throw new Error("hostile seam")
+      },
+    }
+    assert.equal(planGate(dispatchEvent("Task"), deps).action, "allow")
+  })
+
   test("allows a plan-reviewer dispatch while the gate is red (executor-scoped)", () => {
     const fx = track(makePlansStore("## Decomposition\n"))
     const verdict = planGate(dispatchEvent("Task"), planDeps(fx, "", "plan-reviewer"))

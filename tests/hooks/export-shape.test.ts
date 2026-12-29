@@ -130,6 +130,7 @@ test("plans-store.ts exposes the store helpers and scan-cache factory", async ()
     "carriesPlanShape",
     "createPlansScanCache",
     "decompositionHeadingIndex",
+    "freshRowHoldsPromptPlan",
     "ingestMissingDraftPlan",
     "ingestPlanEcho",
     "ingestStrictDraftPlan",
@@ -137,6 +138,7 @@ test("plans-store.ts exposes the store helpers and scan-cache factory", async ()
     "mirrorPlanFile",
     "missingDraftTarget",
     "planBodyKeys",
+    "planEchoKeys",
     "planEchoTarget",
     "planNameFromHeading",
     "planText",
@@ -171,12 +173,15 @@ test("plan-gate-status.ts exposes the status factory and helpers", async () => {
 })
 
 /**
- * The plan-gate-enforce module must expose exactly the enforcement factory at
- * runtime.
+ * The plan-gate-enforce module must expose exactly the enforcement factory
+ * and the shared block-message builder at runtime.
  */
-test("plan-gate-enforce.ts exposes the enforcement factory", async () => {
+test("plan-gate-enforce.ts exposes the enforcement factory and message builder", async () => {
   const mod = await import("../../src/gates/plan-gate-enforce.ts")
-  assert.deepEqual(Object.keys(mod).sort(), ["createPlanGateEnforce"])
+  assert.deepEqual(Object.keys(mod).sort(), [
+    "createPlanGateEnforce",
+    "plannerPlanUnrecordedMessage",
+  ])
 })
 
 /** The plan gates module must expose exactly createPlanGates at runtime. */

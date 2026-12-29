@@ -36,8 +36,9 @@ admission-time echo (`ingestPlanEcho`) when that anchor is absent: the
 dispatch prompt's fenced `## Decomposition` block records as a draft row
 before the deliberate block fires, so the documented manual recovery path
 works even though the presence gate's own echo skipped on the missing
-anchor. With an anchor present the echo stays silent, so the presence
-gate's freshness contract (a hit never rewrites the row) is untouched. The
+anchor. The write is the same unconditional echo the gate runs for an
+anchored session: a prompt naming an existing row supersedes it in place,
+stale or fresh. The
 recorded plan is also
 mirrored to the repo-local plans directory (`.opencode/plans/`, the
 `PLANS_DIR` constant in `src/gates/plans-store.ts`, resolved against the

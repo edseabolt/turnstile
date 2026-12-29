@@ -14,13 +14,16 @@
 import { BlockError } from "../../gates/gates.ts"
 import {
   bindingForScan,
+  contentKeyPlanMatches,
   issueNumberPlanMatches,
   promptPlanNames,
   referencedPlans,
 } from "../../gates/plan-gate-status.ts"
+import { plannerPlanUnrecordedMessage } from "../../gates/plan-gate-enforce.ts"
 import {
   carriesPlanShape,
   createPlansScanCache,
+  planEchoKeys,
   planEchoTarget,
   PLANNER_DELIVERY_DROPPED,
   resolvePlanRowName,
@@ -338,15 +341,110 @@ function staleApprovalMessage(deps: PlanGateDeps): string {
 }
 
 /**
- * The plan-gate decision body: the pause arm, then executor scoping, then
- * the executor verdict. Split from {@link planGate} so the fail-open tail
- * stays the only try/catch.
+ * Journals one echo-path fault through the telemetry seam: the shared
+ * fail-open sink for the echo decision and the attribution guard. The seam
+ * is the error reporter; a seam that throws has nowhere safer to report
+ * to, so the row's loss stays silent (fail-open).
+ * @param deps The plan-gate deps (the telemetry seam is read from them).
+ * @param e The caught error.
+ * @param stage The faulting stage's label in the row's error prefix ("echo"
+ *     for the echo decision, "attribution" for the attribution guard).
+ */
+function journalEchoFault(deps: PlanGateDeps, e: unknown, stage: string): void {
+  try {
+    deps.journalTelemetry({ type: "error", error: `claude-code plan ${stage}: ${String(e)}` })
+  } catch {
+    // The seam itself failed: the loss stays silent (fail-open).
+  }
+}
+
+/**
+ * The plan-reviewer echo decision: the prompt's fenced plan is decided
+ * (body and row name) and queued for the post-commit flush, so a recovery
+ * dispatch blocked by the pending pause still lands its plan row (the
+ * OpenCode dispatch guard's same unconditional echo; the write itself
+ * cannot run inside the cycle's write unit). Wrapped fail-open: an echo
+ * fault journals and reads as a faulted outcome, so the caller falls
+ * through to the pause check and the deliberate block still fires
+ * (planGate's outer catch would allow any non-BlockError, which would turn
+ * the fail-toward-strict pause into an allow).
+ * @param deps The plan-gate deps.
+ * @returns The decided echo target (null when the prompt carries no
+ *     decidable plan) and whether the decision faulted.
+ */
+function planReviewerEchoDecision(deps: PlanGateDeps): {
+  target: { name: string; body: string } | null
+  faulted: boolean
+} {
+  try {
+    const target = planEchoTarget(
+      plansPort(deps),
+      deps.projectDir,
+      promptPlanNames(deps.prompt),
+      deps.prompt,
+    )
+    if (target !== null) deps.queueIngestion(target)
+    return { target, faulted: false }
+  } catch (e) {
+    journalEchoFault(deps, e, "echo")
+    return { target: null, faulted: true }
+  }
+}
+
+/**
+ * The plan-reviewer branch of the plan gate: the admission-time echo runs
+ * first (see {@link planReviewerEchoDecision}), then the attribution guard,
+ * then the user plan-review pause. The guard blocks a dispatch whose prompt
+ * embeds plan-shaped content in a fenced code block matching no stored row:
+ * the plan the reviewer
+ * would review is absent from the plan store, and a concurrent session's
+ * row cannot stand in for it (the OpenCode presence gate's attribution arm
+ * minus the freshness anchor this path does not have). A resolved echo
+ * target means the plan lands post-commit (no block); a faulted echo
+ * decision fails open. The guard precedes the pause check
+ * (fail-toward-strict): a scan fault inside it journals and falls through
+ * to the pause instead of skipping it.
+ * @param deps The plan-gate deps.
+ * @returns The allow verdict, or throws the deliberate block.
+ * @throws BlockError when the embedded plan matches no stored row, or when
+ *     the user plan-review pause is pending.
+ */
+function planReviewerGateDecision(deps: PlanGateDeps): GateVerdict {
+  const { target, faulted } = planReviewerEchoDecision(deps)
+  if (!faulted && target === null) {
+    try {
+      const keys = planEchoKeys(deps.prompt)
+      if (
+        keys.length > 0 &&
+        contentKeyPlanMatches(keys, deps.plans.get(deps.projectDir)).length === 0
+      ) {
+        throw new BlockError(plannerPlanUnrecordedMessage(), "plan-gate")
+      }
+    } catch (e) {
+      if (e instanceof BlockError) throw e
+      journalEchoFault(deps, e, "attribution")
+    }
+  }
+  // The user plan-review pause: while pending, the plan-reviewer dispatch is
+  // blocked until the user's own prompt carries an accept or reject literal
+  // (fail-toward-strict, consistent with the plan-approval gate it precedes).
+  if (deps.planReviewPending === true) {
+    throw new BlockError(planReviewPendingMessage(deps), "plan-gate")
+  }
+  return ALLOW
+}
+
+/**
+ * The plan-gate decision body: the plan-reviewer branch (echo, attribution
+ * guard, pause), then executor scoping, then the executor verdict. Split
+ * from {@link planGate} so the fail-open tail stays the only try/catch.
  *
  * Note: the block messages paraphrase the OpenCode plan gate's block prose
  * (`src/gates/plan-gate-enforce.ts`, `blockPlanGate`) and the user-review
  * pause prose (`planReviewPendingBlockBody` in
  * `src/dispatch/dispatch-guard.ts`), second sources of the same wording;
- * extracting a shared message builder is left to the session wiring.
+ * the presence message itself is the one shared builder
+ * (`plannerPlanUnrecordedMessage`).
  * @param deps The plan-gate deps.
  * @returns The allow verdict, or throws the deliberate block.
  * @throws BlockError when a decomposed plan lacks approval, or when a
@@ -354,39 +452,7 @@ function staleApprovalMessage(deps: PlanGateDeps): string {
  *     is pending.
  */
 function planGateDecision(deps: PlanGateDeps): GateVerdict {
-  // The user plan-review pause: while pending, the plan-reviewer dispatch is
-  // blocked until the user's own prompt carries an accept or reject literal
-  // (fail-toward-strict, consistent with the plan-approval gate it precedes).
-  if (deps.targetAgent === "plan-reviewer") {
-    // Admission-time echo: the prompt's fenced plan is decided (body and row
-    // name) before any deliberate block and queued for the post-commit
-    // flush, so a recovery dispatch blocked by the pending pause still lands
-    // its plan row (the OpenCode dispatch guard's same unconditional echo;
-    // the write itself cannot run inside the cycle's write unit). Wrapped
-    // fail-open: an echo fault journals and falls through to the pause
-    // check, so the deliberate block still fires (planGate's outer catch
-    // would allow any non-BlockError, which would turn the
-    // fail-toward-strict pause into an allow).
-    try {
-      const target = planEchoTarget(
-        plansPort(deps),
-        deps.projectDir,
-        promptPlanNames(deps.prompt),
-        deps.prompt,
-      )
-      if (target !== null) deps.queueIngestion(target)
-    } catch (e) {
-      try {
-        deps.journalTelemetry({ type: "error", error: `claude-code plan echo: ${String(e)}` })
-      } catch {
-        // The seam is the error reporter; a seam that throws has nowhere
-        // safer to report to, so the row's loss stays silent (fail-open).
-      }
-    }
-    if (deps.planReviewPending === true) {
-      throw new BlockError(planReviewPendingMessage(deps), "plan-gate")
-    }
-  }
+  if (deps.targetAgent === "plan-reviewer") return planReviewerGateDecision(deps)
   // Executor-scoped: the plan-reviewer (and any other stage) must be
   // dispatchable while the gate is red, or the approval could never be
   // earned (the same scoping as the OpenCode dispatch guard's executor
