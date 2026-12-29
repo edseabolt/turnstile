@@ -9,7 +9,7 @@
  */
 
 import assert from "node:assert/strict"
-import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from "node:fs"
+import { mkdirSync, mkdtempSync, rmSync, symlinkSync, writeFileSync } from "node:fs"
 import { tmpdir } from "node:os"
 import { join } from "node:path"
 import { PassThrough, Writable } from "node:stream"
@@ -85,6 +85,25 @@ function makePlansStore(planBody: string, name = "plan-a.md"): PlansFixture {
   recordDraftPlan(port, dir, name, planBody)
   return { port, projectDir: dir, db }
 }
+/**
+ * Creates a plan-store fixture whose project directory is a symlink to its
+ * own scratch dir, so the canonical and legacy scope tokens are distinct on
+ * every platform (a plain temp dir carries two tokens only where the temp
+ * path itself is a symlink alias, as on macOS).
+ * @param planBody The plan file body to record as a draft.
+ * @param name The plan file name to record.
+ * @returns The fixture, with the symlinked path as its project dir.
+ */
+function makeSymlinkedPlansStore(planBody: string, name = "plan-a.md"): PlansFixture {
+  const dir = makeTempDir()
+  const link = join(dir, "project")
+  symlinkSync(dir, link)
+  const db = openDatabase(join(dir, "turnstile.db"), { busyTimeoutMs: 50 })
+  const port: PlansStorePort = { harness: "test", store: db.store, journal: () => {} }
+  recordDraftPlan(port, link, name, planBody)
+  return { port, projectDir: link, db }
+}
+
 /** Creates a plan-store fixture holding one decomposed plan per given name. */
 function makeMultiDecompStore(...names: string[]): PlansFixture {
   const dir = makeTempDir()
@@ -430,7 +449,7 @@ describe("plan gate", () => {
     // (the lexical resolve, no realpath), the shape a sidecar migration or a
     // pre-upgrade database holds: the probe's scope fallback must bind it
     // read-only (the rekey opt is off inside the hook cycle's write unit).
-    const fx = track(makePlansStore("## Decomposition\n"))
+    const fx = track(makeSymlinkedPlansStore("## Decomposition\n"))
     const key = specKeyOf("## Decomposition\n")
     const legacy = legacyProjectScope(fx.projectDir)
     fx.db.store.upsertApproval({

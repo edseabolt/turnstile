@@ -111,6 +111,21 @@ function scopeOf(projectDir: string): string {
 }
 
 /**
+ * Creates a project directory whose realpath differs from its lexical form
+ * (a symlink inside a temp dir), so the canonical and legacy scope tokens
+ * are distinct on every platform: a plain temp dir carries two tokens only
+ * where the temp path itself is a symlink alias (macOS /var → /private/var),
+ * and a Linux temp dir does not.
+ * @returns The symlinked project directory path.
+ */
+function symlinkedProjectDir(): string {
+  const dir = tmpDir()
+  const link = path.join(dir, "project")
+  fs.symlinkSync(dir, link)
+  return link
+}
+
+/**
  * Ages the journaled plan approval out of the replay tail: seeds inert
  * filler rows for the session so the APPROVE row sits beyond the default
  * per-family tail bound (the durable approval does not depend on this; the
@@ -3178,7 +3193,7 @@ test("plan gate: a legacy whole-file-keyed record covers an unchanged plan and i
  */
 test("plan gate: a record under the legacy scope token is re-keyed to the canonical scope", () => {
   const metricsDir = tmpDir()
-  const dir = tmpDir()
+  const dir = symlinkedProjectDir()
   const body = "# P\n\n## Decomposition\n\n- chunk-1\n"
   const { specKey, wholeKey } = planKeys(body)
   const legacyScope = legacyProjectScope(dir)
@@ -3217,7 +3232,7 @@ test("plan gate: a record under the legacy scope token is re-keyed to the canoni
  */
 test("plan gate: a legacy-scope whole-file-keyed record re-keys scope and key in one write", () => {
   const metricsDir = tmpDir()
-  const dir = tmpDir()
+  const dir = symlinkedProjectDir()
   const body = "# P\n\n## Decomposition\n\n- chunk-1\n"
   const { specKey, wholeKey } = planKeys(body)
   const legacyScope = legacyProjectScope(dir)
@@ -3252,7 +3267,7 @@ test("plan gate: a legacy-scope whole-file-keyed record re-keys scope and key in
  * failing re-key write) is genuinely exercised.
  */
 test("plan gate: a scope re-key whose persist fails leaves the legacy row and stays live", () => {
-  const dir = tmpDir()
+  const dir = symlinkedProjectDir()
   const body = "# P\n\n## Decomposition\n\n- chunk-1\n"
   const { specKey, wholeKey } = planKeys(body)
   const legacyScope = legacyProjectScope(dir)
@@ -3296,7 +3311,7 @@ test("plan gate: a scope re-key whose persist fails leaves the legacy row and st
  */
 test("plan gate: a legacy-scope record reads live without writes under rekey false", () => {
   const metricsDir = tmpDir()
-  const dir = tmpDir()
+  const dir = symlinkedProjectDir()
   const body = "# P\n\n## Decomposition\n\n- chunk-1\n"
   const { specKey, wholeKey } = planKeys(body)
   const legacyScope = legacyProjectScope(dir)
