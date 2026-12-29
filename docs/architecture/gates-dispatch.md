@@ -82,17 +82,22 @@ keeps the pre-gate behavior. The anchor is in-memory only: a restart
 mid-task drops it, leaving the gate dormant until the parent's next
 planner dispatch re-stamps it.
 
-The admit signal is freshness-first: the project's newest plan row must
-carry an `updatedAt` at or after the anchor, which the mechanical
-delivery write sets. A row stamped exactly at the anchor admits.
+The gate ingests the dispatch prompt's plan echo unconditionally at the
+plan-reviewer dispatch (`ingestPlanEcho` in `src/gates/plans-store.ts`),
+before the freshness read. Only a fenced code block carrying the plan shape
+(the `## Decomposition` marker, or the canonical no-decomposition declaration)
+ingests, so a planless prompt records nothing. A just-written echo row
+admits; a stale same-named row the prompt merely names never does. An echo
+whose prompt names an existing row supersedes that row in place, whether the
+row was stale or fresh.
 
-On a freshness miss, the gate ingests the dispatch prompt's plan echo as
-the side-effect write (`ingestPlanEcho` in `src/gates/plans-store.ts`) and
-re-reads the scan. Only a fenced code block carrying the plan shape (the
-`## Decomposition` marker, or the canonical no-decomposition declaration)
-ingests, so a planless prompt records nothing.
-A just-written echo row admits; a stale same-named row the prompt merely
-names never does.
+The admit signal is freshness plus attribution: the project's newest plan row
+must carry an `updatedAt` at or after the anchor (a row stamped exactly at
+the anchor admits), and when the dispatch prompt embeds plan-shaped content,
+a fresh row must hold that content (`freshRowHoldsPromptPlan` in
+`src/gates/plans-store.ts`). A prompt whose embedded plan matches no fresh
+row is blocked even when a concurrent session's row is fresh: the freshness
+hit is that session's row, not this round's plan.
 
 The mechanical delivery write is shape-admitted too
 (`recordPlannerPlanDelivery` in `src/hooks/tool-hooks-after.ts`): a
@@ -124,11 +129,17 @@ the two share a slug. A delivery that ignores the mandate still resolves
 to its first heading's name. The sole-row binding fallback, the journaled
 drop, and the presence gate stay the fail-safe backstops for that shape.
 
-The admit signal is the project's newest plan row stamp regardless of
-name. A concurrent session's plan write in the same project after this
-parent's planner dispatch can therefore admit this parent's reviewer
-dispatch. This is an accepted trade-off: per-project freshness over
-per-plan bookkeeping.
+A concurrent session's plan write in the same project after this parent's
+planner dispatch can no longer admit this parent's reviewer dispatch when
+the dispatch prompt embeds a plan: the attribution check requires a fresh
+row holding the embedded content. When the prompt carries no plan-shaped
+content (it only names a plan, or names nothing), the newest-row stamp alone
+still admits; the sole-row binding fallback and the journaled binding reason
+stay the backstops for that shape. A prompt that only names a plan which is
+in no store row can still be admitted by a concurrent session's fresh row;
+that residual is deliberate (see the plan-store row-provenance follow-up)
+and stays observable through the `plan-binding` journal row the fallback
+writes.
 
 The block message names both recoveries: re-dispatch the planner, or paste
 the plan text into the dispatch prompt inside a fenced code block that

@@ -25,7 +25,9 @@ import { createHooksCore, type TurnstileContext } from "../../src/hooks/hooks-co
 import type { TurnstileConfig } from "../../src/util/types.ts"
 import { openDatabase } from "../../src/journal/db.ts"
 import {
+  freshRowHoldsPromptPlan,
   ingestPlanEcho,
+  planBodyKeys,
   planText,
   recordDraftPlan,
   type PlansStorePort,
@@ -153,18 +155,21 @@ test("planner-plan presence: a row recorded after the planner dispatch admits", 
   await dispatchExpect(ctx, "p1", "plan-reviewer", "review it", false)
 })
 
-test("planner-plan presence: a freshness hit performs no echo write", async () => {
+test("planner-plan presence: a freshness hit still records the prompt's echo as its own row", async () => {
   const { ctx } = coreWith({})
   await dispatchExpect(ctx, "p1", "planner", "plan it", false)
-  // A fresh row stamped past the anchor (the restamp seam behind seedPlanRow's
-  // updatedAt option) admits on freshness alone; the prompt's fenced plan
-  // echo differs from the stored text, so a write-first reordering would
-  // replace the row and show up here.
+  // The echo is ingested unconditionally, on a freshness hit too: the
+  // prompt names no existing row, so the echo records under its own
+  // heading-derived name and the fresh row stays untouched.
   const anchorMs = ctx.plannerDispatchAt.get("p1")!
   const freshStamp = new Date(anchorMs + 60_000).toISOString()
   assert.equal(seedPlanRow(ctx, "p1", PLAN_TEXT, "plan.md", freshStamp), true)
-  const echoText = "# Echo Plan\n\n## Decomposition\n\n- chunk-9: must not be recorded"
-  await dispatchExpect(ctx, "p1", "plan-reviewer", `review plan.md:\n${fenced(echoText)}`, false)
+  const echoText = "# Echo Plan\n\n## Decomposition\n\n- chunk-9: recorded on the hit too"
+  await dispatchExpect(ctx, "p1", "plan-reviewer", `review this:\n${fenced(echoText)}`, false)
+  assert.ok(
+    planText(ctx.journaler, ctx.currentProjectDir("p1"), "echo-plan.md") !== null,
+    "the echo row was recorded despite the freshness hit",
+  )
   assert.equal(
     planText(ctx.journaler, ctx.currentProjectDir("p1"), "plan.md"),
     PLAN_TEXT,
@@ -174,6 +179,63 @@ test("planner-plan presence: a freshness hit performs no echo write", async () =
     .approvalsForProject(ctx.journaler.harness, projectScope(ctx.currentProjectDir("p1")))
     .find((r) => r.name === "plan.md")
   assert.equal(row?.updatedAt, freshStamp, "the fresh row's stamp is untouched")
+})
+
+test("planner-plan presence: a freshness hit whose prompt names the row with new content supersedes it", async () => {
+  const { ctx } = coreWith({})
+  await dispatchExpect(ctx, "p1", "planner", "plan it", false)
+  // The prompt names the existing row plan.md, so the unconditional echo
+  // supersedes it in place: the row now holds the echo body under a
+  // refreshed stamp, and the old content key is gone.
+  const anchorMs = ctx.plannerDispatchAt.get("p1")!
+  const freshStamp = new Date(anchorMs + 60_000).toISOString()
+  assert.equal(seedPlanRow(ctx, "p1", PLAN_TEXT, "plan.md", freshStamp), true)
+  const echoText = "# Echo Plan\n\n## Decomposition\n\n- chunk-9: the round's plan"
+  await dispatchExpect(ctx, "p1", "plan-reviewer", `review plan.md:\n${fenced(echoText)}`, false)
+  const project = projectScope(ctx.currentProjectDir("p1"))
+  const row = ctx.journaler.store
+    .approvalsForProject(ctx.journaler.harness, project)
+    .find((r) => r.name === "plan.md")
+  assert.ok(row !== undefined, "the named row survived the supersede")
+  assert.equal(row.updatedAt !== freshStamp, true, "the supersede refreshed the stamp")
+  assert.equal(
+    planText(ctx.journaler, ctx.currentProjectDir("p1"), "plan.md"),
+    `${echoText}\n`,
+    "the named row now holds the echo body",
+  )
+  assert.ok(
+    !ctx.journaler.store
+      .approvalsForProject(ctx.journaler.harness, project)
+      .some((r) => r.name === "echo-plan.md"),
+    "the echo forked no second row",
+  )
+})
+
+test("planner-plan presence: a foreign fresh row cannot admit a prompt whose plan is unrecorded", async () => {
+  const { ctx, metricsDir } = coreWith({})
+  await dispatchExpect(ctx, "p1", "planner", "plan it", false)
+  // A concurrent session's row is the only fresh one, and the prompt embeds
+  // plan-shaped content no row holds: the attribution arm blocks the
+  // dispatch even though the freshness read hits.
+  const anchorMs = ctx.plannerDispatchAt.get("p1")!
+  assert.equal(
+    seedPlanRow(ctx, "p1", PLAN_TEXT, "plan.md", new Date(anchorMs + 60_000).toISOString()),
+    true,
+  )
+  // Heading-less embedded body and no named candidates: no row name
+  // resolves, so the echo cannot recover the plan, and the fresh hit is
+  // the foreign row.
+  await dispatchExpect(
+    ctx,
+    "p1",
+    "plan-reviewer",
+    "review this:\n```md\n## Decomposition\n\n- chunk-1\n```",
+    true,
+  )
+  assert.deepEqual(
+    entriesOf(metricsDir, "blocked").map((r) => r.reason),
+    ["planner-plan-unrecorded"],
+  )
 })
 
 test("planner-plan presence: only rows at or after the planner dispatch admit", async () => {
@@ -512,5 +574,86 @@ test("ingestPlanEcho: a hostile store journals and reports false", () => {
   assert.ok(
     journal.some((e) => String((e as Record<string, unknown>).error).includes("plan store")),
     "the store error is journaled",
+  )
+})
+
+/** Re-stamps one plan row in place on a raw store port (the unit-level seam
+ * behind the helpers' restamp): same key, same content, new stamp. */
+function restampPortRow(
+  port: PlansStorePort,
+  dir: string,
+  rowName: string,
+  updatedAt: string,
+): void {
+  const rows = port.store.approvalsForProject(port.harness, projectScope(dir))
+  const row = rows.find((r) => r.name === rowName)
+  if (row === undefined) return
+  port.store.upsertApproval({ ...row, updatedAt })
+}
+
+test("freshRowHoldsPromptPlan: a fresh row holding the embedded content attributes", () => {
+  const { port, dir } = openedPort()
+  assert.equal(recordDraftPlan(port, dir, "plan.md", PLAN_TEXT), true)
+  const anchor = new Date(Date.now() - 60_000).toISOString()
+  assert.equal(
+    freshRowHoldsPromptPlan(port, dir, anchor, planBodyKeys(PLAN_TEXT)),
+    true,
+    "the fresh row's content key matches",
+  )
+})
+
+test("freshRowHoldsPromptPlan: only a stale match refuses", () => {
+  const { port, dir } = openedPort()
+  assert.equal(recordDraftPlan(port, dir, "plan.md", PLAN_TEXT), true)
+  restampPortRow(port, dir, "plan.md", "2026-01-01T00:00:00.000Z")
+  const anchor = new Date(Date.now() - 60_000).toISOString()
+  assert.equal(
+    freshRowHoldsPromptPlan(port, dir, anchor, planBodyKeys(PLAN_TEXT)),
+    false,
+    "the matching row predates the anchor",
+  )
+})
+
+test("freshRowHoldsPromptPlan: empty embedded content never attributes", () => {
+  const { port, dir } = openedPort()
+  assert.equal(recordDraftPlan(port, dir, "plan.md", PLAN_TEXT), true)
+  assert.equal(freshRowHoldsPromptPlan(port, dir, "2026-01-01T00:00:00.000Z", []), false)
+})
+
+test("freshRowHoldsPromptPlan: a text-less row is skipped", () => {
+  const { port, dir } = openedPort()
+  assert.equal(recordDraftPlan(port, dir, "plan.md", PLAN_TEXT), true)
+  // A legacy textless row (plan null) holds no content key: it must not
+  // satisfy the attribution check even when fresh.
+  const rows = port.store.approvalsForProject(port.harness, projectScope(dir))
+  const textless = { ...rows[0]!, key: "textless-key", name: "legacy.md", plan: null }
+  port.store.upsertApproval(textless)
+  const anchor = new Date(Date.now() - 60_000).toISOString()
+  assert.equal(
+    freshRowHoldsPromptPlan(port, dir, anchor, planBodyKeys(PLAN_TEXT)),
+    true,
+    "the text-bearing fresh row still attributes",
+  )
+  assert.equal(
+    freshRowHoldsPromptPlan(
+      port,
+      dir,
+      anchor,
+      planBodyKeys("# Absent Plan\n\n## Decomposition\n\n- x\n"),
+    ),
+    false,
+    "no text-bearing row holds the absent plan's key",
+  )
+})
+
+test("freshRowHoldsPromptPlan: a row stamped exactly at the anchor attributes (>= boundary)", () => {
+  const { port, dir } = openedPort()
+  assert.equal(recordDraftPlan(port, dir, "plan.md", PLAN_TEXT), true)
+  const anchor = new Date(Date.now() + 60_000).toISOString()
+  restampPortRow(port, dir, "plan.md", anchor)
+  assert.equal(
+    freshRowHoldsPromptPlan(port, dir, anchor, planBodyKeys(PLAN_TEXT)),
+    true,
+    "the boundary stamp satisfies the >= comparison",
   )
 })

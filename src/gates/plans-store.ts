@@ -290,6 +290,35 @@ export function approvalRowsForProject(
   return rows.filter((r) => (seen.has(r.key) ? false : (seen.add(r.key), true)))
 }
 /**
+ * Whether a plan row written at or after the anchor holds one of the
+ * prompt's plan-body content keys: the planner-plan presence gate's
+ * attribution check. A freshness hit with no such row is another session's
+ * plan, not the round's. ISO stamps compare lexicographically (the `>=`
+ * boundary matches the presence gate's freshness read). No decomposed-row
+ * filter is needed: `planBodyKeys` only digests marker-carrying bodies, so
+ * a key match implies the row's text carries the plan shape. Pure read:
+ * errors propagate to the caller's fail-open.
+ * @param journaler The telemetry writer (its storage port reads the rows).
+ * @param projectDir The current project directory (the scope key).
+ * @param anchorISO The anchor stamp (the planner dispatch time, ISO).
+ * @param bodyKeys The spec-region keys of the prompt's plan-shaped bodies
+ *     (`planBodyKeys` output).
+ * @returns True when a fresh row holds one of the keys.
+ */
+export function freshRowHoldsPromptPlan(
+  journaler: PlansStorePort,
+  projectDir: string,
+  anchorISO: string,
+  bodyKeys: string[],
+): boolean {
+  if (bodyKeys.length === 0) return false
+  const keys = new Set(bodyKeys)
+  return approvalRowsForProject(journaler, projectDir).some(
+    (r) => r.updatedAt >= anchorISO && r.plan !== null && keys.has(specKeyOf(r.plan)),
+  )
+}
+
+/**
  * Normalizes a plan row name to the form every binding and scan consumer
  * resolves: a valid name without the `.md` extension gains it, so a raw
  * mention (or an out-of-plugin writer) lands under the name the plan-store

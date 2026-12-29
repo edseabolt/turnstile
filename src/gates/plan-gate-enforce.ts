@@ -16,7 +16,13 @@ import type { GateState, TurnstileConfig } from "../util/types.ts"
 import { BlockError, journalProvWaiver, waiverCovers, waiverStateNote } from "./gates-common.ts"
 import type { PlanGateRed } from "./plan-gate-status.ts"
 import { decompFallback, planGateStages, referencedPlans } from "./plan-gate-status.ts"
-import { ingestPlanEcho, journalPlansUnreadable, type PlansScan } from "./plans-store.ts"
+import {
+  freshRowHoldsPromptPlan,
+  ingestPlanEcho,
+  journalPlansUnreadable,
+  planBodyKeys,
+  type PlansScan,
+} from "./plans-store.ts"
 import { sanitizePlanName } from "../state/ledger.ts"
 
 /**
@@ -325,6 +331,28 @@ function enforcePlanApproval(
 }
 
 /**
+ * Builds the planner-plan presence block message: a planner ran in the
+ * current task scope but no plan row holding this round's plan reached the
+ * plan store after the planner dispatch. The message names both recoveries
+ * and carries no waiver escape tail: a waiver cannot conjure a plan to
+ * review, so the two recoveries are the only exits. One source: both
+ * harnesses' presence blocks throw this text (the Claude Code adapter
+ * imports it).
+ * @returns The block message (it opens with the `BLOCKED by turnstile:`
+ *     prefix the deliberate blocks carry).
+ */
+export function plannerPlanUnrecordedMessage(): string {
+  return (
+    `BLOCKED by turnstile: the planner ran for this task, but no plan row reached the ` +
+    `turnstile plan store after the planner dispatch (the planner's delivered plan was ` +
+    `never recorded). Re-dispatch the planner subagent (its delivered plan is recorded ` +
+    `mechanically), or paste the full plan text into this plan-reviewer dispatch prompt ` +
+    `inside a fenced code block that carries a ## Decomposition heading (an echoed plan ` +
+    `is recorded at dispatch). Then dispatch the plan-reviewer again.`
+  )
+}
+
+/**
  * Journals the `planner-plan-unrecorded` blocked row and throws the
  * deliberate block: a planner ran in the current task scope but no plan row
  * reached the plan store after the planner dispatch. The message names both
@@ -349,15 +377,7 @@ function blockPlannerPlanUnrecorded(
     reason: "planner-plan-unrecorded",
     plan: sanitizePlanName(plan),
   })
-  throw new BlockError(
-    `BLOCKED by turnstile: the planner ran for this task, but no plan row reached the ` +
-      `turnstile plan store after the planner dispatch (the planner's delivered plan was ` +
-      `never recorded). Re-dispatch the planner subagent (its delivered plan is recorded ` +
-      `mechanically), or paste the full plan text into this plan-reviewer dispatch prompt ` +
-      `inside a fenced code block that carries a ## Decomposition heading (an echoed plan ` +
-      `is recorded at dispatch). Then dispatch the plan-reviewer again.`,
-    "plan-gate",
-  )
+  throw new BlockError(plannerPlanUnrecordedMessage(), "plan-gate")
 }
 
 /**
@@ -379,15 +399,20 @@ function freshSince(st: PlanGateEnforceState, projectDir: string, anchorISO: str
 /**
  * Enforces the planner-plan presence gate: when a planner ran in the current
  * task scope, a plan-reviewer dispatch requires evidence that the round's
- * plan reached the plan store. FRESHNESS FIRST: the only admit signal is a
- * plan row whose `updatedAt` is at or after the planner dispatch. On a
- * freshness miss the prompt's fenced plan echo is ingested as the
- * side-effect write (`ingestPlanEcho`; its return value never decides
- * admission) and the scan is re-read (the rows-signature cache invalidates
- * on the write), so a just-written echo row admits; a stale row the prompt
- * merely names never does. Otherwise the dispatch is blocked: the reviewer
- * never reviews a plan that exists only in a dispatch prompt. An unreadable
- * plan store fails open (journaled, dispatch proceeds).
+ * plan reached the plan store. The prompt's fenced plan echo is ingested
+ * unconditionally at the dispatch (`ingestPlanEcho`; its return value never
+ * decides admission), before the freshness read: a plan pasted into the
+ * dispatch prompt is this round's plan, and when the prompt names an
+ * existing row the echo supersedes it in place. The admit signal is
+ * freshness plus attribution: the project's newest plan row must carry an
+ * `updatedAt` at or after the planner dispatch (a row stamped exactly at
+ * the anchor admits), and when the prompt embeds plan-shaped content, a
+ * fresh row must hold that content (`freshRowHoldsPromptPlan`), so a
+ * foreign fresh row can no longer admit a prompt whose plan is absent from
+ * the store. A prompt with no embedded plan content keeps the pure
+ * freshness rule. Otherwise the dispatch is blocked: the reviewer never
+ * reviews a plan that exists only in a dispatch prompt. An unreadable plan
+ * store fails open (journaled, dispatch proceeds).
  * @param st The shared plan-gate enforce state.
  * @param sessionID The parent session ID.
  * @param projectDir The current project directory (the scope key).
@@ -409,12 +434,13 @@ function enforcePlannerPlanRecordedBody(
 ): void {
   const anchorISO = new Date(plannerDispatchAt).toISOString()
   try {
-    if (freshSince(st, projectDir, anchorISO)) return
-    // Freshness miss: the echo write is a side effect only; the re-scan
-    // below decides (the cache rebuilds because the write changed the rows
-    // signature).
     ingestPlanEcho(st.journaler, projectDir, candidates, prompt)
-    if (freshSince(st, projectDir, anchorISO)) return
+    if (freshSince(st, projectDir, anchorISO)) {
+      const keys = planBodyKeys(prompt)
+      if (keys.length === 0 || freshRowHoldsPromptPlan(st.journaler, projectDir, anchorISO, keys)) {
+        return
+      }
+    }
     blockPlannerPlanUnrecorded(st, sessionID, candidates)
   } catch (e) {
     if (e instanceof BlockError) throw e
