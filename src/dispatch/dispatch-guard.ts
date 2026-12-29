@@ -924,9 +924,11 @@ async function guardedTaskDispatchBody(
       await planStorePresenceFailOpen(st, sessionID, prompt)
       // The recovery-gap echo: the presence gate's echo skips a session
       // whose planner dispatch anchor a task-scope reset deleted, while the
-      // user-review pause stays sticky across that boundary. With an anchor
-      // present the echo stays silent, so the freshness contract (a hit
-      // never rewrites the row) is untouched.
+      // user-review pause stays sticky across that boundary. The gate's own
+      // echo only runs for a session with an anchor (the gate is
+      // anchor-scoped), so this second call covers the anchor-less shape
+      // with the same unconditional write: a prompt naming an existing row
+      // supersedes it in place, stale or fresh.
       if (st.plannerDispatchAt.get(sessionID) === undefined) {
         await ingestPlanEchoFailOpen(st, sessionID, prompt)
       }

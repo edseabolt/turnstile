@@ -584,6 +584,25 @@ export function planBodyKeys(text: string): string[] {
 }
 
 /**
+ * sha256 hex keys of the plan bodies a text genuinely embeds: the fenced
+ * code blocks carrying the `## Decomposition` marker only, deduped, capped
+ * at five (the promptPlanNames cap). This is the attribution check's key
+ * source, not {@link planBodyKeys}: planBodyKeys' whole-text arm digests a
+ * prompt that merely mentions the marker in prose (a sentence citation
+ * carries the substring), and that prose digest matches no stored row, so
+ * using it here would block a legitimate dispatch whose planner row is
+ * recorded. Fence-only matches the echo's own shape ({@link echoBody}):
+ * the only plan a dispatch prompt can contribute is the plan it embeds in
+ * a fence. Pure text: no fs, no store reads.
+ * @param text The text whose embedded plan bodies are digested.
+ * @returns The deduped spec-region keys of the marker-carrying fences, at
+ *     most five.
+ */
+export function planEchoKeys(text: string): string[] {
+  return [...new Set(decompositionFences(text).map(specKeyOf))].slice(0, 5)
+}
+
+/**
  * Decides the plan echo a dispatch prompt carries, without writing: the
  * fenced `## Decomposition` block ({@link echoBody}) resolved to its row
  * name under the shared rule ({@link resolvePlanRowName}), or null when the
@@ -615,11 +634,14 @@ export function planEchoTarget(
 
 /**
  * Ingests a plan echoed in a dispatch prompt at dispatch time: the
- * planner-plan presence gate's side-effect write on a freshness miss. There
- * is NO candidate-row-existence short-circuit: the caller admits by
- * freshness, so on a freshness miss the write always runs, and an identical
- * re-record of a stale same-named row refreshes its `updatedAt` (a plan
- * deliberately pasted into the dispatch prompt is this round's plan). The
+ * planner-plan presence gate's side-effect write, run unconditionally at
+ * every plan-reviewer dispatch (before the freshness read), so a plan
+ * deliberately pasted into the dispatch prompt is this round's plan. There
+ * is NO candidate-row-existence short-circuit: the write always runs, an
+ * identical re-record of a stale same-named row refreshes its `updatedAt`,
+ * and a prompt naming an existing row with divergent content supersedes
+ * that row in place (delete + rewrite under the row's stored spelling).
+ * The
  * body is the fenced `## Decomposition` block the prompt carries
  * ({@link echoBody}); it is recorded as a draft under the shared row-name
  * rule ({@link resolvePlanRowName}). A prompt with no fenced plan block

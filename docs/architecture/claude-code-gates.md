@@ -46,12 +46,14 @@ fault journals a `claude-code plan echo` row and falls through, so the
 deliberate block still fires.
 
 When the echo decision resolves no target and the dispatch prompt embeds
-plan-shaped content whose spec-region key matches no stored plan row, the
+plan-shaped content in a fenced code block whose spec-region key matches no
+stored plan row, the
 plan gate blocks the plan-reviewer dispatch: the plan the reviewer would
 review is absent from the plan store, and a concurrent session's fresh row
 cannot stand in for it. The block reuses the OpenCode planner-plan presence
-message (one shared builder). A prompt that embeds no plan-shaped content,
-or whose content a stored row holds, or whose echo decision faulted
+message (one shared builder). A prompt that embeds no plan-shaped content
+in a fence (a prose citation of the marker is not plan-shaped content), or
+whose content a stored row holds, or whose echo decision faulted
 (fail-open), never takes this arm.
 
 A flushed planner

@@ -374,6 +374,23 @@ describe("plan gate", () => {
     )
   })
 
+  test("the attribution guard decides before the pending pause", () => {
+    const fx = track(makePlansStore("## Decomposition\n\n- unrelated\n"))
+    const prompt = "review this\n```md\n## Decomposition\n\n- chunk-1\n```\n"
+    // Both blocks are armed: the presence message wins because the guard
+    // runs before the pause check (fail-toward-strict ordering).
+    const deps = {
+      ...planDeps(fx, "", "plan-reviewer", false, prompt),
+      planReviewPending: true,
+    }
+    const verdict = planGate(dispatchEvent("Task"), deps)
+    assert.equal(verdict.action, "block")
+    if (verdict.action === "block") {
+      assert.match(verdict.message, /no plan row reached the/)
+      assert.doesNotMatch(verdict.message, /user plan review is enabled/)
+    }
+  })
+
   test("a plan-store scan fault inside the attribution check journals and falls through", () => {
     const fx = track(makePlansStore("## Decomposition\n"))
     const rows: ShimTelemetryRow[] = []
@@ -396,8 +413,10 @@ describe("plan gate", () => {
     }
     assert.equal(planGate(dispatchEvent("Task"), deps).action, "allow")
     assert.ok(
-      rows.some((r) => r.type === "error" && String(r.error).startsWith("claude-code plan echo: ")),
-      "the scan fault is journaled",
+      rows.some(
+        (r) => r.type === "error" && String(r.error).startsWith("claude-code plan attribution: "),
+      ),
+      "the scan fault is journaled under the attribution stage",
     )
   })
 

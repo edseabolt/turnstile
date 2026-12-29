@@ -23,7 +23,7 @@ import { plannerPlanUnrecordedMessage } from "../../gates/plan-gate-enforce.ts"
 import {
   carriesPlanShape,
   createPlansScanCache,
-  planBodyKeys,
+  planEchoKeys,
   planEchoTarget,
   PLANNER_DELIVERY_DROPPED,
   resolvePlanRowName,
@@ -347,10 +347,12 @@ function staleApprovalMessage(deps: PlanGateDeps): string {
  * to, so the row's loss stays silent (fail-open).
  * @param deps The plan-gate deps (the telemetry seam is read from them).
  * @param e The caught error.
+ * @param stage The faulting stage's label in the row's error prefix ("echo"
+ *     for the echo decision, "attribution" for the attribution guard).
  */
-function journalEchoFault(deps: PlanGateDeps, e: unknown): void {
+function journalEchoFault(deps: PlanGateDeps, e: unknown, stage: string): void {
   try {
-    deps.journalTelemetry({ type: "error", error: `claude-code plan echo: ${String(e)}` })
+    deps.journalTelemetry({ type: "error", error: `claude-code plan ${stage}: ${String(e)}` })
   } catch {
     // The seam itself failed: the loss stays silent (fail-open).
   }
@@ -384,7 +386,7 @@ function planReviewerEchoDecision(deps: PlanGateDeps): {
     if (target !== null) deps.queueIngestion(target)
     return { target, faulted: false }
   } catch (e) {
-    journalEchoFault(deps, e)
+    journalEchoFault(deps, e, "echo")
     return { target: null, faulted: true }
   }
 }
@@ -393,7 +395,8 @@ function planReviewerEchoDecision(deps: PlanGateDeps): {
  * The plan-reviewer branch of the plan gate: the admission-time echo runs
  * first (see {@link planReviewerEchoDecision}), then the attribution guard,
  * then the user plan-review pause. The guard blocks a dispatch whose prompt
- * embeds plan-shaped content matching no stored row: the plan the reviewer
+ * embeds plan-shaped content in a fenced code block matching no stored row:
+ * the plan the reviewer
  * would review is absent from the plan store, and a concurrent session's
  * row cannot stand in for it (the OpenCode presence gate's attribution arm
  * minus the freshness anchor this path does not have). A resolved echo
@@ -410,7 +413,7 @@ function planReviewerGateDecision(deps: PlanGateDeps): GateVerdict {
   const { target, faulted } = planReviewerEchoDecision(deps)
   if (!faulted && target === null) {
     try {
-      const keys = planBodyKeys(deps.prompt)
+      const keys = planEchoKeys(deps.prompt)
       if (
         keys.length > 0 &&
         contentKeyPlanMatches(keys, deps.plans.get(deps.projectDir)).length === 0
@@ -419,7 +422,7 @@ function planReviewerGateDecision(deps: PlanGateDeps): GateVerdict {
       }
     } catch (e) {
       if (e instanceof BlockError) throw e
-      journalEchoFault(deps, e)
+      journalEchoFault(deps, e, "attribution")
     }
   }
   // The user plan-review pause: while pending, the plan-reviewer dispatch is

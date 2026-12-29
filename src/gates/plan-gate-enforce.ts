@@ -20,7 +20,7 @@ import {
   freshRowHoldsPromptPlan,
   ingestPlanEcho,
   journalPlansUnreadable,
-  planBodyKeys,
+  planEchoKeys,
   type PlansScan,
 } from "./plans-store.ts"
 import { sanitizePlanName } from "../state/ledger.ts"
@@ -406,8 +406,9 @@ function freshSince(st: PlanGateEnforceState, projectDir: string, anchorISO: str
  * existing row the echo supersedes it in place. The admit signal is
  * freshness plus attribution: the project's newest plan row must carry an
  * `updatedAt` at or after the planner dispatch (a row stamped exactly at
- * the anchor admits), and when the prompt embeds plan-shaped content, a
- * fresh row must hold that content (`freshRowHoldsPromptPlan`), so a
+ * the anchor admits), and when the prompt embeds plan-shaped content in a
+ * fenced code block, a fresh row must hold that content
+ * (`freshRowHoldsPromptPlan`), so a
  * foreign fresh row can no longer admit a prompt whose plan is absent from
  * the store. A prompt with no embedded plan content keeps the pure
  * freshness rule. Otherwise the dispatch is blocked: the reviewer never
@@ -436,7 +437,7 @@ function enforcePlannerPlanRecordedBody(
   try {
     ingestPlanEcho(st.journaler, projectDir, candidates, prompt)
     if (freshSince(st, projectDir, anchorISO)) {
-      const keys = planBodyKeys(prompt)
+      const keys = planEchoKeys(prompt)
       if (keys.length === 0 || freshRowHoldsPromptPlan(st.journaler, projectDir, anchorISO, keys)) {
         return
       }

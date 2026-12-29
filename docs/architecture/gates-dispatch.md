@@ -86,16 +86,20 @@ The gate ingests the dispatch prompt's plan echo unconditionally at the
 plan-reviewer dispatch (`ingestPlanEcho` in `src/gates/plans-store.ts`),
 before the freshness read. Only a fenced code block carrying the plan shape
 (the `## Decomposition` marker, or the canonical no-decomposition declaration)
-ingests, so a planless prompt records nothing. A just-written echo row
-admits; a stale same-named row the prompt merely names never does. An echo
-whose prompt names an existing row supersedes that row in place, whether the
-row was stale or fresh.
+ingests, so a planless prompt records nothing. The unconditional echo
+re-records on every dispatch that embeds a fenced plan (an identical
+re-record refreshes the row's `updatedAt` without touching its scheme). A
+just-written echo row admits; a stale same-named row the prompt merely names
+never does. An echo whose prompt names an existing row supersedes that row
+in place, whether the row was stale or fresh.
 
 The admit signal is freshness plus attribution: the project's newest plan row
 must carry an `updatedAt` at or after the anchor (a row stamped exactly at
-the anchor admits), and when the dispatch prompt embeds plan-shaped content,
-a fresh row must hold that content (`freshRowHoldsPromptPlan` in
-`src/gates/plans-store.ts`). A prompt whose embedded plan matches no fresh
+the anchor admits), and when the dispatch prompt embeds plan-shaped content
+in a fenced code block, a fresh row must hold that content
+(`freshRowHoldsPromptPlan` in `src/gates/plans-store.ts`, keyed from the
+prompt's marker-carrying fences only, so a prose citation of the marker is
+never plan-shaped content). A prompt whose embedded plan matches no fresh
 row is blocked even when a concurrent session's row is fresh: the freshness
 hit is that session's row, not this round's plan.
 
@@ -140,6 +144,23 @@ in no store row can still be admitted by a concurrent session's fresh row;
 that residual is deliberate (see the plan-store row-provenance follow-up)
 and stays observable through the `plan-binding` journal row the fallback
 writes.
+
+Two further residuals share the same structural gap (plan rows carry no
+writer provenance, so a cross-session write is indistinguishable from a
+same-session one) and are accepted, not coded:
+
+- A dispatch prompt that names a row another session's planner just wrote
+  and carries divergent fenced content supersedes that row in place, and
+  the deleted row takes its durable approval scheme with it: the owning
+  session's next enforcing dispatch stale-drops its bound approval as if
+  the plan had been edited. Re-approval restores it.
+- A prompt that only names a plan in no store row can stand in a
+  concurrent session's fresh row for admission (the naming-only residual
+  above).
+
+Both stay observable through the journaled `plan-binding` rows (the
+fallback's binding reason, and the owning session's stale-drop), and both
+close with the same structural fix: per-row writer provenance on plan rows.
 
 The block message names both recoveries: re-dispatch the planner, or paste
 the plan text into the dispatch prompt inside a fenced code block that

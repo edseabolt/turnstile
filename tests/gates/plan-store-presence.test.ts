@@ -28,6 +28,7 @@ import {
   freshRowHoldsPromptPlan,
   ingestPlanEcho,
   planBodyKeys,
+  planEchoKeys,
   planText,
   recordDraftPlan,
   type PlansStorePort,
@@ -235,6 +236,27 @@ test("planner-plan presence: a foreign fresh row cannot admit a prompt whose pla
   assert.deepEqual(
     entriesOf(metricsDir, "blocked").map((r) => r.reason),
     ["planner-plan-unrecorded"],
+  )
+})
+
+test("planner-plan presence: a prose marker mention never trips the attribution arm", async () => {
+  const { ctx } = coreWith({})
+  await dispatchExpect(ctx, "p1", "planner", "plan it", false)
+  // The planner's row is recorded and fresh; the prompt merely mentions the
+  // marker in prose (no fence carries it), so the prompt embeds no plan
+  // content and the dispatch admits on the fresh row.
+  const anchorMs = ctx.plannerDispatchAt.get("p1")!
+  assert.equal(
+    seedPlanRow(ctx, "p1", PLAN_TEXT, "plan.md", new Date(anchorMs + 60_000).toISOString()),
+    true,
+  )
+  await dispatchExpect(
+    ctx,
+    "p1",
+    "plan-reviewer",
+    "Review the plan the planner delivered. Confirm it carries a ## Decomposition " +
+      "heading, then return VERDICT: APPROVE or VERDICT: BLOCK.",
+    false,
   )
 })
 
@@ -655,5 +677,19 @@ test("freshRowHoldsPromptPlan: a row stamped exactly at the anchor attributes (>
     freshRowHoldsPromptPlan(port, dir, anchor, planBodyKeys(PLAN_TEXT)),
     true,
     "the boundary stamp satisfies the >= comparison",
+  )
+})
+
+test("planEchoKeys: a fenced plan body keys; a prose marker mention does not", () => {
+  // The attribution check's key source digests only the marker-carrying
+  // fences: a prompt that cites the marker in prose embeds no plan content,
+  // so its whole text must never become a key.
+  assert.deepEqual(
+    planEchoKeys(`review this:\n${fenced(PLAN_TEXT)}`),
+    planBodyKeys(fenced(PLAN_TEXT)),
+  )
+  assert.deepEqual(
+    planEchoKeys("Confirm it carries a ## Decomposition heading, then return VERDICT: APPROVE."),
+    [],
   )
 })
