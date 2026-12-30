@@ -211,7 +211,7 @@ export interface Gates {
   /**
    * Enforces the planner-plan presence gate for a plan-reviewer dispatch:
    * when a planner ran in the current task scope (the caller threads the
-   * epoch-ms stamp of the parent's latest planner dispatch attempt), the
+   * epoch-ms stamp of the parent's latest admitted planner dispatch), the
    * dispatch requires evidence that the round's plan reached the plan store.
    * Two admit arms, in order: a plan-shaped echo in the dispatch prompt is
    * ingested as a draft plan row at dispatch time (the echo-by-construction
@@ -226,8 +226,8 @@ export interface Gates {
    * proceeds).
    * @param sessionID The parent session ID.
    * @param projectDir The current project directory (the scope key).
-   * @param plannerDispatchAt Epoch ms of the parent's latest planner
-   *     dispatch attempt (the freshness anchor).
+   * @param plannerDispatchAt Epoch ms of the parent's latest admitted
+   *     planner dispatch (the freshness anchor).
    * @param candidates The plan names the dispatch prompt names plus the
    *     planner prompt's candidates.
    * @param prompt The dispatch prompt text (the echo ingestion body).

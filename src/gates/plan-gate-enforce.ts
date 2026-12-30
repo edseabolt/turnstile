@@ -417,8 +417,8 @@ function freshSince(st: PlanGateEnforceState, projectDir: string, anchorISO: str
  * @param st The shared plan-gate enforce state.
  * @param sessionID The parent session ID.
  * @param projectDir The current project directory (the scope key).
- * @param plannerDispatchAt Epoch ms of the parent's latest planner dispatch
- *     attempt (the freshness anchor).
+ * @param plannerDispatchAt Epoch ms of the parent's latest admitted planner
+ *     dispatch (the freshness anchor).
  * @param candidates The plan names the dispatch prompt names plus the
  *     planner prompt's candidates.
  * @param prompt The dispatch prompt text (the echo ingestion body).

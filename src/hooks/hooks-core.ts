@@ -183,7 +183,7 @@ export interface TurnstileContext {
   /** Parent → plan file names from its latest planner dispatch (the
    *  delivered plan's row-name candidates). */
   plannerPlanTarget: Map<string, string[]>
-  /** Parent → Date.now() of its latest planner dispatch attempt (the
+  /** Parent → Date.now() of its latest admitted planner dispatch (the
    *  planner-plan presence gate's freshness anchor). */
   plannerDispatchAt: Map<string, number>
   /** Parent → Date.now() of its latest admitted prompt (task window). */
@@ -571,7 +571,7 @@ interface CoreState {
   /** Parent → plan file names from its latest planner dispatch (the
    *  delivered plan's row-name candidates). */
   plannerPlanTarget: Map<string, string[]>
-  /** Parent → Date.now() of its latest planner dispatch attempt (the
+  /** Parent → Date.now() of its latest admitted planner dispatch (the
    *  planner-plan presence gate's freshness anchor). */
   plannerDispatchAt: Map<string, number>
   taskWindows: Map<string, number>
@@ -2464,7 +2464,7 @@ function buildCoreDispatchMaps(st: CoreState): void {
   // Parent → plan file names from its latest planner dispatch: the delivery
   // layer's row-name candidates (capped via boundTargets, same idiom).
   st.plannerPlanTarget = new Map<string, string[]>()
-  // Parent → Date.now() of its latest planner dispatch attempt: the
+  // Parent → Date.now() of its latest admitted planner dispatch: the
   // planner-plan presence gate's freshness anchor (last-wins; cleared on
   // task-scope reset for that parent). Capped via boundDispatches, the same
   // eviction idiom as planReviewerDispatch.

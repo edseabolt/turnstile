@@ -75,7 +75,7 @@ export interface PromptAdmissionState {
   /** Parent → plan file names from its latest planner dispatch (the
    *  delivered plan's row-name candidates). */
   plannerPlanTarget: Map<string, string[]>
-  /** Parent → Date.now() of its latest planner dispatch attempt (the
+  /** Parent → Date.now() of its latest admitted planner dispatch (the
    *  planner-plan presence gate's freshness anchor). */
   plannerDispatchAt: Map<string, number>
   /** Parent → the raw prompt of its latest plan-reviewer dispatch (the
