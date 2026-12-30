@@ -98,9 +98,8 @@ function coreWith(config: Partial<TurnstileConfig>): {
 
 /**
  * Dispatches one task dispatch through the execute.before path, asserting
- * whether it throws a deliberate block. The full path is required for the
- * planner leg: the freshness anchor is stamped at the admitted-dispatch
- * exit, exactly as production dispatches are.
+ * whether it throws a deliberate block. The full path mirrors production
+ * dispatches: the freshness anchor stamps at the admitted-dispatch exit.
  * @param ctx The hooks-core context.
  * @param sessionID The dispatching session.
  * @param agent The agent name to dispatch.
