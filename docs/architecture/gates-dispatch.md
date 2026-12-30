@@ -75,12 +75,15 @@ dispatch. The reviewer never reviews a plan that exists only in a dispatch
 prompt. The block carries `reason: "planner-plan-unrecorded"` and comes
 from `enforcePlannerPlanRecorded` in `src/gates/plan-gate-enforce.ts`.
 
-The freshness anchor is the `plannerDispatchAt` map entry the planner arm
-of the dispatch prologue stamps (`src/dispatch/dispatch-guard.ts`). It
-clears on a task-scope reset. A session that never dispatched a planner
-keeps the pre-gate behavior. The anchor is in-memory only: a restart
-mid-task drops it, leaving the gate dormant until the parent's next
-planner dispatch re-stamps it.
+The freshness anchor is the `plannerDispatchAt` map entry the single
+admitted-dispatch exit stamps when a planner dispatch passes the guard
+chain (`src/dispatch/dispatch-guard.ts`). A guard-refused planner attempt
+(a leg cap or the dispatch budget) stamps nothing, so the plan a previous
+admitted round recorded stays fresh. The anchor clears on a task-scope
+reset. A session that never dispatched a planner keeps the pre-gate
+behavior. The anchor is in-memory only: a restart mid-task drops it,
+leaving the gate dormant until the parent's next admitted planner
+dispatch re-stamps it.
 
 The gate ingests the dispatch prompt's plan echo unconditionally at the
 plan-reviewer dispatch (`ingestPlanEcho` in `src/gates/plans-store.ts`),
