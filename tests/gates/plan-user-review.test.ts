@@ -31,6 +31,7 @@ import {
   journalEntries,
   makeFakeHost,
   seedJournal,
+  seedPlanRow,
   tmpDir,
   type FakeHost,
 } from "../support/helpers.ts"
@@ -39,6 +40,10 @@ import {
 const ACCEPT = "PLAN REVIEWED:"
 /** The default reject literal. */
 const REJECT = "PLAN REJECTED:"
+/** A plan-shaped text: the row a healthy planner delivery records (an ATX
+ *  heading derives the row name; the `## Decomposition` block is the shape
+ *  the store admits). */
+const PLAN_TEXT = "# User Review Plan\n\n## Decomposition\n\n- chunk-1: do it\n"
 
 /**
  * Reads journal entries of one type with the volatile `ts` field stripped,
@@ -174,6 +179,10 @@ test("planUserReview: a re-plan re-arms the pause after an accept", async () => 
 test("planUserReview: a pending plan-reviewer dispatch blocks naming dir and literals", async () => {
   const { ctx, metricsDir } = coreWith(reviewOn())
   await dispatchExpect(ctx, "p1", "planner", "plan it", false)
+  // The pause's message presumes a recorded plan (the presence gate runs
+  // first and owns the recording gap), so the planner's delivered plan is
+  // seeded: the store state a healthy planner delivery leaves.
+  assert.equal(seedPlanRow(ctx, "p1", PLAN_TEXT), true, "the planner's plan row landed")
   await assert.rejects(
     () => ctx.guardedTaskDispatch("p1", "plan-reviewer", "review it", ""),
     (e: unknown) => {
@@ -345,6 +354,10 @@ test("planUserReview: an internal arm error journals and the dispatch proceeds",
 test("planUserReview: an internal gate-read error journals and the dispatch proceeds", async () => {
   const { ctx, metricsDir } = coreWith(reviewOn())
   await dispatchExpect(ctx, "p1", "planner", "plan it", false)
+  // The planner's delivered plan is recorded (the store state a healthy
+  // planner delivery leaves), so the presence gate admits and the pause
+  // read is the only gate the dispatch still reaches.
+  assert.equal(seedPlanRow(ctx, "p1", PLAN_TEXT), true, "the planner's plan row landed")
   // A hostile bucket field: only the pause read fails, so the budget guard
   // and the admit exit stay healthy and the dispatch proceeds fail-open.
   const s = ctx.ledger.state("p1")
