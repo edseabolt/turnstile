@@ -1,5 +1,5 @@
 <!-- turnstile:evidence -->
-> **turnstile ✗** — plan not approved
-> no canonical marker · 0 exit-0 runs · task `t-ea71807d` · journal head `sha256:cb5aa1873a54`
+> **turnstile ✗** — tests failed
+> `VERDICT: APPROVE crit=0 high=0 med=0 low=1` · 0 exit-0 runs · task `t-057ee7dd` · journal head `sha256:b1f02f25f2d4`
 >
 > _Not proof: a correlated claim from the local journal. Ask for the journal to audit._
