@@ -183,7 +183,7 @@ export interface TurnstileContext {
   /** Parent → plan file names from its latest planner dispatch (the
    *  delivered plan's row-name candidates). */
   plannerPlanTarget: Map<string, string[]>
-  /** Parent → Date.now() of its latest planner dispatch attempt (the
+  /** Parent → Date.now() of its latest admitted planner dispatch (the
    *  planner-plan presence gate's freshness anchor). */
   plannerDispatchAt: Map<string, number>
   /** Parent → Date.now() of its latest admitted prompt (task window). */
@@ -571,7 +571,7 @@ interface CoreState {
   /** Parent → plan file names from its latest planner dispatch (the
    *  delivered plan's row-name candidates). */
   plannerPlanTarget: Map<string, string[]>
-  /** Parent → Date.now() of its latest planner dispatch attempt (the
+  /** Parent → Date.now() of its latest admitted planner dispatch (the
    *  planner-plan presence gate's freshness anchor). */
   plannerDispatchAt: Map<string, number>
   taskWindows: Map<string, number>
@@ -834,6 +834,7 @@ interface CoreState {
     e: BlockError,
     sessionID: string,
     agent: string,
+    prompt: string,
     description: string,
     waived: boolean,
     promptHash: string,
@@ -845,6 +846,7 @@ interface CoreState {
     e: unknown,
     sessionID: string,
     agent: string,
+    prompt: string,
     description: string,
     waived: boolean,
     promptHash: string,
@@ -1974,13 +1976,14 @@ function suspendDispatchOutcome(
   e: BlockError,
   sessionID: string,
   agent: string,
+  prompt: string,
   description: string,
   waived: boolean,
   promptHash: string,
 ): boolean {
   if (!st.suspendSuppressionActive(sessionID)) return false
   st.journalSuspendedWouldBlock(sessionID, st.blockCause(e, agent))
-  st.allowDispatch(sessionID, agent, description, waived, promptHash)
+  st.allowDispatch(sessionID, agent, prompt, description, waived, promptHash)
   return true
 }
 
@@ -1993,6 +1996,7 @@ function dispatchBlockOutcome(
   e: unknown,
   sessionID: string,
   agent: string,
+  prompt: string,
   description: string,
   waived: boolean,
   promptHash: string,
@@ -2002,10 +2006,11 @@ function dispatchBlockOutcome(
     const cause = st.blockCause(e, agent)
     const totals = st.ledger.noteWouldBlock(sessionID)
     st.journaler.journal(wouldBlockEntry(sessionID, cause, totals.observed, totals.wouldBlocks))
-    st.allowDispatch(sessionID, agent, description, waived, promptHash)
+    st.allowDispatch(sessionID, agent, prompt, description, waived, promptHash)
     return true
   }
-  if (st.suspendDispatchOutcome(e, sessionID, agent, description, waived, promptHash)) return true
+  if (st.suspendDispatchOutcome(e, sessionID, agent, prompt, description, waived, promptHash))
+    return true
   st.recordDispatch(sessionID, agent, description, true, promptHash)
   return false
 }
@@ -2459,7 +2464,7 @@ function buildCoreDispatchMaps(st: CoreState): void {
   // Parent → plan file names from its latest planner dispatch: the delivery
   // layer's row-name candidates (capped via boundTargets, same idiom).
   st.plannerPlanTarget = new Map<string, string[]>()
-  // Parent → Date.now() of its latest planner dispatch attempt: the
+  // Parent → Date.now() of its latest admitted planner dispatch: the
   // planner-plan presence gate's freshness anchor (last-wins; cleared on
   // task-scope reset for that parent). Capped via boundDispatches, the same
   // eviction idiom as planReviewerDispatch.

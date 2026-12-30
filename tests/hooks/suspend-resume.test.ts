@@ -165,6 +165,24 @@ test("suspend: TURNSTILE OFF journals action:off and suppresses a dispatch block
   }
 })
 
+/** A suspended session's leg-cap-refused planner dispatch is suppressed
+ *  into an admit through the public dispatch-settle path: the plan-store
+ *  freshness anchor stamps exactly as an unsuspended admit does, so the
+ *  planner-plan presence gate stays armed for the round. */
+test("suspend: a suppressed planner dispatch stamps the plan-store freshness anchor", async () => {
+  const { ctx } = coreWith({})
+  ctx.admitPrompt("p1", { text: `${OFF} go manual` }, "")
+  // At the default planner leg cap: the loop-cap block is what suspension
+  // suppresses into the public admit path.
+  ctx.ledger.state("p1").plannerRounds = 3
+  await ctx.guardedTaskDispatch("p1", "planner", "plan it", "")
+  assert.equal(
+    ctx.plannerDispatchAt.has("p1"),
+    true,
+    "the suppressed planner admit stamped the freshness anchor",
+  )
+})
+
 /** The same dispatch without the OFF marker is enforced: the plan-gate block
  *  throws and no suspended entry exists — the control arm for the
  *  suppression predicate. */

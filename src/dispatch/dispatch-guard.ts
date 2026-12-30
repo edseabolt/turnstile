@@ -63,7 +63,7 @@ export interface DispatchGuardState {
    *  recheck bumps and passes into the promotion (each refused attempt
    *  re-reads the journal fallback). */
   reviewerDispatchAttempts: Map<string, number>
-  /** Parent → Date.now() of its latest planner dispatch attempt (the
+  /** Parent → Date.now() of its latest admitted planner dispatch (the
    *  planner-plan presence gate's freshness anchor). */
   plannerDispatchAt: Map<string, number>
   /** Parent → the raw prompt of its latest plan-reviewer dispatch (the
@@ -113,6 +113,7 @@ export interface DispatchGuardState {
     e: unknown,
     sessionID: string,
     agent: string,
+    prompt: string,
     description: string,
     waived: boolean,
     promptHash: string,
@@ -151,18 +152,6 @@ function recordPlanReviewDispatch(
   agent: string,
   prompt: string,
 ): void {
-  if (agent === st.config.agents.planner) {
-    // The planner's prompt names the plan file(s) the delivered plan lands
-    // under: the delivery layer's row-name candidates (a unique candidate
-    // names the row; otherwise the plan's heading derives it). The dispatch
-    // time is stamped beside them: the planner-plan presence gate compares
-    // the plan rows' freshness against it.
-    st.plannerPlanTarget.set(sessionID, st.gates.promptPlanNames(prompt))
-    st.plannerDispatchAt.set(sessionID, Date.now())
-    st.boundTargets()
-    st.boundDispatches()
-    return
-  }
   if (agent !== st.config.agents.planReviewer) return
   st.planReviewerDispatch.set(sessionID, Date.now())
   st.boundDispatches()
@@ -232,17 +221,46 @@ async function handleTaskDispatchBody(st: DispatchGuardState, event: ToolHookEve
 }
 
 /**
+ * Stamps the planner dispatch's admit-time bookkeeping at the single
+ * admitted-dispatch exit: the plan file names the delivered plan lands
+ * under (the delivery layer's row-name candidates), and the freshness
+ * anchor the planner-plan presence gate compares the plan rows against.
+ * Stamped here, not at dispatch attempt, so a planner re-dispatch a guard
+ * refuses (a leg cap or the dispatch budget) moves neither: the plan a
+ * previous admitted round recorded stays fresh to the presence gate.
+ * Bounded by boundTargets/boundDispatches.
+ * @param st The dispatch-guard state.
+ * @param sessionID The dispatching parent session.
+ * @param agent The resolved agent name.
+ * @param prompt The effective dispatch prompt.
+ */
+function stampPlannerDispatchBody(
+  st: DispatchGuardState,
+  sessionID: string,
+  agent: string,
+  prompt: string,
+): void {
+  if (agent !== st.config.agents.planner) return
+  st.plannerPlanTarget.set(sessionID, st.gates.promptPlanNames(prompt))
+  st.plannerDispatchAt.set(sessionID, Date.now())
+  st.boundTargets()
+  st.boundDispatches()
+}
+
+/**
  * The single admitted-dispatch exit: advance the loop counters (the check
  * half ran at guard entry; a refusal never reaches this line, so blocked
- * attempts draw down nothing), then journal the dispatch at guard exit. Both
- * halves stay paired here so the metering can never run without its journal
- * entry nor the other way around. The waiver verdict is threaded in from the
- * budget guard's admission-time snapshot: the commit never re-reads the
- * waiver, because a later guard (the reviewer gate) may have consumed it in
- * between.
+ * attempts draw down nothing), stamp the planner dispatch's admit-time
+ * bookkeeping, then journal the dispatch at guard exit. Both halves stay
+ * paired here so the metering can never run without its journal entry nor
+ * the other way around. The waiver verdict is threaded in from the budget
+ * guard's admission-time snapshot: the commit never re-reads the waiver,
+ * because a later guard (the reviewer gate) may have consumed it in between.
  * @param st The dispatch-guard state.
  * @param sessionID The dispatching session ID.
  * @param agent The resolved agent name.
+ * @param prompt The effective dispatch prompt (the planner arm's plan-name
+ *     candidates source).
  * @param description The trace-gated dispatch description.
  * @param waived The budget guard's admission-time waiver-exemption verdict.
  */
@@ -250,10 +268,12 @@ function allowDispatchBody(
   st: DispatchGuardState,
   sessionID: string,
   agent: string,
+  prompt: string,
   description: string,
   waived: boolean,
   promptHash: string,
 ): void {
+  stampPlannerDispatchBody(st, sessionID, agent, prompt)
   st.gates.countDispatch(sessionID, st.ledger, agent, waived)
   st.recordDispatch(sessionID, agent, description, false, promptHash)
 }
@@ -638,7 +658,7 @@ async function guardExecutorDispatch(
 ): Promise<boolean> {
   const maintenance = await classifyMaintenanceDispatchBody(st, sessionID, prompt)
   if (maintenance === "admit") {
-    allowDispatchBody(st, sessionID, agent, description, waived, promptHash)
+    allowDispatchBody(st, sessionID, agent, prompt, description, waived, promptHash)
     return true
   }
   if (maintenance === "capped") {
@@ -648,7 +668,7 @@ async function guardExecutorDispatch(
   // a waiver-covered executor dispatch is exempted inside the guard.
   loopSuspensionFailOpen(st, sessionID, "test")
   if (consumePlanGrantBody(st, sessionID, agent)) {
-    allowDispatchBody(st, sessionID, agent, description, waived, promptHash)
+    allowDispatchBody(st, sessionID, agent, prompt, description, waived, promptHash)
     return true
   }
   await enforceExecutorGatesBody(st, sessionID, prompt)
@@ -662,6 +682,7 @@ async function guardExecutorDispatch(
  * @param st The dispatch-guard state.
  * @param sessionID The dispatching session ID.
  * @param agent The resolved agent name.
+ * @param prompt The effective dispatch prompt.
  * @param description The trace-gated dispatch description.
  * @returns True when the dispatch was settled inside this arm (the caller
  *     returns without running the guard chain).
@@ -670,6 +691,7 @@ function dormantDispatchArm(
   st: DispatchGuardState,
   sessionID: string,
   agent: string,
+  prompt: string,
   description: string,
   promptHash: string,
 ): boolean {
@@ -682,7 +704,7 @@ function dormantDispatchArm(
     // armed enforcement is itself governed.
     return false
   }
-  allowDispatchBody(st, sessionID, agent, description, false, promptHash)
+  allowDispatchBody(st, sessionID, agent, prompt, description, false, promptHash)
   if (isReviewerAgent(st.config.agents, agent)) {
     // Symmetry with the engaged path: the ensemble counter and its journal
     // entry live outside countDispatch, so the dormant arm must count the
@@ -906,7 +928,7 @@ async function guardedTaskDispatchBody(
   st.dispatchPromptHashes.set(dispatchStampKey(sessionID, agent), promptHash)
   evictTo(st.dispatchPromptHashes, st.config.maxSessions)
   try {
-    if (dormantDispatchArm(st, sessionID, agent, description, promptHash)) return prompt
+    if (dormantDispatchArm(st, sessionID, agent, prompt, description, promptHash)) return prompt
     waived = dispatchBudgetBody(st, sessionID, agent)
     if (isReviewerAgent(st.config.agents, agent)) {
       // Review-kind loop suspension sits before the evidence recheck: a
@@ -943,7 +965,7 @@ async function guardedTaskDispatchBody(
     }
     return await admitAfterPauses(st, sessionID, agent, prompt, description, waived, promptHash)
   } catch (e) {
-    if (st.dispatchBlockOutcome(e, sessionID, agent, description, waived, promptHash)) {
+    if (st.dispatchBlockOutcome(e, sessionID, agent, prompt, description, waived, promptHash)) {
       return prompt
     }
     throw e
@@ -982,7 +1004,7 @@ async function admitAfterPauses(
     return prompt
   }
   if (agent === st.config.agents.planner) planReviewArmFailOpen(st, sessionID)
-  allowDispatchBody(st, sessionID, agent, description, waived, promptHash)
+  allowDispatchBody(st, sessionID, agent, prompt, description, waived, promptHash)
   return prompt
 }
 
@@ -1151,6 +1173,7 @@ export function createDispatchGuard(st: DispatchGuardState): {
   allowDispatch(
     sessionID: string,
     agent: string,
+    prompt: string,
     description: string,
     waived: boolean,
     promptHash: string,
@@ -1160,7 +1183,7 @@ export function createDispatchGuard(st: DispatchGuardState): {
     handleTaskDispatch: (event) => handleTaskDispatchBody(st, event),
     guardedTaskDispatch: (sessionID, agent, prompt, description) =>
       guardedTaskDispatchBody(st, sessionID, agent, prompt, description),
-    allowDispatch: (sessionID, agent, description, waived, promptHash) =>
-      allowDispatchBody(st, sessionID, agent, description, waived, promptHash),
+    allowDispatch: (sessionID, agent, prompt, description, waived, promptHash) =>
+      allowDispatchBody(st, sessionID, agent, prompt, description, waived, promptHash),
   }
 }

@@ -610,6 +610,11 @@ test("a suppressed loop-cap block falls back to the agent name as its would-bloc
     1,
     "the suppressed dispatch is metered like an admit",
   )
+  assert.equal(
+    ctx.plannerDispatchAt.has("p1"),
+    true,
+    "the suppressed planner admit stamped the freshness anchor",
+  )
 })
 
 /** The ladder's final rung: a suppressed block with no stamped cause and no

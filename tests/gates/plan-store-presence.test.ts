@@ -98,9 +98,8 @@ function coreWith(config: Partial<TurnstileConfig>): {
 
 /**
  * Dispatches one task dispatch through the execute.before path, asserting
- * whether it throws a deliberate block. The full path (prologue included)
- * is required for the planner leg: the freshness anchor is stamped in the
- * dispatch prologue, exactly as production dispatches are.
+ * whether it throws a deliberate block. The full path mirrors production
+ * dispatches: the freshness anchor stamps at the admitted-dispatch exit.
  * @param ctx The hooks-core context.
  * @param sessionID The dispatching session.
  * @param agent The agent name to dispatch.
@@ -471,6 +470,38 @@ test("planner-plan presence: an admission reset (either arm) clears the anchor",
   await dispatchExpect(ctx, "p1", "planner", "plan it again", false)
   ctx.resetTaskScope("p1", true)
   assert.equal(ctx.plannerDispatchAt.has("p1"), false, "the carry arm cleared the anchor")
+})
+
+test("planner-plan presence: a leg-cap-refused planner re-dispatch leaves the recorded plan fresh", async () => {
+  const { ctx } = coreWith({ maxPlannerRounds: 2 })
+  await dispatchExpect(ctx, "p1", "planner", "plan it", false)
+  await dispatchExpect(ctx, "p1", "planner", "plan it", false)
+  // Backdate the anchor: a refused attempt that re-stamped it would read
+  // strictly later, so the unmoved-anchor assertion is deterministic.
+  ctx.plannerDispatchAt.set("p1", Date.now() - 60_000)
+  const anchorMs = ctx.plannerDispatchAt.get("p1")!
+  assert.equal(seedPlanRow(ctx, "p1", PLAN_TEXT, "plan.md", new Date(anchorMs).toISOString()), true)
+  await dispatchExpect(ctx, "p1", "planner", "plan it again", true) // the leg cap refuses
+  assert.equal(ctx.plannerDispatchAt.get("p1"), anchorMs, "the refused attempt moved no anchor")
+  await dispatchExpect(ctx, "p1", "plan-reviewer", "review plan.md", false) // the recorded plan still admits
+})
+
+test("planner-plan presence: a budget-refused planner re-dispatch leaves the anchor unmoved", async () => {
+  const { ctx } = coreWith({ maxTotalDispatches: 2 })
+  await dispatchExpect(ctx, "p1", "planner", "plan it", false)
+  await dispatchExpect(ctx, "p1", "planner", "plan it", false)
+  ctx.plannerDispatchAt.set("p1", Date.now() - 60_000)
+  const anchorMs = ctx.plannerDispatchAt.get("p1")!
+  await dispatchExpect(ctx, "p1", "planner", "plan it again", true) // the total budget refuses
+  assert.equal(ctx.plannerDispatchAt.get("p1"), anchorMs, "the refused attempt moved no anchor")
+})
+
+test("planner-plan presence: a refused planner re-dispatch keeps the admitted round's plan-name candidates", async () => {
+  const { ctx } = coreWith({ maxPlannerRounds: 2 })
+  await dispatchExpect(ctx, "p1", "planner", "write plans/plan-a.md", false)
+  await dispatchExpect(ctx, "p1", "planner", "write plans/plan-a.md", false)
+  await dispatchExpect(ctx, "p1", "planner", "write plans/plan-b.md instead", true) // refused
+  assert.deepEqual(ctx.plannerPlanTarget.get("p1"), ["plan-a.md"])
 })
 // ── The echo-ingestion unit ──────────────────────────────────────────────────
 
