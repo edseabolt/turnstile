@@ -690,6 +690,39 @@ test("plans-store: a title-less template plan still resolves to its first headin
   }
 })
 
+test("plans-store: planNameFromHeading derives the name from a deeper heading title", () => {
+  assert.equal(
+    planNameFromHeading("## Plan: fix login redirect loop\n\n## Decomposition\n\n- chunk\n"),
+    "plan-fix-login-redirect-loop.md",
+  )
+  assert.equal(planNameFromHeading("### Plan: deep title\n\nbody\n"), "plan-deep-title.md")
+})
+
+test("plans-store: planNameFromHeading falls through a degenerate shallower heading", () => {
+  assert.equal(planNameFromHeading("# --- \n## Real Title\n"), "real-title.md")
+})
+
+test("plans-store: resolvePlanRowName lets a deeper heading own the row and still honors a stored candidate", () => {
+  const titled = "## Plan: h2 titled plan\n\n## Decomposition\n\n- chunk\n"
+  const { port, opened } = openedStore()
+  try {
+    assert.equal(resolvePlanRowName(port, "/p", [], titled), "plan-h2-titled-plan.md")
+    recordDraftPlan(port, "/p", "stored-row.md", "## Decomposition\n- other\n")
+    assert.equal(
+      resolvePlanRowName(port, "/p", ["stored-row.md"], titled),
+      "stored-row.md",
+      "the stored row's own name stands over the heading name",
+    )
+    assert.equal(
+      resolvePlanRowName(port, "/p", ["Plan-H2-Titled-Plan.md"], titled),
+      "plan-h2-titled-plan.md",
+      "the agreement with the H2 heading is case-insensitive",
+    )
+  } finally {
+    closeDatabase(opened)
+  }
+})
+
 test("plans-store: two plans with distinct title headings record as two coexisting rows", () => {
   const first = "# Plan: first task\n\nFirst work.\n"
   const second = "# Plan: second task\n\nSecond work.\n"
@@ -958,7 +991,7 @@ test("plans-store: resolvePlanRowName matches an existing row regardless of case
 test("plans-store: resolvePlanRowName keeps one valid candidate for a heading-less body", () => {
   const { port, opened } = openedStore()
   try {
-    const headless = "body text\n## Decomposition\n- step"
+    const headless = `body text\n${CANONICAL_NO_DECOMPOSITION}\n`
     assert.equal(resolvePlanRowName(port, "/p", ["target.md"], headless), "target.md")
     assert.equal(resolvePlanRowName(port, "/p", ["a.md", "b.md"], headless), "")
     assert.equal(resolvePlanRowName(port, "/p", [], headless), "")
@@ -1044,9 +1077,12 @@ test("plans-store: ingestStrictDraftPlan leaves an existing row untouched", () =
 test("plans-store: ingestStrictDraftPlan ingests nothing without a resolvable name", () => {
   const { port, opened } = openedStore()
   try {
-    // A marker-bearing body with no heading and no candidates resolves no
-    // row name, so nothing records.
-    assert.equal(ingestStrictDraftPlan(port, "/p", [], "body\n## Decomposition\n- step"), false)
+    // A declaration-bearing body with no heading and no candidates resolves
+    // no row name, so nothing records.
+    assert.equal(
+      ingestStrictDraftPlan(port, "/p", [], `body\n${CANONICAL_NO_DECOMPOSITION}\n`),
+      false,
+    )
     assert.equal(planText(port, "/p", "body.md"), null)
   } finally {
     closeDatabase(opened)
