@@ -1480,6 +1480,19 @@ describe("enforcement wiring: planner plan capture", () => {
       ],
     )
   })
+  test("a planner stop titled with an H2 heading records the draft under the derived name", () => {
+    const { deps, store } = makeDeps()
+    assert.deepEqual(runHookWithState(dispatchPayload("planner"), deps), { action: "allow" })
+    // The stop carries no H1 title and the dispatch named no candidate: the
+    // H2 title derives the row name, so the draft records instead of
+    // dropping with the no-name journal row.
+    const body = "## Plan: h2 titled plan\n\n## Decomposition\n- chunk\n"
+    assert.deepEqual(runHookWithState(childStopPayload(body, ""), deps), { action: "allow" })
+    const rows = planRows(deps, store)
+    assert.equal(rows.length, 1)
+    assert.equal(rows[0]!.name, "plan-h2-titled-plan.md")
+    assert.equal(rows[0]!.plan, body)
+  })
   test("a planner stop whose leg is already credited still records the draft once", () => {
     const { deps, store, telemetry } = makeDeps()
     const leg = { agent_transcript_path: "/tmp/child.jsonl" }
@@ -1566,11 +1579,17 @@ describe("enforcement wiring: planner plan capture", () => {
   test("a plan-shaped planner delivery with no resolvable name journals the name drop", () => {
     const { deps, store, telemetry } = makeDeps()
     runHookWithState(dispatchPayload("planner"), deps)
-    // The H2 marker admits the body, but no `# ` heading derives a name and
-    // the dispatch prompt named no candidate: the delivery drops.
-    assert.deepEqual(runHookWithState(childStopPayload("## Decomposition\n- chunk\n", ""), deps), {
-      action: "allow",
-    })
+    // The canonical declaration admits the body, no heading derives a name,
+    // and the dispatch prompt named no candidate: the delivery drops.
+    assert.deepEqual(
+      runHookWithState(
+        childStopPayload("No decomposition: 1 file, 2 independently testable outcomes.\n", ""),
+        deps,
+      ),
+      {
+        action: "allow",
+      },
+    )
     assert.equal(planRows(deps, store).length, 0)
     assert.deepEqual(telemetry, [
       { type: "error", error: "planner plan delivery dropped: no plan name" },
@@ -1796,10 +1815,13 @@ describe("enforcement wiring: planner plan capture", () => {
     const { deps, store, telemetry } = makeDeps()
     const leg = { agent_transcript_path: "/tmp/p.jsonl" }
     runHookWithState(childStopPayload(PLAN_H1, "planner", leg), deps)
-    // A seen leg holds no dispatch candidates, so the H2-only body admits
-    // but resolves no row name: the delivery drops visibly.
+    // A seen leg holds no dispatch candidates, so the declaration-only body
+    // admits but resolves no row name: the delivery drops visibly.
     assert.deepEqual(
-      runHookWithState(childStopPayload("## Decomposition\n- chunk\n", "planner", leg), deps),
+      runHookWithState(
+        childStopPayload("No decomposition: 1 file, 2 independently testable outcomes.\n", "planner", leg),
+        deps,
+      ),
       {
         action: "allow",
       },

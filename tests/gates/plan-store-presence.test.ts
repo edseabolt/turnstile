@@ -224,14 +224,14 @@ test("planner-plan presence: a foreign fresh row cannot admit a prompt whose pla
     seedPlanRow(ctx, "p1", PLAN_TEXT, "plan.md", new Date(anchorMs + 60_000).toISOString()),
     true,
   )
-  // Heading-less embedded body and no named candidates: no row name
-  // resolves, so the echo cannot recover the plan, and the fresh hit is
-  // the foreign row.
+  // The embedded fence carries the marker in prose (no heading line) and
+  // no named candidates: no row name resolves, so the echo cannot recover
+  // the plan, and the fresh hit is the foreign row.
   await dispatchExpect(
     ctx,
     "p1",
     "plan-reviewer",
-    "review this:\n```md\n## Decomposition\n\n- chunk-1\n```",
+    "review this:\n```md\nthe plan carries no ## Decomposition section\n```",
     true,
   )
   assert.deepEqual(
@@ -575,9 +575,12 @@ test("ingestPlanEcho: a heading derives the row name without candidates", () => 
 
 test("ingestPlanEcho: an unresolvable row name ingests nothing", () => {
   const { port, dir } = openedPort()
-  // The fenced body carries the marker but no `# ` heading and no
-  // candidates, so no valid row name resolves.
-  assert.equal(ingestPlanEcho(port, dir, [], fenced("body\n## Decomposition\n- chunk-1")), false)
+  // The fenced body carries the marker (in prose, so no heading line
+  // derives a name) and no candidates, so no valid row name resolves.
+  assert.equal(
+    ingestPlanEcho(port, dir, [], fenced("the plan carries no ## Decomposition section")),
+    false,
+  )
 })
 
 test("ingestPlanEcho: a hostile store journals and reports false", () => {

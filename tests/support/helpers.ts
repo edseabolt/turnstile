@@ -504,8 +504,8 @@ export function seedDraftPlans(
  * keyed under the context's resolved project dir for the session.
  * @param ctx The hooks-core context (its journaler is the plan-store port).
  * @param sessionID The parent session whose project dir scopes the row.
- * @param text The plan text to record (the row name derives from its first
- *     `# ` heading when `name` is omitted).
+ * @param text The plan text to record (the row name derives from its
+ *     shallowest heading when `name` is omitted).
  * @param name Optional explicit plan row name.
  * @param updatedAt Optional exact `updatedAt` stamp to re-stamp the row
  *     with after the record (the equal-timestamp seam: a boundary test

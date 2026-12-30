@@ -118,11 +118,13 @@ OpenCode context draft, `appendPlannerDropBody`; the replayed
 so an unrecorded plan is never presented as ready.
 
 Row names resolve through one rule (`resolvePlanRowName` in
-`src/gates/plans-store.ts`): the plan's first heading owns the name. A
-dispatch prompt's `*.md` mention names the row only when it agrees with
-that heading or already names an existing row (a re-plan supersedes in
-place). So a prose doc citation ("follow AGENTS.md") never names a plan
-row.
+`src/gates/plans-store.ts`): the plan's own heading derives the name
+(`planNameFromHeading` scans the ATX heading levels shallowest-first and
+slugs the first line at the shallowest level that yields a valid name,
+fenced blocks excluded). A dispatch prompt's `*.md` mention names the row
+only when it agrees with that heading or already names an existing row (a
+re-plan supersedes in place). So a prose doc citation ("follow AGENTS.md")
+never names a plan row.
 
 The planner template mandates a task-specific first heading
 (`# Plan: <short task slug>`, see `agents/planner.md`), so
@@ -130,8 +132,12 @@ template-compliant plans name uniquely. Tasks whose slugs differ never
 collapse onto one shared row name (`objective.md` under the earlier
 template), and a delivery never supersedes an earlier task's row unless
 the two share a slug. A delivery that ignores the mandate still resolves
-to its first heading's name. The sole-row binding fallback, the journaled
-drop, and the presence gate stay the fail-safe backstops for that shape.
+to its heading-derived name: a delivery titled with a deeper heading
+level (for example `## Plan: fix login`) derives the same style of name
+from that heading. A plan-shaped body with no heading at all still drops
+with the journaled `no plan name` reason. The sole-row binding fallback,
+the journaled drop, and the presence gate stay the fail-safe backstops
+for that shape.
 
 A concurrent session's plan write in the same project after this parent's
 planner dispatch can no longer admit this parent's reviewer dispatch when
