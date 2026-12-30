@@ -247,9 +247,9 @@ test("a marker-bearing planner delivery with no resolvable name records nothing"
       type: "session.created",
       data: { sessionID: "c1", parentID: "p1", agent: "planner" },
     })
-    // The body carries the marker but derives no heading and the dispatch
-    // names no candidate: the naming rule resolves "" and the delivery is
-    // dropped with the no-name journal row.
+    // The body carries the canonical declaration but derives no heading and
+    // the dispatch names no candidate: the naming rule resolves "" and the
+    // delivery is dropped with the no-name journal row.
     await callTool(h, "execute.before", {
       tool: "task",
       sessionID: "p1",
@@ -259,7 +259,9 @@ test("a marker-bearing planner delivery with no resolvable name records nothing"
       tool: "task",
       sessionID: "c1",
       input: { agent: "planner" },
-      result: { output: "Body text, no heading.\n\n## Decomposition\n\n- step one\n" },
+      result: {
+        output: "Body text, no heading.\n\nNo decomposition: 1 file, 2 independently testable outcomes.\n",
+      },
     })
     assert.deepEqual(planRows(metricsDir, project), [])
     const drops = journalEntries(metricsDir).filter(
@@ -267,6 +269,37 @@ test("a marker-bearing planner delivery with no resolvable name records nothing"
     )
     assert.equal(drops.length, 1)
     assert.match(String(drops[0]!.error), /no plan name/)
+  } finally {
+    restore()
+  }
+})
+
+test("a planner delivery titled with an H2 heading records under its derived name", async () => {
+  const { h, metricsDir, project, restore } = await boot()
+  try {
+    await h.pushEvent({
+      type: "session.created",
+      data: { sessionID: "c1", parentID: "p1", agent: "planner" },
+    })
+    // The delivery carries no H1 title and the dispatch names no candidate:
+    // the H2 title derives the row name, so the plan records instead of
+    // dropping with the no-name journal row.
+    await callTool(h, "execute.before", {
+      tool: "task",
+      sessionID: "p1",
+      input: { agent: "planner", prompt: "Write the plan." },
+    })
+    const output = "## Plan: h2 titled delivery\n\n## Decomposition\n\n- step one\n"
+    await callTool(h, "execute.after", {
+      tool: "task",
+      sessionID: "c1",
+      input: { agent: "planner" },
+      result: { output },
+    })
+    const rows = planRows(metricsDir, project)
+    assert.equal(rows.length, 1)
+    assert.equal(rows[0]!.name, "plan-h2-titled-delivery.md")
+    assert.equal(rows[0]!.plan, output)
   } finally {
     restore()
   }
@@ -562,10 +595,13 @@ test("the planner recorder reports its drop reasons without throwing", () => {
     recorded: false,
     reason: "no plan-shaped body",
   })
-  assert.deepEqual(recordPlannerPlanDelivery(dropping, "c1", "## Decomposition\n- chunk\n"), {
-    recorded: false,
-    reason: "no plan name",
-  })
+  assert.deepEqual(
+    recordPlannerPlanDelivery(dropping, "c1", "No decomposition: 1 file, 2 independently testable outcomes.\n"),
+    {
+      recorded: false,
+      reason: "no plan name",
+    },
+  )
   const hostile = {
     ledger: {
       parentOf: () => {
