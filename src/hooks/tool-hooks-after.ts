@@ -197,7 +197,7 @@ async function attributePlanDelivery(
  * declaration a below-trigger plan carries) records,
  * so a background-dispatch notification or other planless delivery journals
  * a one-line drop row and records nothing. The row name resolves through the
- * shared rule ({@link resolvePlanRowName}): the plan's first `# ` heading
+ * shared rule ({@link resolvePlanRowName}): the plan's heading-derived name
  * owns it, a dispatch prompt's `*.md` candidate only when it agrees with the
  * heading or already names an existing row, else the single candidate; a
  * delivery with no resolvable name is dropped with a one-line journal row

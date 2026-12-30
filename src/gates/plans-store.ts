@@ -700,7 +700,8 @@ function existingPlanRowsByName(
 
 /**
  * Resolves the row name a delivered plan records under: the plan's own
- * first-heading name ({@link planNameFromHeading}) owns the row. A dispatch
+ * heading-derived name ({@link planNameFromHeading}: the shallowest
+ * heading level that yields a valid name) owns the row. A dispatch
  * prompt's `*.md` candidate is trusted only when its {@link normalizePlanName}
  * form equals that heading name (case-insensitive) or already names an
  * existing row for the project, matched case-insensitively against the
@@ -790,6 +791,8 @@ export function ingestStrictDraftPlan(
 const FENCED_BLOCK_RE = /```[^\n]*\n([\s\S]*?)```/g
 /** The extension every derived plan row name carries. */
 const PLAN_NAME_EXTENSION = ".md"
+/** The deepest ATX heading level the row-name derivation scans. */
+const MAX_NAME_HEADING_LEVEL = 6
 /** Line-start H1 form of the plan-structure heading. */
 const H1_DECOMPOSITION_RE = /^# Decomposition(?:\s|$)/m
 /**
@@ -877,32 +880,57 @@ function looksLikePlanBody(body: string): boolean {
   return /(?:^|\n)#{1,6} \S/.test(body)
 }
 /**
- * Derives a plan row name from a delivered plan's first `# ` heading: the
- * heading text slugged (lowercased, non-name characters collapsed to `-`,
- * trimmed) with the `.md` extension, then validated through the same name
- * alphabet every row name passes. The slug is truncated to fit the row-name
- * length cap (`MAX_REPLAY_NAME_LEN`, minus the extension) so a long heading
- * still derives a valid name instead of dropping; the truncation re-trims
- * the slug's trailing separator characters, keeping the result
- * deterministic and inside the name alphabet. Fenced code blocks are
- * skipped, so a fenced snippet's `# ` comment line is never taken for the
- * plan's title. Used when a planner delivery names no
- * plan file: the plan still needs a stable row identity.
- * @param text The delivered plan text.
- * @returns The derived name, or `""` when no heading yields a valid name.
+ * Slugs one heading line's text into a validated plan row name: the text
+ * after the heading prefix lowercases, non-name characters collapse to `-`,
+ * the ends trim, and the slug truncates to the row-name length cap
+ * (`MAX_REPLAY_NAME_LEN`, minus the extension), re-trimming the trailing
+ * separators the truncation can expose. The result carries the `.md`
+ * extension and passes through the same name alphabet every row name
+ * validates against.
+ * @param line The heading line.
+ * @param textStart The index where the heading's text starts (past the
+ *     `#`-run and the space).
+ * @returns The validated row name, or `""` when the text slugs to nothing.
  */
-export function planNameFromHeading(text: string): string {
-  const unfenced = text.replace(FENCED_BLOCK_RE, "")
-  const line = unfenced.split("\n").find((l) => l.startsWith("# "))
-  if (line === undefined) return ""
+function headingSlug(line: string, textStart: number): string {
   const slug = line
-    .slice(2)
+    .slice(textStart)
     .toLowerCase()
     .replace(/[^a-z0-9._-]+/g, "-")
     .replace(/^[-.]+|[-.]+$/g, "")
     .slice(0, MAX_REPLAY_NAME_LEN - PLAN_NAME_EXTENSION.length)
     .replace(/[-.]+$/g, "")
   return slug === "" ? "" : sanitizePlanName(`${slug}${PLAN_NAME_EXTENSION}`)
+}
+/**
+ * Derives a plan row name from a delivered plan's own heading: the ATX
+ * heading levels are scanned shallowest-first, and the first line at the
+ * shallowest level whose heading slugs to a valid name wins (`# Plan: fix
+ * login` and `## Plan: fix login` both derive `plan-fix-login.md`). The
+ * heading text slugs (lowercased, non-name characters collapsed to `-`,
+ * trimmed) with the `.md` extension, then validated through the same name
+ * alphabet every row name passes. The slug is truncated to fit the row-name
+ * length cap (`MAX_REPLAY_NAME_LEN`, minus the extension) so a long heading
+ * still derives a valid name instead of dropping; the truncation re-trims
+ * the slug's trailing separator characters, keeping the result
+ * deterministic and inside the name alphabet. A degenerate slug at a
+ * shallower level (a heading of only non-name characters) falls through to
+ * the deeper levels. Fenced code blocks are skipped, so a fenced snippet's
+ * `# ` comment line is never taken for the plan's title. Used when a
+ * planner delivery names no plan file: the plan still needs a stable row
+ * identity.
+ * @param text The delivered plan text.
+ * @returns The derived name, or `""` when no heading yields a valid name.
+ */
+export function planNameFromHeading(text: string): string {
+  const lines = text.replace(FENCED_BLOCK_RE, "").split("\n")
+  for (let level = 1; level <= MAX_NAME_HEADING_LEVEL; level++) {
+    const line = lines.find((l) => l.startsWith(`${"#".repeat(level)} `))
+    if (line === undefined) continue
+    const name = headingSlug(line, level + 1)
+    if (name !== "") return name
+  }
+  return ""
 }
 /**
  * Resolves the plan a task is working against: the most recently updated

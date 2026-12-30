@@ -350,9 +350,10 @@ describe("plan gate", () => {
 
   test("a plan-reviewer dispatch whose embedded plan matches no stored row blocks", () => {
     const fx = track(makePlansStore("## Decomposition\n\n- unrelated\n"))
-    // Heading-less embedded body: no row name resolves, so the echo queues
-    // nothing and the attribution guard sees embedded content no row holds.
-    const prompt = "review this\n```md\n## Decomposition\n\n- chunk-1\n```\n"
+    // The embedded fence carries the marker in prose (no heading line): no
+    // row name resolves, so the echo queues nothing and the attribution
+    // guard sees embedded content no row holds.
+    const prompt = "review this\n```md\nthe plan carries no ## Decomposition section\n```\n"
     const deps = planDeps(fx, "", "plan-reviewer", false, prompt)
     const verdict = planGate(dispatchEvent("Task"), deps)
     assert.equal(verdict.action, "block")
@@ -364,8 +365,12 @@ describe("plan gate", () => {
   })
 
   test("the embedded-plan block skips when a stored row holds the content", () => {
-    const fx = track(makePlansStore("## Decomposition\n\n- chunk-1\n"))
-    const prompt = "review this\n```md\n## Decomposition\n\n- chunk-1\n```\n"
+    // The embedded fence carries the marker in prose (no heading line, so
+    // the echo resolves no target) and the stored row holds the same body:
+    // the attribution guard's content match admits the dispatch.
+    const body = "the plan carries no ## Decomposition section\n"
+    const fx = track(makePlansStore(body))
+    const prompt = `review this\n\`\`\`md\n${body}\`\`\`\n`
     assert.deepEqual(
       planGate(dispatchEvent("Task"), planDeps(fx, "", "plan-reviewer", false, prompt)),
       {
@@ -376,7 +381,7 @@ describe("plan gate", () => {
 
   test("the attribution guard decides before the pending pause", () => {
     const fx = track(makePlansStore("## Decomposition\n\n- unrelated\n"))
-    const prompt = "review this\n```md\n## Decomposition\n\n- chunk-1\n```\n"
+    const prompt = "review this\n```md\nthe plan carries no ## Decomposition section\n```\n"
     // Both blocks are armed: the presence message wins because the guard
     // runs before the pause check (fail-toward-strict ordering).
     const deps = {
@@ -404,7 +409,7 @@ describe("plan gate", () => {
         "",
         "plan-reviewer",
         false,
-        "review this\n```md\n## Decomposition\n\n- chunk-1\n```\n",
+        "review this\n```md\nthe plan carries no ## Decomposition section\n```\n",
       ),
       get plans(): ReturnType<typeof createPlansScanCache> {
         throw new Error("hostile scan")
@@ -431,7 +436,7 @@ describe("plan gate", () => {
         "",
         "plan-reviewer",
         false,
-        "review this\n```md\n## Decomposition\n\n- chunk-1\n```\n",
+        "review this\n```md\nthe plan carries no ## Decomposition section\n```\n",
       ),
       get plans(): ReturnType<typeof createPlansScanCache> {
         throw new Error("hostile scan")
