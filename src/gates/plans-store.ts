@@ -701,7 +701,7 @@ function existingPlanRowsByName(
 /**
  * Resolves the row name a delivered plan records under: the plan's own
  * heading-derived name ({@link planNameFromHeading}: the shallowest
- * heading level present) owns the row. A dispatch
+ * heading level that yields a valid name) owns the row. A dispatch
  * prompt's `*.md` candidate is trusted only when its {@link normalizePlanName}
  * form equals that heading name (case-insensitive) or already names an
  * existing row for the project, matched case-insensitively against the
