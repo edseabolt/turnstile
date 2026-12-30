@@ -365,8 +365,12 @@ describe("plan gate", () => {
   })
 
   test("the embedded-plan block skips when a stored row holds the content", () => {
-    const fx = track(makePlansStore("## Decomposition\n\n- chunk-1\n"))
-    const prompt = "review this\n```md\n## Decomposition\n\n- chunk-1\n```\n"
+    // The embedded fence carries the marker in prose (no heading line, so
+    // the echo resolves no target) and the stored row holds the same body:
+    // the attribution guard's content match admits the dispatch.
+    const body = "the plan carries no ## Decomposition section\n"
+    const fx = track(makePlansStore(body))
+    const prompt = `review this\n\`\`\`md\n${body}\`\`\`\n`
     assert.deepEqual(
       planGate(dispatchEvent("Task"), planDeps(fx, "", "plan-reviewer", false, prompt)),
       {
@@ -432,7 +436,7 @@ describe("plan gate", () => {
         "",
         "plan-reviewer",
         false,
-        "review this\n```md\n## Decomposition\n\n- chunk-1\n```\n",
+        "review this\n```md\nthe plan carries no ## Decomposition section\n```\n",
       ),
       get plans(): ReturnType<typeof createPlansScanCache> {
         throw new Error("hostile scan")
