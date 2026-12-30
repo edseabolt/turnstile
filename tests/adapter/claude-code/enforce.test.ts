@@ -1819,7 +1819,11 @@ describe("enforcement wiring: planner plan capture", () => {
     // admits but resolves no row name: the delivery drops visibly.
     assert.deepEqual(
       runHookWithState(
-        childStopPayload("No decomposition: 1 file, 2 independently testable outcomes.\n", "planner", leg),
+        childStopPayload(
+          "No decomposition: 1 file, 2 independently testable outcomes.\n",
+          "planner",
+          leg,
+        ),
         deps,
       ),
       {

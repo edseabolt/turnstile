@@ -260,7 +260,8 @@ test("a marker-bearing planner delivery with no resolvable name records nothing"
       sessionID: "c1",
       input: { agent: "planner" },
       result: {
-        output: "Body text, no heading.\n\nNo decomposition: 1 file, 2 independently testable outcomes.\n",
+        output:
+          "Body text, no heading.\n\nNo decomposition: 1 file, 2 independently testable outcomes.\n",
       },
     })
     assert.deepEqual(planRows(metricsDir, project), [])
@@ -596,7 +597,11 @@ test("the planner recorder reports its drop reasons without throwing", () => {
     reason: "no plan-shaped body",
   })
   assert.deepEqual(
-    recordPlannerPlanDelivery(dropping, "c1", "No decomposition: 1 file, 2 independently testable outcomes.\n"),
+    recordPlannerPlanDelivery(
+      dropping,
+      "c1",
+      "No decomposition: 1 file, 2 independently testable outcomes.\n",
+    ),
     {
       recorded: false,
       reason: "no plan name",
