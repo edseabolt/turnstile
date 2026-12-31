@@ -14,28 +14,28 @@ command that did its job exits 0.
 
 ## Commands
 
-| Command       | What it does                                                                                        | Kind          |
-| ------------- | --------------------------------------------------------------------------------------------------- | ------------- |
-| `status`      | Per-session gate and plan state from the journal (`--check-updates` checks npm for a newer release) | read-only     |
-| `ps`          | The live pipeline view: children in flight and what the parent waits on                             | read-only     |
-| `evidence`    | A shareable evidence summary for one task (`--out` writes the artifact files)                       | read-only     |
-| `review`      | The per-task review bundle: plan verdicts, decomposition evidence, gate history, reviewer verdicts  | read-only     |
-| `stats`       | Aggregate rollups: near-miss rate, waiver frequency, block reasons, token and cost per task         | read-only     |
-| `log`         | One session's chronological journal timeline                                                        | read-only     |
-| `search`      | Free-text search over the journal entries                                                           | read-only     |
-| `prov`        | The decision-provenance ledger: journaled human decisions                                           | read-only     |
-| `prov-views`  | Derived views over the decision ledger (origin labels, chatter rate, taste drift)                   | read-only     |
-| `plans`       | Search the plan store, or list unapproved draft rows (`--drafts`)                                   | read-only     |
-| `follow`      | Print journal entries from a named cursor's persisted resume point (at-least-once)                  | writes cursor |
-| `trace`       | Append one trace event row; usable with the plugin off                                              | write         |
-| `config`      | Show or set the user-level config in the journal database's config table                            | write         |
-| `migrate`     | Convert the legacy file journals into the journal database                                          | write         |
-| `retention`   | Apply the configured journal retention cuts (runs at every session end with the plugin on)          | write         |
-| `plans-prune` | Select and delete plan-store rows whose text carries no `## Decomposition` marker (default dry-run) | write         |
-| `init`        | Install or sync artifacts into `~/.config/opencode`                                                 | write         |
-| `check`       | Verify installed artifacts against the install manifest                                             | read-only     |
-| `uninstall`   | Remove the installed artifacts (manifest-owned files only)                                          | write         |
-| `version`     | Print the installed package version                                                                 | read-only     |
+| Command       | What it does                                                                                                                                                                                                | Kind          |
+| ------------- | ----------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- | ------------- |
+| `status`      | Per-session gate and plan state from the journal (`--check-updates` checks npm for a newer release)                                                                                                         | read-only     |
+| `ps`          | The live pipeline view: children in flight and what the parent waits on                                                                                                                                     | read-only     |
+| `evidence`    | A shareable evidence summary for one task (`--out` writes the artifact files)                                                                                                                               | read-only     |
+| `review`      | The per-task review bundle: plan verdicts, decomposition evidence, gate history, reviewer verdicts                                                                                                          | read-only     |
+| `stats`       | Aggregate rollups: near-miss rate, waiver frequency, block reasons, token and cost per task                                                                                                                 | read-only     |
+| `log`         | One session's chronological journal timeline                                                                                                                                                                | read-only     |
+| `search`      | Free-text search over the journal entries                                                                                                                                                                   | read-only     |
+| `prov`        | The decision-provenance ledger: journaled human decisions                                                                                                                                                   | read-only     |
+| `prov-views`  | Derived views over the decision ledger (origin labels, chatter rate, taste drift)                                                                                                                           | read-only     |
+| `plans`       | Search the plan store, or list unapproved draft rows (`--drafts`)                                                                                                                                           | read-only     |
+| `follow`      | Print journal entries from a named cursor's persisted resume point (at-least-once)                                                                                                                          | writes cursor |
+| `trace`       | Append one trace event row; usable with the plugin off                                                                                                                                                      | write         |
+| `config`      | Show or set the user-level config in the journal database's config table                                                                                                                                    | write         |
+| `migrate`     | Convert the legacy file journals into the journal database                                                                                                                                                  | write         |
+| `retention`   | Apply the configured journal retention cuts (runs at every session end with the plugin on)                                                                                                                  | write         |
+| `plans-prune` | Select and delete unapproved draft plan-store rows that carry no plan shape (no `## Decomposition` heading and no `No decomposition:` declaration); approved rows are never auto-selected (default dry-run) | write         |
+| `init`        | Install or sync artifacts into `~/.config/opencode`                                                                                                                                                         | write         |
+| `check`       | Verify installed artifacts against the install manifest                                                                                                                                                     | read-only     |
+| `uninstall`   | Remove the installed artifacts (manifest-owned files only)                                                                                                                                                  | write         |
+| `version`     | Print the installed package version                                                                                                                                                                         | read-only     |
 
 "Read-only" means no journal rows are written. The read surfaces still open
 the journal database read-write, so a first read on a fresh home creates the

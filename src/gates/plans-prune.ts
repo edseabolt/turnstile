@@ -1,16 +1,18 @@
 /**
  * The plan store's maintenance surface (`opencode-turnstile plans-prune`).
  * Pre-shape-admission garbage rows (dispatch boilerplate and prompts recorded
- * as plans, some carrying credited human or reviewer approvals) are selected
- * by the same shape check the admission paths enforce and deleted through the
- * storage port, taking the durable approvals bound to them with the rows.
- * The journal's `GATE`/`VERDICT` history is untouched.
+ * as unapproved draft plans) are selected by the same shape check the
+ * admission paths enforce and deleted through the storage port. Approved rows
+ * (every scheme the approval read-back honors: `spec` and the legacy untagged
+ * shapes) and canonical no-decomposition plans are never auto-selected; an
+ * explicit `--key` remains the deliberate escape hatch for any row. The
+ * journal's `GATE`/`VERDICT` history is untouched.
  */
 
 import * as fs from "node:fs"
 import { join } from "node:path"
 
-import { carriesDecomposition } from "./plans-store.ts"
+import { DRAFT_SCHEME, carriesPlanShape } from "./plans-store.ts"
 import { projectScope } from "../state/ledger.ts"
 import { thrownReason } from "../journal/migrate-prune.ts"
 import type { ApprovalRow, JournalStore } from "../journal/store.ts"
@@ -23,8 +25,9 @@ import { emitJson, emitJsonError } from "../../scripts/envelope.mjs"
 export interface PruneCandidate {
   /** The approval row as read from the store. */
   row: ApprovalRow
-  /** `unshaped` when the row's text carries no Decomposition heading (either level);
-   * `key` when only an explicit `--key` named it. */
+  /** `unshaped` when the row is an unapproved draft whose text carries no plan
+   * shape (neither a Decomposition heading nor the canonical no-decomposition
+   * declaration); `key` when only an explicit `--key` named it. */
   reason: "unshaped" | "key"
 }
 
@@ -57,10 +60,12 @@ const PLANS_PRUNE_USAGE =
   "usage: opencode-turnstile plans-prune [--apply] [--project <dir>] [--key <key>]... [--json] [--help]"
 
 /**
- * Picks the rows to delete: a row whose text carries no Decomposition
- * heading (either level) is selected as `unshaped`; a textless row (`plan` null, out of the
- * marker criterion's scope) or a shaped row is selected as `key` only when
- * `keys` names its content key. A row matching both reports `unshaped`.
+ * Picks the rows to delete: an unapproved draft row (`scheme` `"draft"`) whose
+ * text carries no plan shape (`carriesPlanShape`: neither a Decomposition
+ * heading nor the canonical `No decomposition:` declaration) is selected as
+ * `unshaped`; every other row (approved, legacy-untagged, or textless) or a
+ * shaped row is selected as `key` only when `keys` names its content key. A
+ * row matching both reports `unshaped`.
  * @param rows The approval rows to judge.
  * @param keys The explicitly named content keys.
  * @returns One candidate per selected row, in scan order.
@@ -71,7 +76,7 @@ export function selectPruneCandidates(
 ): PruneCandidate[] {
   const selected: PruneCandidate[] = []
   for (const row of rows) {
-    if (row.plan !== null && !carriesDecomposition(row.plan))
+    if (row.plan !== null && row.scheme === DRAFT_SCHEME && !carriesPlanShape(row.plan))
       selected.push({ row, reason: "unshaped" })
     else if (keys.has(row.key)) selected.push({ row, reason: "key" })
   }
@@ -319,12 +324,15 @@ export function runPlansPruneCli(argv: readonly string[]): number {
   if (parsed.help) {
     process.stdout.write(
       `Usage: opencode-turnstile plans-prune [--apply] [--project <dir>] [--key <key>]... [--json] [--help]\n\n` +
-        `Select and delete plan-store rows whose text carries no Decomposition\n` +
-        `heading, either level (plus any --key-named rows); the default run is a dry-run listing and\n` +
-        `--apply deletes the selected rows in one write unit. --json prints the\n` +
-        `machine-readable report. A --key names a content hash, so it matches rows\n` +
-        `in every harness and project scope; --apply deletes them all (a multi-scope\n` +
-        `selection warns).\n`,
+        `Select and delete unapproved draft plan-store rows whose text carries\n` +
+        `no plan shape: neither a Decomposition heading (either level) nor the\n` +
+        `canonical No decomposition: declaration. Approved rows (spec scheme and\n` +
+        `legacy untagged) and declared no-decomposition plans are never picked\n` +
+        `automatically; the default run is a dry-run listing and --apply deletes\n` +
+        `the selected rows in one write unit. --json prints the machine-readable\n` +
+        `report. A --key names a content hash, so it matches and deletes any row\n` +
+        `it names in every harness and project scope, approved rows included (a\n` +
+        `multi-scope selection warns).\n`,
     )
     return 0
   }
