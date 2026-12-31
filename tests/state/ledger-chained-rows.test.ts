@@ -186,6 +186,7 @@ test("the plan-rekey row is chained", () => {
     createdAt: "2026-01-01T00:00:00.000Z",
     plan: null,
     provenance: null,
+    names: [],
   })
   const ledger = bootChained(metricsDir)
   assert.equal(

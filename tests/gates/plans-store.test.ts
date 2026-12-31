@@ -101,6 +101,7 @@ function row(overrides: Partial<ApprovalRow>): ApprovalRow {
     createdAt: "2026-01-01T00:00:00.000Z",
     plan: PLAN,
     provenance: null,
+    names: [],
     ...overrides,
   }
 }
@@ -113,6 +114,22 @@ test("plans-store: scanFromRows skips textless and hostile-name rows", () => {
   ])
   assert.deepEqual(scan.names, ["plan.md"])
   assert.equal(scan.key, `plan.md:${scan.fileKeys.get("plan.md")}`)
+})
+
+test("plans-store: scanFromRows maps prior names to their row and skips current-name collisions", () => {
+  const scan = scanFromRows([
+    row({ key: "k1", name: "b.md", names: ["a.md", "b.md"] }),
+    row({ key: "k2", name: "c.md", names: ["a.md"] }),
+  ])
+  assert.equal(scan.aliases.get("a.md"), "c.md", "the current row name wins a collision")
+  assert.equal(scan.aliases.size, 1)
+})
+
+test("plans-store: scanWithDraftRows copies the alias map unchanged", () => {
+  const scan = scanFromRows([row({ key: "k1", name: "b.md", names: ["a.md"] })])
+  const merged = scanWithDraftRows(scan, [{ name: "d.md", body: PLAN }])
+  assert.deepEqual([...merged.aliases], [...scan.aliases])
+  assert.deepEqual([...merged.aliases.entries()], [["a.md", "b.md"]])
 })
 
 test("plans-store: carriesPlanShape admits the declaration and the heading, not prose", () => {
@@ -343,6 +360,47 @@ test("plans-store: recordDraftPlan supersedes an earlier row under the same name
   }
 })
 
+test("plans-store: a same-content re-record under a new name renames the row and records the prior name", () => {
+  const { port, opened } = openedStore()
+  try {
+    assert.equal(recordDraftPlan(port, "/p", "a.md", PLAN), true)
+    assert.equal(recordDraftPlan(port, "/p", "b.md", PLAN), true)
+    const rows = port.store.approvalsForProject("test", projectScope("/p"))
+    assert.equal(rows.length, 1, "the same content key is one row")
+    assert.equal(rows[0]!.name, "b.md")
+    assert.deepEqual(rows[0]!.names, ["a.md"])
+  } finally {
+    closeDatabase(opened)
+  }
+})
+
+test("plans-store: an unchanged-name re-record keeps the row's name history", () => {
+  const { port, opened } = openedStore()
+  try {
+    assert.equal(recordDraftPlan(port, "/p", "a.md", PLAN), true)
+    assert.equal(recordDraftPlan(port, "/p", "b.md", PLAN), true)
+    assert.equal(recordDraftPlan(port, "/p", "b.md", PLAN), true)
+    const rows = port.store.approvalsForProject("test", projectScope("/p"))
+    assert.deepEqual(rows[0]!.names, ["a.md"], "no duplicate history entry")
+  } finally {
+    closeDatabase(opened)
+  }
+})
+
+test("plans-store: a re-record chain accumulates each prior name once", () => {
+  const { port, opened } = openedStore()
+  try {
+    assert.equal(recordDraftPlan(port, "/p", "a.md", PLAN), true)
+    assert.equal(recordDraftPlan(port, "/p", "b.md", PLAN), true)
+    assert.equal(recordDraftPlan(port, "/p", "c.md", PLAN), true)
+    const rows = port.store.approvalsForProject("test", projectScope("/p"))
+    assert.equal(rows[0]!.name, "c.md")
+    assert.deepEqual(rows[0]!.names, ["a.md", "b.md"])
+  } finally {
+    closeDatabase(opened)
+  }
+})
+
 test("plans-store: an identical re-record keeps the existing row's scheme", () => {
   const { port, opened } = openedStore()
   try {
@@ -361,6 +419,7 @@ test("plans-store: an identical re-record keeps the existing row's scheme", () =
       createdAt: "2026-01-01T00:00:00.000Z",
       plan: PLAN,
       provenance: null,
+      names: [],
     })
     const approved = port.store.approvalsForProject("test", scope)[0]!
     assert.equal(approved.scheme, "spec")
@@ -906,6 +965,7 @@ test("plans-store: an identical re-record keeps the row's provenance", () => {
       createdAt: "2026-01-01T00:00:00.000Z",
       plan: PLAN,
       provenance: "reviewer",
+      names: [],
     })
     assert.equal(recordDraftPlan(port, "/p", "plan.md", PLAN), true)
     const r = port.store.approvalsForProject("test", scope)[0]!
@@ -932,6 +992,7 @@ test("plans-store: a re-record with new content creates a fresh draft row with n
       createdAt: "2026-01-01T00:00:00.000Z",
       plan: PLAN,
       provenance: "human",
+      names: [],
     })
     assert.equal(recordDraftPlan(port, "/p", "plan.md", `${PLAN}edited`), true)
     const rows = port.store.approvalsForProject("test", scope)

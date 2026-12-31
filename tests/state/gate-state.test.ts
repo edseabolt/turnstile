@@ -2793,7 +2793,7 @@ test("executor dispatch journals a fail-open error on an unreadable plan store a
       restore.exec(
         "CREATE TABLE approvals (harness TEXT NOT NULL, project TEXT NOT NULL, " +
           "key TEXT NOT NULL, name TEXT NOT NULL, scheme TEXT, updated_at TEXT NOT NULL, " +
-          "created_at TEXT, plan TEXT, provenance TEXT, PRIMARY KEY (harness, project, key))",
+          "created_at TEXT, plan TEXT, provenance TEXT, names TEXT, PRIMARY KEY (harness, project, key))",
       )
       restore.close()
     }

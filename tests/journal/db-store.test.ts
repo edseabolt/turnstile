@@ -666,6 +666,7 @@ test("approvals upsert, get, and delete per (harness, project, key)", () => {
       createdAt: "t1",
       plan: null,
       provenance: null,
+      names: [],
     })
     assert.deepEqual(opened.store.getApproval("oc", "p1", "plan-1"), {
       harness: "oc",
@@ -677,6 +678,7 @@ test("approvals upsert, get, and delete per (harness, project, key)", () => {
       createdAt: "t1",
       plan: null,
       provenance: null,
+      names: [],
     })
     // Re-upsert under one identity is last-wins on name, scheme, and
     // updated_at; a null scheme (the legacy whole-file scheme) round-trips.
@@ -690,6 +692,7 @@ test("approvals upsert, get, and delete per (harness, project, key)", () => {
       createdAt: "t1",
       plan: null,
       provenance: null,
+      names: [],
     })
     assert.equal(opened.store.getApproval("oc", "p1", "plan-1")?.name, "renamed.md")
     assert.equal(opened.store.getApproval("oc", "p1", "plan-1")?.scheme, null)
@@ -704,6 +707,7 @@ test("approvals upsert, get, and delete per (harness, project, key)", () => {
       createdAt: "t3",
       plan: null,
       provenance: null,
+      names: [],
     })
     assert.equal(opened.store.getApproval("oc", "p2", "plan-1")?.name, "plan.md")
     assert.equal(opened.store.getApproval("oc", "p1", "plan-1")?.name, "renamed.md")
@@ -711,6 +715,70 @@ test("approvals upsert, get, and delete per (harness, project, key)", () => {
     assert.equal(opened.store.getApproval("oc", "p1", "plan-1"), null)
     assert.equal(opened.store.getApproval("oc", "p2", "plan-1")?.scheme, "spec")
     opened.store.deleteApproval("oc", "p2", "plan-1")
+  } finally {
+    cleanup(opened, dir)
+  }
+})
+
+test("approval names history round-trips and hostile stored values read as empty", () => {
+  const { opened, dir } = openedStore()
+  try {
+    opened.store.upsertApproval({
+      harness: "oc",
+      project: "p1",
+      key: "plan-1",
+      name: "b.md",
+      scheme: "spec",
+      updatedAt: "t1",
+      createdAt: "t1",
+      plan: null,
+      provenance: null,
+      names: ["a.md"],
+    })
+    assert.deepEqual(opened.store.getApproval("oc", "p1", "plan-1")?.names, ["a.md"])
+    // A non-empty history is stored as its JSON text; an empty one as null.
+    const raw = new DatabaseSync(path.join(dir, "t.db"))
+    const stored = raw.prepare("SELECT names FROM approvals").get() as { names: string | null }
+    assert.equal(stored.names, JSON.stringify(["a.md"]))
+    // Hostile stored values (a non-array, unparseable text, a non-string
+    // element) read as an empty or filtered list, never an error.
+    raw.exec("UPDATE approvals SET names = 'not-json'")
+    assert.deepEqual(opened.store.getApproval("oc", "p1", "plan-1")?.names, [])
+    raw.exec("UPDATE approvals SET names = '{\"a\":1}'")
+    assert.deepEqual(opened.store.getApproval("oc", "p1", "plan-1")?.names, [])
+    raw.exec('UPDATE approvals SET names = \'["a.md", 3, "c.md"]\'')
+    assert.deepEqual(opened.store.getApproval("oc", "p1", "plan-1")?.names, ["a.md", "c.md"])
+    raw.exec("UPDATE approvals SET names = NULL")
+    assert.deepEqual(opened.store.getApproval("oc", "p1", "plan-1")?.names, [])
+    raw.close()
+    // An empty history writes null and reads back empty.
+    opened.store.upsertApproval({
+      harness: "oc",
+      project: "p1",
+      key: "plan-1",
+      name: "b.md",
+      scheme: "spec",
+      updatedAt: "t2",
+      createdAt: "t1",
+      plan: null,
+      provenance: null,
+      names: [],
+    })
+    assert.deepEqual(opened.store.getApproval("oc", "p1", "plan-1")?.names, [])
+    // A hostile port row whose names field is not an array stores null.
+    opened.store.upsertApproval({
+      harness: "oc",
+      project: "p1",
+      key: "plan-1",
+      name: "b.md",
+      scheme: "spec",
+      updatedAt: "t3",
+      createdAt: "t1",
+      plan: null,
+      provenance: null,
+      names: "bogus" as unknown as string[],
+    })
+    assert.deepEqual(opened.store.getApproval("oc", "p1", "plan-1")?.names, [])
   } finally {
     cleanup(opened, dir)
   }

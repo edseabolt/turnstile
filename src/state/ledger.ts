@@ -2832,6 +2832,7 @@ function upsertApprovalRecord(
         st.journaler.store.getApproval(st.journaler.harness, record.project, record.key)?.plan ??
         null,
       provenance: record.provenance ?? null,
+      names: [],
     })
     return true
   } catch (e) {

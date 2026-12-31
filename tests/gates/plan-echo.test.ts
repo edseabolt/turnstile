@@ -16,12 +16,13 @@ import { createGates } from "../../src/gates/gates.ts"
 import { defaultConfig } from "../../src/config/config.ts"
 import type { TurnstileConfig } from "../../src/util/types.ts"
 import { journalEntries, seedDraftPlans, testJournaler, tmpDir } from "../support/helpers.ts"
+import { BASE_STATEMENTS } from "../../src/journal/schema.mjs"
 
-/** The build's approvals-table DDL, restoring a dropped table. */
-const APPROVALS_DDL = `CREATE TABLE IF NOT EXISTS approvals (
-  harness TEXT NOT NULL, project TEXT NOT NULL, key TEXT NOT NULL,
-  name TEXT NOT NULL, scheme TEXT, updated_at TEXT NOT NULL,
-  created_at TEXT, plan TEXT, provenance TEXT, PRIMARY KEY (harness, project, key))`
+/** The build's approvals-table DDL, restoring a dropped table: the exact
+ * statement the schema ships, so the restored shape always matches. */
+const APPROVALS_DDL = BASE_STATEMENTS.find((sql) =>
+  sql.startsWith("CREATE TABLE IF NOT EXISTS approvals"),
+)!
 
 /** A config bound to a temp project dir and a temp home holding its plan
  *  rows (the DB-backed plan fixtures). */

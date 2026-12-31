@@ -1541,6 +1541,7 @@ function prepareApprovalLine(
         createdAt: now(),
         plan: null,
         provenance: null,
+        names: [],
       },
     },
   }

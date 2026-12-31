@@ -71,7 +71,12 @@ their archives.
   column existed, or an approval recorded by an older writer). The label is
   informational only, surfaced by the `status` and `review` CLIs: it never
   affects the verdict, and only a `scheme: "spec"` record satisfies the
-  plan gate.
+  plan gate. The `names` column carries the row's prior-name history as a
+  JSON array: the names the row held before a same-content re-record
+  renamed it (the current name excluded, deduplicated), null on rows never
+  renamed. The plan gate reads it to rebind a bound approval whose plan was
+  renamed without its content changing; a null or unparseable value reads
+  as an empty history.
 
   New rows carry `scheme = 'spec'`; the key is the plan's
   spec-region sha256. A row without the tag was written under the legacy

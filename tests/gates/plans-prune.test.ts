@@ -60,6 +60,7 @@ function makeRow(overrides: Partial<ApprovalRow> & Pick<ApprovalRow, "key" | "na
     createdAt: "2026-12-20T10:00:00.000Z",
     plan: UNSHAPED,
     provenance: null,
+    names: [],
     ...overrides,
   }
 }

@@ -87,6 +87,11 @@ export interface PlansScan {
   /** Every plan name → its full text (the preview, scope, and echo
    * surfaces read from here; no file reads). */
   texts: Map<string, string>
+  /** Prior plan name → current row name: the name history each row
+   * carries (a same-content re-record under a new name renames its row,
+   * and the row's prior names map here). A prior name that equals a
+   * current row name is skipped (the current name wins). */
+  aliases: Map<string, string>
   /** The newest row's `updatedAt` stamp (null when the project holds no
    * plan rows); the planner-plan presence gate compares it against the
    * planner dispatch time. */
@@ -139,6 +144,13 @@ export function scanFromRows(rows: ApprovalRow[]): PlansScan {
   const withText = rows.filter((r) => r.plan !== null && sanitizePlanName(r.name) !== "")
   const names = withText.map((r) => r.name).sort()
   const decomp = new Set(withText.filter((r) => carriesDecomposition(r.plan!)).map((r) => r.name))
+  const current = new Set(names)
+  const aliases = new Map<string, string>()
+  for (const r of withText) {
+    for (const prior of r.names) {
+      if (prior !== r.name && !current.has(prior)) aliases.set(prior, r.name)
+    }
+  }
   return {
     key:
       names.length === 0
@@ -152,6 +164,7 @@ export function scanFromRows(rows: ApprovalRow[]): PlansScan {
     fileKeys: new Map(withText.map((r) => [r.name, specKeyOf(r.plan!)])),
     wholeFileKeys: new Map(withText.map((r) => [r.name, wholeKeyOf(r.plan!)])),
     texts: new Map(withText.map((r) => [r.name, r.plan!])),
+    aliases,
     decompFile: names.find((n) => decomp.has(n)) ?? null,
     newestUpdatedAt: newestUpdatedAtOf(withText),
   }
@@ -194,6 +207,7 @@ export function scanWithDraftRows(
   const texts = new Map(scan.texts)
   const fileKeys = new Map(scan.fileKeys)
   const wholeFileKeys = new Map(scan.wholeFileKeys)
+  const aliases = new Map(scan.aliases)
   const decomp = new Set(scan.decomp)
   for (const d of drafts) {
     // The queue only holds decided targets, whose names the decision rules
@@ -216,6 +230,7 @@ export function scanWithDraftRows(
     fileKeys,
     wholeFileKeys,
     texts,
+    aliases,
     decompFile: names.find((n) => decomp.has(n)) ?? null,
     newestUpdatedAt: scan.newestUpdatedAt,
   }
@@ -355,7 +370,10 @@ function normalizePlanName(name: string): string {
  * (a re-recorded plan supersedes its earlier rows, the way replacing a
  * plan file superseded the old bytes). An identical re-record (same name,
  * same content key) keeps the existing row's scheme, so re-recording an
- * already-approved plan never invalidates its durable approval. The
+ * already-approved plan never invalidates its durable approval. A
+ * re-record under a new name renames the same-content row in place and
+ * records the old name in the row's `names` history (the current name
+ * excluded), so bound-approval reconciliation can follow the rename. The
  * supersede path (delete the old rows, then upsert) runs inside one
  * `withImmediateWrite` unit, so a crash cannot leave the plan deleted
  * without its replacement. An identical re-record also carries the row's
@@ -381,13 +399,23 @@ export function recordDraftPlan(
   const project = projectScope(projectDir)
   try {
     const rows = approvalRowsForProject(journaler, projectDir)
-    // An identical re-record (same name, same content key) must not flip an
-    // approved row back to draft: the durable approval keyed on that row's
-    // scheme stays valid, so the row's scheme and creation time carry over.
-    const same = rows.find((r) => r.name === n && r.key === key)
+    // An identical re-record (same content key) must not flip an approved
+    // row back to draft: the durable approval keyed on that row's scheme
+    // stays valid, so the row's scheme and creation time carry over. The
+    // row is found by content key (the upsert's conflict target): a
+    // re-record under a NEW name renames that row, and the old name joins
+    // the row's `names` history so bound-approval reconciliation can
+    // rebind; an unchanged-name re-record keeps the history as is.
+    const same = rows.find((r) => r.key === key)
     const superseded = rows.filter((r) => r.name === n && r.key !== key)
+    const names =
+      same === undefined
+        ? []
+        : same.name === n
+          ? same.names
+          : [...new Set([...same.names, same.name])]
     journaler.store.withImmediateWrite((tx) => {
-      writeReRecordedRow(journaler, tx, project, key, n, text, same, superseded)
+      writeReRecordedRow(journaler, tx, project, key, n, text, names, same, superseded)
     })
     return true
   } catch (e) {
@@ -410,6 +438,8 @@ export function recordDraftPlan(
  * @param key The re-recorded text's content key.
  * @param name The normalized row name.
  * @param text The plan text to store.
+ * @param names The row's prior-name history (the `same` hit's history plus
+ *     its old name when the re-record renamed it; empty on a new row).
  * @param same The identical-content row being re-recorded, if any.
  * @param superseded The same-name rows under other content keys.
  */
@@ -420,6 +450,7 @@ function writeReRecordedRow(
   key: string,
   name: string,
   text: string,
+  names: string[],
   same: ApprovalRow | undefined,
   superseded: ApprovalRow[],
 ): void {
@@ -437,6 +468,7 @@ function writeReRecordedRow(
     createdAt: same?.createdAt ?? new Date().toISOString(),
     plan: text,
     provenance: same?.provenance ?? null,
+    names,
   })
 }
 /**
