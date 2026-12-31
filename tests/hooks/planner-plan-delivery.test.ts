@@ -459,6 +459,26 @@ test("a human approval prompt carrying the plan text lands the row and binds the
   }
 })
 
+test("a human approval prompt that only cites the marker in prose records no row", async () => {
+  const { h, metricsDir, project, restore } = await boot()
+  try {
+    // The whole-text ingestion arm demands a line-start heading: a prompt
+    // whose only `## Decomposition` is mid-sentence ingests nothing, so no
+    // row lands and no approval binds.
+    await callSession(h, "prompt", {
+      sessionID: "p1",
+      messageID: "msg_1",
+      text: "PLAN APPROVED: feature-y.md; the plan's `## Decomposition` section covers the split\n",
+    })
+    await waitUntil(() =>
+      planEntries(metricsDir).some((l) => l.result === "APPROVE" && l.source === "session-prompt"),
+    )
+    assert.equal(planRows(metricsDir, project).length, 0)
+  } finally {
+    restore()
+  }
+})
+
 test("a decorated streamed plan-reviewer verdict journals canonical marker text", async () => {
   const { h, metricsDir, restore } = await boot()
   try {
