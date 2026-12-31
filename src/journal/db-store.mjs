@@ -597,6 +597,22 @@ function evidenceBundles(prepare, filter) {
 }
 
 /**
+ * Parses one stored `names` value into the row's prior-name list: a JSON
+ * array of strings passes through; null, a non-array, or unparseable text
+ * reads as an empty list (a hostile value must not break the read).
+ * @param {unknown} raw The stored column value.
+ * @returns {string[]} The prior names.
+ */
+function namesOf(raw) {
+  if (typeof raw !== "string") return []
+  try {
+    const parsed = JSON.parse(raw)
+    return Array.isArray(parsed) ? parsed.filter((n) => typeof n === "string") : []
+  } catch {
+    return []
+  }
+}
+/**
  * Upserts one durable approved-plan record. The identity is
  * `(harness, project, key)`: the legacy sidecar keys a record per
  * `(project, plan)`, so the same content key under two projects is two
@@ -606,12 +622,13 @@ function evidenceBundles(prepare, filter) {
  * @returns {void}
  */
 function upsertApproval(prepare, row) {
+  const names = Array.isArray(row.names) ? row.names : []
   prepare(
-    "INSERT INTO approvals (harness, project, key, name, scheme, updated_at, created_at, plan, provenance)" +
-      " VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)" +
+    "INSERT INTO approvals (harness, project, key, name, scheme, updated_at, created_at, plan, provenance, names)" +
+      " VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)" +
       " ON CONFLICT(harness, project, key) DO UPDATE SET name = excluded.name," +
       " scheme = excluded.scheme, updated_at = excluded.updated_at, plan = excluded.plan," +
-      " provenance = excluded.provenance",
+      " provenance = excluded.provenance, names = excluded.names",
   ).run(
     row.harness,
     row.project,
@@ -622,6 +639,7 @@ function upsertApproval(prepare, row) {
     row.createdAt,
     row.plan,
     row.provenance,
+    names.length > 0 ? JSON.stringify(names) : null,
   )
 }
 
@@ -652,7 +670,7 @@ function deleteApproval(prepare, harness, project, key) {
 function getApproval(prepare, harness, project, key) {
   const row = preparedGet(
     prepare,
-    "SELECT harness, project, key, name, scheme, updated_at, created_at, plan, provenance FROM approvals" +
+    "SELECT harness, project, key, name, scheme, updated_at, created_at, plan, provenance, names FROM approvals" +
       " WHERE harness = ? AND project = ? AND key = ?",
     [harness, project, key],
   )
@@ -668,6 +686,7 @@ function getApproval(prepare, harness, project, key) {
         createdAt: row.created_at,
         plan: row.plan,
         provenance: row.provenance,
+        names: namesOf(row.names),
       }
 }
 /**
@@ -684,7 +703,7 @@ function searchApprovals(prepare, query) {
   let rows
   try {
     rows = prepare(
-      "SELECT a.harness, a.project, a.key, a.name, a.scheme, a.updated_at, a.created_at, a.plan, a.provenance," +
+      "SELECT a.harness, a.project, a.key, a.name, a.scheme, a.updated_at, a.created_at, a.plan, a.provenance, a.names," +
         " snippet(approvals_fts, 0, '[', ']', '…', 12) AS snippet" +
         " FROM approvals_fts f JOIN approvals a ON a.rowid = f.rowid" +
         " WHERE approvals_fts MATCH ? ORDER BY rank",
@@ -702,6 +721,7 @@ function searchApprovals(prepare, query) {
     createdAt: row.created_at,
     plan: row.plan,
     provenance: row.provenance,
+    names: namesOf(row.names),
     snippet: row.snippet,
   }))
 }
@@ -715,7 +735,7 @@ function searchApprovals(prepare, query) {
  */
 function approvalsForProject(prepare, harness, project) {
   return prepare(
-    "SELECT harness, project, key, name, scheme, updated_at, created_at, plan, provenance FROM approvals" +
+    "SELECT harness, project, key, name, scheme, updated_at, created_at, plan, provenance, names FROM approvals" +
       " WHERE harness = ? AND project = ? ORDER BY updated_at, key",
   )
     .all(harness, project)
@@ -729,6 +749,7 @@ function approvalsForProject(prepare, harness, project) {
       createdAt: row.created_at,
       plan: row.plan,
       provenance: row.provenance,
+      names: namesOf(row.names),
     }))
 }
 
@@ -741,7 +762,7 @@ function approvalsForProject(prepare, harness, project) {
  */
 function draftApprovals(prepare) {
   return prepare(
-    "SELECT harness, project, key, name, scheme, updated_at, created_at, plan, provenance FROM approvals" +
+    "SELECT harness, project, key, name, scheme, updated_at, created_at, plan, provenance, names FROM approvals" +
       " WHERE scheme = 'draft' ORDER BY updated_at, key",
   )
     .all()
@@ -755,6 +776,7 @@ function draftApprovals(prepare) {
       createdAt: row.created_at,
       plan: row.plan,
       provenance: row.provenance,
+      names: namesOf(row.names),
     }))
 }
 
@@ -767,7 +789,7 @@ function draftApprovals(prepare) {
  */
 function allApprovals(prepare) {
   return prepare(
-    "SELECT harness, project, key, name, scheme, updated_at, created_at, plan, provenance FROM approvals" +
+    "SELECT harness, project, key, name, scheme, updated_at, created_at, plan, provenance, names FROM approvals" +
       " ORDER BY updated_at, key",
   )
     .all()
@@ -781,6 +803,7 @@ function allApprovals(prepare) {
       createdAt: row.created_at,
       plan: row.plan,
       provenance: row.provenance,
+      names: namesOf(row.names),
     }))
 }
 

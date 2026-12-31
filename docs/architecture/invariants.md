@@ -61,7 +61,9 @@ that hold across both harnesses.
   dropped).
 - **Fail-toward-strict on stale evidence.** Stale approvals are invalidated
   rather than trusted: a bound approval goes stale when its own plan is
-  edited (`plan-edited`) or removed (`plan-missing`); an unbound approval
+  edited (`plan-edited`) or removed (`plan-missing`), while a same-content
+  rename rebinds the bound name (the row's prior-name alias and its
+  unchanged content key); an unbound approval
   goes stale on any plan-store content-signature change
   (`signature-mismatch`). Restart grace survives exactly one prompt
   (`replayGrace`).

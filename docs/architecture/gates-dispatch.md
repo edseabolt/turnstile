@@ -46,6 +46,13 @@ Staleness differs by binding:
   `plan-missing`). The key hashes everything from `# Objective` onward,
   excluding the leading `# Progress` section, via `src/gates/plan-region.ts`;
   a malformed or missing Progress header falls back to whole-file keying.
+  A same-content re-record under a new name is neither: the renamed row
+  carries its prior name in the `names` column
+  ([file layout](../journal/file-layout.md)), and the reconcile rebinds the
+  bound name to the current row name when the alias's content key still
+  matches the bound key, leaving the key field untouched (no STALE row). An
+  alias whose key no longer matches, or a bound name with no alias, still
+  journals `plan-missing`.
 - An unbound approval goes stale on any plan-store change
   (`signature-mismatch`).
 - An unbound reviewer APPROVE also arms the plan-name ask: the parent's

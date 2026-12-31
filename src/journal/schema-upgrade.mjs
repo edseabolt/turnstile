@@ -138,4 +138,31 @@ export const UPGRADE_STEPS = [
       }
     },
   },
+  {
+    /** The stamped version this step upgrades. */
+    from: 7,
+    /**
+     * 7 → 8: adds the `approvals.names` column (a JSON array of prior row
+     * names: names the row carried before a same-content re-record renamed
+     * it). Nullable, no backfill: every pre-upgrade row reads null ("never
+     * renamed"), which the store parses to an empty list. The column is
+     * appended last, matching the v8 DDL's declaration order, which the
+     * shape guard compares against.
+     * @param {import("node:sqlite").DatabaseSync} db The open database handle.
+     */
+    run: (db) => {
+      db.exec("BEGIN IMMEDIATE")
+      try {
+        addColumnUnlessPresent(db, "approvals", "names", "names TEXT")
+        db.exec("COMMIT")
+      } catch (e) {
+        try {
+          db.exec("ROLLBACK")
+        } catch {
+          // The transaction was already rolled back or never opened.
+        }
+        throw e
+      }
+    },
+  },
 ]

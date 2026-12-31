@@ -1690,7 +1690,7 @@ test("plan gate: unreadable plan file mid-scan fails open (executor allowed)", a
     raw.exec(`CREATE TABLE IF NOT EXISTS approvals (
       harness TEXT NOT NULL, project TEXT NOT NULL, key TEXT NOT NULL,
       name TEXT NOT NULL, scheme TEXT, updated_at TEXT NOT NULL,
-      created_at TEXT, plan TEXT, provenance TEXT, PRIMARY KEY (harness, project, key))`)
+      created_at TEXT, plan TEXT, provenance TEXT, names TEXT, PRIMARY KEY (harness, project, key))`)
     raw.close()
     // The failed scan fails open (executor not blocked) and journals a
     // `type:"error"` so the silent suppression is observable.
@@ -1955,7 +1955,7 @@ test("promptPlanNames and planApprovalBinding resolve the dispatch's plan candid
   raw.exec(`CREATE TABLE IF NOT EXISTS approvals (
     harness TEXT NOT NULL, project TEXT NOT NULL, key TEXT NOT NULL,
     name TEXT NOT NULL, scheme TEXT, updated_at TEXT NOT NULL,
-    created_at TEXT, plan TEXT, provenance TEXT, PRIMARY KEY (harness, project, key))`)
+    created_at TEXT, plan TEXT, provenance TEXT, names TEXT, PRIMARY KEY (harness, project, key))`)
   raw.close()
   assert.ok(
     journalEntries(metricsDir).some(
@@ -2253,6 +2253,65 @@ test("unbound approval staleness is scoped to the approval-time row set", () => 
   assert.equal(
     journalEntries(metricsDir).filter((l) => l.result === "STALE")[2]!.reason,
     "signature-mismatch",
+  )
+})
+/**
+ * A bound approval whose plan is re-recorded same-content under a new name
+ * rebinds to the current name: no STALE row, the bound content key field is
+ * left untouched, and the next reconcile re-stamps idempotently against the
+ * rebound name.
+ */
+test("bound approval rebinds to a renamed plan whose content key is unchanged", () => {
+  const { project, gates, ledger, metricsDir } = bootUnitPlans({
+    "a.md": "# A\n\n## Decomposition\n\n- chunk-1\n",
+  })
+  const staleCount = (): number =>
+    journalEntries(metricsDir).filter((l) => l.result === "STALE").length
+  const boundKey = gates.planApprovalBinding(project, ["a.md"])!.key
+  const s = ledger.state("r1")
+  s.hasPlanVerdict = true
+  s.approvedPlan = "a.md"
+  s.approvedPlanKey = boundKey
+  s.plansSignature = gates.plansSignature(project) ?? ""
+  seedDraftPlans(metricsDir, project, { "b.md": "# A\n\n## Decomposition\n\n- chunk-1\n" })
+  const g1 = gates.planGateStatus(project, ledger, "r1")
+  assert.equal(g1.red, false, "the unchanged content rebinds instead of going stale")
+  assert.equal(s.approvedPlan, "b.md", "the bound name follows the rename")
+  assert.equal(s.approvedPlanKey, boundKey, "the content key field is untouched")
+  assert.equal(staleCount(), 0)
+  // The rebind persists: the next reconcile re-stamps idempotently.
+  const g2 = gates.planGateStatus(project, ledger, "r1")
+  assert.equal(g2.red, false)
+  assert.equal(s.approvedPlan, "b.md")
+  assert.equal(staleCount(), 0)
+})
+/**
+ * A bound name whose alias row's content key no longer matches the bound
+ * key journals plan-missing: the alias rebind requires the unchanged key,
+ * and a name absent from the scan cannot reach the plan-edited branch.
+ */
+test("a bound name with an alias whose key no longer matches journals plan-missing", () => {
+  const { project, gates, ledger, metricsDir } = bootUnitPlans({
+    "a.md": "# A\n\n## Decomposition\n\n- chunk-1\n",
+  })
+  const boundKey = gates.planApprovalBinding(project, ["a.md"])!.key
+  seedDraftPlans(metricsDir, project, { "b.md": "# A\n\n## Decomposition\n\n- chunk-1\n" })
+  // Rewrite the renamed row's content in place, keeping the prior-name
+  // history: the alias survives, but its key no longer matches the bound key.
+  const scope = projectScope(fs.realpathSync(project))
+  const store = testJournaler(metricsDir).store
+  const row = store.approvalsForProject("opencode", scope)[0]!
+  store.upsertApproval({ ...row, plan: "# A\nchanged\n\n## Decomposition\n\n- chunk-1\n" })
+  const s = ledger.state("r2")
+  s.hasPlanVerdict = true
+  s.approvedPlan = "a.md"
+  s.approvedPlanKey = boundKey
+  s.plansSignature = gates.plansSignature(project) ?? ""
+  const g = gates.planGateStatus(project, ledger, "r2")
+  assert.equal(g.red, true)
+  assert.equal(
+    journalEntries(metricsDir).filter((l) => l.result === "STALE")[0]!.reason,
+    "plan-missing",
   )
 })
 /**
@@ -2649,10 +2708,13 @@ test("decomposition block message omits the waiver-state note without a ledger",
 /**
  * A bound approval on z-work.md survives changes to OTHER plans (add, edit,
  * delete — no STALE journaled, dispatch stays green), but the bound plan's
- * own edit goes stale (plan-edited) and its rename goes stale (plan-missing),
- * each blocking the next dispatch.
+ * own edit goes stale (plan-edited). A same-content re-record under a new
+ * name rebinds the bound approval to the new name (no STALE, dispatch stays
+ * green, and the rebind persists on the next dispatch); a content change
+ * that leaves the bound name absent with no matching alias goes stale
+ * (plan-missing), each block journaled.
  */
-test("multi-plan: other-plan changes never invalidate a bound approval; the bound plan's own edit or rename does", async () => {
+test("multi-plan: other-plan changes never invalidate a bound approval; the bound plan's own edit does, a rename rebinds", async () => {
   const { h, restore, project, metricsDir } = await bootWithPlans({
     "a-decoy.md": "# A\n## Decomposition\n\n- chunk-1\n",
     "z-work.md": "# Z\nplain plan body\n\n## Decomposition\n\n- chunk-1\n",
@@ -2680,12 +2742,23 @@ test("multi-plan: other-plan changes never invalidate a bound approval; the boun
     let stale = journalEntries(metricsDir).filter((l) => l.result === "STALE")
     assert.equal(stale.length, 1)
     assert.equal(stale[0]!.reason, "plan-edited")
-    // Re-approve (a new round naming z-work.md), then rename the plan → the
-    // next dispatch journals plan-missing.
+    // Re-approve (a new round naming z-work.md), then re-record the identical
+    // content under a new name → the bound approval rebinds to the new name:
+    // no STALE, and the dispatch stays allowed (twice, so the rebind's
+    // unchanged content key is visible to the next reconcile too).
     await reviewRound(h, "p1", "c2", "review z-work.md", APPROVE)
-    removeDraftPlan(metricsDir, project, "z-work.md")
     seedDraftPlans(metricsDir, project, {
       "z-renamed.md": "# Z\nplain plan body\nedit\n\n## Decomposition\n\n- chunk-1\n",
+    })
+    await execDispatch(h, "p1", "do the work chunk-1")
+    await execDispatch(h, "p1", "do the work chunk-1")
+    assert.equal(journalEntries(metricsDir).filter((l) => l.result === "STALE").length, 1)
+    // A content change that leaves the bound name absent with no matching
+    // alias (delete the row, record different text under the old name) →
+    // the next dispatch blocks and journals plan-missing.
+    removeDraftPlan(metricsDir, project, "z-renamed.md")
+    seedDraftPlans(metricsDir, project, {
+      "z-work.md": "# Z\nplain plan body\nrewrite\n\n## Decomposition\n\n- chunk-1\n",
     })
     await assert.rejects(() => execDispatch(h, "p1", "do the work chunk-1"), /no plan approval for/)
     stale = journalEntries(metricsDir).filter((l) => l.result === "STALE")
@@ -3204,6 +3277,7 @@ test("plan gate: a legacy whole-file-keyed record covers an unchanged plan and i
     createdAt: "2026-01-01T00:00:00.000Z",
     plan: null,
     provenance: null,
+    names: [],
   })
   // A fresh ledger over the same metrics dir (the production wiring: the
   // ledger reads the journaler's database).
@@ -3253,6 +3327,7 @@ test("plan gate: a record under the legacy scope token is re-keyed to the canoni
     createdAt: "2026-01-01T00:00:00.000Z",
     plan: null,
     provenance: null,
+    names: [],
   })
   const ledger = ledgerOverJournalerRows(metricsDir)
   assert.equal(ledger.planApprovalState("plan.md", specKey, wholeKey, dir, "p1"), "live")
@@ -3291,6 +3366,7 @@ test("plan gate: a legacy-scope whole-file-keyed record re-keys scope and key in
     createdAt: "2026-01-01T00:00:00.000Z",
     plan: null,
     provenance: null,
+    names: [],
   })
   const ledger = ledgerOverJournalerRows(metricsDir)
   assert.equal(ledger.planApprovalState("plan.md", specKey, wholeKey, dir, "p1"), "live")
@@ -3325,6 +3401,7 @@ test("plan gate: a scope re-key whose persist fails leaves the legacy row and st
     createdAt: "2026-01-01T00:00:00.000Z",
     plan: null,
     provenance: null,
+    names: [],
   }
   const errors: unknown[] = []
   const store = {
@@ -3370,6 +3447,7 @@ test("plan gate: a legacy-scope record reads live without writes under rekey fal
     createdAt: "2026-01-01T00:00:00.000Z",
     plan: null,
     provenance: null,
+    names: [],
   })
   const ledger = ledgerOverJournalerRows(metricsDir)
   assert.equal(
@@ -3428,6 +3506,7 @@ test("plan gate: a legacy durable record admits an unchanged plan after a restar
     // plan store until re-approved.
     plan: body,
     provenance: null,
+    names: [],
   })
   ageOutReplay(metricsDir, "p1")
   await restartOver(metricsDir, project, "", async (h2) => {

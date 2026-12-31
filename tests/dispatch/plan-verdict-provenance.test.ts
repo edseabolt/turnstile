@@ -108,6 +108,7 @@ function planRow(name: string, key: string): ApprovalRow {
     createdAt: "2026-01-01T00:00:00.000Z",
     plan: "# plan\n\n## Decomposition\n\n- step one\n",
     provenance: null,
+    names: [],
   }
 }
 

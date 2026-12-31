@@ -167,7 +167,10 @@ export interface EvidenceFilter {
  * until the plan is re-recorded); `createdAt` is the row's first-insert
  * time, absent from updates. `provenance` is who approved the plan
  * (`"human"` or `"reviewer"`), null on draft rows and rows written before
- * the column existed; informational only (the gate reads `scheme`). */
+ * the column existed; informational only (the gate reads `scheme`).
+ * `names` is the row's prior-name history: the names the row carried
+ * before a same-content re-record renamed it (the current name excluded,
+ * deduplicated); empty on rows never renamed. */
 export interface ApprovalRow {
   harness: string
   project: string
@@ -178,6 +181,7 @@ export interface ApprovalRow {
   createdAt: string
   plan: string | null
   provenance: string | null
+  names: string[]
 }
 /** One FTS search hit over the approvals table: the row plus the matched
  * snippet (`[`/`]` around terms, `…` at the window edges). */

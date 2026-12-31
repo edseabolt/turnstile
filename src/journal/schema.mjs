@@ -28,7 +28,10 @@
  * `approvals.provenance` column (who approved the plan: `"human"` or
  * `"reviewer"`, null on rows written before the column or never approved;
  * informational only, the gate reads the `scheme` column exactly as
- * before).
+ * before), and version 8 adds the `approvals.names` column (a JSON array
+ * of prior row names: names the row carried before a same-content
+ * re-record renamed it; null for rows never renamed, so the bound-approval
+ * reconciliation can rebind a renamed plan whose content is unchanged).
  * `CREATE TABLE IF NOT EXISTS` never
  * adds a column or a primary-key part to an existing table, so a database
  * stamped with a version below the oldest upgrade step is discarded on the
@@ -38,7 +41,7 @@
  * preserving beyond what the upgrade steps convert).
  * @type {number}
  */
-export const SCHEMA_VERSION = 7
+export const SCHEMA_VERSION = 8
 
 /**
  * Upper bound on a stored trace detail, matching the file trace contract.
@@ -170,6 +173,7 @@ export const BASE_STATEMENTS = [
     created_at TEXT,
     plan TEXT,
     provenance TEXT,
+    names TEXT,
     PRIMARY KEY (harness, project, key)
   )`,
   `CREATE TABLE IF NOT EXISTS follow_cursors (

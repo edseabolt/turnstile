@@ -290,7 +290,12 @@ function rowSetStale(rowSet: string, scan: PlansScan): boolean {
  * key has changed (`plan-edited`): changes to OTHER plan-store rows never
  * invalidate it. A still-matching bound plan re-stamps its key and the dir
  * signature idempotently (how a replay-restored bound verdict validates on
- * the next enforcing dispatch). A stale drop keeps the identity fields
+ * the next enforcing dispatch). A rename with an unchanged content key
+ * (the bound name survives as the row's prior-name alias and the alias's
+ * key still matches the bound key) rebinds the name only: the content the
+ * human approved is byte-identical in its spec region, so no stale row is
+ * journaled and the content key field is left untouched. A stale drop
+ * keeps the identity fields
  * (they inform the red preview and clear on the next stamp or reset).
  * @param journaler The telemetry writer for the stale-drop entries.
  * @param s The session's gate state (mutated).
@@ -305,6 +310,17 @@ function reconcileBoundStamp(
 ): void {
   const name = s.approvedPlan
   if (!scan.names.includes(name)) {
+    // The bound name may be a prior name of a row that a same-content
+    // re-record renamed: an alias hit whose content key still matches the
+    // bound key rebinds the name only (the key field already holds the
+    // unchanged content key; writing the name there would flip the next
+    // reconcile to plan-edited). Any other miss is a disappeared plan.
+    const current = scan.aliases.get(name)
+    if (current !== undefined && scan.fileKeys.get(current) === s.approvedPlanKey) {
+      s.approvedPlan = current
+      s.plansSignature = scan.key
+      return
+    }
     s.hasPlanVerdict = false
     journaler.journal({ type: "plan", sessionID, result: "STALE", reason: "plan-missing" })
     journaler.traceEvent("plan-gate", "stale", "plan-missing", sessionID)
