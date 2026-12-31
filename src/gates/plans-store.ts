@@ -839,9 +839,11 @@ export function carriesDecomposition(body: string): boolean {
  * ({@link carriesDecomposition}) or the canonical line-start
  * `No decomposition: N files, M independently testable outcomes` declaration
  * (`NO_DECOMPOSITION_RE`) a below-trigger plan carries instead of chunks.
- * The one admission predicate for both hosts' planner recorders and both
- * ingestion paths (`strictIngestionBody`, `ingestionBody`); deliberately
- * not the row scan's `decomp` rule ({@link scanFromRows}), so a
+ * The one admission predicate for both hosts' planner recorders and the
+ * verdict-path ingestion (`strictIngestionBody`); the human-path whole-text
+ * admission is its line-start counterpart (`carriesPlanShapeHeadingLine`),
+ * and both are deliberately not the row scan's `decomp` rule
+ * ({@link scanFromRows}), so a
  * declaration-only plan never enters the chunk-citation gate.
  * @param body The candidate plan text.
  * @returns True when the body is plan-shaped.
@@ -849,13 +851,48 @@ export function carriesDecomposition(body: string): boolean {
 export function carriesPlanShape(body: string): boolean {
   return carriesDecomposition(body) || NO_DECOMPOSITION_RE.test(body)
 }
+/** Line-start H2 form of the plan-structure heading. */
+const H2_DECOMPOSITION_RE = /^## Decomposition(?:\s|$)/m
+/**
+ * Whether a body carries the plan-structure marker as a line-start ATX
+ * heading (H1 or H2), not a mid-line mention: the heading arm of the
+ * whole-text ingestion admission. The substring predicate
+ * ({@link carriesDecomposition}) stays the fence-scan and row-scan rule;
+ * only the whole-text arm of {@link ingestionBody} demands the heading
+ * line, so a sentence citing the marker can never carry the whole prompt
+ * in as a plan.
+ * @param body The candidate plan text.
+ * @returns True when the body carries the marker as a heading line.
+ */
+function carriesDecompositionHeadingLine(body: string): boolean {
+  return H2_DECOMPOSITION_RE.test(body) || H1_DECOMPOSITION_RE.test(body)
+}
+/**
+ * The whole-text ingestion admission: the Decomposition heading as a
+ * line-start ATX heading ({@link carriesDecompositionHeadingLine}), or the
+ * canonical no-decomposition declaration (`NO_DECOMPOSITION_RE`) a
+ * below-trigger plan carries. The line-start counterpart of
+ * {@link carriesPlanShape}: the same two arms, but the heading must be a
+ * heading line, so a prose mention of the marker never admits the whole
+ * text. Deliberately not the row scan's `decomp` rule
+ * ({@link scanFromRows}), so a declaration-only plan never enters the
+ * chunk-citation gate.
+ * @param body The candidate plan text.
+ * @returns True when the body is plan-shaped.
+ */
+function carriesPlanShapeHeadingLine(body: string): boolean {
+  return carriesDecompositionHeadingLine(body) || NO_DECOMPOSITION_RE.test(body)
+}
 /**
  * Picks the strongest plan shape in a text: a fenced block carrying
  * `## Decomposition` wins (the same scan {@link echoBody} runs, so an early
  * fence carrying only a bare heading or a snippet comment can never shadow a
  * real plan later in the same text); otherwise the whole text when it
- * carries the plan shape ({@link carriesPlanShape}: the heading, or the
- * canonical no-decomposition declaration a below-trigger plan carries);
+ * carries the plan shape as heading lines ({@link carriesPlanShapeHeadingLine}:
+ * a line-start `## Decomposition` or `# Decomposition` heading, or the
+ * canonical no-decomposition declaration a below-trigger plan carries; a
+ * mid-line mention of the marker in prose never admits the whole text, so
+ * an approval prompt that merely cites the section ingests nothing);
  * otherwise a fence-free text with an ATX heading (a planner-style bare
  * plan prompt). A fenced text with no marker anywhere yields null: its
  * fences are snippets, not plans.
@@ -865,7 +902,7 @@ export function carriesPlanShape(body: string): boolean {
 function ingestionBody(text: string): string | null {
   const fenced = echoBody(text)
   if (fenced !== null) return fenced
-  if (carriesPlanShape(text)) return text
+  if (carriesPlanShapeHeadingLine(text)) return text
   if (!text.includes("```") && looksLikePlanBody(text)) return text
   return null
 }

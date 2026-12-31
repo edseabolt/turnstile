@@ -342,6 +342,21 @@ describe("prompt admission: approval capture", () => {
     assert.deepEqual(state.pendingPlanIngestions, [])
   })
 
+  test("an approval prompt citing the marker in prose queues no ingestion and binds nothing", () => {
+    // The whole-text ingestion arm demands a line-start heading: a prompt
+    // that only mentions `## Decomposition` mid-sentence ingests nothing,
+    // so the queue stays empty and no approval binds.
+    const { deps } = makeDeps()
+    const state = freshState()
+    admitPrompt(
+      promptPayload("PLAN APPROVED: fix.md; the plan's `## Decomposition` section covers it\n"),
+      state,
+      deps,
+    )
+    assert.deepEqual(state.pendingPlanIngestions, [])
+    assert.equal(state.approvedPlan, "")
+  })
+
   test("an ambiguous issue number binds nothing and the prompt carries the notice", () => {
     const fx = makePlansStore({
       "issue-545-a.md": "## Decomposition\n\n- issue 545 a\n",

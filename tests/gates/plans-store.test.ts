@@ -519,6 +519,56 @@ test("plans-store: ingestMissingDraftPlan records a fence-free heading text with
   }
 })
 
+test("plans-store: ingestMissingDraftPlan ignores a whole prompt that only cites the marker in prose", () => {
+  const { port, opened } = openedStore()
+  try {
+    // The marker appears only mid-sentence, so the whole-text admission
+    // must not carry the prompt in as a plan.
+    const carried =
+      "PLAN APPROVED: notes.md; the plan's `## Decomposition` section covers the split\n"
+    assert.equal(ingestMissingDraftPlan(port, "/p", "notes.md", carried), false)
+    assert.equal(planText(port, "/p", "notes.md"), null)
+    assert.equal(port.store.approvalsForProject("test", projectScope("/p")).length, 0)
+  } finally {
+    closeDatabase(opened)
+  }
+})
+
+test("plans-store: ingestMissingDraftPlan records a fence-free whole text with a line-start heading", () => {
+  const { port, opened } = openedStore()
+  try {
+    const carried = "PLAN APPROVED: notes.md\n\n## Decomposition\n\n- chunk-1\n"
+    assert.equal(ingestMissingDraftPlan(port, "/p", "notes.md", carried), true)
+    assert.equal(planText(port, "/p", "notes.md"), carried)
+  } finally {
+    closeDatabase(opened)
+  }
+})
+
+test("plans-store: ingestMissingDraftPlan records a whole text whose marker is a line-start H1", () => {
+  const { port, opened } = openedStore()
+  try {
+    const carried = "PLAN APPROVED: notes.md\n\n# Decomposition\n\n- chunk-1\n"
+    assert.equal(ingestMissingDraftPlan(port, "/p", "notes.md", carried), true)
+    assert.equal(planText(port, "/p", "notes.md"), carried)
+  } finally {
+    closeDatabase(opened)
+  }
+})
+
+test("plans-store: ingestMissingDraftPlan records a declaration-only below-trigger plan", () => {
+  const { port, opened } = openedStore()
+  try {
+    // No heading and no fence: only the canonical no-decomposition
+    // declaration can admit this below-trigger plan.
+    const carried = `PLAN APPROVED: notes.md\n\n${CANONICAL_NO_DECOMPOSITION}\n`
+    assert.equal(ingestMissingDraftPlan(port, "/p", "notes.md", carried), true)
+    assert.equal(planText(port, "/p", "notes.md"), carried)
+  } finally {
+    closeDatabase(opened)
+  }
+})
+
 test("plans-store: ingestMissingDraftPlan ignores a short fenced block with no heading", () => {
   const { port, opened } = openedStore()
   try {
