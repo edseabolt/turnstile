@@ -100,21 +100,25 @@ and clamp position without deleting. The run prints a per-family summary
 
 Retention bounds the `entries` table only. The plan store (the `approvals`
 table) prunes through a separate surface:
-`opencode-turnstile plans-prune`. A row is selected when its text carries
-no `## Decomposition` marker (the same shape check the plan store's
-admission paths enforce, `carriesDecomposition` in
-`src/gates/plans-store.ts`), or when its content key is named with
-`--key <key>` (the escape hatch for a shaped row that is not a plan, such
-as a dispatch prompt recorded under a doc-file name). Rows whose `plan`
-is null (pre-plan-store rows) are never selected by the marker criterion;
-only an explicit `--key` selects one.
+`opencode-turnstile plans-prune`. A row is auto-selected when it is an
+unapproved draft (`scheme` `"draft"`) whose text carries no plan shape
+(the admission predicate `carriesPlanShape` in `src/gates/plans-store.ts`:
+neither a `## Decomposition` heading nor the canonical `No decomposition:`
+declaration), or when its content key is named with `--key <key>` (the
+escape hatch for any row the criterion keeps, such as a shaped row that is
+not a plan, or an approved row the operator deliberately removes).
+Approved rows (every scheme the approval read-back honors: `spec` and the
+legacy untagged shapes) and canonical no-decomposition plans are never
+auto-selected. Rows whose `plan` is null (pre-plan-store rows) are never
+selected by the marker criterion; only an explicit `--key` selects one.
 
 The default run is a dry-run: it lists the selected rows (name, harness,
 project, scheme, provenance, content key, and the selection reason) and
 deletes nothing. `--apply` deletes the selected rows in one write unit,
-which also deletes the durable approvals bound to them (a `spec`-scheme
-row is the approval record), so a garbage row stops claiming a human or
-reviewer approval of a non-plan. The full-text index stays consistent
+which also deletes the durable approvals bound to them. Auto-selection
+never deletes an approved row, so a `--apply` run cannot destroy a durable
+approval; only an explicit `--key` does, as a deliberate act. The
+full-text index stays consistent
 through the table's delete trigger. `--project <dir>` narrows the
 selection to one project scope; `--json` prints the machine-readable
 report. A `--key` names a content hash, not a scope-local id: it matches

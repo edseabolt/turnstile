@@ -2,9 +2,10 @@
  * @fileoverview Tests for the plan store's maintenance surface
  * (`opencode-turnstile plans-prune`, src/gates/plans-prune.ts). It covers:
  *
- *  - the candidate selection: unshaped text rows are picked, shaped and
- *    textless rows are kept, and an explicit `--key` picks rows the marker
- *    criterion cannot judge (deduped against the marker pick);
+ *  - the candidate selection: unshaped draft rows are picked, approved rows
+ *    and canonical no-decomposition rows are kept, shaped and textless rows
+ *    are kept, and an explicit `--key` picks rows the criterion cannot judge
+ *    (deduped against the marker pick);
  *  - the deletion: every selected row goes in one write unit, zero
  *    candidates open no write unit, and a failing delete propagates;
  *  - the storage port's `allApprovals` read across harnesses and projects;
@@ -33,6 +34,8 @@ import {
   selectPruneCandidates,
   type PruneCandidate,
 } from "../../src/gates/plans-prune.ts"
+import { DRAFT_SCHEME } from "../../src/gates/plans-store.ts"
+import { CANONICAL_NO_DECOMPOSITION } from "../../src/markers/markers.ts"
 
 const here = fileURLToPath(new URL(".", import.meta.url))
 const pruneShim = join(here, "..", "..", "scripts", "plans-prune-main.ts")
@@ -52,11 +55,11 @@ function makeRow(overrides: Partial<ApprovalRow> & Pick<ApprovalRow, "key" | "na
   return {
     harness: "opencode",
     project: projectScope("/tmp/project-a"),
-    scheme: "spec",
+    scheme: DRAFT_SCHEME,
     updatedAt: "2026-12-20T10:00:00.000Z",
     createdAt: "2026-12-20T10:00:00.000Z",
     plan: UNSHAPED,
-    provenance: "human",
+    provenance: null,
     ...overrides,
   }
 }
@@ -169,6 +172,43 @@ test("--key selects a shaped row and a textless row, deduped against the marker 
   assert.deepEqual(
     both.map((c) => c.reason),
     ["unshaped"],
+  )
+})
+
+test("approved and legacy-untagged unshaped rows are never auto-selected", () => {
+  const spec = makeRow({ key: "s1", name: "spec.md", scheme: "spec" })
+  const legacy = makeRow({ key: "l1", name: "legacy.md", scheme: null, provenance: "human" })
+  const draft = makeRow({ key: "d1", name: "draft.md" })
+  const picked = selectPruneCandidates([spec, legacy, draft], new Set())
+  assert.deepEqual(
+    picked.map((c) => c.row.key),
+    ["d1"],
+  )
+  // A protected unshaped row an explicit --key names reports `key`: the
+  // scheme guard removes it from the draft criterion, so the key pick is
+  // the only remaining reason (previously it reported `unshaped`).
+  const keyed = selectPruneCandidates([spec, legacy], new Set(["s1", "l1"]))
+  assert.deepEqual(
+    keyed.map((c) => [c.row.key, c.reason]),
+    [
+      ["s1", "key"],
+      ["l1", "key"],
+    ],
+  )
+})
+
+test("canonical no-decomposition plans are never auto-selected", () => {
+  const declared = `${SHAPED.split("## Decomposition")[0]}${CANONICAL_NO_DECOMPOSITION}\n`
+  const draft = makeRow({ key: "nd1", name: "declared-draft.md", plan: declared })
+  const spec = makeRow({ key: "nd2", name: "declared-spec.md", scheme: "spec", plan: declared })
+  assert.deepEqual(selectPruneCandidates([draft, spec], new Set()), [])
+})
+
+test("--key still selects an approved row the marker criterion keeps", () => {
+  const spec = makeRow({ key: "s1", name: "shaped-spec.md", scheme: "spec", plan: SHAPED })
+  assert.deepEqual(
+    selectPruneCandidates([spec], new Set(["s1"])).map((c) => [c.row.key, c.reason]),
+    [["s1", "key"]],
   )
 })
 
@@ -348,9 +388,48 @@ test("the CLI --apply deletes the selected rows and keeps the shaped ones", () =
   )
 })
 
+test("the CLI prunes only draft garbage; protected rows survive --apply on both harnesses", () => {
+  const home = tmpDir()
+  seedRows(home, [
+    makeRow({ key: "garbage", name: "garbage.md" }),
+    makeRow({
+      key: "cc-spec",
+      name: "cc-spec.md",
+      scheme: "spec",
+      provenance: "reviewer",
+      harness: "claude-code",
+      plan: UNSHAPED,
+    }),
+    makeRow({
+      key: "cc-declared",
+      name: "cc-declared.md",
+      harness: "claude-code",
+      plan: `# Objective\n\n${CANONICAL_NO_DECOMPOSITION}\n`,
+    }),
+    makeRow({
+      key: "legacy",
+      name: "legacy.md",
+      scheme: null,
+      provenance: "human",
+      plan: UNSHAPED,
+    }),
+  ])
+  const res = runPrune(home, ["--apply"])
+  assert.equal(code(res), 0)
+  assert.match(res.stdout, /plans-prune: 4 rows scanned, 1 selected\n/)
+  assert.deepEqual(
+    readRows(home)
+      .map((r) => r.key)
+      .sort(),
+    ["cc-declared", "cc-spec", "legacy"],
+  )
+})
+
 test("the CLI --key deletes a shaped non-plan row the marker criterion keeps", () => {
   const home = tmpDir()
-  seedRows(home, [makeRow({ key: "shaped-key", name: "shaped-nonplan.md", plan: SHAPED })])
+  seedRows(home, [
+    makeRow({ key: "shaped-key", name: "shaped-nonplan.md", scheme: "spec", plan: SHAPED }),
+  ])
   const dry = runPrune(home, ["--key", "shaped-key"])
   assert.equal(code(dry), 0)
   assert.match(dry.stdout, /key {2}shaped-nonplan\.md/)

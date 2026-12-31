@@ -137,8 +137,11 @@ error (exit 2). Forms: `stats`, `stats --json`.
 - `plans --drafts [--project <dir>]` lists unapproved draft plan rows;
   a plain query searches the plan store's full-text index.
 - `plans-prune` defaults to a dry-run listing; `--apply` deletes the
-  selected rows in one write unit, and a `--key` names a content hash, so
-  it matches rows in every harness and project scope.
+  selected rows in one write unit. The automatic criterion only picks
+  unapproved draft rows carrying no plan shape (no Decomposition heading
+  and no canonical `No decomposition:` declaration); approved rows are
+  never auto-selected. A `--key` names a content hash, so it matches any
+  row it names in every harness and project scope, approved rows included.
 - `migrate --dry-run` lists what would convert and writes nothing;
   `--prune` deletes the converted sources after a clean verify (exit 4 on
   per-path errors); the command refuses while a legacy session is live
