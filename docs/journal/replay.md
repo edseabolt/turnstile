@@ -120,7 +120,7 @@ a shell variable, or a tilde path is not resolved and slips past it (see
 [architecture/security.md](../architecture/security.md)).
 
 The walk then restores per session, last-wins: `hasGatePass`,
-`hasPlanVerdict` (+ `plansSignature`), `hasReviewApprove` (task-result
+`hasPlanVerdict` (+ `plansSignature`, + `approvalRowSet`), `hasReviewApprove` (task-result
 source only; streamed child verdicts never restore it), ensemble counts,
 the observe period (per-session phase, the admission dedup set, and the
 running `observed`/`wouldBlocks` totals; last-wins, and a `kind:"summary"`
@@ -139,7 +139,8 @@ retire as the recovery carry's witness.
 A plan APPROVE entry may carry the bound identity fields `plan` (file
 name) and `planKey` (that file's content hash); a field restores it only
 in legal shape (path-free file name ≤ 128 chars; `planKey` a 64-char
-lowercase sha256 hex; `plansSig` ≤ 4096 chars). Absent, non-string, or
+lowercase sha256 hex; `plansSig` ≤ 4096 chars; `plansRows` ≤ 4096 chars).
+Absent, non-string, or
 malformed-shape means unbound, so legacy lines replay unchanged and
 hostile bytes degrade to the existing unbound validation paths. Restored
 buckets get `replayGrace`, surviving exactly the resume prompt. Values,

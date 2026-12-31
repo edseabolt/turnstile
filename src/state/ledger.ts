@@ -507,7 +507,10 @@ interface ReplayMaps {
   /** The last recorded flip's task fingerprint (sanitized; absent when the
    *  row carried no usable `fp`). */
   lastGateFp: Map<string, string>
-  lastPlanResult: Map<string, { result: string; plan: unknown; planKey: unknown; sig: unknown }>
+  lastPlanResult: Map<
+    string,
+    { result: string; plan: unknown; planKey: unknown; sig: unknown; plansRows: unknown }
+  >
   lastReviewVerdict: Map<string, string>
   /** The last folded verdict's emitting agent (sanitized; `""` when the row
    *  carried no usable `agent`). */
@@ -1008,6 +1011,7 @@ function foldPlan(entry: Record<string, unknown>, maps: ReplayMaps, sessionID: s
     plan: entry.plan,
     planKey: entry.planKey,
     sig: entry.plansSig,
+    plansRows: entry.plansRows,
   })
   if (result === "APPROVE") applyPlanApprovalScope(maps, sessionID, entry.plan)
 }
@@ -1739,6 +1743,7 @@ function restorePlanVerdicts(
     s.approvedPlan = sanitizePlanName(entry.plan)
     s.approvedPlanKey = sanitizePlanKey(entry.planKey)
     s.plansSignature = sanitizePlansSig(entry.sig)
+    s.approvalRowSet = sanitizePlansSig(entry.plansRows)
   }
 }
 
@@ -2017,11 +2022,11 @@ export function sanitizePlanKey(planKey: unknown): string {
 }
 
 /**
- * Sanitizes a replayed plan-store signature: a string within the length bound
- * (its `name:sha256hex,…` shape is revalidated against the live dir scan at
- * dispatch). Anything else degrades to the empty stamp, which keeps the
- * approval on the documented accept-once path.
- * @param sig The raw `plansSig` field of a replayed plan entry.
+ * Sanitizes a replayed plan-store signature or row set: a string within the
+ * length bound (its `name:sha256hex,…` shape is revalidated against the live
+ * dir scan at dispatch). Anything else degrades to the empty stamp, which
+ * keeps the approval on the documented accept-once path.
+ * @param sig The raw `plansSig` or `plansRows` field of a replayed plan entry.
  * @returns The stamp, or `""` when unstamped.
  */
 function sanitizePlansSig(sig: unknown): string {

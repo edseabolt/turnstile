@@ -208,10 +208,16 @@ function freshCounters(): Pick<
  */
 function freshPlanIdentity(): Pick<
   GateState,
-  "plansSignature" | "approvedPlan" | "approvedPlanKey" | "activePlan" | "taskFingerprint"
+  | "plansSignature"
+  | "approvalRowSet"
+  | "approvedPlan"
+  | "approvedPlanKey"
+  | "activePlan"
+  | "taskFingerprint"
 > {
   return {
     plansSignature: "",
+    approvalRowSet: "",
     approvedPlan: "",
     approvedPlanKey: "",
     // Active task identity: the path-free name of the most recently
@@ -318,6 +324,9 @@ function carryStickyFlags(s: GateState, prior: GateState): void {
  */
 function carryPlanIdentity(s: GateState, prior: GateState): void {
   s.plansSignature = prior.hasPlanVerdict ? prior.plansSignature : ""
+  // The approval-time row set travels with the dir signature: a wiped (or
+  // absent) verdict carries no snapshot, so the legacy rule applies.
+  s.approvalRowSet = prior.hasPlanVerdict ? prior.approvalRowSet : ""
   // Bound plan identity travels with hasPlanVerdict exactly like the dir
   // signature: a wiped (or absent) verdict carries no identity.
   s.approvedPlan = prior.hasPlanVerdict ? prior.approvedPlan : ""

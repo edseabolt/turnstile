@@ -399,6 +399,25 @@ test("replay degrades hostile plan identity fields to the unbound values", () =>
   assert.equal(s5?.plansSignature, "plan.md:abc", "a within-bound signature restores stamped")
   assert.equal(replayDrops(metricsDir).length, 0, "identity degradation is silent, not a drop")
 })
+/** A replayed APPROVE's optional `plansRows` field restores the scoped row
+ *  set; a field-less (legacy) line or a non-string field restores the empty
+ *  row set, which keeps the approval on the legacy dir-signature rule. */
+test("replay restores the journaled plansRows row set; legacy lines restore empty", () => {
+  const metricsDir = tmpDir()
+  writeJournal(metricsDir, [
+    planLine("p1", { plansRows: "plan.md:abc" }),
+    planLine("p2", { plansSig: "plan.md:abc" }),
+    planLine("p3", { plansRows: 42 }),
+  ])
+  const ledger = ledgerOverJournalerRows(metricsDir)
+  const s1 = ledger.peek("p1")
+  assert.equal(s1?.hasPlanVerdict, true)
+  assert.equal(s1?.approvalRowSet, "plan.md:abc", "a string plansRows restores the row set")
+  const s2 = ledger.peek("p2")
+  assert.equal(s2?.approvalRowSet, "", "a legacy field-less line restores the empty row set")
+  const s3 = ledger.peek("p3")
+  assert.equal(s3?.approvalRowSet, "", "a non-string plansRows restores the empty row set")
+})
 
 /** The per-family tail bound keeps each family's last N rows: a session with
  *  more rows than the bound restores only its newest rows, while a

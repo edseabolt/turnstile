@@ -72,6 +72,7 @@ function stateOver(opts: {
     } as unknown as GateLedger,
     gates: {
       plansSignature: (_projectDir: string) => "sig",
+      plansRowSet: (_projectDir: string) => "plan-a.md:key-a",
       // The fake honors the text argument: a non-empty dispatch text binds
       // the issue-number match (the verdict paths' precedence rule), an
       // empty one resolves nothing, so a test can pin that the raw text

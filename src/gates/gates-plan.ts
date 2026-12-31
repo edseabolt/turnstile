@@ -48,6 +48,8 @@ interface PlanGates {
     prompt: string,
   ): void
   plansSignature(projectDir: string): string | null
+  /** See the public `Gates` interface in `gates.ts`. */
+  plansRowSet(projectDir: string): string
   planEchoText(projectDir: string, names: string[]): string
   planSummary(projectDir: string, activeName?: string): { file: string; head: string } | undefined
   planGateStatus(

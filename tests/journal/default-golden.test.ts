@@ -367,6 +367,7 @@ test("golden: prompt-channel PLAN APPROVED plan entry shape", async () => {
       source: "session-prompt",
       marker: "PLAN APPROVED:",
       plansSig: "plan.md:201739384e40c584aa0167745e8332095b9f58924fabb5c95eb5fe5e4dece2fa",
+      plansRows: "plan.md:201739384e40c584aa0167745e8332095b9f58924fabb5c95eb5fe5e4dece2fa",
     },
   )
   dispose()

@@ -11,7 +11,7 @@ jsonl: "LEGACY channel\nturnstile.jsonl +\nsessions/<parentID>.jsonl\n(nothing j
   shape: cylinder
 }
 
-replay: "replayGatePasses\nrestores hasGatePass, hasPlanVerdict\n(+ plansSignature), hasReviewApprove,\nensemble counts, observe period,\ngate suspension (action:off|on,\nlast-wins)\n→ replayGrace = one-prompt survival"
+replay: "replayGatePasses\nrestores hasGatePass, hasPlanVerdict\n(+ plansSignature, + approvalRowSet), hasReviewApprove,\nensemble counts, observe period,\ngate suspension (action:off|on,\nlast-wins)\n→ replayGrace = one-prompt survival"
 ledger: "GateLedger in memory"
 enforce: "execute.before guards"
 cli: "opencode-turnstile status\n(read-only aggregation)"

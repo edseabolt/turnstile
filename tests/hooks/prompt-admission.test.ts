@@ -553,6 +553,7 @@ test("nested hook shape: prompt.text journals the plan APPROVE shape", async () 
         source: "session-prompt",
         marker: APPROVAL,
         plansSig: "plan.md:38d47cf1b3682cedc0c2220af95b1f31f44163315b773ddc5e1766b34ad761e5",
+        plansRows: "plan.md:38d47cf1b3682cedc0c2220af95b1f31f44163315b773ddc5e1766b34ad761e5",
       },
     )
   } finally {

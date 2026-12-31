@@ -251,6 +251,15 @@ export interface Gates {
    */
   plansSignature(projectDir: string): string | null
   /**
+   * Returns the approval-time row set for unbound stamping: the sorted
+   * `name:specKey` join over the project's plan rows, "" when the store is
+   * empty or unreadable (fail-open: the approval keeps the legacy
+   * dir-signature rule).
+   * @param projectDir The current project directory.
+   * @returns The row set, or "" when empty/unreadable.
+   */
+  plansRowSet(projectDir: string): string
+  /**
    * Returns the concatenated untrusted plan-echo text for a round's named
    * plan files: the content marker-echo suppression compares plan-reviewer
    * output against before the live parse. Names are deduped; each readable

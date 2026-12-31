@@ -881,6 +881,13 @@ export interface GateState {
    */
   plansSignature: string
   /**
+   * The sorted `name:specKey` row set the unbound approval was stamped
+   * against; "" = legacy approval (dir-signature rule applies) or an
+   * approval stamped against an empty store. Governs unbound approvals
+   * only; restored from a plan entry's optional `plansRows` field.
+   */
+  approvalRowSet: string
+  /**
    * Name of the plan file this task's plan approval is bound to; "" = unbound
    * (human release, legacy journal replay, or an approval whose dispatch
    * prompt named no single existing plan file). Restart-sticky and paired with
