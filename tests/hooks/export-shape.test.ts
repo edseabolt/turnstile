@@ -141,6 +141,7 @@ test("plans-store.ts exposes the store helpers and scan-cache factory", async ()
     "planEchoKeys",
     "planEchoTarget",
     "planNameFromHeading",
+    "planStoreHoldsPlans",
     "planText",
     "plansDirFor",
     "plansSignature",

@@ -93,6 +93,20 @@ export interface PlansScan {
   newestUpdatedAt: string | null
 }
 /**
+ * The cross-host plan-gate invariant: the store holds plans when the
+ * scan carries any text-bearing row. An empty plan store allows on both
+ * hosts; any row present, whether a `## Decomposition` block, a
+ * below-trigger plan carrying the canonical `No decomposition:` declaration,
+ * or a marker-less row, makes the gate enforce approval, matching the
+ * OpenCode plan-approval gate's pending set (`pendingPlans` over
+ * `scan.names`).
+ * @param scan The current plan-store scan.
+ * @returns True when the store holds at least one plan row.
+ */
+export function planStoreHoldsPlans(scan: PlansScan): boolean {
+  return scan.names.length > 0
+}
+/**
  * sha256 hex of a plan text's spec region: the per-plan content identity
  * that both the scan key and a bound approval's key are built from.
  * @param text The plan text.

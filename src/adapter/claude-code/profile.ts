@@ -1,11 +1,11 @@
 /**
  * @fileoverview Claude Code two-gate minimal profile: the plan gate (a
- * PreToolUse deny on an Agent/task dispatch while a decomposed plan lacks
- * approval) and the review gate (child result/stop marker capture with a
+ * PreToolUse deny on an Agent/task dispatch while the plan store holds a
+ * plan row that lacks approval) and the review gate (child result/stop marker capture with a
  * size-banded transcript fallback and a stop surface that never blocks: the
  * Stop hook fires for the parent session, which has no marker of its own).
  * The plan gate reuses the shared DB-backed plan store (`src/gates/plans-store.ts`)
- * for its `## Decomposition` detection; the marker regexes are imported from
+ * for its plan-row scan; the marker regexes are imported from
  * `src/markers/markers.ts`, never duplicated. Both gates return
  * `GateVerdict`s: a deliberate `BlockError` maps to a block verdict (the
  * core's before-phase mapping); every internal error is journaled and
@@ -26,6 +26,7 @@ import {
   planEchoKeys,
   planEchoTarget,
   PLANNER_DELIVERY_DROPPED,
+  planStoreHoldsPlans,
   resolvePlanRowName,
   type PlansScan,
   type PlansStorePort,
@@ -242,8 +243,11 @@ export function boundVerdictApproval(
   return null
 }
 /**
- * The plan gate: denies an executor dispatch while a plan in the scanned
- * plan store carries a `## Decomposition` block and no approval covers it.
+ * The plan gate: denies an executor dispatch while the plan store holds any
+ * plan row and no approval covers it (the cross-host invariant with the
+ * OpenCode plan-approval gate: an empty store allows; a `## Decomposition`
+ * block, a below-trigger canonical `No decomposition:` declaration, or a
+ * marker-less row is pending).
  * Two credit channels green the gate before that deny, mirroring the
  * OpenCode dispatch guard (`planGateStatus` in
  * `src/gates/plan-gate-status.ts`): a credited plan-reviewer verdict
@@ -253,7 +257,7 @@ export function boundVerdictApproval(
  * and decomposition gates run only on the executor branch): the
  * plan-reviewer dispatch that earns the approval, and every other pipeline
  * stage, dispatch freely. A dispatch of any other tool, an after-phase
- * event, or a plan store with no decomposed plan allows. An unreadable plans
+ * event, or an empty plan store allows. An unreadable plans
  * dir fails open (journaled).
  * @param event The harness event to enforce.
  * @param deps The plan-gate deps.
@@ -307,7 +311,7 @@ function planReviewPendingMessage(deps: PlanGateDeps): string {
  */
 function noPlanApprovalMessage(deps: PlanGateDeps): string {
   const base =
-    "BLOCKED by turnstile: no plan approval for the decomposed plan(s) in the " +
+    "BLOCKED by turnstile: no plan approval for the plan(s) in the " +
     `turnstile plan store. Dispatch the plan-reviewer subagent first; proceed with ` +
     "executor only after its first line is " +
     "`VERDICT: APPROVE crit=<n> high=<n> med=<n> low=<n>`."
@@ -447,7 +451,7 @@ function planReviewerGateDecision(deps: PlanGateDeps): GateVerdict {
  * (`plannerPlanUnrecordedMessage`).
  * @param deps The plan-gate deps.
  * @returns The allow verdict, or throws the deliberate block.
- * @throws BlockError when a decomposed plan lacks approval, or when a
+ * @throws BlockError when a stored plan lacks approval, or when a
  *     plan-reviewer dispatch is attempted while the user plan-review pause
  *     is pending.
  */
@@ -462,9 +466,9 @@ function planGateDecision(deps: PlanGateDeps): GateVerdict {
 }
 
 /**
- * The executor branch of the plan gate: no decomposed plan greens the gate;
+ * The executor branch of the plan gate: no stored plan greens the gate;
  * a credited verdict greens unless the bound approval is stale; otherwise a
- * dispatch prompt naming exactly one existing decomposed plan resolves that
+ * dispatch prompt naming exactly one existing plan resolves that
  * plan as active, which a live durable record greens even without session
  * credit, and the session's approval greens only when it is not stale; with
  * no resolvable mention the bound plan name covers the rest under the same
@@ -472,11 +476,11 @@ function planGateDecision(deps: PlanGateDeps): GateVerdict {
  * @param deps The plan-gate deps.
  * @param scan The current plan-store scan.
  * @returns The allow verdict, or throws the deliberate block.
- * @throws BlockError when a decomposed plan lacks approval, or when a bound
+ * @throws BlockError when a stored plan lacks approval, or when a bound
  *     approval no longer matches its plan's content.
  */
 function executorPlanVerdict(deps: PlanGateDeps, scan: PlansScan): GateVerdict {
-  if (scan.decomp.size === 0) return ALLOW
+  if (!planStoreHoldsPlans(scan)) return ALLOW
   if (deps.hasPlanVerdict) return creditedPlanVerdict(deps, scan)
   const active = promptActivePlan(deps.prompt, scan)
   if (active !== "" && durablePlanState(active, deps, scan) === "live") return ALLOW
@@ -555,16 +559,18 @@ function approvalStale(deps: PlanGateDeps, scan: PlansScan): boolean {
 }
 
 /**
- * Resolves the single decomposed plan a dispatch prompt names: the prompt's
- * existing plan mentions narrowed to the decomposed ones; zero or multiple
- * distinct decomposed mentions resolve nothing (the strict fallback), so an
- * ambiguous prompt can never green the gate.
+ * Resolves the single plan a dispatch prompt names: the prompt's existing
+ * plan mentions over all scan names, matching the OpenCode gate's
+ * `resolveBlockers` (a below-trigger plan with a live durable record must
+ * resolve the same way a decomposed one does); zero or multiple distinct
+ * mentions resolve nothing (the strict fallback), so an ambiguous prompt
+ * can never green the gate.
  * @param prompt The dispatch prompt text.
  * @param scan The current plan-store scan.
- * @returns The single named decomposed plan, or "".
+ * @returns The single named plan, or "".
  */
 function promptActivePlan(prompt: string, scan: PlansScan): string {
-  const relevant = referencedPlans(prompt, scan).filter((n) => scan.decomp.has(n))
+  const relevant = referencedPlans(prompt, scan)
   return relevant.length === 1 ? relevant[0]! : ""
 }
 
