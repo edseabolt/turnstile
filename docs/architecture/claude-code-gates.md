@@ -20,7 +20,7 @@ green the gate before that deny, mirroring the OpenCode dispatch guard
 (`planGateStatus` in `src/gates/plan-gate-status.ts`): a credited
 plan-reviewer `VERDICT: APPROVE` in the session state (the
 `hasPlanVerdict` short-circuit), and an executor dispatch prompt naming
-exactly one existing decomposed plan, which resolves that plan as active
+exactly one existing plan, which resolves that plan as active
 and is green when the session's approval covers it (the `referencedPlans`
 resolution, narrowed to a single mention; zero or multiple mentions fall
 back to the bound plan or the deny). The scoping mirrors the OpenCode

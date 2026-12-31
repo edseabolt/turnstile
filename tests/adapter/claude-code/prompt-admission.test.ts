@@ -428,8 +428,21 @@ describe("prompt admission: approval capture", () => {
     assert.equal(second.context, undefined)
   })
 
-  test("a zero-decomposed unbound approval notices the empty plan store", () => {
+  test("a below-trigger-only store lists its plans in an unbound approval notice", () => {
+    // No decomposed row exists, so the notice falls back to every stored
+    // plan: the user must be able to name a plan the literal could bind.
     const fx = makePlansStore({ "a.md": "no decomposition\n" })
+    const { deps } = makeDeps({ plans: fx })
+    const state = freshState({ policyInjected: true })
+    const out = admitPrompt(promptPayload("PLAN APPROVED: go"), state, deps)
+    assert.equal(state.approvedPlan, "")
+    assert.equal(state.unboundApproval, true)
+    assert.match(out.context ?? "", /did not bind/)
+    assert.match(out.context ?? "", /Plans in the turnstile plan store: a\.md/)
+  })
+
+  test("an unbound approval over an empty plan store notices the absence", () => {
+    const fx = makePlansStore({})
     const { deps } = makeDeps({ plans: fx })
     const state = freshState({ policyInjected: true })
     const out = admitPrompt(promptPayload("PLAN APPROVED: go"), state, deps)

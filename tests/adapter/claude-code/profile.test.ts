@@ -569,6 +569,32 @@ describe("plan gate", () => {
     assert.deepEqual(planGate(dispatchEvent("Agent"), deps), { action: "allow" })
   })
 
+  test("a durable approval record greens a prompt-named below-trigger plan", () => {
+    // The store holds only a below-trigger plan; a durable approval record
+    // naming it (the shape a prior session's flush left) must re-green the
+    // restarted session's executor dispatch when the dispatch names the
+    // plan, the same ladder a decomposed plan walks.
+    const body = `# Plan\n\n${CANONICAL_NO_DECOMPOSITION}\n`
+    const fx = track(makePlansStore(body))
+    fx.db.store.upsertApproval({
+      harness: "test",
+      project: projectScope(fx.projectDir),
+      key: specKeyOf(body),
+      name: "plan-a.md",
+      scheme: "spec",
+      updatedAt: "2026-01-01T00:00:00.000Z",
+      createdAt: "2026-01-01T00:00:00.000Z",
+      plan: null,
+      provenance: null,
+    })
+    const approvals = createApprovalStore({
+      journaler: { journal: () => {}, store: fx.db.store, harness: "test" },
+      approvedPlans: new Map(),
+    })
+    const deps = { ...planDeps(fx), prompt: "implement plan-a.md", approvals }
+    assert.deepEqual(planGate(dispatchEvent("Agent"), deps), { action: "allow" })
+  })
+
   test("an absent durable record leaves the prompt-named plan red without approval", () => {
     const fx = track(makeMultiDecompStore("a.md", "b.md"))
     const approvals = fakeApprovals()

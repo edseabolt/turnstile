@@ -468,7 +468,7 @@ function planGateDecision(deps: PlanGateDeps): GateVerdict {
 /**
  * The executor branch of the plan gate: no stored plan greens the gate;
  * a credited verdict greens unless the bound approval is stale; otherwise a
- * dispatch prompt naming exactly one existing decomposed plan resolves that
+ * dispatch prompt naming exactly one existing plan resolves that
  * plan as active, which a live durable record greens even without session
  * credit, and the session's approval greens only when it is not stale; with
  * no resolvable mention the bound plan name covers the rest under the same
@@ -559,16 +559,18 @@ function approvalStale(deps: PlanGateDeps, scan: PlansScan): boolean {
 }
 
 /**
- * Resolves the single decomposed plan a dispatch prompt names: the prompt's
- * existing plan mentions narrowed to the decomposed ones; zero or multiple
- * distinct decomposed mentions resolve nothing (the strict fallback), so an
- * ambiguous prompt can never green the gate.
+ * Resolves the single plan a dispatch prompt names: the prompt's existing
+ * plan mentions over all scan names, matching the OpenCode gate's
+ * `resolveBlockers` (a below-trigger plan with a live durable record must
+ * resolve the same way a decomposed one does); zero or multiple distinct
+ * mentions resolve nothing (the strict fallback), so an ambiguous prompt
+ * can never green the gate.
  * @param prompt The dispatch prompt text.
  * @param scan The current plan-store scan.
- * @returns The single named decomposed plan, or "".
+ * @returns The single named plan, or "".
  */
 function promptActivePlan(prompt: string, scan: PlansScan): string {
-  const relevant = referencedPlans(prompt, scan).filter((n) => scan.decomp.has(n))
+  const relevant = referencedPlans(prompt, scan)
   return relevant.length === 1 ? relevant[0]! : ""
 }
 

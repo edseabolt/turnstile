@@ -93,7 +93,7 @@ export interface PlansScan {
   newestUpdatedAt: string | null
 }
 /**
- * The cross-host plan-gate invariant (#692): the store holds plans when the
+ * The cross-host plan-gate invariant: the store holds plans when the
  * scan carries any text-bearing row. An empty plan store allows on both
  * hosts; any row present, whether a `## Decomposition` block, a
  * below-trigger plan carrying the canonical `No decomposition:` declaration,

@@ -185,15 +185,17 @@ function injectPolicyBody(
 
 /**
  * Builds the additionalContext notice for an approval literal that bound
- * to no plan: it names the re-statement shape and the decomposed plan
- * files the literal could have named.
+ * to no plan: it names the re-statement shape and the plan files the
+ * literal could have named (the decomposed ones, or every stored plan
+ * when the store holds no decomposed row).
  * @param deps The admission deps (the plan store and the marker).
  * @param scan The plan-store scan the caller already fetched.
  * @returns The notice text.
  */
 function unboundApprovalNotice(deps: AdmissionDeps, scan: PlansScan): string {
   const marker = deps.config.approvalMarker
-  const names = [...scan.decomp].sort()
+  const decomposed = scan.decomp.size > 0
+  const names = [...(decomposed ? scan.decomp : new Set(scan.names))].sort()
   if (names.length === 0) {
     return (
       `Turnstile: the approval marker in this prompt (${marker}) did not bind to any ` +
@@ -201,10 +203,11 @@ function unboundApprovalNotice(deps: AdmissionDeps, scan: PlansScan): string {
       `approval naming the plan once it is written.`
     )
   }
+  const label = decomposed ? "Decomposed plans" : "Plans"
   return (
     `Turnstile: the approval marker in this prompt (${marker}) did not bind to any ` +
     `plan, so the plan gate stays red. Re-state the approval naming the plan, for ` +
-    `example: ${marker} ${names[0]}. Decomposed plans in the turnstile plan store: ` +
+    `example: ${marker} ${names[0]}. ${label} in the turnstile plan store: ` +
     `${names.join(", ")}.`
   )
 }
