@@ -30,6 +30,7 @@ import {
   mirrorPlanFile,
   planBodyKeys,
   planNameFromHeading,
+  planStoreHoldsPlans,
   planText,
   plansDirFor,
   plansSignature,
@@ -125,6 +126,23 @@ test("plans-store: carriesPlanShape admits the declaration and the heading, not 
   )
   assert.equal(carriesPlanShape("just prose"), false)
   assert.equal(carriesPlanShape("No decomposition sometimes, but paraphrased"), false)
+})
+test("plans-store: planStoreHoldsPlans tracks row presence, not decomposition", () => {
+  // The cross-host invariant (#692): an empty scan allows; any text-bearing
+  // row, decomposed or not, makes the gate enforce approval.
+  assert.equal(planStoreHoldsPlans(scanFromRows([])), false)
+  assert.equal(
+    planStoreHoldsPlans(scanFromRows([row({ key: "k1", name: "plan.md", plan: PLAN })])),
+    true,
+  )
+  const declarationOnly = row({
+    key: "k2",
+    name: "below-trigger.md",
+    plan: `# Plan: below trigger\n\n${CANONICAL_NO_DECOMPOSITION}\n`,
+  })
+  assert.equal(planStoreHoldsPlans(scanFromRows([declarationOnly])), true)
+  const markerless = row({ key: "k3", name: "note.md", plan: "just prose\n" })
+  assert.equal(planStoreHoldsPlans(scanFromRows([markerless])), true)
 })
 test("plans-store: scanFromRows keeps a declaration-only row out of decomp", () => {
   const declarationOnly = row({

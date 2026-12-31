@@ -7,8 +7,15 @@ The minimal profile's plan gate and its two plan-review pause surfaces.
 ## Plan gate
 
 A `PreToolUse` dispatch of `Agent`/`Task` targeting the
-**executor** is denied while a plan in the scanned plan store carries a
-`## Decomposition` block and no approval covers it. Two credit channels
+**executor** is denied while the plan store holds any plan row and no
+approval covers it. The store-scope rule is the cross-host invariant with
+the OpenCode plan-approval gate: an empty plan store allows, and any row, a
+`## Decomposition` block, a below-trigger plan carrying the canonical
+`No decomposition:` declaration, or a marker-less row, is pending exactly as
+the OpenCode gate's pending set (`pendingPlans` over `scan.names`) treats
+it. A below-trigger plan follows the same ladder as a decomposed one: a
+reviewer verdict (unbound) or a human `PLAN APPROVED:` naming the row greens
+the gate. Two credit channels
 green the gate before that deny, mirroring the OpenCode dispatch guard
 (`planGateStatus` in `src/gates/plan-gate-status.ts`): a credited
 plan-reviewer `VERDICT: APPROVE` in the session state (the

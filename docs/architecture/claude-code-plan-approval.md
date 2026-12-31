@@ -54,7 +54,12 @@ alone. What stays narrower than the OpenCode adapter: CC has no plan-store
 signature machinery and no task-scope reset, so an unbound credit detects
 no store change, and the session credit still dies with the session (the
 durable record is the only cross-restart channel, and only for a
-prompt-named plan).
+prompt-named plan). A below-trigger plan (a row carrying the canonical
+no-decomposition declaration) gates the same way: the store-scope rule
+(`planStoreHoldsPlans`) makes the executor branch enforce approval for it,
+its verdict approval binds nothing (the decomposed-only binding rules skip
+it) and greens through the unbound-credit arm, and a human approval binds it
+through the unique-mention rule.
 
 ## Wiring: the state cycle
 

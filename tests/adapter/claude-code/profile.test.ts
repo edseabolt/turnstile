@@ -35,6 +35,7 @@ import type {
 } from "../../../src/adapter/claude-code/profile.ts"
 import { createPlansScanCache, scanFromRows, specKeyOf } from "../../../src/gates/plans-store.ts"
 import { recordDraftPlan, type PlansStorePort } from "../../../src/gates/plans-store.ts"
+import { CANONICAL_NO_DECOMPOSITION } from "../../../src/markers/markers.ts"
 import { legacyProjectScope, projectScope } from "../../../src/journal/project-scope.mjs"
 import type { OpenedDatabase } from "../../../src/journal/db.ts"
 import type { HarnessEvent } from "../../../src/adapter/core.ts"
@@ -102,6 +103,16 @@ function makeSymlinkedPlansStore(planBody: string, name = "plan-a.md"): PlansFix
   const port: PlansStorePort = { harness: "test", store: db.store, journal: () => {} }
   recordDraftPlan(port, link, name, planBody)
   return { port, projectDir: link, db }
+}
+
+/**
+ * Creates a plan-store fixture with no plan rows (the empty-store arm).
+ */
+function makeEmptyPlansStore(): PlansFixture {
+  const dir = makeTempDir()
+  const db = openDatabase(join(dir, "turnstile.db"), { busyTimeoutMs: 50 })
+  const port: PlansStorePort = { harness: "test", store: db.store, journal: () => {} }
+  return { port, projectDir: dir, db }
 }
 
 /** Creates a plan-store fixture holding one decomposed plan per given name. */
@@ -278,10 +289,34 @@ describe("plan gate", () => {
     assert.equal(planGate(dispatchEvent("Agent"), deps).action, "block")
   })
 
-  test("allows when no plan carries a Decomposition block", () => {
+  test("blocks when the store holds only a plan without a Decomposition block", () => {
     const fx = track(makePlansStore("# Plan\n\nNo decomposition here.\n"))
     const verdict = planGate(dispatchEvent("Agent"), planDeps(fx))
-    assert.deepEqual(verdict, { action: "allow" })
+    assert.equal(verdict.action, "block")
+    if (verdict.action === "block") assert.equal(verdict.gate, "plan-gate")
+  })
+
+  test("allows when the plan store is empty", () => {
+    const fx = track(makeEmptyPlansStore())
+    assert.deepEqual(planGate(dispatchEvent("Agent"), planDeps(fx)), { action: "allow" })
+  })
+
+  test("blocks a below-trigger canonical no-decomposition plan without approval", () => {
+    const fx = track(makePlansStore(`# Plan\n\n${CANONICAL_NO_DECOMPOSITION}\n`))
+    const verdict = planGate(dispatchEvent("Agent"), planDeps(fx))
+    assert.equal(verdict.action, "block")
+  })
+
+  test("an unbound credited verdict greens a below-trigger-only store", () => {
+    const fx = track(makePlansStore(`# Plan\n\n${CANONICAL_NO_DECOMPOSITION}\n`))
+    const deps = { ...planDeps(fx), hasPlanVerdict: true }
+    assert.deepEqual(planGate(dispatchEvent("Agent"), deps), { action: "allow" })
+  })
+
+  test("a human approval naming the below-trigger plan greens the gate", () => {
+    const fx = track(makePlansStore(`# Plan\n\n${CANONICAL_NO_DECOMPOSITION}\n`))
+    const deps = planDeps(fx, "plan-a.md")
+    assert.deepEqual(planGate(dispatchEvent("Agent"), deps), { action: "allow" })
   })
 
   test("the admission-time echo queues the decided plan before the pending block", () => {

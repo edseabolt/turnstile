@@ -353,9 +353,11 @@ describe("enforcement wiring: plan gate", () => {
     assert.deepEqual(runHookWithState(nonObject, deps), { action: "allow" })
   })
 
-  test("allows the dispatch when no plan carries a Decomposition block", () => {
+  test("blocks the dispatch when the store holds only a plan without a Decomposition block", () => {
     const { deps } = makeDeps({ plans: makePlansDir("# Plan\nnothing here\n") })
-    assert.deepEqual(runHookWithState(taskPayload(), deps), { action: "allow" })
+    const verdict = runHookWithState(taskPayload(), deps)
+    assert.equal(verdict.action, "block")
+    if (verdict.action === "block") assert.equal(verdict.gate, "plan-gate")
   })
 
   test("a replayed verdict approval allows the dispatch (SIGKILL-replay contract)", () => {
