@@ -2498,6 +2498,36 @@ test("grace prompt carries the bound plan identity; a full reset clears it", () 
   assert.equal(afterReset.approvedPlan, "", "plan name cleared on full reset")
   assert.equal(afterReset.approvedPlanKey, "", "plan key cleared on full reset")
 })
+/** The approval-time row set is restart-sticky exactly like the dir
+ *  signature: the grace prompt carries it with hasPlanVerdict and a full
+ *  reset clears it. */
+test("grace prompt carries approvalRowSet; a full reset clears it", () => {
+  const metricsDir = tmpDir()
+  seedJournal(
+    metricsDir,
+    `${JSON.stringify({
+      ts: "t",
+      type: "plan",
+      sessionID: "p1",
+      result: "APPROVE",
+      plansRows: "plan.md:abc",
+    })}\n`,
+  )
+  const ledger = ledgerOverJournalerRows(metricsDir)
+  const s = ledger.state("p1")
+  assert.equal(s.hasPlanVerdict, true)
+  assert.equal(s.approvalRowSet, "plan.md:abc")
+  // Grace prompt: the row set carries with the verdict.
+  ledger.resetState("p1")
+  const afterGrace = ledger.state("p1")
+  assert.equal(afterGrace.hasPlanVerdict, true)
+  assert.equal(afterGrace.approvalRowSet, "plan.md:abc", "row set carried by grace")
+  // Second prompt: a full reset clears the field.
+  ledger.resetState("p1")
+  const afterReset = ledger.state("p1")
+  assert.equal(afterReset.hasPlanVerdict, false)
+  assert.equal(afterReset.approvalRowSet, "", "row set cleared on full reset")
+})
 
 /** Replay restores a journaled `plansSig` verbatim on a string field; a
  *  field-less (legacy) line and a non-string field both restore the empty

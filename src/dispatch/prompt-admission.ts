@@ -133,6 +133,7 @@ export interface PromptAdmissionState {
     plan?: string
     planKey?: string
     plansSig?: string
+    plansRows?: string
   }
   /** Records the bound plan identity durably under the project. */
   recordDurablePlanApproval(

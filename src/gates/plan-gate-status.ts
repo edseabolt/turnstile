@@ -217,8 +217,12 @@ export function decompFallback(
 /**
  * Reconciles a session's approval with the current scan. A bound approval
  * (verdict + bound plan name + that file's content key) is checked
- * per-plan by `reconcileBoundStamp`; every other shape, including a bound
- * name with an empty key, keeps the dir-signature rule verbatim: a
+ * per-plan by `reconcileBoundStamp`; every other shape is unbound. An
+ * unbound approval stamped with a row snapshot (`approvalRowSet`) stales
+ * only when one of those approval-time rows is missing or edited
+ * (`rowSetStale`); additions by concurrent sessions never stale it. A
+ * legacy field-less stamp (`approvalRowSet === ""`, including approvals
+ * stamped against an empty store) keeps the dir-signature rule verbatim: a
  * non-empty stamp that differs from `scan.key` means the plan was
  * re-planned since approval, so the verdict is stale and re-review is
  * required; a green pass re-stamps the current key (idempotent, and how a
@@ -244,12 +248,40 @@ function reconcilePlanStamp(
     reconcileBoundStamp(journaler, s, scan, sessionID)
     return
   }
-  if (s.hasPlanVerdict && s.plansSignature !== "" && s.plansSignature !== scan.key) {
+  if (s.hasPlanVerdict && s.approvalRowSet !== "" && rowSetStale(s.approvalRowSet, scan)) {
+    s.hasPlanVerdict = false
+    journaler.journal({ type: "plan", sessionID, result: "STALE", reason: "signature-mismatch" })
+    journaler.traceEvent("plan-gate", "stale", "signature-mismatch", sessionID)
+  }
+  // Legacy field-less stamps (no row snapshot: replayed pre-snapshot
+  // approvals, or approvals stamped against an empty store) keep the
+  // project-wide dir-signature rule verbatim.
+  if (
+    s.hasPlanVerdict &&
+    s.approvalRowSet === "" &&
+    s.plansSignature !== "" &&
+    s.plansSignature !== scan.key
+  ) {
     s.hasPlanVerdict = false
     journaler.journal({ type: "plan", sessionID, result: "STALE", reason: "signature-mismatch" })
     journaler.traceEvent("plan-gate", "stale", "signature-mismatch", sessionID)
   }
   if (s.hasPlanVerdict) s.plansSignature = scan.key
+}
+/**
+ * True when a snapshotted row is missing from the scan or its content key
+ * changed. Additions of new rows never stale: only the snapshotted rows
+ * are checked, per row, against the live scan.
+ * @param rowSet The approval-time row set (`name:specKey` joined by ",").
+ * @param scan The current plan-store scan.
+ * @returns True when any snapshotted row is missing or edited.
+ */
+function rowSetStale(rowSet: string, scan: PlansScan): boolean {
+  return rowSet.split(",").some((entry) => {
+    const i = entry.indexOf(":")
+    const name = entry.slice(0, i)
+    return !scan.names.includes(name) || scan.fileKeys.get(name) !== entry.slice(i + 1)
+  })
 }
 
 /**
@@ -572,6 +604,20 @@ function plansSignature(st: PlanGateStatusState, projectDir: string): string | n
     return null
   }
 }
+/**
+ * Returns the approval-time row set for unbound stamping: the scan's sorted
+ * `name:specKey` join, "" when the store is empty or unreadable (fail-open,
+ * mirroring `plansSignature`'s null handling: an unstampable approval keeps
+ * the legacy dir-signature rule). The scan's `key` already is that join,
+ * with the `"empty"` sentinel when no rows exist.
+ * @param st The shared plan-gate status state.
+ * @param projectDir The current project directory.
+ * @returns The row set, or "" when empty/unreadable.
+ */
+function plansRowSet(st: PlanGateStatusState, projectDir: string): string {
+  const key = plansSignature(st, projectDir)
+  return key === null || key === "empty" ? "" : key
+}
 
 /**
  * Reads one named plan's echo text from the scan: a plan over the 1 MiB
@@ -765,7 +811,7 @@ function planImpactFor(
  * @param journaler The telemetry writer for gate and blocked entries.
  * @param cache The instance-local plan-store scan cache.
  * @returns `planGateStatus`, `planSummary`, `plansSignature`,
- *     `planApprovalBinding`, and `planImpactFor`.
+ *     `plansRowSet`, `planApprovalBinding`, and `planImpactFor`.
  */
 /** The status-mirror and plan-scope surfaces `createPlanGateStatus` returns. */
 interface PlanGateStatusSurfaces {
@@ -777,6 +823,15 @@ interface PlanGateStatusSurfaces {
   ): { red: false } | PlanGateRed
   planSummary(projectDir: string, activeName?: string): { file: string; head: string } | undefined
   plansSignature(projectDir: string): string | null
+  /**
+   * Returns the approval-time row set for unbound stamping: the sorted
+   * `name:specKey` join over the project's plan rows, "" when the store is
+   * empty or unreadable (fail-open: the approval keeps the legacy
+   * dir-signature rule).
+   * @param projectDir The current project directory.
+   * @returns The row set, or "" when empty/unreadable.
+   */
+  plansRowSet(projectDir: string): string
   planEchoText(projectDir: string, names: string[]): string
   planApprovalBinding(
     projectDir: string,
@@ -808,6 +863,7 @@ export function createPlanGateStatus(
       planGateStatus(st, projectDir, ledger, sessionID, prompt),
     planSummary: (projectDir, activeName) => planSummary(st, projectDir, activeName),
     plansSignature: (projectDir) => plansSignature(st, projectDir),
+    plansRowSet: (projectDir) => plansRowSet(st, projectDir),
     planEchoText: (projectDir, names) => planEchoTextOf(st, projectDir, names),
     planApprovalBinding: (projectDir, candidates, text) =>
       planApprovalBinding(st, projectDir, candidates, text),

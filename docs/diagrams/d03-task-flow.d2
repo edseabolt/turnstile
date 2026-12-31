@@ -36,7 +36,7 @@ flow: {
     style.stroke: "#c0392b"
   }
   agents -> hooks: "VERDICT: APPROVE crit=…"
-  hooks -> journal: "plan entry — APPROVE journals plansSignature\nplus bound plan/planKey"
+  hooks -> journal: "plan entry — APPROVE journals plansSignature\nplus plansRows and bound plan/planKey"
   hooks -> hooks: "planReviewAsk on + bound plan: arm the one-shot\nask latch (pendingPlanReviewAsk) for the next\ntask dispatch"
 
   orch -> hooks: "dispatch executor"

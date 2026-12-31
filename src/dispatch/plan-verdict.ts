@@ -172,6 +172,7 @@ function stampPlanApprovalBody(
       ingestStrictDraftPlan(st.journaler, projectDir, [...new Set(candidates)], ingestText)
     }
     s.plansSignature = st.gates.plansSignature(projectDir) ?? ""
+    s.approvalRowSet = st.gates.plansRowSet(projectDir)
     const primary = st.gates.planApprovalBinding(projectDir, candidates, ingestText)
     const b = primary ?? (human ? null : solePlanRowFallback(st, projectDir))
     s.approvedPlan = b?.name ?? ""
@@ -180,6 +181,7 @@ function stampPlanApprovalBody(
     return [...new Set(candidates)].length === 0 ? "unbound-no-candidates" : "unbound"
   }
   s.plansSignature = ""
+  s.approvalRowSet = ""
   s.approvedPlan = ""
   s.approvedPlanKey = ""
   return ""
@@ -198,10 +200,12 @@ function planApprovalStampFieldsBody(s: GateState): {
   plan?: string
   planKey?: string
   plansSig?: string
+  plansRows?: string
 } {
   return {
     ...(s.approvedPlan !== "" ? { plan: s.approvedPlan, planKey: s.approvedPlanKey } : {}),
     ...(s.plansSignature !== "" ? { plansSig: s.plansSignature } : {}),
+    ...(s.approvalRowSet !== "" ? { plansRows: s.approvalRowSet } : {}),
   }
 }
 
@@ -253,6 +257,7 @@ function reapplyStampAfterScopeReset(
   const savedPlan = s.approvedPlan
   const savedKey = s.approvedPlanKey
   const savedSig = s.plansSignature
+  const savedRowSet = s.approvalRowSet
   const savedFingerprint = s0.taskFingerprint
   // preserveDispatchTracking: the planner dispatch stamp and plan-name
   // candidates are dispatch-scoped evidence for this task's planner→
@@ -263,6 +268,7 @@ function reapplyStampAfterScopeReset(
   fresh.approvedPlan = savedPlan
   fresh.approvedPlanKey = savedKey
   fresh.plansSignature = savedSig
+  fresh.approvalRowSet = savedRowSet
   fresh.taskFingerprint = savedFingerprint
   return fresh
 }
@@ -560,7 +566,12 @@ async function journalPlanApprovalBody(
  * @returns The plan-verdict methods the shared context exposes.
  */
 export function createPlanVerdict(st: PlanVerdictState): {
-  planApprovalStampFields(s: GateState): { plan?: string; planKey?: string; plansSig?: string }
+  planApprovalStampFields(s: GateState): {
+    plan?: string
+    planKey?: string
+    plansSig?: string
+    plansRows?: string
+  }
   recordDurablePlanApproval(
     s: GateState,
     projectDir: string,

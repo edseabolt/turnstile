@@ -2198,6 +2198,64 @@ test("bound approval staleness is per-plan (plan-edited / plan-missing)", () => 
 })
 
 /**
+ * An unbound approval stamped with the approval-time row set is scoped to
+ * those rows: a concurrent session adding an unrelated row keeps it green
+ * (no STALE), editing an approval-time row stales it (signature-mismatch),
+ * and removing one stales it too. A legacy field-less stamp
+ * (`approvalRowSet === ""`) keeps the dir-signature rule verbatim.
+ */
+test("unbound approval staleness is scoped to the approval-time row set", () => {
+  const { project, gates, ledger, metricsDir } = bootUnitPlans({
+    "z-work.md": "# Z\n\n## Decomposition\n\n- chunk-1\n",
+  })
+  const staleCount = (): number =>
+    journalEntries(metricsDir).filter((l) => l.result === "STALE").length
+  const approveUnbound = (id: string): void => {
+    const s = ledger.state(id)
+    s.hasPlanVerdict = true
+    s.approvalRowSet = gates.plansRowSet(project)
+    s.plansSignature = gates.plansSignature(project) ?? ""
+  }
+  // A concurrent addition keeps the snapshot approval green (no STALE).
+  approveUnbound("u1")
+  seedDraftPlans(metricsDir, project, { "m-extra.md": "# M\n" })
+  const g1 = gates.planGateStatus(project, ledger, "u1")
+  assert.equal(g1.red, false)
+  assert.equal(staleCount(), 0)
+  // Editing an approval-time row stales the snapshot approval.
+  approveUnbound("u2")
+  seedDraftPlans(metricsDir, project, {
+    "z-work.md": "# Z revised\n\n## Decomposition\n\n- chunk-1\n",
+  })
+  const g2 = gates.planGateStatus(project, ledger, "u2")
+  assert.equal(g2.red, true)
+  assert.equal(staleCount(), 1)
+  assert.equal(
+    journalEntries(metricsDir).filter((l) => l.result === "STALE")[0]!.reason,
+    "signature-mismatch",
+  )
+  // Removing an approval-time row stales the snapshot approval too.
+  approveUnbound("u3")
+  removeDraftPlan(metricsDir, project, "z-work.md")
+  const g3 = gates.planGateStatus(project, ledger, "u3")
+  assert.equal(g3.red, true)
+  assert.equal(staleCount(), 2)
+  // A legacy field-less stamp keeps the dir-signature rule: the concurrent
+  // addition changed the project-wide key, so the approval drops.
+  const s4 = ledger.state("u4")
+  s4.hasPlanVerdict = true
+  s4.approvalRowSet = ""
+  s4.plansSignature = gates.plansSignature(project) ?? ""
+  seedDraftPlans(metricsDir, project, { "n-late.md": "# N\n" })
+  const g4 = gates.planGateStatus(project, ledger, "u4")
+  assert.equal(g4.red, true)
+  assert.equal(staleCount(), 3)
+  assert.equal(
+    journalEntries(metricsDir).filter((l) => l.result === "STALE")[2]!.reason,
+    "signature-mismatch",
+  )
+})
+/**
  * A dispatch naming a plan that holds a durable approval is exempt from the
  * plan gate even while an unrelated plan stays pending; naming nothing still
  * blocks, naming only the pending plan.

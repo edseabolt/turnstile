@@ -391,6 +391,7 @@ export interface TurnstileContext {
     plan?: string
     planKey?: string
     plansSig?: string
+    plansRows?: string
   }
   /** Stamps a plan approval's binding against the current plan store. */
   applyApprovalBinding: ReturnType<typeof createPlanVerdict>["applyApprovalBinding"]
