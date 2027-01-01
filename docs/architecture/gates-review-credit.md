@@ -85,8 +85,10 @@ deliveries).
 Marker lines that also appear in the plan file content are treated as echoes
 of untrusted text: before the live parse of plan-reviewer output, a GATE or
 VERDICT line is removed only when its text matches a line of the round's plan
-files and an adjacent output line is also a plan line (an echo carries the
-plan's context; a genuine verdict stands alone). A verdict identical to a
+files and an adjacent output line is also a non-blank plan line (an echo
+carries the plan's context; a blank line carries no plan context, so a
+verdict separated from plan text by blank lines is the emitter's own output,
+and a genuine verdict stands alone). A verdict identical to a
 plan-quoted canonical example therefore survives.
 An unreadable plan suppresses nothing (fail open). The round's plan files are
 the names the latest plan-reviewer dispatch prompt mentioned

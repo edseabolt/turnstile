@@ -5,7 +5,8 @@
  * when it matches a marker regex, appears verbatim (trimmed) in the plan
  * text, and carries plan context (an adjacent output line is also a plan
  * line); a marker-shaped line quoted standalone is the emitter's own output
- * and survives. Covers both sides of every helper decision: empty untrusted
+ * and survives, and a blank output line never counts as plan adjacency.
+ * Covers both sides of every helper decision: empty untrusted
  * text, marker-shaped vs ordinary echoed lines, adjacency on both sides,
  * verbatim vs differing counts, GATE vs VERDICT kinds, and trimmed matches.
  */
@@ -79,4 +80,14 @@ test("drops a mixed echo block and keeps non-echoed lines around it", () => {
   const text = `before\n${PASS}\n${APPROVE}\nafter\n`
   const out = stripEchoedMarkerLines(text, plan, GATE_RE, VERDICT_RE)
   assert.equal(out, "before\nafter\n")
+})
+
+/**
+ * A blank output line carries no plan context, so a verdict separated from
+ * plan text only by blank lines is the emitter's own output and survives.
+ */
+test("blank line between prose and verdict does not count as plan adjacency", () => {
+  const plan = "# Plan\n\nExample:\nVERDICT: APPROVE crit=0 high=0 med=0 low=0\n"
+  const out = "analysis of the plan\n\nVERDICT: APPROVE crit=0 high=0 med=0 low=0"
+  assert.equal(stripEchoedMarkerLines(out, plan, GATE_RE, VERDICT_RE), out)
 })

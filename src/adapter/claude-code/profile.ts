@@ -20,6 +20,7 @@ import {
   referencedPlans,
 } from "../../gates/plan-gate-status.ts"
 import { plannerPlanUnrecordedMessage } from "../../gates/plan-gate-enforce.ts"
+import { stripEchoedMarkerLines } from "../../markers/gate-markers-parse.ts"
 import {
   carriesPlanShape,
   createPlansScanCache,
@@ -135,6 +136,11 @@ export interface PlanGateDeps {
    * (the plan store's write cannot run nested inside the cycle's write unit).
    */
   queueIngestion(target: { name: string; body: string }): void
+  /**
+   * Records the decided plan echo target's body as the session's plan echo
+   * text (the review gate sanitizes transcript text against it).
+   */
+  recordPlanEchoText(body: string): void
 }
 
 /**
@@ -387,7 +393,10 @@ function planReviewerEchoDecision(deps: PlanGateDeps): {
       promptPlanNames(deps.prompt),
       deps.prompt,
     )
-    if (target !== null) deps.queueIngestion(target)
+    if (target !== null) {
+      deps.queueIngestion(target)
+      deps.recordPlanEchoText(target.body)
+    }
     return { target, faulted: false }
   } catch (e) {
     journalEchoFault(deps, e, "echo")
@@ -618,6 +627,11 @@ export interface ReviewGateDeps {
    * behavior (allow) is kept. Absent or false keeps the re-prompt.
    */
   unreadableAllow?: boolean
+  /**
+   * The round's concatenated plan echo text; empty or absent means nothing
+   * to strip.
+   */
+  planEchoText?: string
 }
 
 /**
@@ -640,8 +654,21 @@ export interface ReviewGateDeps {
 export function reviewGate(capture: ReviewCapture, deps: ReviewGateDeps): GateVerdict {
   const text = captureResultText(captureText(capture, deps))
   if (text === null) return unreadableVerdict(capture, deps)
-  emitMarkerFindings(markerFindings(text), deps)
+  emitMarkerFindings(markerFindings(sanitizePlanEcho(text, deps)), deps)
   return ALLOW
+}
+
+/**
+ * Strips plan-echoed marker lines from captured text before the parse: the
+ * same shared-core sanitizer the OpenCode path uses, fed the round's plan
+ * echo text. Empty or absent echo text is a no-op.
+ * @param text The captured text to sanitize.
+ * @param deps The review-gate deps (the plan echo text).
+ * @returns The sanitized text.
+ */
+function sanitizePlanEcho(text: string, deps: ReviewGateDeps): string {
+  const echo = deps.planEchoText ?? ""
+  return echo === "" ? text : stripEchoedMarkerLines(text, echo, GATE_RE, VERDICT_RE)
 }
 
 /**
@@ -939,7 +966,7 @@ export function refireMarkerEffects(
 ): void {
   const text = captureResultText(captureText(capture, deps))
   if (text === null) return
-  const findings = markerFindings(text).filter(
+  const findings = markerFindings(sanitizePlanEcho(text, deps)).filter(
     (finding) =>
       (finding.result !== "PASS" && finding.result !== "APPROVE") ||
       !matchesCredit(finding.kind, finding.marker, credited),

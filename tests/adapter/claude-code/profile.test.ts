@@ -200,6 +200,7 @@ function planDeps(
     queueIngestion: (target) => {
       queued.push(target)
     },
+    recordPlanEchoText: () => {},
     queued,
   }
 }
@@ -242,6 +243,7 @@ function reviewDeps(overrides: Partial<ReviewGateDeps> = {}): ReviewGateDeps & {
 
 const GATE_PASS = "GATE: PASS tests=3 passed=3 failed=0"
 const VERDICT_APPROVE = "VERDICT: APPROVE crit=0 high=0 med=0 low=0"
+const VERDICT_BLOCK = "VERDICT: BLOCK crit=1 high=0 med=0 low=0"
 
 describe("plan gate", () => {
   test("denies an Agent dispatch while a decomposed plan lacks approval", () => {
@@ -785,6 +787,56 @@ describe("review gate capture sizing", () => {
     assert.deepEqual(reviewGate({ output: `> ${marker}` }, deps), { action: "allow" })
     assert.deepEqual(deps.blocks, [marker])
     assert.deepEqual(deps.credits, [])
+  })
+
+  test("a plan-quoted APPROVE after a genuine BLOCK earns no credit when the plan echo is set", () => {
+    // docstring: the transcript quotes the plan's canonical example after a
+    // genuine BLOCK; the echo suppression strips the plan-quoted line (it
+    // has an adjacent non-blank plan line), so the BLOCK stands and no
+    // approval credit is recorded.
+    const plan = `# Plan\n\nExample:\n${VERDICT_APPROVE}\n`
+    const deps = reviewDeps({ planEchoText: plan })
+    const capture: ReviewCapture = {
+      output: `${VERDICT_BLOCK}\nExample:\n${VERDICT_APPROVE}`,
+    }
+    assert.deepEqual(reviewGate(capture, deps), { action: "allow" })
+    assert.deepEqual(deps.credits, [])
+    assert.deepEqual(deps.blocks, [VERDICT_BLOCK])
+  })
+
+  test("a genuine APPROVE with a plan echo set still earns credit", () => {
+    // docstring: the verdict is absent from the plan content, so the
+    // sanitizer keeps it and the approval credits exactly as without an
+    // echo.
+    const plan = `# Plan\n\nno markers here\n`
+    const deps = reviewDeps({ planEchoText: plan })
+    const capture: ReviewCapture = { output: `analysis\n\n${VERDICT_APPROVE}` }
+    assert.deepEqual(reviewGate(capture, deps), { action: "allow" })
+    assert.deepEqual(deps.credits, [{ kind: "verdict", marker: VERDICT_APPROVE }])
+  })
+
+  test("an absent plan echo dep strips nothing", () => {
+    // docstring: without the echo text the parse reads the raw transcript,
+    // so a plan-quoted APPROVE (no adjacency knowledge) still credits; the
+    // absent dep is the no-op branch.
+    const deps = reviewDeps()
+    const capture: ReviewCapture = { output: `Example:\n${VERDICT_APPROVE}` }
+    assert.deepEqual(reviewGate(capture, deps), { action: "allow" })
+    assert.deepEqual(deps.credits, [{ kind: "verdict", marker: VERDICT_APPROVE }])
+  })
+
+  test("a flushed plan echo no longer sanitizes the parse", () => {
+    // docstring: the flush clears the session's plan echo text, so a later
+    // round's capture is parsed unsanitized and a genuine APPROVE credits
+    // even though an earlier round echoed a plan quoting the same line.
+    const plan = `# Plan\n\nExample:\n${VERDICT_APPROVE}\n`
+    const state = { pendingPlanIngestions: [], planEchoText: plan }
+    flushPendingPlanIngestions({ journalTelemetry: () => {} } as never, state)
+    assert.equal(state.planEchoText, "")
+    const deps = reviewDeps({ planEchoText: state.planEchoText })
+    const capture: ReviewCapture = { output: `analysis\n\n${VERDICT_APPROVE}` }
+    assert.deepEqual(reviewGate(capture, deps), { action: "allow" })
+    assert.deepEqual(deps.credits, [{ kind: "verdict", marker: VERDICT_APPROVE }])
   })
 
   test("an oversized single message falls back to the final assistant message", () => {
@@ -1475,6 +1527,7 @@ describe("missing leg transcript capture", () => {
     // enforcement port so the harness matches the write.
     flushPendingPlanIngestions(deps, {
       pendingPlanIngestions: [result as { name: string; body: string }],
+      planEchoText: "",
     })
     assert.equal(planText(ccPort, fx.projectDir, "fresh-plan.md"), delivery)
     assert.equal(planText(ccPort, fx.projectDir, "cited.md"), cited)

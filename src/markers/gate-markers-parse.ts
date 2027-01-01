@@ -396,8 +396,10 @@ function applyLastMarkers(
  * Strips marker lines that echo untrusted text (a plan file's content) from
  * an authoritative emitter's output before the live parse: a line is dropped
  * only when it matches a marker regex, appears verbatim (trimmed) in the
- * untrusted text, and carries plan context — an adjacent output line is also
- * a plan line. A marker-shaped line quoted standalone is treated as the
+ * untrusted text, and carries plan context: an adjacent output line is also a
+ * non-blank plan line (a blank line carries no plan context, so a verdict
+ * separated from plan text by blank lines is the emitter's own output). A
+ * marker-shaped line quoted standalone is treated as the
  * emitter's own output, so a genuine verdict identical to a plan-quoted
  * canonical example survives; an echoed marker line cannot flip the gate, and
  * an echo after a genuine BLOCK can no longer win latest-wins (the parse
@@ -422,7 +424,7 @@ export function stripEchoedMarkerLines(
   const gate = new RegExp(gateRe.source, gateRe.flags.replace("g", ""))
   const verdict = new RegExp(verdictRe.source, verdictRe.flags.replace("g", ""))
   const lines = text.split("\n")
-  const isPlanLine = lines.map((line) => untrustedLines.has(line.trim()))
+  const isPlanLine = lines.map((line) => line.trim() !== "" && untrustedLines.has(line.trim()))
   const isMarker = lines.map((line) => gate.test(line) || verdict.test(line))
   return lines
     .filter(

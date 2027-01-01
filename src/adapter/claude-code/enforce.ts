@@ -512,6 +512,9 @@ function planGateDepsOf(
     queueIngestion: (target) => {
       state.pendingPlanIngestions.push(target)
     },
+    recordPlanEchoText: (body) => {
+      state.planEchoText = body
+    },
   }
 }
 
@@ -757,6 +760,7 @@ function reviewGateSeams(
       state.newRows.push({ type: "verdict", marker, ...(leg === null ? {} : { leg }) })
     },
     journalTelemetry: deps.journalTelemetry,
+    planEchoText: state.planEchoText,
   }
 }
 
@@ -1089,6 +1093,7 @@ function freshCcState(): CcSessionState {
     planReviewIssues: [],
     pendingApprovals: [],
     pendingPlanIngestions: [],
+    planEchoText: "",
     dispatchQueue: [],
     consumedStopLegs: new Set<string>(),
     pendingDraftPlans: [],
@@ -1140,7 +1145,7 @@ function flushPendingApprovals(deps: EnforceDeps, state: CcSessionState): void {
  */
 export function flushPendingPlanIngestions(
   deps: EnforceDeps,
-  state: Pick<CcSessionState, "pendingPlanIngestions">,
+  state: Pick<CcSessionState, "pendingPlanIngestions" | "planEchoText">,
 ): void {
   for (const p of state.pendingPlanIngestions) {
     try {
@@ -1154,6 +1159,9 @@ export function flushPendingPlanIngestions(
       }
     }
   }
+  // The queued ingestions are flushed: the echo text they carried is stale,
+  // so a later round without a plan echo is not sanitized against it.
+  state.planEchoText = ""
 }
 
 /**
