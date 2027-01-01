@@ -30,6 +30,7 @@ import {
   ingestPlanEcho,
   planBodyKeys,
   planEchoKeys,
+  planEchoTarget,
   planText,
   recordDraftPlan,
   type PlansStorePort,
@@ -182,61 +183,55 @@ test("planner-plan presence: a freshness hit still records the prompt's echo as 
   assert.equal(row?.updatedAt, freshStamp, "the fresh row's stamp is untouched")
 })
 
-test("planner-plan presence: a freshness hit whose prompt names the row with new content supersedes it", async () => {
+test("planner-plan presence: a freshness hit whose prompt names a row records under the echo's heading", async () => {
   const { ctx } = coreWith({})
   await dispatchExpect(ctx, "p1", "planner", "plan it", false)
-  // The prompt names the existing row plan.md, so the unconditional echo
-  // supersedes it in place: the row now holds the echo body under a
-  // refreshed stamp, and the old content key is gone.
+  // The prompt names the existing row plan.md, but the echo's own heading
+  // derives a different name: the echo records under that name and the
+  // cited row stays byte-identical, stamp included.
   const anchorMs = ctx.plannerDispatchAt.get("p1")!
   const freshStamp = new Date(anchorMs + 60_000).toISOString()
   assert.equal(seedPlanRow(ctx, "p1", PLAN_TEXT, "plan.md", freshStamp), true)
   const echoText = "# Echo Plan\n\n## Decomposition\n\n- chunk-9: the round's plan"
   await dispatchExpect(ctx, "p1", "plan-reviewer", `review plan.md:\n${fenced(echoText)}`, false)
   const project = projectScope(ctx.currentProjectDir("p1"))
+  assert.equal(
+    planText(ctx.journaler, ctx.currentProjectDir("p1"), "echo-plan.md"),
+    `${echoText}\n`,
+    "the echo recorded under its own heading-derived name",
+  )
   const row = ctx.journaler.store
     .approvalsForProject(ctx.journaler.harness, project)
     .find((r) => r.name === "plan.md")
-  assert.ok(row !== undefined, "the named row survived the supersede")
-  assert.equal(row.updatedAt !== freshStamp, true, "the supersede refreshed the stamp")
+  assert.ok(row !== undefined, "the cited row survived")
+  assert.equal(row.updatedAt, freshStamp, "the cited row's stamp is untouched")
   assert.equal(
     planText(ctx.journaler, ctx.currentProjectDir("p1"), "plan.md"),
-    `${echoText}\n`,
-    "the named row now holds the echo body",
-  )
-  assert.ok(
-    !ctx.journaler.store
-      .approvalsForProject(ctx.journaler.harness, project)
-      .some((r) => r.name === "echo-plan.md"),
-    "the echo forked no second row",
+    PLAN_TEXT,
+    "the cited row's text is untouched",
   )
 })
 
-test("planner-plan presence: a foreign fresh row cannot admit a prompt whose plan is unrecorded", async () => {
+test("planner-plan presence: a fragment-only prompt admits on the fresh row's freshness", async () => {
   const { ctx, metricsDir } = coreWith({})
   await dispatchExpect(ctx, "p1", "planner", "plan it", false)
   // A concurrent session's row is the only fresh one, and the prompt embeds
-  // plan-shaped content no row holds: the attribution arm blocks the
-  // dispatch even though the freshness read hits.
+  // a marker-carrying fence with no line-start heading: the fragment
+  // contributes no attribution keys and ingests nothing, so the fresh hit
+  // admits on the pure freshness rule.
   const anchorMs = ctx.plannerDispatchAt.get("p1")!
   assert.equal(
     seedPlanRow(ctx, "p1", PLAN_TEXT, "plan.md", new Date(anchorMs + 60_000).toISOString()),
     true,
   )
-  // The embedded fence carries the marker in prose (no heading line) and
-  // no named candidates: no row name resolves, so the echo cannot recover
-  // the plan, and the fresh hit is the foreign row.
   await dispatchExpect(
     ctx,
     "p1",
     "plan-reviewer",
     "review this:\n```md\nthe plan carries no ## Decomposition section\n```",
-    true,
+    false,
   )
-  assert.deepEqual(
-    entriesOf(metricsDir, "blocked").map((r) => r.reason),
-    ["planner-plan-unrecorded"],
-  )
+  assert.deepEqual(entriesOf(metricsDir, "blocked"), [])
 })
 
 test("planner-plan presence: a prose marker mention never trips the attribution arm", async () => {
@@ -584,18 +579,63 @@ test("ingestPlanEcho: a disagreeing candidate never names the row (heading wins)
   assert.equal(planText(port, dir, "presence-gate-plan.md"), `${PLAN_TEXT}\n`)
 })
 
-test("ingestPlanEcho: a candidate naming an existing row supersedes it in place", () => {
+test("ingestPlanEcho: a heading-bearing echo never supersedes a cited row", () => {
   const { port, dir } = openedPort()
-  // A re-plan whose new heading derives a different name still replaces the
-  // existing row the prompt names, instead of forking a second row.
+  // A re-plan whose heading derives a different name records under that
+  // name; the candidate naming the existing row never redirects it, so the
+  // cited row stays byte-identical.
   assert.equal(recordDraftPlan(port, dir, "named.md", PLAN_TEXT), true)
   const replan = fenced("# A New Title\n\n## Decomposition\n\n- chunk-1\n")
   assert.equal(ingestPlanEcho(port, dir, ["named.md"], replan), true)
+  assert.equal(planText(port, dir, "named.md"), PLAN_TEXT)
   assert.equal(
-    planText(port, dir, "named.md"),
+    planText(port, dir, "a-new-title.md"),
     "# A New Title\n\n## Decomposition\n\n- chunk-1\n\n",
   )
-  assert.equal(planText(port, dir, "a-new-title.md"), null)
+})
+
+test("ingestPlanEcho: a nested-fence tail fragment never supersedes the row", () => {
+  const { port, dir } = openedPort()
+  // A plan whose inner fences split the outer scan leaves a tail fragment
+  // (Risks / Acceptance Criteria / Decomposition last): it carries the
+  // marker but no line-start heading, so it is never echo-admitted and the
+  // recorded row stays untouched.
+  assert.equal(recordDraftPlan(port, dir, "plan-x.md", PLAN_TEXT), true)
+  // The plan's inner ```ts fence splits the outer scan: the head fence
+  // carries no marker, and the tail fragment (Risks through Decomposition
+  // last) carries the marker but no line-start H1, so neither is
+  // echo-admitted and the recorded row stays untouched.
+  const prompt =
+    "review plan-x.md:\n\n" +
+    "```md\n# Plan X\n\n## Approach\n\n- step\n\n```ts\nconst x = 1\n```\n\n" +
+    "## Risks\n\n- none\n\n## Decomposition\n\n- chunk-2\n```\n\n" +
+    "diff:\n```\n- old\n+ new\n```\n"
+  assert.equal(ingestPlanEcho(port, dir, ["plan-x.md"], prompt), false)
+  assert.deepEqual(planEchoKeys(prompt), [])
+  assert.equal(planText(port, dir, "plan-x.md"), PLAN_TEXT)
+})
+
+test("planEchoTarget: a heading-less echo body targeting an existing row is suppressed", () => {
+  const { port, dir, journal } = openedPort()
+  // A marker-carrying fence body with no heading that resolves to an
+  // existing row under a different content key is suppressed and journaled
+  // under the dropped-delivery prefix, so a fragment can never overwrite a
+  // recorded plan.
+  assert.equal(recordDraftPlan(port, dir, "plan-x.md", PLAN_TEXT), true)
+  // The degenerate H1 passes the fence filter but slugs to no name, and the
+  // marker rides in prose, so the body resolves heading-less to the single
+  // candidate.
+  const fragment = "# ---\n\nthe plan carries ## Decomposition\n"
+  const target = planEchoTarget(port, dir, ["plan-x.md"], fenced(fragment))
+  assert.equal(target, null)
+  assert.ok(
+    journal.some(
+      (e) =>
+        String((e as Record<string, unknown>).error).includes("planner plan delivery dropped:") &&
+        String((e as Record<string, unknown>).error).includes("partial plan echo suppressed"),
+    ),
+    "the suppression is journaled",
+  )
 })
 
 test("ingestPlanEcho: a heading derives the row name without candidates", () => {

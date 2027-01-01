@@ -587,13 +587,17 @@ export function ingestMissingDraftPlan(
  * snippet fence can never shadow a real plan later in the same text). The
  * one fence-scan rule: the echo and the content-key extraction both read it,
  * so the two can never disagree about what counts as a plan-shaped fence.
+ * A marker-carrying fence body without a line-start H1 is a nested-fence
+ * continuation fragment (the tail of a plan whose inner fences split the
+ * scan; its section headings are H2s, so an H2 allowance would re-admit
+ * the reported shape), never the plan itself, so it is filtered out here.
  * @param text The text to scan.
  * @returns The marker-carrying fence bodies, text order.
  */
 function decompositionFences(text: string): string[] {
   const bodies: string[] = []
   for (const fence of text.matchAll(FENCED_BLOCK_RE)) {
-    if (carriesDecomposition(fence[1]!)) bodies.push(fence[1]!)
+    if (carriesDecomposition(fence[1]!) && /^# /m.test(fence[1]!)) bodies.push(fence[1]!)
   }
   return bodies
 }
@@ -658,7 +662,11 @@ export function planEchoKeys(text: string): string[] {
  * flush. There is NO candidate-row-existence short-circuit here: the
  * freshness-miss caller re-records, so the decided target always writes and
  * an identical re-record of a stale same-named row refreshes its
- * `updatedAt`.
+ * `updatedAt`. One guard applies: a heading-less echo body that would
+ * supersede an existing row under a different content key is suppressed
+ * (returns null and journals under the {@link PLANNER_DELIVERY_DROPPED}
+ * prefix), because a fragment that lost its heading must never overwrite a
+ * recorded plan.
  * @param journaler The telemetry writer (its storage port reads the rows).
  * @param projectDir The current project directory (the scope key).
  * @param candidates The plan names the dispatch prompt names (may be empty).
@@ -675,6 +683,18 @@ export function planEchoTarget(
   if (body === null) return null
   const name = resolvePlanRowName(journaler, projectDir, candidates, body)
   if (name === "") return null
+  const stored = planText(journaler, projectDir, name)
+  if (
+    stored !== null &&
+    specKeyOf(body) !== specKeyOf(stored) &&
+    planNameFromHeading(body) === ""
+  ) {
+    journaler.journal({
+      type: "error",
+      error: `${PLANNER_DELIVERY_DROPPED} partial plan echo suppressed for ${name}`,
+    })
+    return null
+  }
   return { name, body }
 }
 
@@ -685,9 +705,9 @@ export function planEchoTarget(
  * deliberately pasted into the dispatch prompt is this round's plan. There
  * is NO candidate-row-existence short-circuit: the write always runs, an
  * identical re-record of a stale same-named row refreshes its `updatedAt`,
- * and a prompt naming an existing row with divergent content supersedes
- * that row in place (delete + rewrite under the row's stored spelling).
- * The
+ * and a re-plan supersedes a same-name row under its own heading-derived
+ * name ({@link resolvePlanRowName}); a candidate can no longer redirect it
+ * to another row's spelling. The
  * body is the fenced `## Decomposition` block the prompt carries
  * ({@link echoBody}); it is recorded as a draft under the shared row-name
  * rule ({@link resolvePlanRowName}). A prompt with no fenced plan block
@@ -715,49 +735,18 @@ export function ingestPlanEcho(
 }
 
 /**
- * The plan rows already recorded for the project, keyed by lowercase name.
- * The row-name resolver's existing-row probe: the key is the lowercase
- * name so a candidate can match a stored row regardless of case, and the
- * value is the stored row's own name so a case-variant re-plan supersedes
- * the row under its recorded spelling. Fail-open: a database error
- * journals (see {@link journalPlansUnreadable}) and reads as no rows, so a
- * hostile store can never block a recording.
- * @param journaler The telemetry writer (its storage port reads the rows).
- * @param projectDir The current project directory (the scope key).
- * @returns The lowercase-name map of existing rows, empty when the store is
- *     unreadable.
- */
-function existingPlanRowsByName(
-  journaler: PlansStorePort,
-  projectDir: string,
-): Map<string, string> {
-  try {
-    return new Map(
-      journaler.store
-        .approvalsForProject(journaler.harness, projectScope(projectDir))
-        .filter((r) => r.plan !== null)
-        .map((r) => [r.name.toLowerCase(), r.name]),
-    )
-  } catch (e) {
-    journalPlansUnreadable(journaler, e)
-    return new Map()
-  }
-}
-
-/**
  * Resolves the row name a delivered plan records under: the plan's own
  * heading-derived name ({@link planNameFromHeading}: the shallowest
  * heading level that yields a valid name) owns the row. A dispatch
  * prompt's `*.md` candidate is trusted only when its {@link normalizePlanName}
- * form equals that heading name (case-insensitive) or already names an
- * existing row for the project, matched case-insensitively against the
- * stored names (a re-plan supersedes in place under the stored row's own
- * spelling, so the re-record replaces the old row instead of forking a
- * second one); otherwise
- * the heading name stands and a prose doc citation ("follow AGENTS.md")
- * never names a plan row. When the body derives no heading and exactly one
+ * form equals that heading name (case-insensitive); a candidate naming a
+ * different existing row never redirects a heading-bearing delivery, so a
+ * cited row is left byte-identical and the delivery records under its own
+ * heading name. A prose doc citation ("follow AGENTS.md") never names a
+ * plan row. When the body derives no heading and exactly one
  * valid candidate exists, that candidate names the row (drop avoidance: a
- * heading-less plan with a single target should not be discarded). No
+ * heading-less plan with a single target should not be discarded; an
+ * existing-row candidate names the row only in this no-heading case). No
  * heading and zero or multiple valid candidates resolve to `""` (the caller
  * drops the delivery). Fail-open: the existing-row read journals and reads
  * as no rows on a database error.
@@ -775,13 +764,10 @@ export function resolvePlanRowName(
 ): string {
   const heading = planNameFromHeading(body)
   if (heading !== "") {
-    const existing = existingPlanRowsByName(journaler, projectDir)
     for (const c of candidates) {
       const n = normalizePlanName(c)
       if (n === "") continue
       if (n.toLowerCase() === heading.toLowerCase()) return heading
-      const stored = existing.get(n.toLowerCase())
-      if (stored !== undefined) return stored
     }
     return heading
   }

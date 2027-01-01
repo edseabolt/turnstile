@@ -829,7 +829,7 @@ test("plans-store: planNameFromHeading falls through a degenerate shallower head
   assert.equal(planNameFromHeading("# --- \n## Real Title\n"), "real-title.md")
 })
 
-test("plans-store: resolvePlanRowName lets a deeper heading own the row and still honors a stored candidate", () => {
+test("plans-store: resolvePlanRowName lets a deeper heading own the row over a stored candidate", () => {
   const titled = "## Plan: h2 titled plan\n\n## Decomposition\n\n- chunk\n"
   const { port, opened } = openedStore()
   try {
@@ -837,8 +837,8 @@ test("plans-store: resolvePlanRowName lets a deeper heading own the row and stil
     recordDraftPlan(port, "/p", "stored-row.md", "## Decomposition\n- other\n")
     assert.equal(
       resolvePlanRowName(port, "/p", ["stored-row.md"], titled),
-      "stored-row.md",
-      "the stored row's own name stands over the heading name",
+      "plan-h2-titled-plan.md",
+      "the heading name stands over a candidate naming a different existing row",
     )
     assert.equal(
       resolvePlanRowName(port, "/p", ["Plan-H2-Titled-Plan.md"], titled),
@@ -1089,29 +1089,32 @@ test("plans-store: resolvePlanRowName trusts a candidate that agrees with the he
   }
 })
 
-test("plans-store: resolvePlanRowName supersedes an existing row the candidate names", () => {
+test("plans-store: resolvePlanRowName records a re-plan under its own heading name", () => {
   const { port, opened } = openedStore()
   try {
     recordDraftPlan(port, "/p", "stored.md", PLAN)
-    // A re-plan whose new heading derives a different name still resolves to
-    // the existing row the prompt names, so the re-record replaces it in place.
-    assert.equal(resolvePlanRowName(port, "/p", ["stored.md"], PLAN), "stored.md")
+    // A re-plan whose new heading derives a different name records under
+    // that heading name; a candidate naming the existing row never
+    // redirects it, so the cited row stays byte-identical.
+    const replan = "# A New Title\n\n## Decomposition\n\n- chunk-1\n"
+    assert.equal(resolvePlanRowName(port, "/p", ["stored.md"], replan), "a-new-title.md")
+    assert.equal(planText(port, "/p", "stored.md"), PLAN)
   } finally {
     closeDatabase(opened)
   }
 })
 
-test("plans-store: resolvePlanRowName matches an existing row regardless of case", () => {
+test("plans-store: resolvePlanRowName ignores a cited row that disagrees with the heading", () => {
   const { port, opened } = openedStore()
   try {
     recordDraftPlan(port, "/p", "Plan-Store.md", PLAN)
-    // The existing-row probe is case-insensitive (name normalization is
-    // case-preserving), and a match resolves to the stored row's own
-    // spelling, so a re-plan that spells the name with different case
-    // supersedes in place instead of forking a second row. The body's
-    // heading disagrees with both spellings, so only the probe can resolve.
+    // The existing-row probe is gone from the heading arm: a candidate
+    // naming an existing row whose spelling differs from the heading is
+    // ignored, and the heading name stands (a case-variant re-plan forks a
+    // new row instead of superseding the cited one).
     const other = "# Other Plan\n\n## Decomposition\n- step\n"
-    assert.equal(resolvePlanRowName(port, "/p", ["plan-store.md"], other), "Plan-Store.md")
+    assert.equal(resolvePlanRowName(port, "/p", ["plan-store.md"], other), "other-plan.md")
+    assert.equal(planText(port, "/p", "Plan-Store.md"), PLAN)
   } finally {
     closeDatabase(opened)
   }
@@ -1130,7 +1133,7 @@ test("plans-store: resolvePlanRowName keeps one valid candidate for a heading-le
   }
 })
 
-test("plans-store: resolvePlanRowName fails open on a hostile store", () => {
+test("plans-store: resolvePlanRowName never reads the store in the heading arm", () => {
   const journal: unknown[] = []
   const port: PlansStorePort = {
     harness: "test",
@@ -1141,13 +1144,10 @@ test("plans-store: resolvePlanRowName fails open on a hostile store", () => {
     } as unknown as PlansStorePort["store"],
     journal: (e) => journal.push(e),
   }
-  // The existing-row read fails open to no rows (journaled), so the heading
-  // name stands instead of the candidate.
+  // The heading-derived name owns the row without any store read, so even a
+  // hostile store cannot disturb the resolution and nothing is journaled.
   assert.equal(resolvePlanRowName(port, "/p", ["stored.md"], PLAN), "progress.md")
-  assert.ok(
-    journal.some((e) => String((e as Record<string, unknown>).error).includes("plan store")),
-    "the store error is journaled",
-  )
+  assert.equal(journal.length, 0, "the resolver touched no store read")
 })
 
 test("plans-store: ingestStrictDraftPlan records a fenced body under the resolved name", () => {

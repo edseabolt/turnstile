@@ -199,7 +199,7 @@ async function attributePlanDelivery(
  * a one-line drop row and records nothing. The row name resolves through the
  * shared rule ({@link resolvePlanRowName}): the plan's heading-derived name
  * owns it, a dispatch prompt's `*.md` candidate only when it agrees with the
- * heading or already names an existing row, else the single candidate; a
+ * heading, else the single candidate when the body derives no heading; a
  * delivery with no resolvable name is dropped with a one-line journal row
  * (observability only). The call result reports the outcome (`recorded`,
  * with the drop `reason`), so the caller can surface a drop to the parent,
