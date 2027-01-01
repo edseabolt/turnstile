@@ -42,6 +42,7 @@ import type { HarnessEvent } from "../../../src/adapter/core.ts"
 import { stageNamesOf } from "../../../src/adapter/claude-code/shim.ts"
 import type { ShimTelemetryRow } from "../../../src/adapter/claude-code/shim.ts"
 import type { EnforceDeps } from "../../../src/adapter/claude-code/enforce.ts"
+import { flushPendingPlanIngestions } from "../../../src/adapter/claude-code/enforce.ts"
 import { defaultConfig } from "../../../src/config/config.ts"
 import { migrationMetaKey } from "../../../src/journal/migrate-prune.ts"
 import { closeDatabase, openDatabase } from "../../../src/journal/db.ts"
@@ -1447,17 +1448,36 @@ describe("missing leg transcript capture", () => {
     const fx = track(makePlansStore(cited, "cited.md"))
     const rows: ShimTelemetryRow[] = []
     const delivery = "# Fresh Plan\n\n## Decomposition\n\n- fresh step\n"
-    const result = capturePlannerPlan({ output: delivery }, ["cited.md"], fx.projectDir, {
-      store: fx.db.store,
+    const deps: EnforceDeps = {
       journalTelemetry: (row) => rows.push(row),
+      store: fx.db.store,
+      projectDir: fx.projectDir,
+      approvals: fakeApprovals(),
       readFinalAssistantMessage: () => null,
       transcriptStat: () => null,
-    })
+      lockBudgetMs: 5000,
+      config: defaultConfig({}),
+      stageNames: stageNamesOf(defaultConfig({})),
+    }
+    // The cited row is seeded through the enforcement port so both rows live
+    // in the Claude Code journal family the flush writes into.
+    const ccPort = plansPort(deps)
+    recordDraftPlan(ccPort, fx.projectDir, "cited.md", cited)
+    const result = capturePlannerPlan({ output: delivery }, ["cited.md"], fx.projectDir, deps)
     // The capture's own heading derives the row name; the candidate naming
     // the cited row never redirects it. (The capture decides; the caller's
     // flush writes the queued draft.)
     assert.deepEqual(result, { name: "fresh-plan.md", body: delivery })
-    assert.equal(planText(fx.port, fx.projectDir, "cited.md"), cited)
+    // Queued, not yet written: the enforcement port holds only the cited row.
+    assert.equal(planText(ccPort, fx.projectDir, "fresh-plan.md"), null)
+    // The post-commit flush writes the queued draft under the heading-derived
+    // name and leaves the cited row byte-identical; the reads go through the
+    // enforcement port so the harness matches the write.
+    flushPendingPlanIngestions(deps, {
+      pendingPlanIngestions: [result as { name: string; body: string }],
+    })
+    assert.equal(planText(ccPort, fx.projectDir, "fresh-plan.md"), delivery)
+    assert.equal(planText(ccPort, fx.projectDir, "cited.md"), cited)
   })
   test("a planless capture leaves the existing plan row untouched", () => {
     const existing = "# Existing Plan\n\n## Decomposition\n\n- step\n"

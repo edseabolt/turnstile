@@ -748,8 +748,7 @@ export function ingestPlanEcho(
  * heading-less plan with a single target should not be discarded; an
  * existing-row candidate names the row only in this no-heading case). No
  * heading and zero or multiple valid candidates resolve to `""` (the caller
- * drops the delivery). Fail-open: the existing-row read journals and reads
- * as no rows on a database error.
+ * drops the delivery).
  * @param journaler The telemetry writer (its storage port reads the rows).
  * @param projectDir The current project directory (the scope key).
  * @param candidates The plan names the dispatch prompt names (may be empty).
