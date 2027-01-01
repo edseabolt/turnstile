@@ -16,6 +16,7 @@ import {
   bindingForScan,
   contentKeyPlanMatches,
   issueNumberPlanMatches,
+  planEchoTextForScan,
   promptPlanNames,
   referencedPlans,
 } from "../../gates/plan-gate-status.ts"
@@ -136,11 +137,36 @@ export interface PlanGateDeps {
    * (the plan store's write cannot run nested inside the cycle's write unit).
    */
   queueIngestion(target: { name: string; body: string }): void
-  /**
-   * Records the decided plan echo target's body as the session's plan echo
-   * text (the review gate sanitizes transcript text against it).
-   */
-  recordPlanEchoText(body: string): void
+}
+
+/**
+ * Reads the round's concatenated plan echo text at review time: the named
+ * plans' contents from the memoized plan-store scan cache, joined by the
+ * shared core reader (`planEchoTextForScan`). Fail open: a scan fault
+ * journals one telemetry row and yields "" (nothing to strip), so the
+ * review gate never throws on an unreadable plan store.
+ * @param deps The deps the plan-store port and telemetry seam bind from.
+ * @param projectDir The current project directory.
+ * @param names The plan names the round's dispatch targeted.
+ * @returns The concatenated plan contents, "" when nothing is readable.
+ */
+export function planEchoTextForCandidates(
+  deps: CcPlansPortDeps,
+  projectDir: string,
+  names: string[],
+): string {
+  let scan: PlansScan
+  try {
+    scan = plansCacheFor(deps).get(projectDir)
+  } catch (e) {
+    try {
+      deps.journalTelemetry({ type: "error", error: `claude-code plan echo: ${String(e)}` })
+    } catch {
+      // The seam itself failed: the loss stays silent (fail-open).
+    }
+    return ""
+  }
+  return planEchoTextForScan(scan, names)
 }
 
 /**
@@ -395,7 +421,6 @@ function planReviewerEchoDecision(deps: PlanGateDeps): {
     )
     if (target !== null) {
       deps.queueIngestion(target)
-      deps.recordPlanEchoText(target.body)
     }
     return { target, faulted: false }
   } catch (e) {

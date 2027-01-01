@@ -94,13 +94,6 @@ export interface CcAdmissionState {
    * cannot run nested inside the cycle's write unit).
    */
   pendingPlanIngestions: { name: string; body: string }[]
-  /**
-   * The round's plan echo text (the decided plan-reviewer echo target's
-   * body), sanitized against at review time; "" when nothing is echoed.
-   * Cleared when the pending ingestions flush so a later round without a
-   * plan echo is not sanitized against a stale plan.
-   */
-  planEchoText: string
 }
 
 /** The outcome of one admission: rows to persist and optional injected context. */

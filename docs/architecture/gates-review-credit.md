@@ -97,3 +97,9 @@ the names the latest plan-reviewer dispatch prompt mentioned
 mtime-keyed cache, skips missing or oversized (over 1 MiB) files, and journals
 non-ENOENT read errors. Only the plan-reviewer emitter is sanitized: it is the
 one verdict-authoritative emitter fed plan content as untrusted input.
+
+On Claude Code the echo text is not stored: the review gate re-derives it at
+review time from the replayed dispatch row's plan-name candidates through the
+shared plan-store scan reader, and applies it only when the attributed leg's
+agent is the plan reviewer. A code reviewer quoting the plan keeps its genuine
+verdict.

@@ -21,6 +21,7 @@ import {
   boundVerdictApproval,
   capturePlannerPlan,
   finalAssistantMessage,
+  planEchoTextForCandidates,
   planGate,
   plansPort,
   refireMarkerEffects,
@@ -29,6 +30,7 @@ import {
 } from "../../../src/adapter/claude-code/profile.ts"
 import type {
   CcApprovalStore,
+  CcPlansPortDeps,
   PlanGateDeps,
   ReviewCapture,
   ReviewGateDeps,
@@ -200,7 +202,6 @@ function planDeps(
     queueIngestion: (target) => {
       queued.push(target)
     },
-    recordPlanEchoText: () => {},
     queued,
   }
 }
@@ -825,18 +826,56 @@ describe("review gate capture sizing", () => {
     assert.deepEqual(deps.credits, [{ kind: "verdict", marker: VERDICT_APPROVE }])
   })
 
-  test("a flushed plan echo no longer sanitizes the parse", () => {
-    // docstring: the flush clears the session's plan echo text, so a later
-    // round's capture is parsed unsanitized and a genuine APPROVE credits
-    // even though an earlier round echoed a plan quoting the same line.
+  test("the echo text derives from the round's replayed candidates", () => {
+    // docstring: the review-time reader resolves the named plan's body from
+    // the plan store through the shared scan reader, so the suppression
+    // input is the stored row's content, not a session-cached echo.
     const plan = `# Plan\n\nExample:\n${VERDICT_APPROVE}\n`
-    const state = { pendingPlanIngestions: [], planEchoText: plan }
-    flushPendingPlanIngestions({ journalTelemetry: () => {} } as never, state)
-    assert.equal(state.planEchoText, "")
-    const deps = reviewDeps({ planEchoText: state.planEchoText })
-    const capture: ReviewCapture = { output: `analysis\n\n${VERDICT_APPROVE}` }
-    assert.deepEqual(reviewGate(capture, deps), { action: "allow" })
-    assert.deepEqual(deps.credits, [{ kind: "verdict", marker: VERDICT_APPROVE }])
+    const fx = track(makePlansStore(plan, "round.md"))
+    const rows: ShimTelemetryRow[] = []
+    // The row must ride the Claude Code harness: the review-time reader
+    // scans through the profile's own port, whose harness filter hides
+    // rows recorded under another harness.
+    recordDraftPlan(
+      plansPort({ store: fx.db.store, journalTelemetry: () => {} }),
+      fx.projectDir,
+      "round.md",
+      plan,
+    )
+    const echo = planEchoTextForCandidates(
+      { store: fx.db.store, journalTelemetry: (r) => rows.push(r) },
+      fx.projectDir,
+      ["round.md", "round.md"],
+    )
+    assert.equal(echo, plan)
+    assert.deepEqual(rows, [])
+  })
+
+  test("an unreadable plan store fails the echo read open and journals", () => {
+    // docstring: a scan fault yields "" (nothing to strip, the parse reads
+    // the raw transcript) and journals one error row; a telemetry seam that
+    // throws on the fault row itself stays silent (nowhere safer to report).
+    const rows: ShimTelemetryRow[] = []
+    const deps: CcPlansPortDeps = {
+      journalTelemetry: (r) => rows.push(r),
+      get store(): JournalStore {
+        throw new Error("hostile store")
+      },
+    }
+    assert.equal(planEchoTextForCandidates(deps, "/p", ["plan.md"]), "")
+    assert.ok(
+      rows.some((r) => r.type === "error" && String(r.error).startsWith("claude-code plan echo: ")),
+      "the echo fault is journaled",
+    )
+    // A telemetry seam that throws on the fault row too: the loss stays
+    // silent (nowhere safer to report) and the read still yields "".
+    const silent: CcPlansPortDeps = {
+      journalTelemetry: () => {},
+      get store(): JournalStore {
+        throw new Error("hostile store")
+      },
+    }
+    assert.equal(planEchoTextForCandidates(silent, "/p", []), "")
   })
 
   test("an oversized single message falls back to the final assistant message", () => {
@@ -1527,7 +1566,6 @@ describe("missing leg transcript capture", () => {
     // enforcement port so the harness matches the write.
     flushPendingPlanIngestions(deps, {
       pendingPlanIngestions: [result as { name: string; body: string }],
-      planEchoText: "",
     })
     assert.equal(planText(ccPort, fx.projectDir, "fresh-plan.md"), delivery)
     assert.equal(planText(ccPort, fx.projectDir, "cited.md"), cited)

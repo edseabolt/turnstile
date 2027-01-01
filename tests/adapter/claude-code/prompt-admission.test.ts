@@ -66,7 +66,6 @@ function freshState(overrides: Partial<CcAdmissionState> = {}): CcAdmissionState
     planReviewIssues: [],
     pendingApprovals: [],
     pendingPlanIngestions: [],
-    planEchoText: "",
     ...overrides,
   }
 }

@@ -41,6 +41,7 @@ import {
   plansPort,
   capturePlannerPlan,
   planGate,
+  planEchoTextForCandidates,
   refireMarkerEffects,
   matchesCredit,
   reviewGate,
@@ -512,9 +513,6 @@ function planGateDepsOf(
     queueIngestion: (target) => {
       state.pendingPlanIngestions.push(target)
     },
-    recordPlanEchoText: (body) => {
-      state.planEchoText = body
-    },
   }
 }
 
@@ -574,11 +572,12 @@ function reviewEvent(
 ): GateVerdict {
   const capture = captureOf(payload)
   const isSubagentStop = payload.hook_event_name === "SubagentStop"
-  const agent = isSubagentStop ? capturePlannerDelivery(capture, payload, deps, state) : ""
+  const entry = isSubagentStop ? capturePlannerDelivery(capture, payload, deps, state) : null
+  const agent = entry?.agent ?? ""
   const leg = childKeyOf(payload)
-  const recognized = refireVerdict(capture, leg, deps, state)
+  const recognized = refireVerdict(capture, leg, deps, state, entry)
   if (recognized !== null) return recognized
-  const seams = reviewGateSeams(capture, leg, deps, state)
+  const seams = reviewGateSeams(capture, leg, deps, state, entry)
   // An unattributed SubagentStop short-circuited to allow before the
   // dispatch-queue attribution existed; an unreadable capture on one keeps
   // that allow instead of re-prompting a child the pipeline cannot place.
@@ -637,27 +636,28 @@ export function journalChildEdgeRow(
  * @param deps The enforcement deps (the planner name, the capture seams).
  * @param state The session state (the queue, the seen legs, the rows, the
  *     draft queue).
- * @returns The resolved agent name ("" when the stop names nothing and the
- *     queue held no entry).
+ * @returns The resolved dispatch entry: the agent name and the plan
+ *     candidates its dispatch carried (candidates empty when the stop names
+ *     nothing and the queue held no entry).
  */
 function capturePlannerDelivery(
   capture: ReviewCapture,
   payload: ClaudeCodePayload,
   deps: EnforceDeps,
   state: CcSessionState,
-): string {
+): { agent: string; candidates: string[] } {
   const leg = childKeyOf(payload)
   const { agent, candidates, seen } = resolveStopAgent(payload, deps, state)
   state.newRows.push({ type: "stop", agent, ...(leg === null ? {} : { leg }) })
   if (leg !== null) state.consumedStopLegs.add(leg)
   journalChildEdgeRow(payload, deps, agent, leg, seen)
-  if (agent !== deps.config.agents.planner) return agent
+  if (agent !== deps.config.agents.planner) return { agent, candidates }
   const draft = capturePlannerPlan(capture, candidates, deps.projectDir, deps)
   if ("skipped" in draft) {
     // A payload-named leg transcript that does not stat says nothing about
     // the planner: no drop row, no warning latch, and the real completion
     // records later (latest-wins re-capture).
-    return agent
+    return { agent, candidates: [] }
   }
   if ("dropped" in draft) {
     // The drop rides a replayable row: the CC hook is one process per hook
@@ -668,7 +668,7 @@ function capturePlannerDelivery(
   } else {
     state.pendingDraftPlans.push(draft)
   }
-  return agent
+  return { agent, candidates }
 }
 /**
  * Resolves the stage a SubagentStop payload's child ran as, with its
@@ -718,6 +718,8 @@ export function resolveStopAgent(
  * @param leg The payload's child leg key (`childKeyOf`), null when unattributable.
  * @param deps The enforcement deps (the telemetry seam).
  * @param state The session state (the credited-leg map is read).
+ * @param entry The attributed dispatch entry (agent and candidates), null
+ *     when the surface resolved none.
  * @returns The allow verdict, or null when the gate must run.
  */
 function refireVerdict(
@@ -725,24 +727,30 @@ function refireVerdict(
   leg: string | null,
   deps: EnforceDeps,
   state: CcSessionState,
+  entry: { agent: string; candidates: string[] } | null,
 ): GateVerdict | null {
   if (capture.isStop === true) return null
   if (leg === null) return null
   const credited = state.creditedLegs.get(leg)
   if (credited === undefined) return null
   deps.journalTelemetry({ type: "leg-already-credited", leg })
-  refireMarkerEffects(capture, reviewGateSeams(capture, leg, deps, state), credited)
+  refireMarkerEffects(capture, reviewGateSeams(capture, leg, deps, state, entry), credited)
   return ALLOW
 }
 
 /**
  * Builds the review gate's seams over the enforcement deps: the credit seam
  * records the leg with the credit (relay-checked on a stop surface), and the
- * BLOCK-verdict seam journals the valid, credit-free verdict row.
+ * BLOCK-verdict seam journals the valid, credit-free verdict row. The plan
+ * echo text is computed at review time from the attributed dispatch entry:
+ * a plan-reviewer leg's candidates feed the shared reader, everything else
+ * strips nothing.
  * @param capture The review capture (its `isStop` flag selects the credit arm).
  * @param leg The payload's child leg key (`childKeyOf`), null when unattributable.
  * @param deps The enforcement deps.
  * @param state The session state (rows are pushed).
+ * @param entry The attributed dispatch entry (agent and candidates), null
+ *     when the surface resolved none.
  * @returns The review-gate deps.
  */
 function reviewGateSeams(
@@ -750,6 +758,7 @@ function reviewGateSeams(
   leg: string | null,
   deps: EnforceDeps,
   state: CcSessionState,
+  entry: { agent: string; candidates: string[] } | null,
 ): ReviewGateDeps {
   const isStop = capture.isStop === true
   return {
@@ -760,7 +769,10 @@ function reviewGateSeams(
       state.newRows.push({ type: "verdict", marker, ...(leg === null ? {} : { leg }) })
     },
     journalTelemetry: deps.journalTelemetry,
-    planEchoText: state.planEchoText,
+    planEchoText:
+      entry !== null && entry.agent === deps.config.agents.planReviewer
+        ? planEchoTextForCandidates(deps, deps.projectDir, entry.candidates)
+        : "",
   }
 }
 
@@ -915,10 +927,12 @@ function admitEvent(
 
 /**
  * Journals the dispatch-time attribution record for one before-phase Task
- * dispatch: every dispatch of a configured stage pushes one `dispatch` row
- * (the planner's carries the dispatch prompt's plan-name candidates), and a
- * dispatch naming no stage pushes nothing. The row is the stop side's only
- * identity signal: a SubagentStop payload names no `subagent_type`; its
+ * dispatch: every dispatch of a configured stage pushes one `dispatch` row,
+ * and a dispatch naming no stage pushes nothing. The planner's and the plan
+ * reviewer's rows carry the dispatch prompt's plan-name candidates (the
+ * reviewer's feed the review-time echo re-derivation; the planner's feed
+ * the draft capture). The row is the stop side's only identity signal: a
+ * SubagentStop payload names no `subagent_type`; its
  * top-level `agent_type` names the stage on the live host, but the dispatch
  * row keeps attribution working when a payload arrives without one.
  * @param payload The host payload (the dispatch target and prompt are read
@@ -936,7 +950,7 @@ function journalDispatchRow(
   state.newRows.push({
     type: "dispatch",
     agent: stage,
-    ...(stage === deps.config.agents.planner
+    ...(stage === deps.config.agents.planner || stage === deps.config.agents.planReviewer
       ? { candidates: promptPlanNames(dispatchPromptOf(payload)) }
       : {}),
   })
@@ -1093,7 +1107,6 @@ function freshCcState(): CcSessionState {
     planReviewIssues: [],
     pendingApprovals: [],
     pendingPlanIngestions: [],
-    planEchoText: "",
     dispatchQueue: [],
     consumedStopLegs: new Set<string>(),
     pendingDraftPlans: [],
@@ -1145,7 +1158,7 @@ function flushPendingApprovals(deps: EnforceDeps, state: CcSessionState): void {
  */
 export function flushPendingPlanIngestions(
   deps: EnforceDeps,
-  state: Pick<CcSessionState, "pendingPlanIngestions" | "planEchoText">,
+  state: Pick<CcSessionState, "pendingPlanIngestions">,
 ): void {
   for (const p of state.pendingPlanIngestions) {
     try {
@@ -1159,9 +1172,6 @@ export function flushPendingPlanIngestions(
       }
     }
   }
-  // The queued ingestions are flushed: the echo text they carried is stale,
-  // so a later round without a plan echo is not sanitized against it.
-  state.planEchoText = ""
 }
 
 /**

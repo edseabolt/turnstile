@@ -653,7 +653,25 @@ function planEchoText(scan: PlansScan, name: string): string {
  * plans: the content marker-echo suppression compares plan-reviewer output
  * against before the live parse. Names are deduped; each readable plan's
  * text is joined with newline separators. Fail open per plan (see
- * {@link planEchoText}): nothing here throws.
+ * {@link planEchoText}): nothing here throws. Pure over the scan: the
+ * dir-resolution and fail-open cache handling live with the callers.
+ * @param scan The current plan-store scan.
+ * @param names The plan names the round's dispatch targeted.
+ * @returns The concatenated plan contents, "" when nothing is readable.
+ */
+export function planEchoTextForScan(scan: PlansScan, names: string[]): string {
+  const parts: string[] = []
+  for (const name of [...new Set(names)]) {
+    const text = planEchoText(scan, name)
+    if (text !== "") parts.push(text)
+  }
+  return parts.join("\n")
+}
+
+/**
+ * Returns the concatenated untrusted plan-echo text for a round's named
+ * plans, resolving the scan from the shared status cache. See
+ * {@link planEchoTextForScan} for the join semantics.
  * @param st The shared plan-gate status state.
  * @param projectDir The current project directory.
  * @param names The plan names the round's dispatch targeted.
@@ -667,12 +685,7 @@ function planEchoTextOf(st: PlanGateStatusState, projectDir: string, names: stri
     journalPlansUnreadable(st.journaler, e)
     return ""
   }
-  const parts: string[] = []
-  for (const name of [...new Set(names)]) {
-    const text = planEchoText(scan, name)
-    if (text !== "") parts.push(text)
-  }
-  return parts.join("\n")
+  return planEchoTextForScan(scan, names)
 }
 
 /**
