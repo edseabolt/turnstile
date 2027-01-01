@@ -83,9 +83,11 @@ deliveries).
 ## Plan-echo suppression
 
 Marker lines that also appear in the plan file content are treated as echoes
-of untrusted text: before the live parse of plan-reviewer output, any GATE or
-VERDICT line whose text matches a line of the round's plan files is removed. A
-genuine verdict never matches the plan, so only echoed poison is suppressed.
+of untrusted text: before the live parse of plan-reviewer output, a GATE or
+VERDICT line is removed only when its text matches a line of the round's plan
+files and an adjacent output line is also a plan line (an echo carries the
+plan's context; a genuine verdict stands alone). A verdict identical to a
+plan-quoted canonical example therefore survives.
 An unreadable plan suppresses nothing (fail open). The round's plan files are
 the names the latest plan-reviewer dispatch prompt mentioned
 (`planReviewTarget`); the reader (`Gates.planEchoText`,

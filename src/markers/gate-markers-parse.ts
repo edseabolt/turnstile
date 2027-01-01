@@ -395,12 +395,15 @@ function applyLastMarkers(
 /**
  * Strips marker lines that echo untrusted text (a plan file's content) from
  * an authoritative emitter's output before the live parse: a line is dropped
- * only when it both matches a marker regex and appears verbatim (trimmed) in
- * the untrusted text. A genuine verdict is absent from the plan, so it
- * survives; an echoed marker line cannot flip the gate, and an echo after a
- * genuine BLOCK can no longer win latest-wins (the parse reads the sanitized
- * text). Mirrors the `priorOutputTail` stripping precedent. Pure; the shared
- * /g regexes are cloned non-globally so `lastIndex` never advances.
+ * only when it matches a marker regex, appears verbatim (trimmed) in the
+ * untrusted text, and carries plan context — an adjacent output line is also
+ * a plan line. A marker-shaped line quoted standalone is treated as the
+ * emitter's own output, so a genuine verdict identical to a plan-quoted
+ * canonical example survives; an echoed marker line cannot flip the gate, and
+ * an echo after a genuine BLOCK can no longer win latest-wins (the parse
+ * reads the sanitized text). Mirrors the `priorOutputTail` stripping
+ * precedent. Pure; the shared /g regexes are cloned non-globally so
+ * `lastIndex` never advances.
  * @param text The emitter text to sanitize.
  * @param untrusted The untrusted text (the round's concatenated plan
  *     contents); empty means nothing to strip.
@@ -418,9 +421,16 @@ export function stripEchoedMarkerLines(
   const untrustedLines = new Set(untrusted.split("\n").map((line) => line.trim()))
   const gate = new RegExp(gateRe.source, gateRe.flags.replace("g", ""))
   const verdict = new RegExp(verdictRe.source, verdictRe.flags.replace("g", ""))
-  return text
-    .split("\n")
-    .filter((line) => !untrustedLines.has(line.trim()) || (!gate.test(line) && !verdict.test(line)))
+  const lines = text.split("\n")
+  const isPlanLine = lines.map((line) => untrustedLines.has(line.trim()))
+  const isMarker = lines.map((line) => gate.test(line) || verdict.test(line))
+  return lines
+    .filter(
+      (_line, i) =>
+        !isMarker[i] ||
+        !isPlanLine[i] ||
+        (isPlanLine[i - 1] !== true && isPlanLine[i + 1] !== true),
+    )
     .join("\n")
 }
 
