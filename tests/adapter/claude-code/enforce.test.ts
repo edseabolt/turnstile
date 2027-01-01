@@ -1431,18 +1431,16 @@ describe("enforcement wiring: the plans-directory mirror", () => {
 
   test("a draft whose row did not land leaves no mirror file behind", () => {
     const real = makeStore()
-    let calls = 0
-    // The store serves the capture-time name resolution, then fails: the
-    // flush's recordDraftPlan reports false, so no file is written.
+    // The store fails every read: the flush's recordDraftPlan reports false,
+    // so no file is written. (The failure must not be keyed to a call count:
+    // one store read costs one approvalsForProject call per scope token, and
+    // the token count is platform-dependent — a symlinked tmpdir yields a
+    // legacy token beside the canonical one.)
     const store = new Proxy(real, {
       get(target, prop, receiver) {
         if (prop === "approvalsForProject") {
-          return (...args: unknown[]) => {
-            calls += 1
-            if (calls >= 2) throw new Error("disk gone")
-            return (target as JournalStore).approvalsForProject(
-              ...(args as Parameters<JournalStore["approvalsForProject"]>),
-            )
+          return () => {
+            throw new Error("disk gone")
           }
         }
         return Reflect.get(target, prop, receiver)
