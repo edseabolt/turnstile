@@ -26,6 +26,7 @@ import {
 import { closeDatabase, openDatabase } from "../../src/journal/db.ts"
 import { projectScope } from "../../src/journal/project-scope.mjs"
 import { recordPlannerPlanDelivery } from "../../src/hooks/tool-hooks-after.ts"
+import { planText, recordDraftPlan } from "../../src/gates/plans-store.ts"
 import type { TurnstileContext } from "../../src/hooks/hooks-core.ts"
 
 const PLAN_TEXT = "# Feature X\n\nBuild the thing.\n\n## Decomposition\n\n- step one\n"
@@ -670,5 +671,61 @@ test("a throwing planner-drop append journals and never throws", async () => {
     )
   } finally {
     restore()
+  }
+})
+
+test("a heading-bearing delivery citing another row's *.md records under its own heading", () => {
+  const dir = tmpDir()
+  const opened = openDatabase(path.join(dir, "t.db"))
+  try {
+    const port = {
+      harness: "test",
+      store: opened.store,
+      journal: (): void => {},
+    }
+    const cited = "# Cited Plan\n\n## Decomposition\n\n- cited step\n"
+    assert.equal(recordDraftPlan(port, dir, "cited.md", cited), true)
+    const ctx = {
+      ledger: { parentOf: () => "p1" },
+      plannerPlanTarget: new Map([["p1", ["cited.md"]]]),
+      currentProjectDir: () => dir,
+      journaler: port,
+    } as unknown as TurnstileContext
+    const delivery = "# Fresh Plan\n\n## Decomposition\n\n- fresh step\n"
+    const result = recordPlannerPlanDelivery(ctx, "c1", delivery)
+    assert.equal(result.recorded, true)
+    // The delivery's own heading derives the row name; the candidate naming
+    // the cited row never redirects it.
+    assert.equal(planText(port, dir, "fresh-plan.md"), delivery)
+    assert.equal(planText(port, dir, "cited.md"), cited)
+  } finally {
+    closeDatabase(opened)
+  }
+})
+
+test("a dropped planner delivery leaves the existing plan row untouched", () => {
+  const dir = tmpDir()
+  const opened = openDatabase(path.join(dir, "t.db"))
+  try {
+    const port = {
+      harness: "test",
+      store: opened.store,
+      journal: (): void => {},
+    }
+    const existing = "# Existing Plan\n\n## Decomposition\n\n- step\n"
+    assert.equal(recordDraftPlan(port, dir, "existing-plan.md", existing), true)
+    const ctx = {
+      ledger: { parentOf: () => "p1" },
+      plannerPlanTarget: new Map([["p1", ["existing-plan.md"]]]),
+      currentProjectDir: () => dir,
+      journaler: port,
+    } as unknown as TurnstileContext
+    const result = recordPlannerPlanDelivery(ctx, "c1", "prose only, no plan shape")
+    assert.equal(result.recorded, false)
+    assert.equal(result.reason, "no plan-shaped body")
+    assert.equal(planText(port, dir, "existing-plan.md"), existing)
+    assert.equal(planText(port, dir, "prose-only-no-plan-shape.md"), null)
+  } finally {
+    closeDatabase(opened)
   }
 })

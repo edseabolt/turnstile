@@ -1138,7 +1138,10 @@ function flushPendingApprovals(deps: EnforceDeps, state: CcSessionState): void {
  * @param deps The enforcement deps (the plan-store port and the project scope).
  * @param state The session state (the pending ingestion queue is read).
  */
-function flushPendingPlanIngestions(deps: EnforceDeps, state: CcSessionState): void {
+export function flushPendingPlanIngestions(
+  deps: EnforceDeps,
+  state: Pick<CcSessionState, "pendingPlanIngestions">,
+): void {
   for (const p of state.pendingPlanIngestions) {
     try {
       recordDraftPlan(plansPort(deps), deps.projectDir, p.name, p.body)

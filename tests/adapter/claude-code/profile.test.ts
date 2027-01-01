@@ -34,7 +34,7 @@ import type {
   ReviewGateDeps,
 } from "../../../src/adapter/claude-code/profile.ts"
 import { createPlansScanCache, scanFromRows, specKeyOf } from "../../../src/gates/plans-store.ts"
-import { recordDraftPlan, type PlansStorePort } from "../../../src/gates/plans-store.ts"
+import { recordDraftPlan, planText, type PlansStorePort } from "../../../src/gates/plans-store.ts"
 import { CANONICAL_NO_DECOMPOSITION } from "../../../src/markers/markers.ts"
 import { legacyProjectScope, projectScope } from "../../../src/journal/project-scope.mjs"
 import type { OpenedDatabase } from "../../../src/journal/db.ts"
@@ -42,6 +42,7 @@ import type { HarnessEvent } from "../../../src/adapter/core.ts"
 import { stageNamesOf } from "../../../src/adapter/claude-code/shim.ts"
 import type { ShimTelemetryRow } from "../../../src/adapter/claude-code/shim.ts"
 import type { EnforceDeps } from "../../../src/adapter/claude-code/enforce.ts"
+import { flushPendingPlanIngestions } from "../../../src/adapter/claude-code/enforce.ts"
 import { defaultConfig } from "../../../src/config/config.ts"
 import { migrationMetaKey } from "../../../src/journal/migrate-prune.ts"
 import { closeDatabase, openDatabase } from "../../../src/journal/db.ts"
@@ -385,10 +386,11 @@ describe("plan gate", () => {
 
   test("a plan-reviewer dispatch whose embedded plan matches no stored row blocks", () => {
     const fx = track(makePlansStore("## Decomposition\n\n- unrelated\n"))
-    // The embedded fence carries the marker in prose (no heading line): no
-    // row name resolves, so the echo queues nothing and the attribution
-    // guard sees embedded content no row holds.
-    const prompt = "review this\n```md\nthe plan carries no ## Decomposition section\n```\n"
+    // The embedded fence carries the marker in prose behind a degenerate H1
+    // (a heading that slugs to no name): no row name resolves, so the echo
+    // queues nothing, and the attribution guard sees embedded content no
+    // row holds.
+    const prompt = "review this\n```md\n# ---\n\nthe plan carries ## Decomposition section\n```\n"
     const deps = planDeps(fx, "", "plan-reviewer", false, prompt)
     const verdict = planGate(dispatchEvent("Task"), deps)
     assert.equal(verdict.action, "block")
@@ -400,10 +402,10 @@ describe("plan gate", () => {
   })
 
   test("the embedded-plan block skips when a stored row holds the content", () => {
-    // The embedded fence carries the marker in prose (no heading line, so
-    // the echo resolves no target) and the stored row holds the same body:
-    // the attribution guard's content match admits the dispatch.
-    const body = "the plan carries no ## Decomposition section\n"
+    // The embedded fence carries the marker in prose behind a degenerate H1
+    // (so the echo resolves no target) and the stored row holds the same
+    // body: the attribution guard's content match admits the dispatch.
+    const body = "# ---\n\nthe plan carries ## Decomposition section\n"
     const fx = track(makePlansStore(body))
     const prompt = `review this\n\`\`\`md\n${body}\`\`\`\n`
     assert.deepEqual(
@@ -416,7 +418,7 @@ describe("plan gate", () => {
 
   test("the attribution guard decides before the pending pause", () => {
     const fx = track(makePlansStore("## Decomposition\n\n- unrelated\n"))
-    const prompt = "review this\n```md\nthe plan carries no ## Decomposition section\n```\n"
+    const prompt = "review this\n```md\n# ---\n\nthe plan carries ## Decomposition section\n```\n"
     // Both blocks are armed: the presence message wins because the guard
     // runs before the pause check (fail-toward-strict ordering).
     const deps = {
@@ -444,7 +446,7 @@ describe("plan gate", () => {
         "",
         "plan-reviewer",
         false,
-        "review this\n```md\nthe plan carries no ## Decomposition section\n```\n",
+        "review this\n```md\n# ---\n\nthe plan carries ## Decomposition section\n```\n",
       ),
       get plans(): ReturnType<typeof createPlansScanCache> {
         throw new Error("hostile scan")
@@ -471,7 +473,7 @@ describe("plan gate", () => {
         "",
         "plan-reviewer",
         false,
-        "review this\n```md\nthe plan carries no ## Decomposition section\n```\n",
+        "review this\n```md\n# ---\n\nthe plan carries ## Decomposition section\n```\n",
       ),
       get plans(): ReturnType<typeof createPlansScanCache> {
         throw new Error("hostile scan")
@@ -1440,6 +1442,63 @@ describe("missing leg transcript capture", () => {
       { type: "capture-fallback", reason: "no payload output" },
       { type: "leg-transcript-missing", path: "/tmp/ghost.jsonl" },
     ])
+  })
+  test("a heading-bearing capture citing another row's *.md records under its own heading", () => {
+    const cited = "# Cited Plan\n\n## Decomposition\n\n- cited step\n"
+    const fx = track(makePlansStore(cited, "cited.md"))
+    const rows: ShimTelemetryRow[] = []
+    const delivery = "# Fresh Plan\n\n## Decomposition\n\n- fresh step\n"
+    const deps: EnforceDeps = {
+      journalTelemetry: (row) => rows.push(row),
+      store: fx.db.store,
+      projectDir: fx.projectDir,
+      approvals: fakeApprovals(),
+      readFinalAssistantMessage: () => null,
+      transcriptStat: () => null,
+      lockBudgetMs: 5000,
+      config: defaultConfig({}),
+      stageNames: stageNamesOf(defaultConfig({})),
+    }
+    // The cited row is seeded through the enforcement port so both rows live
+    // in the Claude Code journal family the flush writes into.
+    const ccPort = plansPort(deps)
+    recordDraftPlan(ccPort, fx.projectDir, "cited.md", cited)
+    const result = capturePlannerPlan({ output: delivery }, ["cited.md"], fx.projectDir, deps)
+    // The capture's own heading derives the row name; the candidate naming
+    // the cited row never redirects it. (The capture decides; the caller's
+    // flush writes the queued draft.)
+    assert.deepEqual(result, { name: "fresh-plan.md", body: delivery })
+    // Queued, not yet written: the enforcement port holds only the cited row.
+    assert.equal(planText(ccPort, fx.projectDir, "fresh-plan.md"), null)
+    // The post-commit flush writes the queued draft under the heading-derived
+    // name and leaves the cited row byte-identical; the reads go through the
+    // enforcement port so the harness matches the write.
+    flushPendingPlanIngestions(deps, {
+      pendingPlanIngestions: [result as { name: string; body: string }],
+    })
+    assert.equal(planText(ccPort, fx.projectDir, "fresh-plan.md"), delivery)
+    assert.equal(planText(ccPort, fx.projectDir, "cited.md"), cited)
+  })
+  test("a planless capture leaves the existing plan row untouched", () => {
+    const existing = "# Existing Plan\n\n## Decomposition\n\n- step\n"
+    const fx = track(makePlansStore(existing, "existing-plan.md"))
+    const rows: ShimTelemetryRow[] = []
+    const result = capturePlannerPlan(
+      { output: "prose only, no plan shape" },
+      ["existing-plan.md"],
+      fx.projectDir,
+      {
+        store: fx.db.store,
+        journalTelemetry: (row) => rows.push(row),
+        readFinalAssistantMessage: () => null,
+        transcriptStat: () => null,
+      },
+    )
+    assert.deepEqual(result, { dropped: "no plan-shaped body" })
+    assert.deepEqual(rows, [
+      { type: "error", error: "planner plan delivery dropped: no plan-shaped body" },
+    ])
+    assert.equal(planText(fx.port, fx.projectDir, "existing-plan.md"), existing)
   })
 })
 describe("Claude Code config resolution", () => {

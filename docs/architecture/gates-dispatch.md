@@ -100,8 +100,13 @@ ingests, so a planless prompt records nothing. The unconditional echo
 re-records on every dispatch that embeds a fenced plan (an identical
 re-record refreshes the row's `updatedAt` without touching its scheme). A
 just-written echo row admits; a stale same-named row the prompt merely names
-never does. An echo whose prompt names an existing row supersedes that row
-in place, whether the row was stale or fresh.
+never does. Only a fence body with a line-start H1 heading ingests: a
+marker-carrying fence without one is a nested-fence continuation fragment
+(the tail of a plan whose inner fences split the scan), never the plan, so
+it ingests nothing and contributes no attribution keys. A heading-less echo
+body that would supersede an existing row under a different content key is
+suppressed and journaled under the dropped-delivery prefix
+(`planEchoTarget`), so a fragment can never overwrite a recorded plan.
 
 The admit signal is freshness plus attribution: the project's newest plan row
 must carry an `updatedAt` at or after the anchor (a row stamped exactly at
@@ -132,16 +137,20 @@ Row names resolve through one rule (`resolvePlanRowName` in
 (`planNameFromHeading` scans the ATX heading levels shallowest-first and
 slugs the first line at the shallowest level that yields a valid name,
 fenced blocks excluded). A dispatch prompt's `*.md` mention names the row
-only when it agrees with that heading or already names an existing row (a
-re-plan supersedes in place). So a prose doc citation ("follow AGENTS.md")
+only when it agrees with that heading; a mention naming a different
+existing row never redirects a heading-bearing delivery, so the cited row
+stays byte-identical and the delivery records under its own heading name.
+So a prose doc citation ("follow AGENTS.md")
 never names a plan row.
 
 The planner template mandates a task-specific first heading
 (`# Plan: <short task slug>`, see `agents/planner.md`), so
 template-compliant plans name uniquely. Tasks whose slugs differ never
 collapse onto one shared row name (`objective.md` under the earlier
-template), and a delivery never supersedes an earlier task's row unless
-the two share a slug. A delivery that ignores the mandate still resolves
+template), and a delivery never supersedes an earlier task's row: a
+re-plan supersedes a same-name row under its own heading-derived name, and
+a candidate can no longer redirect it to another row's spelling. A
+delivery that ignores the mandate still resolves
 to its heading-derived name: a delivery titled with a deeper heading
 level (for example `## Plan: fix login`) derives the same style of name
 from that heading. A plan-shaped body with no heading at all still drops
@@ -165,11 +174,14 @@ Two further residuals share the same structural gap (plan rows carry no
 writer provenance, so a cross-session write is indistinguishable from a
 same-session one) and are accepted, not coded:
 
-- A dispatch prompt that names a row another session's planner just wrote
-  and carries divergent fenced content supersedes that row in place, and
-  the deleted row takes its durable approval scheme with it: the owning
-  session's next enforcing dispatch stale-drops its bound approval as if
-  the plan had been edited. Re-approval restores it.
+- A heading-less dispatch prompt whose single `*.md` candidate names a row
+  another session's planner just wrote, and whose fenced content diverges,
+  is suppressed by the echo's supersede guard; the residual that remains is
+  a heading-less delivery through the whole-text delivery arms, which the
+  single-candidate rule still names after the cited row. The deleted row
+  would take its durable approval scheme with it: the owning session's next
+  enforcing dispatch stale-drops its bound approval as if the plan had been
+  edited. Re-approval restores it.
 - A prompt that only names a plan in no store row can stand in a
   concurrent session's fresh row for admission (the naming-only residual
   above).
