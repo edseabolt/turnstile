@@ -163,6 +163,14 @@ interface CcSessionState extends CcAdmissionState {
    * reaches the plan store.
    */
   consumedStopLegs: Set<string>
+  /**
+   * The plan echo names each delivered plan-reviewer stop leg's dispatch
+   * carried (recorded at first delivery, restored by the `stop` rows'
+   * replay-time queue consumption): a re-fired stop for one of these legs
+   * re-derives the same echo text the first delivery sanitized with,
+   * instead of parsing its transcript unsanitized.
+   */
+  stopLegEchoNames: Map<string, string[]>
   /** The planner draft plans captured this cycle, flushed after the cycle commits. */
   pendingDraftPlans: { name: string; body: string }[]
   /** The rows this cycle's gate earned. */
@@ -260,7 +268,7 @@ function replayRow(row: CcRow, deps: EnforceDeps, state: CcSessionState): void {
   else if (row.type === "ensemble") replayEnsembleRow(row, state)
   else if (row.type === "policy") replayPolicyRow(row, state)
   else if (row.type === "dispatch") replayDispatchRow(row, state)
-  else if (row.type === "stop") replayStopRow(row, state)
+  else if (row.type === "stop") replayStopRow(row, deps, state)
   else if (row.type === "planner-drop") replayPlannerDropRow(row, state)
 }
 /**
@@ -299,17 +307,43 @@ function replayDispatchRow(row: CcRow, state: CcSessionState): void {
  * consumption helper), keeping the queue's remaining entries identical to
  * what the live session held at this point. A row carrying a leg marks that
  * leg seen, and a leg the replay has already seen consumes nothing: a
- * re-fired stop's own row must not consume a second entry.
+ * re-fired stop's own row must not consume a second entry. The consumed
+ * entry's echo names are recorded for the leg (plan-reviewer legs only), so
+ * a re-fired stop after a state rebuild re-derives the same echo text the
+ * live first delivery sanitized with.
  * @param row The replayed row (lenient at the wire).
  * @param state The session state being rebuilt.
  */
-function replayStopRow(row: CcRow, state: CcSessionState): void {
+function replayStopRow(row: CcRow, deps: EnforceDeps, state: CcSessionState): void {
   const leg = typeof row.leg === "string" && row.leg !== "" ? row.leg : null
+  const agent = typeof row.agent === "string" ? row.agent : ""
   if (leg !== null) {
     if (state.consumedStopLegs.has(leg)) return
     state.consumedStopLegs.add(leg)
   }
-  consumeDispatchEntry(state.dispatchQueue, typeof row.agent === "string" ? row.agent : "")
+  const entry = consumeDispatchEntry(state.dispatchQueue, agent)
+  rememberStopLegEcho(state, deps.config.agents.planReviewer, leg, agent, echoNamesOf(entry))
+}
+/**
+ * Records one delivered stop leg's plan echo names (plan-reviewer legs only):
+ * the re-fire arm reads them back so a duplicate stop for the leg sanitizes
+ * its capture with the same echo text the first delivery used. Other stages'
+ * legs record nothing (their captures strip nothing).
+ * @param state The session state (the leg→names map is written).
+ * @param planReviewer The configured plan-reviewer stage name.
+ * @param leg The stop's child leg key, null when unattributed.
+ * @param agent The stop's resolved stage name.
+ * @param names The echo names the leg's dispatch carried.
+ */
+function rememberStopLegEcho(
+  state: CcSessionState,
+  planReviewer: string,
+  leg: string | null,
+  agent: string,
+  names: string[],
+): void {
+  if (leg === null || agent !== planReviewer) return
+  state.stopLegEchoNames.set(leg, names)
 }
 /**
  * Removes and returns the queue entry a stop consumes: the oldest entry
@@ -667,6 +701,15 @@ function capturePlannerDelivery(
 ): DispatchEntry {
   const leg = childKeyOf(payload)
   const { agent, candidates, planName, seen } = resolveStopAgent(payload, deps, state)
+  if (!seen) {
+    rememberStopLegEcho(
+      state,
+      deps.config.agents.planReviewer,
+      leg,
+      agent,
+      echoNamesOf({ agent, candidates, planName }),
+    )
+  }
   state.newRows.push({ type: "stop", agent, ...(leg === null ? {} : { leg }) })
   if (leg !== null) state.consumedStopLegs.add(leg)
   journalChildEdgeRow(payload, deps, agent, leg, seen)
@@ -697,9 +740,10 @@ function capturePlannerDelivery(
  * payload-named non-stage agent consumes nothing (it is not a pipeline
  * child; the raw name rides the stop row, whose replay consumes nothing
  * for the same reason), and so does a leg the state has already seen (a
- * re-fired stop). A payload-named agent with no matching dispatch row
- * carries no candidates (the entry the payload's name consumed is not its
- * own dispatch).
+ * re-fired stop), whose echo names come back from the leg→names map the
+ * first delivery recorded. A payload-named agent with no matching dispatch
+ * row carries no candidates (the entry the payload's name consumed is not
+ * its own dispatch).
  * @param payload The host payload (lenient at the wire).
  * @param deps The enforcement deps (the stage-name set).
  * @param state The session state (the attribution queue and the seen-leg
@@ -717,7 +761,9 @@ export function resolveStopAgent(
   const type = payload.agent_type
   const stage = typeof type === "string" && type !== "" ? resolveStage(type, deps.stageNames) : ""
   if (stage !== "" && !deps.stageNames.has(stage)) return { agent: stage, candidates: [], seen }
-  if (seen) return { agent: stage, candidates: [], seen }
+  if (seen) {
+    return { agent: stage, candidates: state.stopLegEchoNames.get(leg!) ?? [], seen }
+  }
   const entry = consumeDispatchEntry(state.dispatchQueue, stage)
   const agent = stage !== "" ? stage : entry.agent
   return {
@@ -1169,6 +1215,7 @@ function freshCcState(): CcSessionState {
     pendingPlanIngestions: [],
     dispatchQueue: [],
     consumedStopLegs: new Set<string>(),
+    stopLegEchoNames: new Map<string, string[]>(),
     pendingDraftPlans: [],
     creditedLegs: new Map(),
     lastChildCredit: null,

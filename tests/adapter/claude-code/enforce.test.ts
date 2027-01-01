@@ -3211,4 +3211,48 @@ describe("enforcement wiring: review-time plan echo re-derivation", () => {
     // credits (the fail-open direction).
     assert.equal((lastRow(store, "sess-1", "verdict") as { marker?: string }).marker, APPROVE)
   })
+
+  test("a duplicate stop for a credited plan-reviewer leg stays echo-suppressed", () => {
+    // Each runHookWithState call rebuilds the state from the journal, so the
+    // duplicate stop's suppression proves the leg's echo names survive
+    // replay: the re-fired stop sanitizes with the same plan text the first
+    // delivery used, and the plan-quoted approval earns no second verdict.
+    const { deps, store } = makeDeps()
+    const leg = { agent_transcript_path: "/tmp/child.jsonl" }
+    assert.deepEqual(runHookWithState(planReviewerDispatch(dispatchPrompt), deps), {
+      action: "allow",
+    })
+    assert.deepEqual(
+      runHookWithState(
+        childStopPayload(`${BLOCK}\nExample:\n${APPROVE}`, "plan-reviewer", leg),
+        deps,
+      ),
+      { action: "allow" },
+    )
+    assert.deepEqual(
+      runHookWithState(childStopPayload(`Example:\n${APPROVE}`, "plan-reviewer", leg), deps),
+      { action: "allow" },
+    )
+    assert.deepEqual(
+      stateRows(store, "sess-1").filter((r) => r.type === "verdict"),
+      [{ type: "verdict", marker: BLOCK, leg: "/tmp/child.jsonl" }],
+      "no APPROVE credit row for the re-fired stop",
+    )
+  })
+
+  test("a duplicate stop for a credited non-plan-reviewer leg stays unsuppressed", () => {
+    // Echo suppression is plan-reviewer-leg scoped: the executor leg's
+    // re-fired stop carries no echo names, so the same quoted approval the
+    // plan-reviewer path strips credits here.
+    const fx = makePlansDir(planBody)
+    const { deps, store } = makeDeps({ plans: fx })
+    const leg = { agent_transcript_path: "/tmp/child.jsonl" }
+    runHookWithState(planReviewerDispatch(dispatchPrompt), deps)
+    runHookWithState(childStopPayload(GATE_PASS, "executor", leg), deps)
+    assert.deepEqual(
+      runHookWithState(childStopPayload(`Example:\n${APPROVE}`, "executor", leg), deps),
+      { action: "allow" },
+    )
+    assert.equal((lastRow(store, "sess-1", "verdict") as { marker?: string }).marker, APPROVE)
+  })
 })
