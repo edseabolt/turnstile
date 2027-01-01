@@ -164,13 +164,16 @@ interface CcSessionState extends CcAdmissionState {
    */
   consumedStopLegs: Set<string>
   /**
-   * The plan echo names each delivered plan-reviewer stop leg's dispatch
-   * carried (recorded at first delivery, restored by the `stop` rows'
-   * replay-time queue consumption): a re-fired stop for one of these legs
-   * re-derives the same echo text the first delivery sanitized with,
-   * instead of parsing its transcript unsanitized.
+   * The recorded identity of each delivered plan-reviewer stop leg: the
+   * leg's resolved stage and the plan echo names its dispatch carried
+   * (recorded at first delivery, restored by the `stop` rows' replay-time
+   * queue consumption). A re-fired stop for one of these legs re-derives
+   * the same echo text the first delivery sanitized with, scoped by the
+   * leg's originally recorded stage even when the re-fired payload names a
+   * different or non-stage `agent_type`, instead of parsing its transcript
+   * unsanitized.
    */
-  stopLegEchoNames: Map<string, string[]>
+  stopLegEcho: Map<string, { agent: string; names: string[] }>
   /** The planner draft plans captured this cycle, flushed after the cycle commits. */
   pendingDraftPlans: { name: string; body: string }[]
   /** The rows this cycle's gate earned. */
@@ -343,7 +346,7 @@ function rememberStopLegEcho(
   names: string[],
 ): void {
   if (leg === null || agent !== planReviewer) return
-  state.stopLegEchoNames.set(leg, names)
+  state.stopLegEcho.set(leg, { agent, names })
 }
 /**
  * Removes and returns the queue entry a stop consumes: the oldest entry
@@ -740,14 +743,18 @@ function capturePlannerDelivery(
  * payload-named non-stage agent consumes nothing (it is not a pipeline
  * child; the raw name rides the stop row, whose replay consumes nothing
  * for the same reason), and so does a leg the state has already seen (a
- * re-fired stop), whose echo names come back from the leg→names map the
- * first delivery recorded. A payload-named agent with no matching dispatch
+ * re-fired stop): a leg with a recorded identity (a delivered plan-reviewer
+ * leg) returns that identity, so the echo decision scopes by the leg's
+ * original stage even when the re-fired payload names a different or
+ * non-stage `agent_type`; a seen leg with no recorded identity resolves
+ * from the payload as a first delivery would, with no candidates. A
+ * payload-named agent with no matching dispatch
  * row carries no candidates (the entry the payload's name consumed is not
  * its own dispatch).
  * @param payload The host payload (lenient at the wire).
  * @param deps The enforcement deps (the stage-name set).
- * @param state The session state (the attribution queue and the seen-leg
- *     set are read; the queue is consumed).
+ * @param state The session state (the attribution queue, the seen-leg set,
+ *     and the leg-identity map are read; the queue is consumed).
  * @returns The resolved agent name, the plan candidates its dispatch
  *     carried, and whether the stop's leg was already seen.
  */
@@ -758,11 +765,18 @@ export function resolveStopAgent(
 ): DispatchEntry & { seen: boolean } {
   const leg = childKeyOf(payload)
   const seen = leg !== null && state.consumedStopLegs.has(leg)
+  // A seen leg with a recorded identity keeps it whatever the re-fired
+  // payload names: the echo decision scopes by the leg's original stage,
+  // so a relabeled or non-stage re-fire cannot parse unsanitized.
+  const recorded = seen && leg !== null ? state.stopLegEcho.get(leg) : undefined
+  if (recorded !== undefined) {
+    return { agent: recorded.agent, candidates: recorded.names, seen }
+  }
   const type = payload.agent_type
   const stage = typeof type === "string" && type !== "" ? resolveStage(type, deps.stageNames) : ""
   if (stage !== "" && !deps.stageNames.has(stage)) return { agent: stage, candidates: [], seen }
   if (seen) {
-    return { agent: stage, candidates: state.stopLegEchoNames.get(leg!) ?? [], seen }
+    return { agent: stage, candidates: [], seen }
   }
   const entry = consumeDispatchEntry(state.dispatchQueue, stage)
   const agent = stage !== "" ? stage : entry.agent
@@ -1215,7 +1229,7 @@ function freshCcState(): CcSessionState {
     pendingPlanIngestions: [],
     dispatchQueue: [],
     consumedStopLegs: new Set<string>(),
-    stopLegEchoNames: new Map<string, string[]>(),
+    stopLegEcho: new Map<string, { agent: string; names: string[] }>(),
     pendingDraftPlans: [],
     creditedLegs: new Map(),
     lastChildCredit: null,

@@ -3240,6 +3240,61 @@ describe("enforcement wiring: review-time plan echo re-derivation", () => {
     )
   })
 
+  test("a duplicate stop relabeled to another stage stays echo-suppressed", () => {
+    // The re-fired payload names a different configured stage than the
+    // first delivery: the leg's recorded identity (stage and echo names)
+    // must win, so the plan-quoted approval is stripped again instead of
+    // earning superseding credit under the new stage's scoping.
+    const { deps, store } = makeDeps()
+    const leg = { agent_transcript_path: "/tmp/child.jsonl" }
+    assert.deepEqual(runHookWithState(planReviewerDispatch(dispatchPrompt), deps), {
+      action: "allow",
+    })
+    assert.deepEqual(
+      runHookWithState(
+        childStopPayload(`${BLOCK}\nExample:\n${APPROVE}`, "plan-reviewer", leg),
+        deps,
+      ),
+      { action: "allow" },
+    )
+    assert.deepEqual(
+      runHookWithState(childStopPayload(`Example:\n${APPROVE}`, "executor", leg), deps),
+      { action: "allow" },
+    )
+    assert.deepEqual(
+      stateRows(store, "sess-1").filter((r) => r.type === "verdict"),
+      [{ type: "verdict", marker: BLOCK, leg: "/tmp/child.jsonl" }],
+      "no APPROVE credit row for the relabeled re-fired stop",
+    )
+  })
+
+  test("a duplicate stop naming a non-stage agent_type stays echo-suppressed", () => {
+    // The non-stage short-circuit must not bypass the leg's recorded
+    // identity: a re-fired stop whose payload names a string no stage
+    // configures still sanitizes with the leg's echo names.
+    const { deps, store } = makeDeps()
+    const leg = { agent_transcript_path: "/tmp/child.jsonl" }
+    assert.deepEqual(runHookWithState(planReviewerDispatch(dispatchPrompt), deps), {
+      action: "allow",
+    })
+    assert.deepEqual(
+      runHookWithState(
+        childStopPayload(`${BLOCK}\nExample:\n${APPROVE}`, "plan-reviewer", leg),
+        deps,
+      ),
+      { action: "allow" },
+    )
+    assert.deepEqual(
+      runHookWithState(childStopPayload(`Example:\n${APPROVE}`, "nobody", leg), deps),
+      { action: "allow" },
+    )
+    assert.deepEqual(
+      stateRows(store, "sess-1").filter((r) => r.type === "verdict"),
+      [{ type: "verdict", marker: BLOCK, leg: "/tmp/child.jsonl" }],
+      "no APPROVE credit row for the non-stage re-fired stop",
+    )
+  })
+
   test("a duplicate stop for a credited non-plan-reviewer leg stays unsuppressed", () => {
     // Echo suppression is plan-reviewer-leg scoped: the executor leg's
     // re-fired stop carries no echo names, so the same quoted approval the
