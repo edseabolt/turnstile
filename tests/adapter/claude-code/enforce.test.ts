@@ -3115,6 +3115,50 @@ describe("enforcement wiring: review-time plan echo re-derivation", () => {
   const dispatchPrompt = `review plan-a.md\n\`\`\`md\n${planBody}\n\`\`\`\n`
 
   test("a plan-quoted APPROVE after a genuine BLOCK earns no credit on the live two-event flow", () => {
+    // The real first-delivery shape: no pre-seeded plan row. The dispatch
+    // prompt carries the full plan (no usable file name), the admission-time
+    // echo decision ingests it under its heading-derived row name, and the
+    // stop's echo re-derivation must read that resolved name.
+    const { deps, store } = makeDeps()
+    assert.deepEqual(runHookWithState(planReviewerDispatch(dispatchPrompt), deps), {
+      action: "allow",
+    })
+    assert.deepEqual(
+      runHookWithState(childStopPayload(`${BLOCK}\nExample:\n${APPROVE}`, "plan-reviewer"), deps),
+      { action: "allow" },
+    )
+    // The BLOCK stands and no credit-bearing verdict row exists: the echo
+    // re-derived from the dispatch row's resolved plan name stripped the
+    // plan-quoted approval before the parse.
+    assert.deepEqual(
+      stateRows(store, "sess-1").filter((r) => r.type === "verdict"),
+      [{ type: "verdict", marker: BLOCK, leg: undefined }].map(({ leg: _leg, ...r }) => r),
+      "no APPROVE credit row",
+    )
+    assert.equal(runHookWithState(taskPayload(), deps).action, "block")
+  })
+
+  test("a prompt-named file that differs from the row name still suppresses", () => {
+    // The store holds the plan under its heading-derived name while the
+    // prompt spells a different file: the candidates miss, the resolved
+    // plan name hits.
+    const fx = makePlansDir(planBody, "plan.md")
+    const { deps, store } = makeDeps({ plans: fx })
+    assert.deepEqual(runHookWithState(planReviewerDispatch(dispatchPrompt), deps), {
+      action: "allow",
+    })
+    assert.deepEqual(
+      runHookWithState(childStopPayload(`${BLOCK}\nExample:\n${APPROVE}`, "plan-reviewer"), deps),
+      { action: "allow" },
+    )
+    assert.deepEqual(
+      stateRows(store, "sess-1").filter((r) => r.type === "verdict"),
+      [{ type: "verdict", marker: BLOCK, leg: undefined }].map(({ leg: _leg, ...r }) => r),
+      "no APPROVE credit row",
+    )
+  })
+
+  test("a prompt-named pre-seeded plan still suppresses via the resolved name", () => {
     const fx = makePlansDir(planBody)
     const { deps, store } = makeDeps({ plans: fx })
     assert.deepEqual(runHookWithState(planReviewerDispatch(dispatchPrompt), deps), {
@@ -3124,15 +3168,11 @@ describe("enforcement wiring: review-time plan echo re-derivation", () => {
       runHookWithState(childStopPayload(`${BLOCK}\nExample:\n${APPROVE}`, "plan-reviewer"), deps),
       { action: "allow" },
     )
-    // The BLOCK stands and no credit-bearing verdict row exists: the echo
-    // re-derived from the dispatch row's candidates stripped the plan-quoted
-    // approval before the parse.
     assert.deepEqual(
       stateRows(store, "sess-1").filter((r) => r.type === "verdict"),
       [{ type: "verdict", marker: BLOCK, leg: undefined }].map(({ leg: _leg, ...r }) => r),
       "no APPROVE credit row",
     )
-    assert.equal(runHookWithState(taskPayload(), deps).action, "block")
   })
 
   test("a transcript APPROVE absent from the round's plan earns credit", () => {

@@ -120,6 +120,21 @@ export interface EnforceDeps {
  * profile shape is visible in its `cc-snapshot` rows.
  */
 export const CC_CAPABILITIES_DIGEST = "cc-minimal-3"
+/**
+ * One attribution-queue entry: the dispatched stage, the dispatch prompt's
+ * plan-name candidates, and (plan-reviewer dispatches only) the row name the
+ * admission-time echo decision resolved the round's plan under. The resolved
+ * name, not a prompt spelling, is the round's plan identity: the echo
+ * re-derivation at review time reads the store through it.
+ */
+interface DispatchEntry {
+  /** The dispatched stage's name ("" when the row restored none). */
+  agent: string
+  /** The dispatch prompt's plan-name candidates ([] when it named none). */
+  candidates: string[]
+  /** The echo decision's resolved plan row name, absent when none resolved. */
+  planName?: string
+}
 
 /** The session gate state one cycle rebuilds and extends. */
 interface CcSessionState extends CcAdmissionState {
@@ -133,12 +148,13 @@ interface CcSessionState extends CcAdmissionState {
   lastChildCredit: { kind: "gate" | "verdict"; marker: string } | null
   /**
    * The attribution queue: one entry per journaled `dispatch` row, oldest
-   * first, each carrying the dispatched stage and (for a planner dispatch)
-   * the dispatch prompt's plan-name candidates. A stop consumes one entry
-   * (the same consumption live and replay run), so a stop payload that
-   * names no agent resolves its stage from the dispatch that produced it.
+   * first, each carrying the dispatched stage and (for a planner or
+   * plan-reviewer dispatch) the dispatch prompt's plan-name candidates. A
+   * stop consumes one entry (the same consumption live and replay run), so
+   * a stop payload that names no agent resolves its stage from the dispatch
+   * that produced it.
    */
-  dispatchQueue: { agent: string; candidates: string[] }[]
+  dispatchQueue: DispatchEntry[]
   /**
    * The child transcript paths a stop surface has already been seen for
    * (replayed from the `stop` rows' `leg` fields): a re-fired stop for one
@@ -263,7 +279,9 @@ function replayPlannerDropRow(row: CcRow, state: CcSessionState): void {
  * stage and, when the row carries one, its plan-name candidates. Lenient at
  * the wire: a non-string agent restores as "" and a non-array candidates
  * field restores as [].
- * @param row The replayed row (lenient at the wire).
+ * @param row The replayed row (lenient at the wire): a non-string agent
+ *     restores as "", a non-array candidates field as [], and a non-string
+ *     or empty planName restores absent.
  * @param state The session state being rebuilt.
  */
 function replayDispatchRow(row: CcRow, state: CcSessionState): void {
@@ -272,6 +290,7 @@ function replayDispatchRow(row: CcRow, state: CcSessionState): void {
     candidates: Array.isArray(row.candidates)
       ? row.candidates.filter((c): c is string => typeof c === "string")
       : [],
+    ...(typeof row.planName === "string" && row.planName !== "" ? { planName: row.planName } : {}),
   })
 }
 /**
@@ -302,10 +321,7 @@ function replayStopRow(row: CcRow, state: CcSessionState): void {
  * @param agent The stop's resolved agent name ("" when the payload names none).
  * @returns The consumed entry, or the empty entry when nothing matched.
  */
-function consumeDispatchEntry(
-  queue: { agent: string; candidates: string[] }[],
-  agent: string,
-): { agent: string; candidates: string[] } {
+function consumeDispatchEntry(queue: DispatchEntry[], agent: string): DispatchEntry {
   const idx = agent === "" ? 0 : queue.findIndex((e) => e.agent === agent)
   if (idx === -1 || queue[idx] === undefined) return { agent: "", candidates: [] }
   return queue.splice(idx, 1)[0]!
@@ -545,10 +561,13 @@ function enforceEvent(
     armPlanReview(payload, deps, state)
     capturePlanTargets(payload, deps, state)
     countEnsemble(payload, deps, state)
+    const ingestionsBefore = state.pendingPlanIngestions.length
     const verdict = planGate(event, planGateDepsOf(payload, deps, state))
     // The dispatch row is the stop side's attribution record: a dispatch the
     // gate blocked never ran a child, so it must leave no queue entry.
-    if (verdict.action !== "block") journalDispatchRow(payload, deps, state)
+    if (verdict.action !== "block") {
+      journalDispatchRow(payload, deps, state, resolvedEchoPlanName(state, ingestionsBefore))
+    }
     return verdict
   }
   return reviewEvent(payload, deps, state)
@@ -645,19 +664,19 @@ function capturePlannerDelivery(
   payload: ClaudeCodePayload,
   deps: EnforceDeps,
   state: CcSessionState,
-): { agent: string; candidates: string[] } {
+): DispatchEntry {
   const leg = childKeyOf(payload)
-  const { agent, candidates, seen } = resolveStopAgent(payload, deps, state)
+  const { agent, candidates, planName, seen } = resolveStopAgent(payload, deps, state)
   state.newRows.push({ type: "stop", agent, ...(leg === null ? {} : { leg }) })
   if (leg !== null) state.consumedStopLegs.add(leg)
   journalChildEdgeRow(payload, deps, agent, leg, seen)
-  if (agent !== deps.config.agents.planner) return { agent, candidates }
+  if (agent !== deps.config.agents.planner) return { agent, candidates, planName }
   const draft = capturePlannerPlan(capture, candidates, deps.projectDir, deps)
   if ("skipped" in draft) {
     // A payload-named leg transcript that does not stat says nothing about
     // the planner: no drop row, no warning latch, and the real completion
     // records later (latest-wins re-capture).
-    return { agent, candidates: [] }
+    return { agent, candidates: [], planName: undefined }
   }
   if ("dropped" in draft) {
     // The drop rides a replayable row: the CC hook is one process per hook
@@ -668,7 +687,7 @@ function capturePlannerDelivery(
   } else {
     state.pendingDraftPlans.push(draft)
   }
-  return { agent, candidates }
+  return { agent, candidates, planName }
 }
 /**
  * Resolves the stage a SubagentStop payload's child ran as, with its
@@ -692,7 +711,7 @@ export function resolveStopAgent(
   payload: ClaudeCodePayload,
   deps: EnforceDeps,
   state: CcSessionState,
-): { agent: string; candidates: string[]; seen: boolean } {
+): DispatchEntry & { seen: boolean } {
   const leg = childKeyOf(payload)
   const seen = leg !== null && state.consumedStopLegs.has(leg)
   const type = payload.agent_type
@@ -701,7 +720,12 @@ export function resolveStopAgent(
   if (seen) return { agent: stage, candidates: [], seen }
   const entry = consumeDispatchEntry(state.dispatchQueue, stage)
   const agent = stage !== "" ? stage : entry.agent
-  return { agent, candidates: entry.agent === agent ? entry.candidates : [], seen }
+  return {
+    agent,
+    candidates: entry.agent === agent ? entry.candidates : [],
+    planName: entry.agent === agent ? entry.planName : undefined,
+    seen,
+  }
 }
 
 /**
@@ -727,7 +751,7 @@ function refireVerdict(
   leg: string | null,
   deps: EnforceDeps,
   state: CcSessionState,
-  entry: { agent: string; candidates: string[] } | null,
+  entry: DispatchEntry | null,
 ): GateVerdict | null {
   if (capture.isStop === true) return null
   if (leg === null) return null
@@ -743,14 +767,16 @@ function refireVerdict(
  * records the leg with the credit (relay-checked on a stop surface), and the
  * BLOCK-verdict seam journals the valid, credit-free verdict row. The plan
  * echo text is computed at review time from the attributed dispatch entry:
- * a plan-reviewer leg's candidates feed the shared reader, everything else
+ * a plan-reviewer leg re-derives the round's plan text from the entry's
+ * resolved plan row name when the dispatch's echo decision resolved one,
+ * falling back to the prompt's name candidates otherwise; everything else
  * strips nothing.
  * @param capture The review capture (its `isStop` flag selects the credit arm).
  * @param leg The payload's child leg key (`childKeyOf`), null when unattributable.
  * @param deps The enforcement deps.
  * @param state The session state (rows are pushed).
- * @param entry The attributed dispatch entry (agent and candidates), null
- *     when the surface resolved none.
+ * @param entry The attributed dispatch entry, null when the surface resolved
+ *     none.
  * @returns The review-gate deps.
  */
 function reviewGateSeams(
@@ -758,7 +784,7 @@ function reviewGateSeams(
   leg: string | null,
   deps: EnforceDeps,
   state: CcSessionState,
-  entry: { agent: string; candidates: string[] } | null,
+  entry: DispatchEntry | null,
 ): ReviewGateDeps {
   const isStop = capture.isStop === true
   return {
@@ -771,9 +797,21 @@ function reviewGateSeams(
     journalTelemetry: deps.journalTelemetry,
     planEchoText:
       entry !== null && entry.agent === deps.config.agents.planReviewer
-        ? planEchoTextForCandidates(deps, deps.projectDir, entry.candidates)
+        ? planEchoTextForCandidates(deps, deps.projectDir, echoNamesOf(entry))
         : "",
   }
+}
+/**
+ * Selects the plan names a plan-reviewer leg's echo re-derivation reads the
+ * store through: the dispatch's resolved plan row name when the
+ * admission-time echo decision resolved one (the round's actual plan
+ * identity), else the dispatch prompt's name candidates (a prompt that named
+ * a plan without embedding it resolved nothing).
+ * @param entry The attributed dispatch entry.
+ * @returns The plan names the shared echo reader resolves.
+ */
+function echoNamesOf(entry: DispatchEntry): string[] {
+  return entry.planName !== undefined && entry.planName !== "" ? [entry.planName] : entry.candidates
 }
 
 /**
@@ -939,21 +977,43 @@ function admitEvent(
  *     from it).
  * @param deps The enforcement deps (the stage-name set and the planner name).
  * @param state The session state (rows are pushed).
+ * @param echoPlanName The plan row name the dispatch's admission-time echo
+ *     decision resolved, undefined when none resolved (only a plan-reviewer
+ *     dispatch can resolve one; the row carries it so the review-time echo
+ *     re-derivation keys off the round's plan identity, not a prompt
+ *     spelling).
  */
 function journalDispatchRow(
   payload: ClaudeCodePayload,
   deps: EnforceDeps,
   state: CcSessionState,
+  echoPlanName?: string,
 ): void {
   const stage = subagentTypeOf(payload, deps.stageNames)
   if (stage === "" || !deps.stageNames.has(stage)) return
+  const namesStage =
+    stage === deps.config.agents.planner || stage === deps.config.agents.planReviewer
   state.newRows.push({
     type: "dispatch",
     agent: stage,
-    ...(stage === deps.config.agents.planner || stage === deps.config.agents.planReviewer
-      ? { candidates: promptPlanNames(dispatchPromptOf(payload)) }
+    ...(namesStage ? { candidates: promptPlanNames(dispatchPromptOf(payload)) } : {}),
+    ...(stage === deps.config.agents.planReviewer && echoPlanName
+      ? { planName: echoPlanName }
       : {}),
   })
+}
+/**
+ * Reads the plan row name the just-run plan gate's echo decision resolved,
+ * if any: the last ingestion the gate queued past `before` (only the
+ * plan-reviewer branch queues ingestions, so a non-reviewer dispatch
+ * resolves none).
+ * @param state The session state (the pending ingestion queue is read).
+ * @param before The queue's length before the gate ran.
+ * @returns The resolved row name, undefined when the gate queued nothing.
+ */
+function resolvedEchoPlanName(state: CcSessionState, before: number): string | undefined {
+  const pushed = state.pendingPlanIngestions.slice(before)
+  return pushed[pushed.length - 1]?.name
 }
 /**
  * Arms the user plan-review pause at planner-dispatch time: a planner

@@ -99,7 +99,9 @@ non-ENOENT read errors. Only the plan-reviewer emitter is sanitized: it is the
 one verdict-authoritative emitter fed plan content as untrusted input.
 
 On Claude Code the echo text is not stored: the review gate re-derives it at
-review time from the replayed dispatch row's plan-name candidates through the
-shared plan-store scan reader, and applies it only when the attributed leg's
-agent is the plan reviewer. A code reviewer quoting the plan keeps its genuine
-verdict.
+review time from the replayed dispatch row's resolved plan row name (the row
+name the dispatch's admission-time echo decision resolved the round's plan
+under, persisted on the row; the prompt's name candidates are the fallback
+when the dispatch resolved none) through the shared plan-store scan reader,
+and applies it only when the attributed leg's agent is the plan reviewer. A
+code reviewer quoting the plan keeps its genuine verdict.
