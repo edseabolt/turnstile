@@ -1245,14 +1245,19 @@ function freshCcState(): CcSessionState {
  * never reaches this drain, so its pending writes drop with its rolled-back
  * rows: nothing is recorded that the journal does not show. Guarded per row
  * (mirroring the deferred-telemetry flush): a port fault journals one error
- * row and never escapes enforcement.
+ * row and never escapes enforcement. Each queued entry carries its own
+ * provenance, so a human prompt approval records "human" and a reviewer
+ * verdict credit records "reviewer".
  * @param deps The enforcement deps (the port and the project scope).
  * @param state The session state (the pending queue is read).
  */
-function flushPendingApprovals(deps: EnforceDeps, state: CcSessionState): void {
+export function flushPendingApprovals(
+  deps: Pick<EnforceDeps, "approvals" | "journalTelemetry" | "projectDir">,
+  state: CcAdmissionState,
+): void {
   for (const p of state.pendingApprovals) {
     try {
-      deps.approvals.recordPlanApprovalDurable(p.name, p.key, deps.projectDir, "reviewer")
+      deps.approvals.recordPlanApprovalDurable(p.name, p.key, deps.projectDir, p.provenance)
     } catch (e) {
       try {
         deps.journalTelemetry({ type: "error", error: `approval flush: ${String(e)}` })
