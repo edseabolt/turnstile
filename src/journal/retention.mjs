@@ -187,7 +187,7 @@ export function planFamilyCut(store, harness, family, bounds, citations, nowMs) 
   if (count < 2) return null // a cut must leave a survivor
   const rawIndex = rawBoundaryIndex(rows, bounds, nowMs)
   if (rawIndex === null) return null
-  const clampIndex = firstReferencedIndex(rows, rawIndex, citations, newestEpochCursor(rows))
+  const clampIndex = survivalClampIndex(rows, rawIndex, citations)
   const finalIndex = clampIndex === null ? rawIndex : clampIndex - 1
   if (finalIndex < 0) return null // the oldest referenced row is the family's first
   // rawIndex and finalIndex are family indexes below the row count, so the
@@ -245,6 +245,45 @@ function newestEpochCursor(rows) {
   }
   return null
 }
+/**
+ * Reads one `cc-snapshot` row's replay cursor: the family chain sequence its
+ * serialized state folded through. Returns null when the payload is not a
+ * snapshot header shaped the way the replay-cursor load seeds from (a
+ * positive integer cursor beside a serialized state).
+ * @param {import("./store.ts").EntryRow} row The candidate row.
+ * @returns {number | null} The replay cursor, or null.
+ */
+function snapshotReplayCursor(row) {
+  const snapshot = payloadObject(row)?.snapshot
+  if (snapshot === null || typeof snapshot !== "object") return null
+  const cursor = snapshot.replayCursor
+  if (typeof cursor !== "number" || !Number.isInteger(cursor) || cursor <= 0) return null
+  return typeof snapshot.state === "string" ? cursor : null
+}
+/**
+ * Finds the oldest row a replay cursor protects: the rows the family's
+ * newest `cc-snapshot` state has not folded yet (sequence above its replay
+ * cursor, the snapshot row itself included) must survive a cut, or the next
+ * load seeds from that snapshot and silently misses the pruned rows' effects.
+ * The newest snapshot row decides (an older snapshot never seeds the
+ * replay-cursor load); a family with no usable snapshot clamps nothing, the
+ * same rule the load's full-family-fold fallback follows.
+ * @param {ReadonlyArray<import("./store.ts").EntryRow>} rows The family's
+ *     rows, oldest first.
+ * @returns {number | null} The oldest protected row's index, or null.
+ */
+function replayCursorClampIndex(rows) {
+  for (let i = rows.length - 1; i >= 0; i--) {
+    if (rows[i].type !== "cc-snapshot") continue
+    const cursor = snapshotReplayCursor(rows[i])
+    if (cursor === null) return null
+    for (let j = 0; j < rows.length; j++) {
+      if (rows[j].seq > cursor) return j
+    }
+    return null
+  }
+  return null
+}
 
 /**
  * Finds the oldest referenced row inside a cut window: a row the
@@ -266,6 +305,26 @@ function firstReferencedIndex(rows, endIndex, citations, newestEpoch) {
     if (rowIsReferenced(rows[i], citations) || rows[i].cursor === newestEpoch) return i
   }
   return null
+}
+/**
+ * Finds the oldest row inside a cut window that must survive: a row the
+ * approval/evidence carve-out names, the family's newest committed
+ * `chain-epoch` row (see {@link firstReferencedIndex}), or a row the
+ * claude-code replay cursor protects (see {@link replayCursorClampIndex}).
+ * @param {ReadonlyArray<import("./store.ts").EntryRow>} rows The family's
+ *     rows, oldest first.
+ * @param {number} endIndex The window's last index (inclusive).
+ * @param {Set<string>} citations The harness's cited head digests.
+ * @returns {number | null} The oldest protected row's index inside the
+ *     window, or null when the window holds none.
+ */
+function survivalClampIndex(rows, endIndex, citations) {
+  const referenced = firstReferencedIndex(rows, endIndex, citations, newestEpochCursor(rows))
+  const replay = replayCursorClampIndex(rows)
+  const replayInWindow = replay !== null && replay <= endIndex ? replay : null
+  if (referenced === null) return replayInWindow
+  if (replayInWindow === null) return referenced
+  return Math.min(referenced, replayInWindow)
 }
 
 /**
@@ -313,7 +372,7 @@ function reclampedCut(tx, store, plan) {
   const rows = tx.readEntries({ harness: plan.harness, family: plan.family })
   const boundaryIndex = rows.findIndex((row) => row.cursor === plan.boundary)
   if (boundaryIndex < 0) return null
-  const clampIndex = firstReferencedIndex(rows, boundaryIndex, citations, newestEpochCursor(rows))
+  const clampIndex = survivalClampIndex(rows, boundaryIndex, citations)
   if (clampIndex === 0) return null // the oldest referenced row is the family's first
   const boundary = clampIndex === null ? plan.boundary : rows[clampIndex - 1].cursor
   const deleted = clampIndex === null ? boundaryIndex + 1 : clampIndex

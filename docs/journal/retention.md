@@ -89,6 +89,20 @@ A citation removed between the plan and the apply relaxes the clamp only to
 the plan's boundary: the cut deletes through the plan's clamped boundary, a
 conservative under-delete relative to the raw bound (never an over-delete).
 
+## The replay-cursor clamp
+
+A Claude Code session family's newest `cc-snapshot` row carries the
+serialized session state beside a replay cursor (the family chain sequence
+the state folded through). The next enforcement cycle seeds from that state
+and replays only the rows after the cursor, so a cut that deleted rows above
+the cursor would silently drop effects no snapshot state has folded yet.
+The cut therefore clamps to before the oldest row the family's newest
+usable snapshot has not folded (sequence above its replay cursor, the
+snapshot row itself included), the same way the carve-out clamps. The
+newest snapshot row decides, matching the load: a family whose newest
+snapshot cannot seed the replay-cursor load (a zero cursor, a missing
+state) takes the full-family fold, and its cut runs unclamped.
+
 ## Dry runs and reporting
 
 `opencode-turnstile retention --dry-run` reports each family's cut boundary

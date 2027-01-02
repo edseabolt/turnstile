@@ -49,12 +49,16 @@ export const CC_SINK_BOUNDS: CcSinkBounds = {
 }
 
 /**
- * The seven-field snapshot header a `cc-snapshot` row carries in its
- * payload. Four fields carry enforcement semantics (epoch,
- * transcriptFingerprint, capabilitiesDigest, lastAppliedEventId) and are the
- * only ones the replay fold reads; `lastSequence`, `journalByteOffset`, and
- * `sessionKey` keep the payload shape the migration engine synthesizes, so
- * the migration's content dedup recognizes live rows.
+ * The snapshot header a `cc-snapshot` row carries in its payload. Four
+ * fields carry enforcement semantics (epoch, transcriptFingerprint,
+ * capabilitiesDigest, lastAppliedEventId) and are the only ones the replay
+ * fold reads; `lastSequence`, `journalByteOffset`, and `sessionKey` keep the
+ * payload shape the migration engine synthesizes, so the migration's content
+ * dedup recognizes live rows. `replayCursor` and `state` carry the replay
+ * cursor: the chain sequence the snapshot's state was folded through and the
+ * serialized session state at that point, so the next cycle replays only the
+ * suffix. Both are absent on migration-synthesized rows and restore leniently
+ * (cursor 0, no state: the full-family fold).
  */
 export interface CcSnapshotHeader {
   /** The session key this family belongs to. */
@@ -71,6 +75,12 @@ export interface CcSnapshotHeader {
   journalByteOffset: number
   /** Digest of the configured gate capabilities the snapshot was built under. */
   capabilitiesDigest: string
+  /** The chain sequence the snapshot's serialized state was folded through;
+   * rows after it are the suffix the next cycle replays. 0 when absent. */
+  replayCursor: number
+  /** The serialized session state at the replay cursor, when the cycle that
+   * wrote the snapshot carries a serializer. Absent restores as no state. */
+  state?: string
 }
 
 /**
@@ -114,7 +124,15 @@ export function ccSnapshotOf(row: EntryRow, sessionKey: string): CcSnapshotHeade
     typeof h.transcriptFingerprint === "string" &&
     typeof h.lastAppliedEventId === "string" &&
     typeof h.capabilitiesDigest === "string"
-  return ok ? (snapshot as CcSnapshotHeader) : null
+  if (!ok) return null
+  const header = snapshot as CcSnapshotHeader
+  header.replayCursor =
+    typeof h.replayCursor === "number" && Number.isInteger(h.replayCursor) && h.replayCursor > 0
+      ? h.replayCursor
+      : 0
+  if (typeof h.state === "string") header.state = h.state
+  else delete header.state
+  return header
 }
 
 /**

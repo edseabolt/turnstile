@@ -22,7 +22,10 @@ export interface StoreCapabilities {
  * bound the ISO `ts` lexicographically; `limit` caps the result;
  * `tailPerFamily` keeps only the last N rows per `(harness, family)`;
  * `newest` flips which end `limit` truncates from (the newest matching rows
- * instead of the oldest, still returned in ascending id order). */
+ * instead of the oldest, still returned in ascending id order);
+ * `afterSequence` keeps only rows whose per-family chain sequence is
+ * strictly greater than the given cursor, oldest first (the suffix read a
+ * replay cursor resumes from). */
 export interface EntryFilter {
   harness?: string
   family?: string
@@ -33,6 +36,7 @@ export interface EntryFilter {
   limit?: number
   tailPerFamily?: number
   newest?: boolean
+  afterSequence?: number
 }
 
 /** A new entry row to insert. `payload` is the canonical JSON of the row's

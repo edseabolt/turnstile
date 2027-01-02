@@ -16,14 +16,35 @@ the OpenCode plugin runs.
   (the sanitized session key is the family rule, reused verbatim from
   `identity.ts`). The state cycle (`src/adapter/claude-code/state-cycle.ts`)
   runs one read-replay-modify-write decision inside a single
-  `withImmediateWrite` unit: the full family replays per cycle (no cursor),
-  the newest `cc-snapshot` row seeds the four enforcement-bearing identity
+  `withImmediateWrite` unit: a `cc-snapshot` row carrying a serialized
+  state at a positive replay cursor seeds the state and folds only the rows
+  after the cursor (the port's `afterSequence` suffix read); otherwise the
+  newest `cc-snapshot` row seeds the four enforcement-bearing identity
   fields (epoch, transcript fingerprint, capabilities digest,
-  applied-event cursor), the ordinary entries fold in chronological order
-  deduped by eventId, and the cycle appends its earned rows plus one
-  `cc-snapshot` row whenever any of those fields changed. Event ids are
+  applied-event cursor) and the ordinary entries fold in chronological
+  order deduped by eventId (the full-family fold: the fallback on a first
+  load, a legacy snapshot, or a deserialize failure). The cycle appends its
+  earned rows plus one `cc-snapshot` row whenever any of those fields
+  changed; the persisted snapshot advances the replay cursor to the family
+  head before the cycle's own rows (a cycle's rows reach the state through
+  their replay, not through the live event) and carries the serialized
+  state at that point (`src/adapter/claude-code/state-serialize.ts`), both
+  committing inside the same write unit so cursor and state never diverge
+  from the committed rows. Event ids are
   allocated from the family's chain sequence inside the write unit, never
   from row count.
+- **Post-flush drain snapshot**: the durable-approval and plan-ingestion
+  queues ride the serialized state, and the post-commit flush records them
+  through their own ports. A flush that recorded at least one entry
+  persists the drained state as the family's newest `cc-snapshot` (the
+  cycle's own snapshot header with the post-flush serialization; the replay
+  cursor stays where the cycle left it, so the cycle's rows still replay and
+  restore the state the live event leaves to its rows), so the queues do not
+  re-flush on every later cycle. At-least-once recovery is untouched: a
+  crash before the drained snapshot lands leaves the older snapshot's
+  queues in place and the idempotent flush retries them; a drained-snapshot
+  fault journals one `drained snapshot:` error row and never escapes
+  enforcement.
 - **Telemetry rows**: the shim's rows (`unmatched-agent-type`,
   `lock-overrun`, `capture-fallback`, `invalid-verdict`, `error`,
   `leg-already-credited`, `stop-credit-relay`) journal as
@@ -82,4 +103,11 @@ the OpenCode plugin runs.
   `cc-snapshot` rows (the same shape the migration engine synthesizes, so
   the migration's content dedup recognizes live rows), but only the four
   enforcement-bearing fields are read back; the sequence counter lives in
-  the family's chain head.
+  the family's chain head. The replay-cursor fields extend the same shape:
+  `replayCursor` (the chain sequence the serialized state was folded
+  through) and `state` (the serialized session state at that point) ride
+  leniently — absent or mistyped restores as cursor 0, no state, the
+  full-family fold — so migration-synthesized rows and older writers stay
+  readable. The serialized state is bounded by construction: the queues and
+  legs it carries are consumed, not accumulated, and retention prunes old
+  snapshot rows.

@@ -27,6 +27,7 @@ import {
 } from "../../../src/adapter/claude-code/state-cycle.ts"
 import type { CcRow, StateCycleOptions } from "../../../src/adapter/claude-code/state-cycle.ts"
 import { CC_SINK_BOUNDS, type CcSnapshotHeader } from "../../../src/adapter/claude-code/db-state.ts"
+import { deserializeCcState } from "../../../src/adapter/claude-code/state-serialize.ts"
 
 /** Creates an isolated temp directory for one test's database. */
 function makeTempDir(): string {
@@ -98,7 +99,7 @@ function snapshotRows(store: JournalStore, sessionKey: string): CcSnapshotHeader
 }
 
 describe("cc-snapshot rows", () => {
-  test("a fresh cycle persists exactly the seven header fields", () => {
+  test("a fresh cycle persists exactly the nine header fields", () => {
     const store = makeStore()
     const res = runStateCycle(store, "sess-1", OPTS, () => [])
     assert.ok(res !== null)
@@ -111,6 +112,7 @@ describe("cc-snapshot rows", () => {
       "journalByteOffset",
       "lastAppliedEventId",
       "lastSequence",
+      "replayCursor",
       "sessionKey",
       "transcriptFingerprint",
     ])
@@ -120,6 +122,10 @@ describe("cc-snapshot rows", () => {
     assert.equal(header.lastAppliedEventId, "")
     assert.equal(header.journalByteOffset, 0)
     assert.equal(header.capabilitiesDigest, "cap-1")
+    // No serializer ran, so the snapshot carries no state and the cursor
+    // stays 0: the next load takes the full-family fold.
+    assert.equal(header.replayCursor, 0)
+    assert.equal("state" in header, false)
   })
 
   test("a cycle without identity overrides carries the prior values and writes no snapshot", () => {
@@ -516,5 +522,142 @@ function OPTS_SNAPSHOT(sessionKey: string, epoch: number): CcSnapshotHeader {
     lastSequence: epoch,
     journalByteOffset: 0,
     capabilitiesDigest: "cap-1",
+    replayCursor: 0,
   }
 }
+
+/** A minimal valid serialized session state: every field at its fresh default. */
+function freshSerializedState(): string {
+  return JSON.stringify({
+    planReviewPending: false,
+    approvedPlan: "",
+    approvedPlanKey: "",
+    unboundApproval: false,
+    hasPlanVerdict: false,
+    waiverStages: null,
+    policyInjected: false,
+    reviewerDispatches: 0,
+    planReviewCandidates: [],
+    planReviewIssues: [],
+    pendingApprovals: [],
+    pendingPlanIngestions: [],
+    creditedLegs: [],
+    lastChildCredit: null,
+    dispatchQueue: [],
+    consumedStopLegs: [],
+    stopLegEcho: [],
+  })
+}
+
+describe("replay cursor", () => {
+  test("afterSequence keeps only rows strictly after the cursor; absent keeps everything", () => {
+    const store = makeStore()
+    seedRows(store, "sess-1", [
+      { eventId: "e1", kind: "a" },
+      { eventId: "e2", kind: "a" },
+      { eventId: "e3", kind: "a" },
+    ])
+    const all = store.readEntries({ harness: "claude-code", family: "sess-1" })
+    assert.equal(all.length, 3)
+    const suffix = store.readEntries({
+      harness: "claude-code",
+      family: "sess-1",
+      afterSequence: 1,
+    })
+    assert.deepEqual(
+      suffix.map((r) => r.seq),
+      [2, 3],
+    )
+  })
+
+  test("a cycle with a serializer persists the cursor and state; the next load takes the suffix", () => {
+    const store = makeStore()
+    // Cycle one folds nothing prior (headSeq 0), so its cursor is 0; cycle
+    // two's snapshot carries cursor 1 and seeds the suffix path.
+    runStateCycle(store, "sess-1", OPTS, (ctx) => {
+      ctx.serializeState = () => freshSerializedState()
+      return [{ eventId: ctx.allocateEventId(), kind: "a" }]
+    })
+    const res = runStateCycle(store, "sess-1", OPTS, (ctx) => {
+      assert.deepEqual(
+        ctx.rows.map((r) => r.kind),
+        ["a"],
+      )
+      ctx.serializeState = () => freshSerializedState()
+      return [{ eventId: ctx.allocateEventId(), kind: "a2" }]
+    })
+    assert.ok(res !== null)
+    const snap = snapshotRows(store, "sess-1").at(-1)!
+    // The cursor is the family head before cycle two's row: cycle one's
+    // data row and snapshot row sit at sequences 1 and 2.
+    assert.equal(snap.replayCursor, 2)
+    assert.equal(snap.state, freshSerializedState())
+    // The next load must see the seed state and only the suffix row.
+    seedRows(store, "sess-1", [{ eventId: "e9", kind: "b" }])
+    const loaded = loadCcState(store, "sess-1")
+    assert.equal(loaded.snapshot?.replayCursor, 2)
+    assert.deepEqual(loaded.state, deserializeCcState(freshSerializedState()))
+    // The suffix holds cycle two's own row (sequence 3) and the seeded row.
+    assert.deepEqual(
+      loaded.rows.map((r) => r.kind),
+      ["a2", "b"],
+    )
+  })
+
+  test("a snapshot without a serialized state falls back to the full-family fold", () => {
+    const store = makeStore()
+    runStateCycle(store, "sess-1", OPTS, (ctx) => [{ eventId: ctx.allocateEventId(), kind: "a" }])
+    seedRows(store, "sess-1", [{ eventId: "e9", kind: "b" }])
+    const loaded = loadCcState(store, "sess-1")
+    assert.equal(loaded.state, undefined)
+    assert.deepEqual(
+      loaded.rows.map((r) => r.kind),
+      ["a", "b"],
+    )
+  })
+
+  test("a corrupt serialized state falls back to the full-family fold", () => {
+    const store = makeStore()
+    // A pre-existing row puts the family head above zero, so the corrupt
+    // snapshot carries a positive replay cursor: the seed scan accepts the
+    // header and only the deserialization fails into the fallback.
+    seedRows(store, "sess-1", [{ eventId: "e0", kind: "seed" }])
+    runStateCycle(store, "sess-1", OPTS, (ctx) => {
+      ctx.serializeState = () => "not json{"
+      return [{ eventId: ctx.allocateEventId(), kind: "a" }]
+    })
+    seedRows(store, "sess-1", [{ eventId: "e9", kind: "b" }])
+    const loaded = loadCcState(store, "sess-1")
+    assert.equal(loaded.state, undefined)
+    assert.deepEqual(
+      loaded.rows.map((r) => r.kind),
+      ["seed", "a", "b"],
+    )
+  })
+
+  test("a cycle's own rows stay outside the persisted cursor so the next load replays them", () => {
+    const store = makeStore()
+    runStateCycle(store, "sess-1", OPTS, (ctx) => {
+      ctx.serializeState = () => freshSerializedState()
+      return [{ eventId: ctx.allocateEventId(), kind: "a" }]
+    })
+    const second = runStateCycle(store, "sess-1", OPTS, (ctx) => {
+      // The suffix replay must have delivered cycle one's row.
+      assert.deepEqual(
+        ctx.rows.map((r) => r.kind),
+        ["a"],
+      )
+      ctx.serializeState = () => freshSerializedState()
+      return [{ eventId: ctx.allocateEventId(), kind: "b" }]
+    })
+    assert.ok(second !== null)
+    const third = runStateCycle(store, "sess-1", OPTS, (ctx) => {
+      assert.deepEqual(
+        ctx.rows.map((r) => r.kind),
+        ["b"],
+      )
+      return []
+    })
+    assert.ok(third !== null)
+  })
+})

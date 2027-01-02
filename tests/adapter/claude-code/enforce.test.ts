@@ -28,6 +28,7 @@ import type { GateVerdict } from "../../../src/adapter/core.ts"
 import { appendChainedRowsInTx } from "../../../src/journal/db-journaler.ts"
 import type { JournalStore } from "../../../src/journal/store.ts"
 import {
+  CC_CAPABILITIES_DIGEST,
   journalChildEdgeRow,
   resolveStopAgent,
   runHookWithState,
@@ -35,6 +36,7 @@ import {
   type EnforceDeps,
 } from "../../../src/adapter/claude-code/enforce.ts"
 import type { CcApprovalStore } from "../../../src/adapter/claude-code/profile.ts"
+import type { CcSnapshotHeader } from "../../../src/adapter/claude-code/db-state.ts"
 import {
   createPlansScanCache,
   recordDraftPlan,
@@ -46,7 +48,7 @@ import type { ShimTelemetryRow } from "../../../src/adapter/claude-code/shim.ts"
 import { sanitizeSessionKey } from "../../../src/adapter/claude-code/identity.ts"
 import { normalizeToolTarget } from "../../../src/policy/loop-guard.ts"
 import { defaultConfig } from "../../../src/config/config.ts"
-import type { TurnstileConfig } from "../../../src/util/types.ts"
+import type { TurnstileConfig, AnchorRef } from "../../../src/util/types.ts"
 import { defaultDeps } from "../../../claude-code/bin/turnstile-hook.ts"
 
 const tempDirs: string[] = []
@@ -91,6 +93,7 @@ function makeDeps(opts?: {
   config?: Partial<TurnstileConfig>
   projectDir?: string
   approvals?: CcApprovalStore
+  queueAnchorRefs?: (refs: ReadonlyArray<AnchorRef>) => void
 }): { deps: EnforceDeps; telemetry: ShimTelemetryRow[]; store: JournalStore } {
   const store = opts?.store ?? opts?.plans?.store ?? makeStore()
   const { rows, seam } = recordingTelemetry()
@@ -119,6 +122,7 @@ function makeDeps(opts?: {
     lockBudgetMs: 5000,
     config,
     stageNames: stageNamesOf(config),
+    ...(opts?.queueAnchorRefs ? { queueAnchorRefs: opts.queueAnchorRefs } : {}),
   }
   return { deps, telemetry: rows, store }
 }
@@ -557,6 +561,101 @@ describe("enforcement wiring: plan-approval binding and durable record", () => {
         provenance: "human",
       },
     ])
+  })
+  test("a flushed approval drains from the persisted state and never re-flushes", () => {
+    const fx = makePlansDir("## Decomposition\n")
+    const fake = fakeApprovals()
+    const { deps, store } = makeDeps({ plans: fx, approvals: fake.port })
+    // A prior row puts the family head above zero, so the cycle's snapshot
+    // seeds the replay-cursor load: without the drain, every later cycle
+    // would re-flush the queued approval from that snapshot's state.
+    seedRows(store, "sess-1", [{ type: "gate-credit", marker: GATE_PASS, leg: "/tmp/s.jsonl" }])
+    runHookWithState(promptPayload("PLAN APPROVED: plan-a.md"), deps)
+    assert.equal(fake.recorded.length, 1)
+    // The drained snapshot is the family's newest: the cycle's own snapshot
+    // header with the post-flush serialization, whose queues are empty.
+    const drained = snapshotHeaders(store, "sess-1").at(-1)!
+    assert.ok(drained.replayCursor > 0)
+    assert.deepEqual(JSON.parse(drained.state!).pendingApprovals, [])
+    // The next cycle seeds from the drained snapshot, finds an empty queue,
+    // and records nothing further.
+    runHookWithState(promptPayload("status update?"), deps)
+    assert.equal(fake.recorded.length, 1)
+  })
+  test("a faulted approval flush stays queued and retries on the next cycle", () => {
+    const fx = makePlansDir("## Decomposition\n")
+    const fake = fakeApprovals()
+    let fail = true
+    const port: CcApprovalStore = {
+      ...fake.port,
+      recordPlanApprovalDurable: (name, key, projectDir, provenance) => {
+        if (fail) throw new Error("boom")
+        fake.port.recordPlanApprovalDurable(name, key, projectDir, provenance)
+      },
+    }
+    const { deps, store, telemetry } = makeDeps({ plans: fx, approvals: port })
+    seedRows(store, "sess-1", [{ type: "gate-credit", marker: GATE_PASS, leg: "/tmp/s.jsonl" }])
+    runHookWithState(promptPayload("PLAN APPROVED: plan-a.md"), deps)
+    assert.deepEqual(
+      telemetry.filter((r) => r.type === "error"),
+      [{ type: "error", error: "approval flush: Error: boom" }],
+    )
+    assert.equal(fake.recorded.length, 0)
+    // The entry stayed queued, so the next cycle retries it: at-least-once.
+    fail = false
+    runHookWithState(promptPayload("status update?"), deps)
+    assert.equal(fake.recorded.length, 1)
+  })
+  test("a drained-snapshot write fault journals and never escapes enforcement", () => {
+    const fx = makePlansDir("## Decomposition\n")
+    const fake = fakeApprovals()
+    const { deps, telemetry } = makeDeps({ plans: fx, approvals: fake.port })
+    // The cycle's write unit commits, then the drained snapshot's unit
+    // faults: the flush already recorded the approval, so the failure only
+    // costs the queue drain (the older snapshot's queues make the next
+    // cycle's idempotent flush retry it).
+    const real = deps.store.withImmediateWrite.bind(deps.store)
+    let calls = 0
+    const broken: EnforceDeps = {
+      ...deps,
+      store: {
+        ...deps.store,
+        withImmediateWrite: (fn) => {
+          calls += 1
+          if (calls >= 2) throw new Error("drained-write boom")
+          return real(fn)
+        },
+      },
+    }
+    assert.equal(
+      runHookWithState(promptPayload("PLAN APPROVED: plan-a.md"), broken).action,
+      "allow",
+    )
+    assert.deepEqual(
+      telemetry.filter((r) => r.type === "error"),
+      [{ type: "error", error: "drained snapshot: Error: drained-write boom" }],
+    )
+  })
+  test("a drained snapshot that closes an epoch queues the ref", () => {
+    const fx = makePlansDir("## Decomposition\n")
+    const fake = fakeApprovals()
+    const queued: unknown[] = []
+    const { deps } = makeDeps({
+      plans: fx,
+      approvals: fake.port,
+      config: {
+        tamperEvidence: {
+          enabled: false,
+          anchor: "session-state",
+          epochEntries: 2,
+          verifyOnSessionEnd: false,
+        },
+      },
+      queueAnchorRefs: (refs) => queued.push(...refs),
+    })
+    runHookWithState(promptPayload("PLAN APPROVED: plan-a.md"), deps)
+    assert.equal(fake.recorded.length, 1)
+    assert.ok(queued.length > 0, "the drained snapshot's epoch close was not queued")
   })
 
   test("an unbound verdict carries no key and queues no durable record", () => {
@@ -3329,5 +3428,195 @@ describe("enforcement wiring: review-time plan echo re-derivation", () => {
       { action: "allow" },
     )
     assert.equal((lastRow(store, "sess-1", "verdict") as { marker?: string }).marker, APPROVE)
+  })
+})
+
+/** Seeds a session family with the given number of ordinary rows. */
+function seedFamilyRows(store: JournalStore, sessionKey: string, count: number): void {
+  store.withImmediateWrite((tx) => {
+    appendChainedRowsInTx(
+      tx,
+      "claude-code",
+      sessionKey,
+      Array.from({ length: count }, (_, i) => ({ eventId: `e${i}`, kind: "telemetry", n: i })),
+      Number.MAX_SAFE_INTEGER,
+    )
+  })
+}
+
+/** Reads a session family's cc-snapshot headers, oldest first. */
+function snapshotHeaders(store: JournalStore, sessionKey: string): CcSnapshotHeader[] {
+  return store
+    .readEntries({ harness: "claude-code", family: sessionKey })
+    .filter((row) => row.type === "cc-snapshot")
+    .map((row) => (JSON.parse(row.payload) as { snapshot: CcSnapshotHeader }).snapshot)
+}
+
+describe("enforcement wiring: session-end and session-start surfaces", () => {
+  test("a SessionEnd hook runs the retention sweep and allows", () => {
+    const { deps, store } = makeDeps({
+      config: { journal: { retention: { maxRows: 2, maxAgeDays: 0 } } },
+    })
+    seedFamilyRows(store, "sess-1", 5)
+    const verdict = runHookWithState({ hook_event_name: "SessionEnd", session_id: "sess-1" }, deps)
+    assert.deepEqual(verdict, { action: "allow" })
+    assert.ok(
+      store.readEntries({ harness: "claude-code", family: "sess-1" }).length <= 3,
+      "retention pruned past the configured maxRows",
+    )
+  })
+
+  test("a SessionEnd hook with a failing store journals the retention error and still allows", () => {
+    const { deps, store, telemetry } = makeDeps({
+      config: { journal: { retention: { maxRows: 2, maxAgeDays: 0 } } },
+    })
+    const failing = new Proxy(store, {
+      get(target, prop, receiver) {
+        if (prop === "listFamilies") throw new Error("boom")
+        return Reflect.get(target, prop, receiver)
+      },
+    }) as JournalStore
+    const verdict = runHookWithState(
+      { hook_event_name: "SessionEnd", session_id: "sess-1" },
+      { ...deps, store: failing },
+    )
+    assert.deepEqual(verdict, { action: "allow" })
+    assert.deepEqual(
+      telemetry.filter((r) => r.type === "error"),
+      [{ type: "error", error: "retention: Error: boom" }],
+    )
+  })
+
+  test("a SessionStart clear bumps the identity epoch through a state cycle", () => {
+    const { deps, store } = makeDeps()
+    runHookWithState(
+      { hook_event_name: "SessionStart", session_id: "sess-1", source: "clear" },
+      deps,
+    )
+    const snapshots = snapshotHeaders(store, "sess-1")
+    assert.equal(snapshots.length, 1)
+    assert.equal(snapshots[0]!.epoch, 1)
+    assert.equal(snapshots[0]!.capabilitiesDigest, CC_CAPABILITIES_DIGEST)
+  })
+
+  test("a SessionStart fork bumps the epoch the same way when a host delivers it", () => {
+    const { deps, store } = makeDeps()
+    runHookWithState(
+      { hook_event_name: "SessionStart", session_id: "sess-1", source: "fork" },
+      deps,
+    )
+    assert.equal(snapshotHeaders(store, "sess-1")[0]!.epoch, 1)
+  })
+
+  test("a SessionStart clear after enforcement activity restores the snapshot-seeded state", () => {
+    const { deps, store } = makeDeps()
+    seedRows(store, "sess-1", [{ type: "gate-credit", marker: GATE_PASS, leg: "/tmp/c.jsonl" }])
+    runHookWithState(
+      { hook_event_name: "SessionStart", session_id: "sess-1", source: "clear" },
+      deps,
+    )
+    const before = snapshotHeaders(store, "sess-1").at(-1)!
+    assert.ok(typeof before.state === "string")
+    assert.ok(before.replayCursor > 0, JSON.stringify(snapshotHeaders(store, "sess-1")))
+    runHookWithState(
+      { hook_event_name: "SessionStart", session_id: "sess-1", source: "clear" },
+      deps,
+    )
+    const after = snapshotHeaders(store, "sess-1").at(-1)!
+    // The identity bump is the only change: the seeded state re-serializes
+    // to the same payload the pre-start snapshot carried, one epoch higher.
+    assert.equal(after.epoch, before.epoch + 1)
+    assert.deepEqual(JSON.parse(after.state!), JSON.parse(before.state!))
+  })
+
+  test("a SessionStart startup or resume is a no-op allow", () => {
+    const { deps, store } = makeDeps()
+    for (const source of ["startup", "resume", "compact", undefined]) {
+      const verdict = runHookWithState(
+        { hook_event_name: "SessionStart", session_id: "sess-1", ...(source ? { source } : {}) },
+        deps,
+      )
+      assert.deepEqual(verdict, { action: "allow" })
+      assert.equal(snapshotHeaders(store, "sess-1").length, 0)
+    }
+  })
+})
+
+describe("enforcement wiring: replay-cursor equivalence and snapshot size", () => {
+  test("a payload whose hook_event_name is not a string journals the unrecognized error and allows", () => {
+    const { deps, telemetry } = makeDeps()
+    assert.deepEqual(runHookWithState({ hook_event_name: 42, session_id: "sess-1" }, deps), {
+      action: "allow",
+    })
+    assert.deepEqual(
+      telemetry.filter((r) => r.type === "error"),
+      [{ type: "error", error: "claude-code shim: unrecognized hook_event_name 42" }],
+    )
+  })
+
+  test("the cursor-seeded state equals the full-family fold after a multi-event flow", () => {
+    const { deps, store } = makeDeps({ plans: makeMultiDecompPlansDir("a.md", "b.md") })
+    // A prior credit row gives the flow's first cycle a family head to point
+    // its snapshot's replay cursor at. Without it the only snapshot carries
+    // replayCursor 0, the SessionStart below would take the full-family fold
+    // on both stores, and the comparison would compare two identical
+    // procedures instead of the cursor path against the fold.
+    seedRows(store, "sess-1", [{ type: "gate-credit", marker: GATE_PASS, leg: "/tmp/seed.jsonl" }])
+    runHookWithState(taskPayload(), deps)
+    runHookWithState(childStopPayload(GATE_PASS, "executor"), deps)
+    runHookWithState(planReviewerDispatch("review b.md"), deps)
+    runHookWithState(
+      childStopPayload("VERDICT: APPROVE crit=0 high=0 med=0 low=0", "plan-reviewer"),
+      deps,
+    )
+    // Guard: the newest pre-start snapshot really sits at a positive replay
+    // cursor with a serialized state, so the SessionStart below can only
+    // load through the replay-cursor path.
+    const preStart = snapshotHeaders(store, "sess-1").at(-1)!
+    assert.ok(preStart.replayCursor > 0, `replayCursor ${preStart.replayCursor}`)
+    assert.ok(typeof preStart.state === "string")
+    // Store B holds the same history without any snapshot rows: its
+    // SessionStart cycle folds the full family where store A folds the
+    // cursor-seeded suffix. The identity bump forces both to persist a
+    // snapshot carrying the serialized state, so the two builds of the
+    // session state are directly comparable, collections included.
+    const full = makeDeps({ plans: makeMultiDecompPlansDir("a.md", "b.md") })
+    const history = store
+      .readEntries({ harness: "claude-code", family: "sess-1" })
+      .filter((row) => row.type !== "cc-snapshot")
+      .map((row) => JSON.parse(row.payload) as Record<string, unknown>)
+    full.deps.store.withImmediateWrite((tx) => {
+      appendChainedRowsInTx(tx, "claude-code", "sess-1", history as never, Number.MAX_SAFE_INTEGER)
+    })
+    const start = { hook_event_name: "SessionStart", session_id: "sess-1", source: "clear" }
+    runHookWithState(start, deps)
+    runHookWithState(start, full.deps)
+    const a = snapshotHeaders(store, "sess-1").at(-1)!
+    const b = snapshotHeaders(full.deps.store, "sess-1").at(-1)!
+    assert.ok(typeof a.state === "string")
+    assert.deepEqual(JSON.parse(a.state!), JSON.parse(b.state!))
+    assert.equal(a.lastAppliedEventId, b.lastAppliedEventId)
+    assert.equal(a.epoch, b.epoch)
+  })
+
+  test("the snapshot payload stays under a sane ceiling after a long session", () => {
+    const { deps, store } = makeDeps()
+    for (let i = 0; i < 30; i++) {
+      runHookWithState(planReviewerDispatch(`review round ${i}`), deps)
+      runHookWithState(
+        childStopPayload("VERDICT: APPROVE crit=0 high=0 med=0 low=0", "plan-reviewer", {
+          agent_transcript_path: `/tmp/child-${i}.jsonl`,
+        }),
+        deps,
+      )
+    }
+    const snapRow = store
+      .readEntries({ harness: "claude-code", family: "sess-1" })
+      .filter((row) => row.type === "cc-snapshot")
+      .at(-1)!
+    assert.ok(
+      snapRow.payload.length < 8192,
+      `snapshot payload grew to ${snapRow.payload.length} bytes`,
+    )
   })
 })
