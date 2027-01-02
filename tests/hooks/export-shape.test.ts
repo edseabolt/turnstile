@@ -166,6 +166,7 @@ test("plan-gate-status.ts exposes the status factory and helpers", async () => {
     "decompFallback",
     "issueNumberPlanMatches",
     "issuePlanMatches",
+    "planEchoTextForScan",
     "planGateStages",
     "promptIssueNumbers",
     "promptPlanNames",

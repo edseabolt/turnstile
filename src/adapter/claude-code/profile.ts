@@ -16,10 +16,12 @@ import {
   bindingForScan,
   contentKeyPlanMatches,
   issueNumberPlanMatches,
+  planEchoTextForScan,
   promptPlanNames,
   referencedPlans,
 } from "../../gates/plan-gate-status.ts"
 import { plannerPlanUnrecordedMessage } from "../../gates/plan-gate-enforce.ts"
+import { stripEchoedMarkerLines } from "../../markers/gate-markers-parse.ts"
 import {
   carriesPlanShape,
   createPlansScanCache,
@@ -135,6 +137,36 @@ export interface PlanGateDeps {
    * (the plan store's write cannot run nested inside the cycle's write unit).
    */
   queueIngestion(target: { name: string; body: string }): void
+}
+
+/**
+ * Reads the round's concatenated plan echo text at review time: the named
+ * plans' contents from the memoized plan-store scan cache, joined by the
+ * shared core reader (`planEchoTextForScan`). Fail open: a scan fault
+ * journals one telemetry row and yields "" (nothing to strip), so the
+ * review gate never throws on an unreadable plan store.
+ * @param deps The deps the plan-store port and telemetry seam bind from.
+ * @param projectDir The current project directory.
+ * @param names The plan names the round's dispatch targeted.
+ * @returns The concatenated plan contents, "" when nothing is readable.
+ */
+export function planEchoTextForCandidates(
+  deps: CcPlansPortDeps,
+  projectDir: string,
+  names: string[],
+): string {
+  let scan: PlansScan
+  try {
+    scan = plansCacheFor(deps).get(projectDir)
+  } catch (e) {
+    try {
+      deps.journalTelemetry({ type: "error", error: `claude-code plan echo: ${String(e)}` })
+    } catch {
+      // The seam itself failed: the loss stays silent (fail-open).
+    }
+    return ""
+  }
+  return planEchoTextForScan(scan, names)
 }
 
 /**
@@ -387,7 +419,9 @@ function planReviewerEchoDecision(deps: PlanGateDeps): {
       promptPlanNames(deps.prompt),
       deps.prompt,
     )
-    if (target !== null) deps.queueIngestion(target)
+    if (target !== null) {
+      deps.queueIngestion(target)
+    }
     return { target, faulted: false }
   } catch (e) {
     journalEchoFault(deps, e, "echo")
@@ -618,6 +652,11 @@ export interface ReviewGateDeps {
    * behavior (allow) is kept. Absent or false keeps the re-prompt.
    */
   unreadableAllow?: boolean
+  /**
+   * The round's concatenated plan echo text; empty or absent means nothing
+   * to strip.
+   */
+  planEchoText?: string
 }
 
 /**
@@ -640,8 +679,21 @@ export interface ReviewGateDeps {
 export function reviewGate(capture: ReviewCapture, deps: ReviewGateDeps): GateVerdict {
   const text = captureResultText(captureText(capture, deps))
   if (text === null) return unreadableVerdict(capture, deps)
-  emitMarkerFindings(markerFindings(text), deps)
+  emitMarkerFindings(markerFindings(sanitizePlanEcho(text, deps)), deps)
   return ALLOW
+}
+
+/**
+ * Strips plan-echoed marker lines from captured text before the parse: the
+ * same shared-core sanitizer the OpenCode path uses, fed the round's plan
+ * echo text. Empty or absent echo text is a no-op.
+ * @param text The captured text to sanitize.
+ * @param deps The review-gate deps (the plan echo text).
+ * @returns The sanitized text.
+ */
+function sanitizePlanEcho(text: string, deps: ReviewGateDeps): string {
+  const echo = deps.planEchoText ?? ""
+  return echo === "" ? text : stripEchoedMarkerLines(text, echo, GATE_RE, VERDICT_RE)
 }
 
 /**
@@ -939,7 +991,7 @@ export function refireMarkerEffects(
 ): void {
   const text = captureResultText(captureText(capture, deps))
   if (text === null) return
-  const findings = markerFindings(text).filter(
+  const findings = markerFindings(sanitizePlanEcho(text, deps)).filter(
     (finding) =>
       (finding.result !== "PASS" && finding.result !== "APPROVE") ||
       !matchesCredit(finding.kind, finding.marker, credited),

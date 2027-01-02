@@ -790,7 +790,6 @@ describe("enforcement wiring: plan-approval binding and durable record", () => {
     assert.deepEqual(runHookWithState(payload, fresh.deps), { action: "allow" })
   })
 })
-
 describe("enforcement wiring: review gate", () => {
   test("a GATE PASS child result earns a gate-credit row and allows", () => {
     const { deps, store } = makeDeps()
@@ -3103,5 +3102,212 @@ describe("enforcement wiring: planner-drop replay leniency", () => {
       stateRows(deps.store, "sess-1").filter((r) => r.type === "planner-drop"),
       [{ type: "planner-drop", reason: 42 }],
     )
+  })
+})
+
+describe("enforcement wiring: review-time plan echo re-derivation", () => {
+  /** The canonical approval marker the echo suppression compares against. */
+  const APPROVE = "VERDICT: APPROVE crit=0 high=0 med=0 low=0"
+  const BLOCK = "VERDICT: BLOCK crit=0 high=1 med=1 low=1"
+  /** A plan body whose example block quotes the canonical approval. */
+  const planBody = `# Plan\n\nExample:\n${APPROVE}\n\n## Decomposition\n\n- step\n`
+  /** A plan-reviewer dispatch prompt carrying the plan name and its fenced body. */
+  const dispatchPrompt = `review plan-a.md\n\`\`\`md\n${planBody}\n\`\`\`\n`
+
+  test("a plan-quoted APPROVE after a genuine BLOCK earns no credit on the live two-event flow", () => {
+    // The real first-delivery shape: no pre-seeded plan row. The dispatch
+    // prompt carries the full plan (no usable file name), the admission-time
+    // echo decision ingests it under its heading-derived row name, and the
+    // stop's echo re-derivation must read that resolved name.
+    const { deps, store } = makeDeps()
+    assert.deepEqual(runHookWithState(planReviewerDispatch(dispatchPrompt), deps), {
+      action: "allow",
+    })
+    assert.deepEqual(
+      runHookWithState(childStopPayload(`${BLOCK}\nExample:\n${APPROVE}`, "plan-reviewer"), deps),
+      { action: "allow" },
+    )
+    // The BLOCK stands and no credit-bearing verdict row exists: the echo
+    // re-derived from the dispatch row's resolved plan name stripped the
+    // plan-quoted approval before the parse.
+    assert.deepEqual(
+      stateRows(store, "sess-1").filter((r) => r.type === "verdict"),
+      [{ type: "verdict", marker: BLOCK, leg: undefined }].map(({ leg: _leg, ...r }) => r),
+      "no APPROVE credit row",
+    )
+    assert.equal(runHookWithState(taskPayload(), deps).action, "block")
+  })
+
+  test("a prompt-named file that differs from the row name still suppresses", () => {
+    // The store holds the plan under its heading-derived name while the
+    // prompt spells a different file: the candidates miss, the resolved
+    // plan name hits.
+    const fx = makePlansDir(planBody, "plan.md")
+    const { deps, store } = makeDeps({ plans: fx })
+    assert.deepEqual(runHookWithState(planReviewerDispatch(dispatchPrompt), deps), {
+      action: "allow",
+    })
+    assert.deepEqual(
+      runHookWithState(childStopPayload(`${BLOCK}\nExample:\n${APPROVE}`, "plan-reviewer"), deps),
+      { action: "allow" },
+    )
+    assert.deepEqual(
+      stateRows(store, "sess-1").filter((r) => r.type === "verdict"),
+      [{ type: "verdict", marker: BLOCK, leg: undefined }].map(({ leg: _leg, ...r }) => r),
+      "no APPROVE credit row",
+    )
+  })
+
+  test("a prompt-named pre-seeded plan still suppresses via the resolved name", () => {
+    const fx = makePlansDir(planBody)
+    const { deps, store } = makeDeps({ plans: fx })
+    assert.deepEqual(runHookWithState(planReviewerDispatch(dispatchPrompt), deps), {
+      action: "allow",
+    })
+    assert.deepEqual(
+      runHookWithState(childStopPayload(`${BLOCK}\nExample:\n${APPROVE}`, "plan-reviewer"), deps),
+      { action: "allow" },
+    )
+    assert.deepEqual(
+      stateRows(store, "sess-1").filter((r) => r.type === "verdict"),
+      [{ type: "verdict", marker: BLOCK, leg: undefined }].map(({ leg: _leg, ...r }) => r),
+      "no APPROVE credit row",
+    )
+  })
+
+  test("a transcript APPROVE absent from the round's plan earns credit", () => {
+    const fx = makePlansDir("# Plan\n\nno markers here\n\n## Decomposition\n\n- step\n")
+    const { deps, store } = makeDeps({ plans: fx })
+    runHookWithState(planReviewerDispatch("review plan-a.md"), deps)
+    assert.deepEqual(
+      runHookWithState(childStopPayload(`analysis\n\n${APPROVE}`, "plan-reviewer"), deps),
+      { action: "allow" },
+    )
+    assert.equal((lastRow(store, "sess-1", "verdict") as { marker?: string }).marker, APPROVE)
+  })
+
+  test("a code reviewer quoting the plan keeps its genuine verdict", () => {
+    const fx = makePlansDir(planBody)
+    const { deps, store } = makeDeps({ plans: fx })
+    runHookWithState(planReviewerDispatch(dispatchPrompt), deps)
+    assert.deepEqual(runHookWithState(childStopPayload(`Example:\n${APPROVE}`, "executor"), deps), {
+      action: "allow",
+    })
+    // Suppression applies to plan-reviewer legs only: the executor leg's
+    // attributed entry is not the plan reviewer, so the quoted approval
+    // credits.
+    assert.equal((lastRow(store, "sess-1", "verdict") as { marker?: string }).marker, APPROVE)
+  })
+
+  test("a plan-reviewer stop with no attributed dispatch entry parses unsanitized", () => {
+    const { deps, store } = makeDeps()
+    assert.deepEqual(
+      runHookWithState(childStopPayload(`Example:\n${APPROVE}`, "plan-reviewer"), deps),
+      {
+        action: "allow",
+      },
+    )
+    // No dispatch row, no candidates, no echo text: the quoted approval
+    // credits (the fail-open direction).
+    assert.equal((lastRow(store, "sess-1", "verdict") as { marker?: string }).marker, APPROVE)
+  })
+
+  test("a duplicate stop for a credited plan-reviewer leg stays echo-suppressed", () => {
+    // Each runHookWithState call rebuilds the state from the journal, so the
+    // duplicate stop's suppression proves the leg's echo names survive
+    // replay: the re-fired stop sanitizes with the same plan text the first
+    // delivery used, and the plan-quoted approval earns no second verdict.
+    const { deps, store } = makeDeps()
+    const leg = { agent_transcript_path: "/tmp/child.jsonl" }
+    assert.deepEqual(runHookWithState(planReviewerDispatch(dispatchPrompt), deps), {
+      action: "allow",
+    })
+    assert.deepEqual(
+      runHookWithState(
+        childStopPayload(`${BLOCK}\nExample:\n${APPROVE}`, "plan-reviewer", leg),
+        deps,
+      ),
+      { action: "allow" },
+    )
+    assert.deepEqual(
+      runHookWithState(childStopPayload(`Example:\n${APPROVE}`, "plan-reviewer", leg), deps),
+      { action: "allow" },
+    )
+    assert.deepEqual(
+      stateRows(store, "sess-1").filter((r) => r.type === "verdict"),
+      [{ type: "verdict", marker: BLOCK, leg: "/tmp/child.jsonl" }],
+      "no APPROVE credit row for the re-fired stop",
+    )
+  })
+
+  test("a duplicate stop relabeled to another stage stays echo-suppressed", () => {
+    // The re-fired payload names a different configured stage than the
+    // first delivery: the leg's recorded identity (stage and echo names)
+    // must win, so the plan-quoted approval is stripped again instead of
+    // earning superseding credit under the new stage's scoping.
+    const { deps, store } = makeDeps()
+    const leg = { agent_transcript_path: "/tmp/child.jsonl" }
+    assert.deepEqual(runHookWithState(planReviewerDispatch(dispatchPrompt), deps), {
+      action: "allow",
+    })
+    assert.deepEqual(
+      runHookWithState(
+        childStopPayload(`${BLOCK}\nExample:\n${APPROVE}`, "plan-reviewer", leg),
+        deps,
+      ),
+      { action: "allow" },
+    )
+    assert.deepEqual(
+      runHookWithState(childStopPayload(`Example:\n${APPROVE}`, "executor", leg), deps),
+      { action: "allow" },
+    )
+    assert.deepEqual(
+      stateRows(store, "sess-1").filter((r) => r.type === "verdict"),
+      [{ type: "verdict", marker: BLOCK, leg: "/tmp/child.jsonl" }],
+      "no APPROVE credit row for the relabeled re-fired stop",
+    )
+  })
+
+  test("a duplicate stop naming a non-stage agent_type stays echo-suppressed", () => {
+    // The non-stage short-circuit must not bypass the leg's recorded
+    // identity: a re-fired stop whose payload names a string no stage
+    // configures still sanitizes with the leg's echo names.
+    const { deps, store } = makeDeps()
+    const leg = { agent_transcript_path: "/tmp/child.jsonl" }
+    assert.deepEqual(runHookWithState(planReviewerDispatch(dispatchPrompt), deps), {
+      action: "allow",
+    })
+    assert.deepEqual(
+      runHookWithState(
+        childStopPayload(`${BLOCK}\nExample:\n${APPROVE}`, "plan-reviewer", leg),
+        deps,
+      ),
+      { action: "allow" },
+    )
+    assert.deepEqual(
+      runHookWithState(childStopPayload(`Example:\n${APPROVE}`, "nobody", leg), deps),
+      { action: "allow" },
+    )
+    assert.deepEqual(
+      stateRows(store, "sess-1").filter((r) => r.type === "verdict"),
+      [{ type: "verdict", marker: BLOCK, leg: "/tmp/child.jsonl" }],
+      "no APPROVE credit row for the non-stage re-fired stop",
+    )
+  })
+
+  test("a duplicate stop for a credited non-plan-reviewer leg stays unsuppressed", () => {
+    // Echo suppression is plan-reviewer-leg scoped: the executor leg's
+    // re-fired stop carries no echo names, so the same quoted approval the
+    // plan-reviewer path strips credits here.
+    const fx = makePlansDir(planBody)
+    const { deps, store } = makeDeps({ plans: fx })
+    const leg = { agent_transcript_path: "/tmp/child.jsonl" }
+    runHookWithState(planReviewerDispatch(dispatchPrompt), deps)
+    runHookWithState(childStopPayload(GATE_PASS, "executor", leg), deps)
+    assert.deepEqual(
+      runHookWithState(childStopPayload(`Example:\n${APPROVE}`, "executor", leg), deps),
+      { action: "allow" },
+    )
+    assert.equal((lastRow(store, "sess-1", "verdict") as { marker?: string }).marker, APPROVE)
   })
 })

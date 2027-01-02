@@ -83,9 +83,13 @@ deliveries).
 ## Plan-echo suppression
 
 Marker lines that also appear in the plan file content are treated as echoes
-of untrusted text: before the live parse of plan-reviewer output, any GATE or
-VERDICT line whose text matches a line of the round's plan files is removed. A
-genuine verdict never matches the plan, so only echoed poison is suppressed.
+of untrusted text: before the live parse of plan-reviewer output, a GATE or
+VERDICT line is removed only when its text matches a line of the round's plan
+files and an adjacent output line is also a non-blank plan line (an echo
+carries the plan's context; a blank line carries no plan context, so a
+verdict separated from plan text by blank lines is the emitter's own output,
+and a genuine verdict stands alone). A verdict identical to a
+plan-quoted canonical example therefore survives.
 An unreadable plan suppresses nothing (fail open). The round's plan files are
 the names the latest plan-reviewer dispatch prompt mentioned
 (`planReviewTarget`); the reader (`Gates.planEchoText`,
@@ -93,3 +97,11 @@ the names the latest plan-reviewer dispatch prompt mentioned
 mtime-keyed cache, skips missing or oversized (over 1 MiB) files, and journals
 non-ENOENT read errors. Only the plan-reviewer emitter is sanitized: it is the
 one verdict-authoritative emitter fed plan content as untrusted input.
+
+On Claude Code the echo text is not stored: the review gate re-derives it at
+review time from the replayed dispatch row's resolved plan row name (the row
+name the dispatch's admission-time echo decision resolved the round's plan
+under, persisted on the row; the prompt's name candidates are the fallback
+when the dispatch resolved none) through the shared plan-store scan reader,
+and applies it only when the attributed leg's agent is the plan reviewer. A
+code reviewer quoting the plan keeps its genuine verdict.
