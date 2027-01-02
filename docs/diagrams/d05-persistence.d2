@@ -55,7 +55,7 @@ ccfamilies: "claude-code families in\nturnstile.db: one family per\nsession key 
   shape: cylinder
 }
 
-ccreplay: "CC state cycle\n(db-state.ts / state-cycle.ts):\nread-replay-modify-write in one\nwithImmediateWrite unit,\nnewest cc-snapshot row seeds first,\neventId dedup (idempotent apply),\nseq-seeded event-id allocation"
+ccreplay: "CC state cycle\n(db-state.ts / state-cycle.ts):\nread-replay-modify-write in one\nwithImmediateWrite unit,\nnewest cc-snapshot row seeds first:\nits replayCursor filters the family\nread to the suffix (afterSequence\ncursor on the storage port) and its\nstate string rehydrates the persisted\nslice (state-serialize.ts, strict:\nany shape problem → full-family\nfold); eventId dedup (idempotent\napply), seq-seeded event-id\nallocation; the written-back\ncc-snapshot carries the new\nreplayCursor (head seq) + serialized\nstate; first cycle: replayCursor 0"
 
 ccwriters -> ccfamilies
 ccfamilies -> ccreplay

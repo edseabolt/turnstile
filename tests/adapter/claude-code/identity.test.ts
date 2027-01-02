@@ -39,6 +39,7 @@ function snapshot(fields: Partial<CcSnapshotHeader>): CcSnapshotHeader {
     lastSequence: 0,
     journalByteOffset: 0,
     capabilitiesDigest: "",
+    replayCursor: 0,
     ...fields,
   }
 }

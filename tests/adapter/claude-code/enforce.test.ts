@@ -28,6 +28,7 @@ import type { GateVerdict } from "../../../src/adapter/core.ts"
 import { appendChainedRowsInTx } from "../../../src/journal/db-journaler.ts"
 import type { JournalStore } from "../../../src/journal/store.ts"
 import {
+  CC_CAPABILITIES_DIGEST,
   journalChildEdgeRow,
   resolveStopAgent,
   runHookWithState,
@@ -35,6 +36,7 @@ import {
   type EnforceDeps,
 } from "../../../src/adapter/claude-code/enforce.ts"
 import type { CcApprovalStore } from "../../../src/adapter/claude-code/profile.ts"
+import type { CcSnapshotHeader } from "../../../src/adapter/claude-code/db-state.ts"
 import {
   createPlansScanCache,
   recordDraftPlan,
@@ -3329,5 +3331,183 @@ describe("enforcement wiring: review-time plan echo re-derivation", () => {
       { action: "allow" },
     )
     assert.equal((lastRow(store, "sess-1", "verdict") as { marker?: string }).marker, APPROVE)
+  })
+})
+
+/** Seeds a session family with the given number of ordinary rows. */
+function seedFamilyRows(store: JournalStore, sessionKey: string, count: number): void {
+  store.withImmediateWrite((tx) => {
+    appendChainedRowsInTx(
+      tx,
+      "claude-code",
+      sessionKey,
+      Array.from({ length: count }, (_, i) => ({ eventId: `e${i}`, kind: "telemetry", n: i })),
+      Number.MAX_SAFE_INTEGER,
+    )
+  })
+}
+
+/** Reads a session family's cc-snapshot headers, oldest first. */
+function snapshotHeaders(store: JournalStore, sessionKey: string): CcSnapshotHeader[] {
+  return store
+    .readEntries({ harness: "claude-code", family: sessionKey })
+    .filter((row) => row.type === "cc-snapshot")
+    .map((row) => (JSON.parse(row.payload) as { snapshot: CcSnapshotHeader }).snapshot)
+}
+
+describe("enforcement wiring: session-end and session-start surfaces", () => {
+  test("a SessionEnd hook runs the retention sweep and allows", () => {
+    const { deps, store } = makeDeps({
+      config: { journal: { retention: { maxRows: 2, maxAgeDays: 0 } } },
+    })
+    seedFamilyRows(store, "sess-1", 5)
+    const verdict = runHookWithState({ hook_event_name: "SessionEnd", session_id: "sess-1" }, deps)
+    assert.deepEqual(verdict, { action: "allow" })
+    assert.ok(
+      store.readEntries({ harness: "claude-code", family: "sess-1" }).length <= 3,
+      "retention pruned past the configured maxRows",
+    )
+  })
+
+  test("a SessionEnd hook with a failing store journals the retention error and still allows", () => {
+    const { deps, store, telemetry } = makeDeps({
+      config: { journal: { retention: { maxRows: 2, maxAgeDays: 0 } } },
+    })
+    const failing = new Proxy(store, {
+      get(target, prop, receiver) {
+        if (prop === "listFamilies") throw new Error("boom")
+        return Reflect.get(target, prop, receiver)
+      },
+    }) as JournalStore
+    const verdict = runHookWithState(
+      { hook_event_name: "SessionEnd", session_id: "sess-1" },
+      { ...deps, store: failing },
+    )
+    assert.deepEqual(verdict, { action: "allow" })
+    assert.deepEqual(
+      telemetry.filter((r) => r.type === "error"),
+      [{ type: "error", error: "retention: Error: boom" }],
+    )
+  })
+
+  test("a SessionStart clear bumps the identity epoch through a state cycle", () => {
+    const { deps, store } = makeDeps()
+    runHookWithState(
+      { hook_event_name: "SessionStart", session_id: "sess-1", source: "clear" },
+      deps,
+    )
+    const snapshots = snapshotHeaders(store, "sess-1")
+    assert.equal(snapshots.length, 1)
+    assert.equal(snapshots[0]!.epoch, 1)
+    assert.equal(snapshots[0]!.capabilitiesDigest, CC_CAPABILITIES_DIGEST)
+  })
+
+  test("a SessionStart fork bumps the epoch the same way when a host delivers it", () => {
+    const { deps, store } = makeDeps()
+    runHookWithState(
+      { hook_event_name: "SessionStart", session_id: "sess-1", source: "fork" },
+      deps,
+    )
+    assert.equal(snapshotHeaders(store, "sess-1")[0]!.epoch, 1)
+  })
+
+  test("a SessionStart clear after enforcement activity restores the snapshot-seeded state", () => {
+    const { deps, store } = makeDeps()
+    seedRows(store, "sess-1", [{ type: "gate-credit", marker: GATE_PASS, leg: "/tmp/c.jsonl" }])
+    runHookWithState(
+      { hook_event_name: "SessionStart", session_id: "sess-1", source: "clear" },
+      deps,
+    )
+    const before = snapshotHeaders(store, "sess-1").at(-1)!
+    assert.ok(typeof before.state === "string")
+    assert.ok(before.replayCursor > 0, JSON.stringify(snapshotHeaders(store, "sess-1")))
+    runHookWithState(
+      { hook_event_name: "SessionStart", session_id: "sess-1", source: "clear" },
+      deps,
+    )
+    const after = snapshotHeaders(store, "sess-1").at(-1)!
+    // The identity bump is the only change: the seeded state re-serializes
+    // to the same payload the pre-start snapshot carried, one epoch higher.
+    assert.equal(after.epoch, before.epoch + 1)
+    assert.deepEqual(JSON.parse(after.state!), JSON.parse(before.state!))
+  })
+
+  test("a SessionStart startup or resume is a no-op allow", () => {
+    const { deps, store } = makeDeps()
+    for (const source of ["startup", "resume", "compact", undefined]) {
+      const verdict = runHookWithState(
+        { hook_event_name: "SessionStart", session_id: "sess-1", ...(source ? { source } : {}) },
+        deps,
+      )
+      assert.deepEqual(verdict, { action: "allow" })
+      assert.equal(snapshotHeaders(store, "sess-1").length, 0)
+    }
+  })
+})
+
+describe("enforcement wiring: replay-cursor equivalence and snapshot size", () => {
+  test("a payload whose hook_event_name is not a string journals the unrecognized error and allows", () => {
+    const { deps, telemetry } = makeDeps()
+    assert.deepEqual(runHookWithState({ hook_event_name: 42, session_id: "sess-1" }, deps), {
+      action: "allow",
+    })
+    assert.deepEqual(
+      telemetry.filter((r) => r.type === "error"),
+      [{ type: "error", error: "claude-code shim: unrecognized hook_event_name 42" }],
+    )
+  })
+
+  test("the cursor-seeded state equals the full-family fold after a multi-event flow", () => {
+    const { deps, store } = makeDeps({ plans: makeMultiDecompPlansDir("a.md", "b.md") })
+    runHookWithState(taskPayload(), deps)
+    runHookWithState(childStopPayload(GATE_PASS, "executor"), deps)
+    runHookWithState(planReviewerDispatch("review b.md"), deps)
+    runHookWithState(
+      childStopPayload("VERDICT: APPROVE crit=0 high=0 med=0 low=0", "plan-reviewer"),
+      deps,
+    )
+    // Store B holds the same history without any snapshot rows: its
+    // SessionStart cycle folds the full family where store A folds the
+    // cursor-seeded suffix. The identity bump forces both to persist a
+    // snapshot carrying the serialized state, so the two builds of the
+    // session state are directly comparable, collections included.
+    const full = makeDeps({ plans: makeMultiDecompPlansDir("a.md", "b.md") })
+    const history = store
+      .readEntries({ harness: "claude-code", family: "sess-1" })
+      .filter((row) => row.type !== "cc-snapshot")
+      .map((row) => JSON.parse(row.payload) as Record<string, unknown>)
+    full.deps.store.withImmediateWrite((tx) => {
+      appendChainedRowsInTx(tx, "claude-code", "sess-1", history as never, Number.MAX_SAFE_INTEGER)
+    })
+    const start = { hook_event_name: "SessionStart", session_id: "sess-1", source: "clear" }
+    runHookWithState(start, deps)
+    runHookWithState(start, full.deps)
+    const a = snapshotHeaders(store, "sess-1").at(-1)!
+    const b = snapshotHeaders(full.deps.store, "sess-1").at(-1)!
+    assert.ok(typeof a.state === "string")
+    assert.deepEqual(JSON.parse(a.state!), JSON.parse(b.state!))
+    assert.equal(a.lastAppliedEventId, b.lastAppliedEventId)
+    assert.equal(a.epoch, b.epoch)
+  })
+
+  test("the snapshot payload stays under a sane ceiling after a long session", () => {
+    const { deps, store } = makeDeps()
+    for (let i = 0; i < 30; i++) {
+      runHookWithState(planReviewerDispatch(`review round ${i}`), deps)
+      runHookWithState(
+        childStopPayload("VERDICT: APPROVE crit=0 high=0 med=0 low=0", "plan-reviewer", {
+          agent_transcript_path: `/tmp/child-${i}.jsonl`,
+        }),
+        deps,
+      )
+    }
+    const snapRow = store
+      .readEntries({ harness: "claude-code", family: "sess-1" })
+      .filter((row) => row.type === "cc-snapshot")
+      .at(-1)!
+    assert.ok(
+      snapRow.payload.length < 8192,
+      `snapshot payload grew to ${snapRow.payload.length} bytes`,
+    )
   })
 })

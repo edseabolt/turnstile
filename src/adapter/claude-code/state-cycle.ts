@@ -1,18 +1,21 @@
 /**
  * @fileoverview Claude Code per-`sessionKey` state cycle over the journal
- * database: the full-family replay fold, the read-replay-modify-write
+ * database: the replay fold (replay-cursor path with the full-family fold as
+ * the fallback), the read-replay-modify-write
  * decision inside one `withImmediateWrite` unit (the port's serialized
  * write; no file lock exists: the database serializes writers), and the
  * event-id allocation seeded by the family's chain sequence. The replayed
- * state rebuilds from the family's entries: the newest `cc-snapshot` row
- * seeds the four enforcement-bearing identity fields, then the ordinary
+ * state rebuilds from the family's entries: a snapshot carrying a serialized
+ * state at a positive replay cursor seeds the state and folds only the rows
+ * after the cursor; otherwise the newest `cc-snapshot` row seeds the four
+ * enforcement-bearing identity fields and the ordinary
  * entries fold in chronological order, deduped by eventId. Fail-open: a
  * cycle that cannot run (a database error, a budget-bounded write that gave
  * up) yields `null` instead of throwing or blocking.
  */
 
 import { now } from "../../util/time.ts"
-import type { EntryRow, JournalStore, WriteTx } from "../../journal/store.ts"
+import type { EntryFilter, EntryRow, JournalStore, WriteTx } from "../../journal/store.ts"
 import type { AnchorRef } from "../../util/types.ts"
 import { DEFAULT_EPOCH_ENTRIES } from "../../util/types.ts"
 import {
@@ -21,9 +24,10 @@ import {
   appendCcRows,
   ccSnapshotEntry,
   ccSnapshotOf,
-  readCcFamily,
 } from "./db-state.ts"
 import type { CcSinkBounds, CcSnapshotHeader } from "./db-state.ts"
+import { deserializeCcState } from "./state-serialize.ts"
+import type { CcPersistedState } from "./state-serialize.ts"
 
 /** One replayable state row: opaque except the optional eventId. */
 export interface CcRow {
@@ -38,6 +42,12 @@ export interface CcLoadedState {
   snapshot: CcSnapshotHeader | null
   /** The family's ordinary entries, chronological, deduped by eventId. */
   rows: CcRow[]
+  /**
+   * The deserialized session state the snapshot carried, present only when
+   * the load took the replay-cursor path (a usable serialized state at a
+   * cursor past the family's head start). Absent on the full-family fold.
+   */
+  state?: CcPersistedState
 }
 
 /** Identity fields a cycle can stamp onto a fresh or refreshed snapshot. */
@@ -58,6 +68,19 @@ export interface CycleContext {
   rows: CcRow[]
   /** Allocates the next eventId occurrence inside the write unit. */
   allocateEventId: () => string
+  /**
+   * The deserialized session state the snapshot carried (the replay-cursor
+   * path only): the modify step hydrates its state from it before replaying
+   * the suffix rows. Absent on the full-family fold.
+   */
+  seedState?: CcPersistedState
+  /**
+   * Serializes the modify step's session state for the snapshot write-back;
+   * set by the modify step (only the state's owner can serialize it). Absent
+   * when the caller has no state to persist, in which case the snapshot
+   * carries no `state` and the next cycle takes the full-family fold.
+   */
+  serializeState?: () => string
 }
 
 /** The outcome of one state cycle. */
@@ -139,8 +162,8 @@ function ccRowOf(row: EntryRow): CcRow | null {
  * Folds a session family's stored history into the loaded state: the newest
  * usable `cc-snapshot` row seeds the identity fields, and every ordinary
  * entry (snapshot rows excluded) folds in chronological order, deduped by
- * eventId. Full-family per cycle, no cursor: the family is one CC session
- * and the fold is an idempotent reduce.
+ * eventId. This is the full-family fold: the fallback path the replay-cursor
+ * load takes on a first load, a legacy snapshot, or a deserialize failure.
  * @param stored The family's entry rows, oldest first.
  * @param sessionKey The expected session key.
  * @returns The snapshot seed (null on first load) and the deduped rows.
@@ -162,6 +185,69 @@ export function foldCcEntries(stored: readonly EntryRow[], sessionKey: string): 
 }
 
 /**
+ * The newest snapshot in a tail read, decided as the replay-cursor seed: the
+ * first (newest) usable snapshot row decides — with a serialized state at a
+ * positive cursor it seeds the suffix fold, without one the load takes the
+ * full-family fold (an older snapshot never seeds: a newer one exists).
+ * @param tail The family's newest rows, oldest first.
+ * @param sessionKey The expected session key.
+ * @returns The seed header with its deserialized state, or null when the
+ *     load must take the full-family fold.
+ */
+function cursorSeedOf(
+  tail: readonly EntryRow[],
+  sessionKey: string,
+): { header: CcSnapshotHeader; state: CcPersistedState } | null {
+  for (let i = tail.length - 1; i >= 0; i--) {
+    const header = ccSnapshotOf(tail[i]!, sessionKey)
+    if (header === null) continue
+    if (header.replayCursor <= 0 || typeof header.state !== "string") return null
+    const state = deserializeCcState(header.state)
+    return state === null ? null : { header, state }
+  }
+  return null
+}
+
+/** How many newest rows the seed scan reads before falling back to the
+ * full-family fold; a snapshot persisted more rows back than this is found
+ * by the fallback, never missed. */
+const CURSOR_SEED_TAIL = 32
+
+/**
+ * Reads a session family's loaded state through a port read function: the
+ * replay-cursor path (a usable serialized state at a positive cursor folds
+ * only the rows after the cursor onto the deserialized state) with the
+ * full-family fold as the fallback. Snapshot rows in the suffix are skipped:
+ * the seed is the family's newest snapshot, so any snapshot row after its
+ * cursor can only be the seed's own row.
+ * @param read The port read to issue the filter reads through.
+ * @param sessionKey The session family key.
+ * @returns The loaded state.
+ */
+function ccLoadedFromRead(
+  read: (filter: EntryFilter) => EntryRow[],
+  sessionKey: string,
+): CcLoadedState {
+  const seed = cursorSeedOf(
+    read({ harness: CC_HARNESS, family: sessionKey, newest: true, limit: CURSOR_SEED_TAIL }),
+    sessionKey,
+  )
+  if (seed === null) {
+    return foldCcEntries(read({ harness: CC_HARNESS, family: sessionKey }), sessionKey)
+  }
+  const suffix = read({
+    harness: CC_HARNESS,
+    family: sessionKey,
+    afterSequence: seed.header.replayCursor,
+  })
+  const folded = foldCcEntries(
+    suffix.filter((row) => row.type !== "cc-snapshot"),
+    sessionKey,
+  )
+  return { snapshot: seed.header, rows: folded.rows, state: seed.state }
+}
+
+/**
  * Loads the state for a session family through the port. Fail-open: a read
  * problem yields fresh state (no snapshot, no rows), never a throw.
  * @param store The storage port to read through.
@@ -170,7 +256,7 @@ export function foldCcEntries(stored: readonly EntryRow[], sessionKey: string): 
  */
 export function loadCcState(store: JournalStore, sessionKey: string): CcLoadedState {
   try {
-    return foldCcEntries(readCcFamily(store, sessionKey), sessionKey)
+    return ccLoadedFromRead((filter) => store.readEntries(filter), sessionKey)
   } catch {
     return { snapshot: null, rows: [] }
   }
@@ -191,6 +277,7 @@ function freshCcSnapshot(sessionKey: string, opts: StateCycleOptions): CcSnapsho
     lastSequence: 0,
     journalByteOffset: 0,
     capabilitiesDigest: opts.capabilitiesDigest ?? "",
+    replayCursor: 0,
   }
 }
 
@@ -235,6 +322,7 @@ function updatedCcSnapshot(
     lastSequence,
     journalByteOffset: 0,
     capabilitiesDigest: opts.capabilitiesDigest ?? seed?.capabilitiesDigest ?? "",
+    replayCursor: seed?.replayCursor ?? 0,
   }
 }
 
@@ -276,14 +364,14 @@ function cycleInTx(
   apply: (ctx: CycleContext) => CcRow[],
   epochEntries: number,
 ): StateCycleResult {
-  const stored = tx.readEntries({ harness: CC_HARNESS, family: sessionKey })
-  const loaded = foldCcEntries(stored, sessionKey)
+  const loaded = ccLoadedFromRead((filter) => tx.readEntries(filter), sessionKey)
   const seeded = loaded.snapshot ?? freshCcSnapshot(sessionKey, opts)
   const headSeq = tx.readChainHead(CC_HARNESS, sessionKey)?.seq ?? 0
   const counter = { next: Math.max(headSeq, seeded.lastSequence) }
   const ctx: CycleContext = {
     snapshot: seeded,
     rows: loaded.rows,
+    seedState: loaded.state,
     allocateEventId(): string {
       counter.next += 1
       return ccEventId(sessionKey, counter.next)
@@ -315,6 +403,8 @@ interface CycleAppend {
  * @param allocatedThrough The cycle's allocation counter after the modify
  *     step ran, so allocations that outlived their rows are still counted.
  * @param epochEntries The data-row cadence that closes an epoch.
+ * @param serializeState The modify step's state serializer, absent when the
+ *     caller has no state to persist.
  * @returns The append outcome.
  */
 function appendCycleRows(
@@ -326,6 +416,7 @@ function appendCycleRows(
   headSeq: number,
   allocatedThrough: number,
   epochEntries: number,
+  serializeState: (() => string) | undefined,
 ): CycleAppend {
   let seq = headSeq
   const epochRefs: AnchorRef[] = []
@@ -344,9 +435,21 @@ function appendCycleRows(
   )
   // The snapshot persists on an enforcement-field change, and also when the
   // cycle allocated event ids the appended rows do not carry: the snapshot
-  // row is what makes those numbers durable.
+  // row is what makes those numbers durable. The persisted header advances
+  // the replay cursor to the last row the serialized state folded through —
+  // the family head before this cycle's rows, because a cycle's own rows
+  // reach the state through their replay, not through the live event — and
+  // carries the serialized state at that point, so the next cycle replays
+  // exactly this cycle's rows as the suffix. Both commit inside this write
+  // unit, so cursor and state never diverge from the committed rows.
   if (snapshotChanged(loaded.snapshot, header) || allocatedThrough > seq) {
-    epochRefs.push(...appendCcRows(tx, sessionKey, [ccSnapshotEntry(header)], epochEntries).refs)
+    const persisted: CcSnapshotHeader = {
+      ...header,
+      replayCursor: headSeq,
+      ...(serializeState === undefined ? {} : { state: serializeState() }),
+    }
+    epochRefs.push(...appendCcRows(tx, sessionKey, [ccSnapshotEntry(persisted)], epochEntries).refs)
+    return { header: persisted, epochRefs }
   }
   return { header, epochRefs }
 }
@@ -390,6 +493,7 @@ function finishCycle(
     headSeq,
     counter.next,
     epochEntries,
+    ctx.serializeState,
   )
   return {
     snapshot: appended.header,

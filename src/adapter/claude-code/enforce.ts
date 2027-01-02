@@ -69,6 +69,8 @@ import {
 import { harvestTokenUsage } from "./usage.ts"
 import { observeBashRun } from "./evidence.ts"
 import { observeToolLoop } from "./tool-loop.ts"
+import { serializeCcState, type CcPersistedState, type DispatchEntry } from "./state-serialize.ts"
+import { runSessionEndSweep } from "./session-end.ts"
 
 /**
  * The host-facing seams enforcement needs beyond the shim's: which journal
@@ -120,60 +122,9 @@ export interface EnforceDeps {
  * profile shape is visible in its `cc-snapshot` rows.
  */
 export const CC_CAPABILITIES_DIGEST = "cc-minimal-3"
-/**
- * One attribution-queue entry: the dispatched stage, the dispatch prompt's
- * plan-name candidates, and (plan-reviewer dispatches only) the row name the
- * admission-time echo decision resolved the round's plan under. The resolved
- * name, not a prompt spelling, is the round's plan identity: the echo
- * re-derivation at review time reads the store through it.
- */
-interface DispatchEntry {
-  /** The dispatched stage's name ("" when the row restored none). */
-  agent: string
-  /** The dispatch prompt's plan-name candidates ([] when it named none). */
-  candidates: string[]
-  /** The echo decision's resolved plan row name, absent when none resolved. */
-  planName?: string
-}
 
 /** The session gate state one cycle rebuilds and extends. */
-interface CcSessionState extends CcAdmissionState {
-  /** The child transcript paths whose captures already earned credit, each with the leg's latest credited kind and marker; a re-fired result for one of these legs is recognized as satisfied and its markers are deduped against the leg's credit. */
-  creditedLegs: Map<string, { kind: "gate" | "verdict"; marker: string }>
-  /**
-   * The newest child-result credit row's kind and marker text (last-wins over
-   * the chronological replay), the relay target a stop-surface marker must
-   * match to earn credit; null when the family holds no child credit.
-   */
-  lastChildCredit: { kind: "gate" | "verdict"; marker: string } | null
-  /**
-   * The attribution queue: one entry per journaled `dispatch` row, oldest
-   * first, each carrying the dispatched stage and (for a planner or
-   * plan-reviewer dispatch) the dispatch prompt's plan-name candidates. A
-   * stop consumes one entry (the same consumption live and replay run), so
-   * a stop payload that names no agent resolves its stage from the dispatch
-   * that produced it.
-   */
-  dispatchQueue: DispatchEntry[]
-  /**
-   * The child transcript paths a stop surface has already been seen for
-   * (replayed from the `stop` rows' `leg` fields): a re-fired stop for one
-   * of these legs consumes no further queue entry, and a planner stop
-   * re-captures on every delivery (latest-wins), so a re-delivered revision
-   * reaches the plan store.
-   */
-  consumedStopLegs: Set<string>
-  /**
-   * The recorded identity of each delivered plan-reviewer stop leg: the
-   * leg's resolved stage and the plan echo names its dispatch carried
-   * (recorded at first delivery, restored by the `stop` rows' replay-time
-   * queue consumption). A re-fired stop for one of these legs re-derives
-   * the same echo text the first delivery sanitized with, scoped by the
-   * leg's originally recorded stage even when the re-fired payload names a
-   * different or non-stage `agent_type`, instead of parsing its transcript
-   * unsanitized.
-   */
-  stopLegEcho: Map<string, { agent: string; names: string[] }>
+interface CcSessionState extends CcPersistedState {
   /** The planner draft plans captured this cycle, flushed after the cycle commits. */
   pendingDraftPlans: { name: string; body: string }[]
   /** The rows this cycle's gate earned. */
@@ -1520,6 +1471,11 @@ function cycleApply(
   deps: EnforceDeps,
   state: CcSessionState,
 ): CcRow[] {
+  // The replay-cursor path seeds the state from the snapshot's serialized
+  // state, so only the suffix rows replay; the full-family fold starts from
+  // the fresh defaults and replays everything.
+  if (ctx.seedState !== undefined) Object.assign(state, ctx.seedState)
+  ctx.serializeState = () => serializeCcState(state)
   for (const row of ctx.rows) replayRow(row, deps, state)
   state.verdict = enforceEvent(event, payload, deps, state)
   return state.newRows
@@ -1546,6 +1502,48 @@ export function runHookWithState(payload: ClaudeCodePayload, deps: EnforceDeps):
 }
 
 /**
+ * The SessionStart surface: a lifecycle source (`clear`, and `fork` when a
+ * host delivers it — Claude Code's documented SessionStart sources are
+ * `startup`, `resume`, `clear`, and `compact`, so the fork half of the
+ * identity boundary stays reachable only if a host ever ships the source)
+ * bumps the identity epoch through one state cycle. The cycle replays the
+ * family's rows into a fresh state exactly as the full-family fold would, so
+ * the snapshot it persists (epoch bumped, serialized state, replay cursor)
+ * restores the same state the fallback fold would rebuild. Any other source
+ * (`startup`, `resume`, `compact`, absent) is a no-op allow: the epoch is
+ * the identity boundary's only SessionStart concern. Fail-open: a cycle
+ * that cannot run leaves the epoch unchanged and still allows.
+ * @param payload The host payload (lenient at the wire).
+ * @param deps The enforcement deps.
+ * @returns The allow verdict.
+ */
+function sessionStartSurface(payload: ClaudeCodePayload, deps: EnforceDeps): GateVerdict {
+  const sessionKey = deriveSessionKey(payload)
+  const source = lifecycleSourceOf(payload)
+  if (sessionKey === null || source === null) return ALLOW
+  const loaded = loadCcState(deps.store, sessionKey)
+  const opts = identityCycleOpts(loaded.snapshot, source, fingerprintOf(payload, deps))
+  opts.capabilitiesDigest = CC_CAPABILITIES_DIGEST
+  const state = freshCcState()
+  runStateCycle(
+    deps.store,
+    sessionKey,
+    opts,
+    (ctx: CycleContext) => {
+      if (ctx.seedState !== undefined) Object.assign(state, ctx.seedState)
+      ctx.serializeState = () => serializeCcState(state)
+      for (const row of ctx.rows) replayRow(row, deps, state)
+      return []
+    },
+    CC_SINK_BOUNDS,
+    undefined,
+    deps.queueAnchorRefs,
+    deps.config.tamperEvidence.epochEntries,
+  )
+  return ALLOW
+}
+
+/**
  * The enforcement body {@link runHookWithState} wraps: short-circuit,
  * translation, then either the tool-loop arm followed by the Bash-run
  * evidence arm (a PostToolUse payload: the tool-loop arm may block; the
@@ -1557,6 +1555,17 @@ export function runHookWithState(payload: ClaudeCodePayload, deps: EnforceDeps):
  * @returns The enforcement verdict.
  */
 function enforceHook(payload: ClaudeCodePayload, deps: EnforceDeps): GateVerdict {
+  const surface = typeof payload.hook_event_name === "string" ? payload.hook_event_name : ""
+  if (surface === "SessionEnd") {
+    runSessionEndSweep({
+      store: deps.store,
+      retention: deps.config.journal.retention,
+      journalTelemetry: deps.journalTelemetry,
+      queueAnchorRefs: deps.queueAnchorRefs,
+    })
+    return ALLOW
+  }
+  if (surface === "SessionStart") return sessionStartSurface(payload, deps)
   const shorted = shortCircuit(payload, deps)
   if (shorted !== null) return shorted
   const event = translatePayload(payload)

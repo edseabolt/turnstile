@@ -145,3 +145,27 @@ Every capture is strict `indexOf` on the prompt text, guarded, and never
 blocks: a coercion that throws journals an `error` telemetry row and is
 swallowed, and the admission runs inside a journal-and-allow backstop guard
 so no admission error can escape the hook body.
+
+## `SessionEnd` and `SessionStart` (maintenance and identity)
+
+The two lifecycle surfaces run outside the enforcement profile and always
+exit allow.
+
+- **`SessionEnd`** runs the maintenance-only sweep
+  (`src/adapter/claude-code/session-end.ts`): the shared journal-retention
+  step for the `claude-code` harness — the same host-free `applyRetention`
+  the OpenCode session-end sequence runs, with the same epoch-close
+  primitive so a cut's closed epoch refs reach the anchor fan-out — and
+  nothing else: no enforcement verdict, no state cycle. Fail-open: an
+  internal error journals one `retention:` error row and the surface still
+  exits allow.
+- **`SessionStart`** is the identity boundary's surface: a `clear` source
+  (and `fork`, when a host ever delivers it — Claude Code's documented
+  SessionStart sources are `startup`, `resume`, `clear`, and `compact`)
+  bumps the identity epoch through one state cycle
+  (`identityCycleOpts`/`lifecycleSourceOf` in `identity.ts`). The cycle
+  replays the family's rows into a fresh state exactly as the full-family
+  fold would, so the snapshot it persists (epoch bumped, serialized state,
+  replay cursor) restores the same state the fallback fold would rebuild.
+  Any other source is a no-op allow. Fail-open: a cycle that cannot run
+  leaves the epoch unchanged and still allows.

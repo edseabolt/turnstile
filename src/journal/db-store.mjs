@@ -211,6 +211,12 @@ function likePattern(query) {
  */
 function readEntriesQuery(filter) {
   const { where, params } = rowWhere(filter)
+  // The sequence suffix predicate is entries-only: `seq` does not exist on
+  // the trace_events and evidence tables the shared ROW_FILTERS also serve.
+  if (filter?.afterSequence !== undefined) {
+    where.push("seq > ?")
+    params.push(filter.afterSequence)
+  }
   const tail = filter?.tailPerFamily
   if (tail !== undefined) {
     return withLimit(
