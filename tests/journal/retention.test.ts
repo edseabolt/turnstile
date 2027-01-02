@@ -296,6 +296,195 @@ test("carve-out clamps the boundary before the oldest referenced row", () => {
   }
 })
 
+/** Builds a `cc-snapshot` entry whose header carries the given fields. */
+function ccSnapshotEntry(entries: Record<string, unknown>): Record<string, unknown> {
+  return { type: "cc-snapshot", snapshot: { sessionKey: "f", ...entries } }
+}
+test("a cut above the replay cursor clamps so the un-folded rows survive", () => {
+  const { opened, dir } = openedStore()
+  try {
+    // The snapshot at index 4 folded rows 0-3 (cursor 4): rows 4-7 are the
+    // un-folded suffix the next load replays, so the cut must stop before
+    // index 4 even though maxRows reaches further.
+    const rows = seedFamily(
+      opened.store,
+      "f",
+      [
+        { n: 0 },
+        { n: 1 },
+        { n: 2 },
+        { n: 3 },
+        ccSnapshotEntry({ replayCursor: 4, state: "{}" }),
+        { n: 5 },
+        { n: 6 },
+        { n: 7 },
+      ],
+      "claude-code",
+    )
+    const cuts = applyRetention(opened.store, "claude-code", { maxRows: 3, maxAgeDays: 0 })
+    assert.equal(cuts.length, 1)
+    assert.equal(cuts[0]!.clampCursor, rows[4]!.cursor)
+    assert.equal(cuts[0]!.rawBoundary, rows[4]!.cursor)
+    assert.equal(cuts[0]!.boundary, rows[3]!.cursor)
+    assert.equal(cuts[0]!.deleted, 4)
+    const kept = opened.store.readEntries({ harness: "claude-code", family: "f" })
+    assert.deepEqual(
+      kept.map((r) => r.seq),
+      [5, 6, 7, 8],
+    )
+  } finally {
+    cleanup(opened, dir)
+  }
+})
+test("a cut below the replay cursor deletes the folded prefix normally", () => {
+  const { opened, dir } = openedStore()
+  try {
+    // The same family with a smaller cut: the window holds only rows the
+    // snapshot state already folded, so the replay cursor clamps nothing.
+    seedFamily(
+      opened.store,
+      "f",
+      [
+        { n: 0 },
+        { n: 1 },
+        { n: 2 },
+        { n: 3 },
+        ccSnapshotEntry({ replayCursor: 4, state: "{}" }),
+        { n: 5 },
+        { n: 6 },
+        { n: 7 },
+      ],
+      "claude-code",
+    )
+    const cuts = applyRetention(opened.store, "claude-code", { maxRows: 5, maxAgeDays: 0 })
+    assert.equal(cuts.length, 1)
+    assert.equal(cuts[0]!.clampCursor, null)
+    assert.equal(cuts[0]!.deleted, 3)
+    const kept = opened.store.readEntries({ harness: "claude-code", family: "f" })
+    assert.deepEqual(
+      kept.map((r) => r.seq),
+      [4, 5, 6, 7, 8],
+    )
+  } finally {
+    cleanup(opened, dir)
+  }
+})
+test("an unusable newest snapshot leaves the cut unclamped", () => {
+  const { opened, dir } = openedStore()
+  try {
+    // A snapshot whose header cannot seed the replay-cursor load (cursor 0,
+    // a missing state, a non-integer cursor, no header at all) takes the
+    // full-family fold, so retention's ordinary lossy cut applies.
+    const cases: Array<Record<string, unknown>> = [
+      { replayCursor: 0, state: "{}" },
+      { replayCursor: 3 },
+      { replayCursor: "3", state: "{}" },
+      { replayCursor: 3.5, state: "{}" },
+      { snapshot: null },
+      {},
+    ]
+    for (const [i, snapshot] of cases.entries()) {
+      const family = `snap-${i}`
+      seedFamily(
+        opened.store,
+        family,
+        [{ n: 0 }, { n: 1 }, { type: "cc-snapshot", snapshot }, { n: 3 }, { n: 4 }, { n: 5 }],
+        "claude-code",
+      )
+      const cuts = applyRetention(opened.store, "claude-code", { maxRows: 3, maxAgeDays: 0 })
+      assert.equal(cuts.length, 1, family)
+      assert.equal(cuts[0]!.family, family)
+      assert.equal(cuts[0]!.clampCursor, null, family)
+      assert.equal(cuts[0]!.deleted, 3, family)
+    }
+  } finally {
+    cleanup(opened, dir)
+  }
+})
+test("an unparseable snapshot payload clamps nothing", () => {
+  const { opened, dir } = openedStore()
+  try {
+    seedFamily(
+      opened.store,
+      "f",
+      [{ n: 0 }, { n: 1 }, { n: 2 }, { n: 3 }, { n: 4 }, { n: 5 }],
+      "claude-code",
+    )
+    opened.store.withImmediateWrite((tx) => {
+      tx.insertEntry({
+        harness: "claude-code",
+        family: "f",
+        ts: new Date(BASE_MS + 6 * 60_000).toISOString(),
+        type: "cc-snapshot",
+        payload: "{not json",
+        prevHash: "",
+        hash: "broken",
+      })
+    })
+    const cuts = applyRetention(opened.store, "claude-code", { maxRows: 3, maxAgeDays: 0 })
+    assert.equal(cuts.length, 1)
+    assert.equal(cuts[0]!.clampCursor, null)
+    assert.equal(cuts[0]!.deleted, 4)
+  } finally {
+    cleanup(opened, dir)
+  }
+})
+test("a snapshot covering every row clamps nothing", () => {
+  const { opened, dir } = openedStore()
+  try {
+    // The newest snapshot folded the whole family (its cursor sits at the
+    // last row's sequence), so no row is protected and the cut runs raw.
+    seedFamily(
+      opened.store,
+      "f",
+      [
+        { n: 0 },
+        { n: 1 },
+        { n: 2 },
+        { n: 3 },
+        { n: 4 },
+        ccSnapshotEntry({ replayCursor: 6, state: "{}" }),
+      ],
+      "claude-code",
+    )
+    const cuts = applyRetention(opened.store, "claude-code", { maxRows: 3, maxAgeDays: 0 })
+    assert.equal(cuts.length, 1)
+    assert.equal(cuts[0]!.clampCursor, null)
+    assert.equal(cuts[0]!.deleted, 3)
+  } finally {
+    cleanup(opened, dir)
+  }
+})
+test("the replay cursor and the carve-out clamp to whichever protects the older row", () => {
+  const { opened, dir } = openedStore()
+  try {
+    // The snapshot at index 1 folded row 0 only, so row 1 is the oldest
+    // protected row; the referenced approval at index 2 would clamp later.
+    // The cut takes the older of the two (the replay cursor's row).
+    const rows = seedFamily(
+      opened.store,
+      "f",
+      [
+        { n: 0 },
+        ccSnapshotEntry({ replayCursor: 1, state: "{}" }),
+        { type: "plan", result: "APPROVE", n: 2 },
+        { n: 3 },
+        { n: 4 },
+        { n: 5 },
+        { n: 6 },
+        { n: 7 },
+      ],
+      "claude-code",
+    )
+    const cuts = applyRetention(opened.store, "claude-code", { maxRows: 4, maxAgeDays: 0 })
+    assert.equal(cuts.length, 1)
+    assert.equal(cuts[0]!.clampCursor, rows[1]!.cursor)
+    assert.equal(cuts[0]!.boundary, rows[0]!.cursor)
+    assert.equal(cuts[0]!.deleted, 1)
+  } finally {
+    cleanup(opened, dir)
+  }
+})
 test("a cut deletes emit rows in its window instead of halting on them", () => {
   // docstring: the shipped post-commit hook journals one emit row per run,
   // so a family that kept every emit row protected would clamp every cut at

@@ -21,7 +21,7 @@ import type { AnchorRef, AnchorSink, TurnstileConfig } from "../../util/types.ts
 import type { GateVerdict, HarnessEvent } from "../core.ts"
 import { ALLOW } from "../core.ts"
 import type { JournalStore } from "../../journal/store.ts"
-import { CC_SINK_BOUNDS } from "./db-state.ts"
+import { CC_SINK_BOUNDS, appendCcRows, ccSnapshotEntry, type CcSnapshotHeader } from "./db-state.ts"
 import {
   childKeyOf,
   deriveSessionKey,
@@ -56,6 +56,7 @@ import {
   type CcRow,
   type CycleContext,
   type StateCycleOptions,
+  type StateCycleResult,
   runStateCycle,
 } from "./state-cycle.ts"
 import {
@@ -1198,17 +1199,24 @@ function freshCcState(): CcSessionState {
  * (mirroring the deferred-telemetry flush): a port fault journals one error
  * row and never escapes enforcement. Each queued entry carries its own
  * provenance, so a human prompt approval records "human" and a reviewer
- * verdict credit records "reviewer".
+ * verdict credit records "reviewer". Each entry the port accepted is
+ * drained from the queue (a faulted entry stays queued for the next cycle's
+ * retry), and the caller persists the drained state so the queues do not
+ * re-flush on every later cycle.
  * @param deps The enforcement deps (the port and the project scope).
- * @param state The session state (the pending queue is read).
+ * @param state The session state (the pending queue is read and drained).
+ * @returns True when at least one entry was drained.
  */
 export function flushPendingApprovals(
   deps: Pick<EnforceDeps, "approvals" | "journalTelemetry" | "projectDir">,
   state: CcAdmissionState,
-): void {
-  for (const p of state.pendingApprovals) {
+): boolean {
+  let drained = false
+  state.pendingApprovals = state.pendingApprovals.filter((p) => {
     try {
       deps.approvals.recordPlanApprovalDurable(p.name, p.key, deps.projectDir, p.provenance)
+      drained = true
+      return false
     } catch (e) {
       try {
         deps.journalTelemetry({ type: "error", error: `approval flush: ${String(e)}` })
@@ -1216,8 +1224,10 @@ export function flushPendingApprovals(
         // The seam is the error reporter; a seam that throws has nowhere
         // safer to report to, so the row's loss stays silent (fail-open).
       }
+      return true
     }
-  }
+  })
+  return drained
 }
 
 /**
@@ -1229,17 +1239,24 @@ export function flushPendingApprovals(
  * ingestions drop with its rolled-back rows. No mirror: the externally
  * supplied plans these rows carry are not planner deliveries. Guarded per
  * row (mirroring the deferred-telemetry flush): a port fault journals one
- * error row and never escapes enforcement.
+ * error row and never escapes enforcement. Each entry the port accepted is
+ * drained from the queue (a faulted entry stays queued for the next cycle's
+ * retry), and the caller persists the drained state so the queues do not
+ * re-flush on every later cycle.
  * @param deps The enforcement deps (the plan-store port and the project scope).
- * @param state The session state (the pending ingestion queue is read).
+ * @param state The session state (the pending ingestion queue is read and drained).
+ * @returns True when at least one entry was drained.
  */
 export function flushPendingPlanIngestions(
   deps: EnforceDeps,
   state: Pick<CcSessionState, "pendingPlanIngestions">,
-): void {
-  for (const p of state.pendingPlanIngestions) {
+): boolean {
+  let drained = false
+  state.pendingPlanIngestions = state.pendingPlanIngestions.filter((p) => {
     try {
       recordDraftPlan(plansPort(deps), deps.projectDir, p.name, p.body)
+      drained = true
+      return false
     } catch (e) {
       try {
         deps.journalTelemetry({ type: "error", error: `plan ingestion flush: ${String(e)}` })
@@ -1247,8 +1264,10 @@ export function flushPendingPlanIngestions(
         // The seam is the error reporter; a seam that throws has nowhere
         // safer to report to, so the row's loss stays silent (fail-open).
       }
+      return true
     }
-  }
+  })
+  return drained
 }
 
 /**
@@ -1445,14 +1464,95 @@ function enforceWithState(
     journalCycleOverrun(deps, error)
     return ALLOW
   }
-  flushPendingPlanIngestions(deps, state)
-  flushPendingApprovals(deps, state)
+  const drainedIngestions = flushPendingPlanIngestions(deps, state)
+  const drainedApprovals = flushPendingApprovals(deps, state)
+  if (drainedIngestions || drainedApprovals) {
+    persistDrainedSnapshot(deps, sessionKey, state, result)
+  }
   flushPendingDraftPlans(deps, state, (reason) =>
     persistPlannerDropRow(payload, deps, sessionKey, reason),
   )
   return state.verdict
 }
+/**
+ * Persists the post-flush session state as the family's newest snapshot, so
+ * the queues a successful flush just drained leave the persisted state too:
+ * without this the snapshot the cycle wrote still carries the queues and
+ * every later cycle re-flushes them. The header is the cycle's own snapshot
+ * header with the drained serialization in place of its state: the replay
+ * cursor stays where the cycle left it, so the next cycle still replays the
+ * cycle's rows (the replay restores state the live event deliberately leaves
+ * to the row, such as the last child credit). At-least-once recovery is
+ * untouched: a crash before this snapshot lands leaves the older snapshot's
+ * queues in place and the idempotent flush retries them. Fail-open: a fault
+ * journals one error row.
+ * @param deps The enforcement deps (the port, the config cadence, the
+ *     anchor fan-out, the telemetry seam).
+ * @param sessionKey The session family key.
+ * @param state The drained session state to serialize.
+ * @param prior The cycle result whose snapshot header the drained snapshot
+ *     stamps forward.
+ */
+function persistDrainedSnapshot(
+  deps: EnforceDeps,
+  sessionKey: string,
+  state: CcSessionState,
+  prior: StateCycleResult,
+): void {
+  try {
+    const refs: AnchorRef[] = []
+    deps.store.withImmediateWrite((tx) => {
+      const header: CcSnapshotHeader = {
+        ...prior.snapshot,
+        state: serializeCcState(state),
+      }
+      refs.push(
+        ...appendCcRows(
+          tx,
+          sessionKey,
+          [ccSnapshotEntry(header)],
+          deps.config.tamperEvidence.epochEntries,
+        ).refs,
+      )
+    })
+    if (refs.length > 0) deps.queueAnchorRefs?.(refs)
+  } catch (e) {
+    try {
+      deps.journalTelemetry({ type: "error", error: `drained snapshot: ${String(e)}` })
+    } catch {
+      // The seam is the error reporter; a seam that throws has nowhere
+      // safer to report to, so the row's loss stays silent (fail-open).
+    }
+  }
+}
 
+/**
+ * The cycle's modify step, run inside the cycle's write unit: replays the rows into
+ * session state, runs the profile gate, and returns the rows the gate
+ * earned for persistence.
+ * @param ctx The cycle context (snapshot, replayed rows, allocator).
+ * @param payload The host payload (lenient at the wire).
+ * @param event The translated harness event.
+ * @param deps The enforcement deps.
+ * @param state The session state being rebuilt and extended.
+ * @returns The new rows to append.
+ */
+/**
+ * Seeds the cycle's state and replays the family's rows into it: the shared
+ * modify-step prologue of every state-backed surface (the enforcement cycle
+ * and the SessionStart identity bump alike).
+ * @param ctx The cycle context (snapshot, replayed rows, allocator).
+ * @param deps The enforcement deps.
+ * @param state The session state being rebuilt and extended.
+ */
+function seedAndReplay(ctx: CycleContext, deps: EnforceDeps, state: CcSessionState): void {
+  // The replay-cursor path seeds the state from the snapshot's serialized
+  // state, so only the suffix rows replay; the full-family fold starts from
+  // the fresh defaults and replays everything.
+  if (ctx.seedState !== undefined) Object.assign(state, ctx.seedState)
+  ctx.serializeState = () => serializeCcState(state)
+  for (const row of ctx.rows) replayRow(row, deps, state)
+}
 /**
  * The cycle's modify step, run inside the cycle's write unit: replays the rows into
  * session state, runs the profile gate, and returns the rows the gate
@@ -1471,16 +1571,10 @@ function cycleApply(
   deps: EnforceDeps,
   state: CcSessionState,
 ): CcRow[] {
-  // The replay-cursor path seeds the state from the snapshot's serialized
-  // state, so only the suffix rows replay; the full-family fold starts from
-  // the fresh defaults and replays everything.
-  if (ctx.seedState !== undefined) Object.assign(state, ctx.seedState)
-  ctx.serializeState = () => serializeCcState(state)
-  for (const row of ctx.rows) replayRow(row, deps, state)
+  seedAndReplay(ctx, deps, state)
   state.verdict = enforceEvent(event, payload, deps, state)
   return state.newRows
 }
-
 /**
  * The enforcement entry: the agent-type short-circuit first (before any
  * state load), then translation, then the state-backed profile gates. An
@@ -1530,9 +1624,7 @@ function sessionStartSurface(payload: ClaudeCodePayload, deps: EnforceDeps): Gat
     sessionKey,
     opts,
     (ctx: CycleContext) => {
-      if (ctx.seedState !== undefined) Object.assign(state, ctx.seedState)
-      ctx.serializeState = () => serializeCcState(state)
-      for (const row of ctx.rows) replayRow(row, deps, state)
+      seedAndReplay(ctx, deps, state)
       return []
     },
     CC_SINK_BOUNDS,

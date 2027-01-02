@@ -33,6 +33,18 @@ the OpenCode plugin runs.
   from the committed rows. Event ids are
   allocated from the family's chain sequence inside the write unit, never
   from row count.
+- **Post-flush drain snapshot**: the durable-approval and plan-ingestion
+  queues ride the serialized state, and the post-commit flush records them
+  through their own ports. A flush that recorded at least one entry
+  persists the drained state as the family's newest `cc-snapshot` (the
+  cycle's own snapshot header with the post-flush serialization; the replay
+  cursor stays where the cycle left it, so the cycle's rows still replay and
+  restore the state the live event leaves to its rows), so the queues do not
+  re-flush on every later cycle. At-least-once recovery is untouched: a
+  crash before the drained snapshot lands leaves the older snapshot's
+  queues in place and the idempotent flush retries them; a drained-snapshot
+  fault journals one `drained snapshot:` error row and never escapes
+  enforcement.
 - **Telemetry rows**: the shim's rows (`unmatched-agent-type`,
   `lock-overrun`, `capture-fallback`, `invalid-verdict`, `error`,
   `leg-already-credited`, `stop-credit-relay`) journal as

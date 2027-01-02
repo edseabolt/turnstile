@@ -48,7 +48,7 @@ import type { ShimTelemetryRow } from "../../../src/adapter/claude-code/shim.ts"
 import { sanitizeSessionKey } from "../../../src/adapter/claude-code/identity.ts"
 import { normalizeToolTarget } from "../../../src/policy/loop-guard.ts"
 import { defaultConfig } from "../../../src/config/config.ts"
-import type { TurnstileConfig } from "../../../src/util/types.ts"
+import type { TurnstileConfig, AnchorRef } from "../../../src/util/types.ts"
 import { defaultDeps } from "../../../claude-code/bin/turnstile-hook.ts"
 
 const tempDirs: string[] = []
@@ -93,6 +93,7 @@ function makeDeps(opts?: {
   config?: Partial<TurnstileConfig>
   projectDir?: string
   approvals?: CcApprovalStore
+  queueAnchorRefs?: (refs: ReadonlyArray<AnchorRef>) => void
 }): { deps: EnforceDeps; telemetry: ShimTelemetryRow[]; store: JournalStore } {
   const store = opts?.store ?? opts?.plans?.store ?? makeStore()
   const { rows, seam } = recordingTelemetry()
@@ -121,6 +122,7 @@ function makeDeps(opts?: {
     lockBudgetMs: 5000,
     config,
     stageNames: stageNamesOf(config),
+    ...(opts?.queueAnchorRefs ? { queueAnchorRefs: opts.queueAnchorRefs } : {}),
   }
   return { deps, telemetry: rows, store }
 }
@@ -559,6 +561,101 @@ describe("enforcement wiring: plan-approval binding and durable record", () => {
         provenance: "human",
       },
     ])
+  })
+  test("a flushed approval drains from the persisted state and never re-flushes", () => {
+    const fx = makePlansDir("## Decomposition\n")
+    const fake = fakeApprovals()
+    const { deps, store } = makeDeps({ plans: fx, approvals: fake.port })
+    // A prior row puts the family head above zero, so the cycle's snapshot
+    // seeds the replay-cursor load: without the drain, every later cycle
+    // would re-flush the queued approval from that snapshot's state.
+    seedRows(store, "sess-1", [{ type: "gate-credit", marker: GATE_PASS, leg: "/tmp/s.jsonl" }])
+    runHookWithState(promptPayload("PLAN APPROVED: plan-a.md"), deps)
+    assert.equal(fake.recorded.length, 1)
+    // The drained snapshot is the family's newest: the cycle's own snapshot
+    // header with the post-flush serialization, whose queues are empty.
+    const drained = snapshotHeaders(store, "sess-1").at(-1)!
+    assert.ok(drained.replayCursor > 0)
+    assert.deepEqual(JSON.parse(drained.state!).pendingApprovals, [])
+    // The next cycle seeds from the drained snapshot, finds an empty queue,
+    // and records nothing further.
+    runHookWithState(promptPayload("status update?"), deps)
+    assert.equal(fake.recorded.length, 1)
+  })
+  test("a faulted approval flush stays queued and retries on the next cycle", () => {
+    const fx = makePlansDir("## Decomposition\n")
+    const fake = fakeApprovals()
+    let fail = true
+    const port: CcApprovalStore = {
+      ...fake.port,
+      recordPlanApprovalDurable: (name, key, projectDir, provenance) => {
+        if (fail) throw new Error("boom")
+        fake.port.recordPlanApprovalDurable(name, key, projectDir, provenance)
+      },
+    }
+    const { deps, store, telemetry } = makeDeps({ plans: fx, approvals: port })
+    seedRows(store, "sess-1", [{ type: "gate-credit", marker: GATE_PASS, leg: "/tmp/s.jsonl" }])
+    runHookWithState(promptPayload("PLAN APPROVED: plan-a.md"), deps)
+    assert.deepEqual(
+      telemetry.filter((r) => r.type === "error"),
+      [{ type: "error", error: "approval flush: Error: boom" }],
+    )
+    assert.equal(fake.recorded.length, 0)
+    // The entry stayed queued, so the next cycle retries it: at-least-once.
+    fail = false
+    runHookWithState(promptPayload("status update?"), deps)
+    assert.equal(fake.recorded.length, 1)
+  })
+  test("a drained-snapshot write fault journals and never escapes enforcement", () => {
+    const fx = makePlansDir("## Decomposition\n")
+    const fake = fakeApprovals()
+    const { deps, telemetry } = makeDeps({ plans: fx, approvals: fake.port })
+    // The cycle's write unit commits, then the drained snapshot's unit
+    // faults: the flush already recorded the approval, so the failure only
+    // costs the queue drain (the older snapshot's queues make the next
+    // cycle's idempotent flush retry it).
+    const real = deps.store.withImmediateWrite.bind(deps.store)
+    let calls = 0
+    const broken: EnforceDeps = {
+      ...deps,
+      store: {
+        ...deps.store,
+        withImmediateWrite: (fn) => {
+          calls += 1
+          if (calls >= 2) throw new Error("drained-write boom")
+          return real(fn)
+        },
+      },
+    }
+    assert.equal(
+      runHookWithState(promptPayload("PLAN APPROVED: plan-a.md"), broken).action,
+      "allow",
+    )
+    assert.deepEqual(
+      telemetry.filter((r) => r.type === "error"),
+      [{ type: "error", error: "drained snapshot: Error: drained-write boom" }],
+    )
+  })
+  test("a drained snapshot that closes an epoch queues the ref", () => {
+    const fx = makePlansDir("## Decomposition\n")
+    const fake = fakeApprovals()
+    const queued: unknown[] = []
+    const { deps } = makeDeps({
+      plans: fx,
+      approvals: fake.port,
+      config: {
+        tamperEvidence: {
+          enabled: false,
+          anchor: "session-state",
+          epochEntries: 2,
+          verifyOnSessionEnd: false,
+        },
+      },
+      queueAnchorRefs: (refs) => queued.push(...refs),
+    })
+    runHookWithState(promptPayload("PLAN APPROVED: plan-a.md"), deps)
+    assert.equal(fake.recorded.length, 1)
+    assert.ok(queued.length > 0, "the drained snapshot's epoch close was not queued")
   })
 
   test("an unbound verdict carries no key and queues no durable record", () => {
@@ -3459,6 +3556,12 @@ describe("enforcement wiring: replay-cursor equivalence and snapshot size", () =
 
   test("the cursor-seeded state equals the full-family fold after a multi-event flow", () => {
     const { deps, store } = makeDeps({ plans: makeMultiDecompPlansDir("a.md", "b.md") })
+    // A prior credit row gives the flow's first cycle a family head to point
+    // its snapshot's replay cursor at. Without it the only snapshot carries
+    // replayCursor 0, the SessionStart below would take the full-family fold
+    // on both stores, and the comparison would compare two identical
+    // procedures instead of the cursor path against the fold.
+    seedRows(store, "sess-1", [{ type: "gate-credit", marker: GATE_PASS, leg: "/tmp/seed.jsonl" }])
     runHookWithState(taskPayload(), deps)
     runHookWithState(childStopPayload(GATE_PASS, "executor"), deps)
     runHookWithState(planReviewerDispatch("review b.md"), deps)
@@ -3466,6 +3569,12 @@ describe("enforcement wiring: replay-cursor equivalence and snapshot size", () =
       childStopPayload("VERDICT: APPROVE crit=0 high=0 med=0 low=0", "plan-reviewer"),
       deps,
     )
+    // Guard: the newest pre-start snapshot really sits at a positive replay
+    // cursor with a serialized state, so the SessionStart below can only
+    // load through the replay-cursor path.
+    const preStart = snapshotHeaders(store, "sess-1").at(-1)!
+    assert.ok(preStart.replayCursor > 0, `replayCursor ${preStart.replayCursor}`)
+    assert.ok(typeof preStart.state === "string")
     // Store B holds the same history without any snapshot rows: its
     // SessionStart cycle folds the full family where store A folds the
     // cursor-seeded suffix. The identity bump forces both to persist a
