@@ -225,10 +225,10 @@ function lastRow(
 /** A recording fake approval port: probes answer from a name→state map. */
 function fakeApprovals(states: Record<string, string> = {}): {
   port: CcApprovalStore
-  recorded: Array<{ name: string; key: string; projectDir: string }>
+  recorded: Array<{ name: string; key: string; projectDir: string; provenance?: string }>
   probes: string[]
 } {
-  const recorded: Array<{ name: string; key: string; projectDir: string }> = []
+  const recorded: Array<{ name: string; key: string; projectDir: string; provenance?: string }> = []
   const probes: string[] = []
   return {
     port: {
@@ -236,8 +236,8 @@ function fakeApprovals(states: Record<string, string> = {}): {
         probes.push(name)
         return (states[name] ?? "absent") as never
       },
-      recordPlanApprovalDurable: (name, key, projectDir) => {
-        recorded.push({ name, key, projectDir })
+      recordPlanApprovalDurable: (name, key, projectDir, provenance) => {
+        recorded.push({ name, key, projectDir, provenance })
       },
     },
     recorded,
@@ -535,7 +535,27 @@ describe("enforcement wiring: plan-approval binding and durable record", () => {
       deps,
     )
     assert.deepEqual(fake.recorded, [
-      { name: "b.md", key: specKeyOf(fx, "b.md"), projectDir: deps.projectDir },
+      {
+        name: "b.md",
+        key: specKeyOf(fx, "b.md"),
+        projectDir: deps.projectDir,
+        provenance: "reviewer",
+      },
+    ])
+  })
+
+  test("a human prompt approval flushes with provenance human", () => {
+    const fx = makePlansDir("## Decomposition\n")
+    const fake = fakeApprovals()
+    const { deps } = makeDeps({ plans: fx, approvals: fake.port })
+    runHookWithState(promptPayload("PLAN APPROVED: plan-a.md"), deps)
+    assert.deepEqual(fake.recorded, [
+      {
+        name: "plan-a.md",
+        key: specKeyOf(fx, "plan-a.md"),
+        projectDir: deps.projectDir,
+        provenance: "human",
+      },
     ])
   })
 

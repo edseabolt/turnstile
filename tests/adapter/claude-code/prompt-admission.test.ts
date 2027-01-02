@@ -27,6 +27,7 @@ import {
   type PlansStorePort,
 } from "../../../src/gates/plans-store.ts"
 import { closeDatabase, openDatabase, type OpenedDatabase } from "../../../src/journal/db.ts"
+import { flushPendingApprovals } from "../../../src/adapter/claude-code/enforce.ts"
 import type { JournalStore } from "../../../src/journal/store.ts"
 import type { ClaudeCodePayload, ShimTelemetryRow } from "../../../src/adapter/claude-code/shim.ts"
 import { defaultConfig } from "../../../src/config/config.ts"
@@ -85,14 +86,14 @@ function keyOf(fx: PlansFixture, name: string): string {
 /** A recording fake approval port: the durable writes land in an array. */
 function recordingApprovals(): {
   port: CcApprovalStore
-  records: Array<{ name: string; key: string; projectDir: string }>
+  records: Array<{ name: string; key: string; projectDir: string; provenance?: string }>
 } {
-  const records: Array<{ name: string; key: string; projectDir: string }> = []
+  const records: Array<{ name: string; key: string; projectDir: string; provenance?: string }> = []
   return {
     port: {
       planApprovalState: () => "absent",
-      recordPlanApprovalDurable: (name, key, projectDir) => {
-        records.push({ name, key, projectDir })
+      recordPlanApprovalDurable: (name, key, projectDir, provenance) => {
+        records.push({ name, key, projectDir, provenance })
       },
     },
     records,
@@ -305,6 +306,17 @@ describe("prompt admission: approval capture", () => {
     ])
     // Queued, not yet flushed: the port records nothing at capture time.
     assert.deepEqual(approvals.records, [])
+    // The flush drains the queue through the port with the queued
+    // provenance, pinning prompt to queue to flush to port end to end.
+    flushPendingApprovals(deps, state)
+    assert.deepEqual(approvals.records, [
+      {
+        name: "plan-a.md",
+        key: keyOf(fx, "plan-a.md"),
+        projectDir: deps.projectDir,
+        provenance: "human",
+      },
+    ])
   })
 
   test("an unbound PLAN APPROVED queues nothing durable", () => {
